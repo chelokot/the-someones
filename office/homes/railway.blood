@@ -1,0 +1,74 @@
+namespace office.homes
+
+const BEND: f64 = furniture.RAIL_BEND
+const PIECE: f64 = furniture.RAIL_PIECE
+const TRACK_UP: f64 = 2.2
+pub const LINE_STOP: f64 = 21.0
+const LINE: [(f64, f64); 8] = [(3.39, -0.41), (-3.39, -0.41), (-3.39, -2.54), (-1.39, -2.54), (-1.39, -3.64), (0.68, -3.64), (0.68, -6.19), (3.39, -6.19)]
+const PARTITIONS: [(f64, f64, f64, f64); 2] = [(-1.6, -1.5, -2.7, -0.3), (-1.5, 3.5, -3.85, -3.75)]
+
+@derive(Copy) struct Leg { from: (f64, f64), way: (f64, f64), long: f64 }
+
+fn leg(i: u64) -> Leg {
+    let (from, to) = (LINE[i % 8], LINE[(i + 1) % 8])
+    let (dx, dz) = (to.0 - from.0, to.1 - from.1)
+    let long = (dx * dx + dz * dz).sqrt()
+    Leg { from, way: (dx / long, dz / long), long }
+}
+
+fn Leg.at(leg: Leg, along: f64) -> (f64, f64) { (leg.from.0 + leg.way.0 * along, leg.from.1 + leg.way.1 * along) }
+
+fn Leg.turn(leg: Leg) -> f64 { (-leg.way.1).atan2(leg.way.0) }
+
+fn Leg.turns_left(leg: Leg, next: Leg) -> bool { leg.way.1 * next.way.0 - leg.way.0 * next.way.1 > 0.0 }
+
+pub fn line_length() -> f64 {
+    let whole: f64 = 0.0
+    for i in 0..8 { whole += leg(i).long - BEND * 2.0 + BEND * HALF }
+    whole
+}
+
+pub fn on_the_line(travelled: f64) -> (f64, f64, f64, f64) {
+    let whole = line_length()
+    let left = travelled - (travelled / whole).floor() * whole
+    for i in 0..8 {
+        let (here, next) = (leg(i), leg(i + 1))
+        let straight = here.long - BEND * 2.0
+        if left <= straight {
+            let (x, z) = here.at(BEND + left)
+            return (x, TRACK_UP, z, here.turn())
+        }
+        left -= straight
+        if left <= BEND * HALF {
+            let swing = left / BEND
+            let (x, z) = here.at(here.long - BEND + swing.sin() * BEND)
+            let aside = BEND - swing.cos() * BEND
+            return (x + next.way.0 * aside, TRACK_UP, z + next.way.1 * aside, here.turn() + (if here.turns_left(next) { swing } else { -swing }))
+        }
+        left -= BEND * HALF
+    }
+    on_the_line(0.0)
+}
+
+fn Home.lay_track(mut h: Home) {
+    for i in 0..8 {
+        let (here, next) = (leg(i), leg(i + 1))
+        let straight = here.long - BEND * 2.0
+        let count = ((straight / PIECE).round()).max(1.0).to_u64()
+        for k in 0..count {
+            let (x, z) = here.at(BEND + (k.to_f64() + 0.5) * straight / count.to_f64())
+            let is_over = false
+            for window in h.windows { if ((window.x - x) * (window.x - x) + (window.z - z) * (window.z - z)).sqrt() < window.wide / 2.0 + 0.2 { is_over = true } }
+            h.free(x, z, if is_over { "rail_bridge" } else { "rail_shelf" }, up: TRACK_UP, turn: here.turn(), scale: (straight / count.to_f64() / PIECE, 1.0, 1.0))
+        }
+        let is_left = here.turns_left(next)
+        let (x, z) = if is_left { here.at(here.long - BEND) } else { next.at(BEND) }
+        h.free(x, z, "rail_bend", up: TRACK_UP, turn: if is_left { here.turn() } else { next.turn() + PI })
+        for (x0, x1, z0, z1) in PARTITIONS {
+            let (px, pz) = if here.way.0 == 0.0 { (here.from.0, (z0 + z1) / 2.0) } else { ((x0 + x1) / 2.0, here.from.1) }
+            let along = (px - here.from.0) * here.way.0 + (pz - here.from.1) * here.way.1
+            if along <= 0.0 || along >= here.long || px <= x0 - 0.01 || px >= x1 + 0.01 || pz <= z0 - 0.01 || pz >= z1 + 0.01 { continue }
+            for side in [-1.0f64, 1.0] { h.free(px + here.way.0 * side * 0.052, pz + here.way.1 * side * 0.052, "rail_portal", up: TRACK_UP, turn: here.turn() + side * HALF) }
+        }
+    }
+}

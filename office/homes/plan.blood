@@ -1,0 +1,131 @@
+namespace office.homes
+
+pub const CEILING: f64 = 2.55
+pub const PARTITION: f64 = 0.1
+const HALF: f64 = carving.UP
+const PI: f64 = carving.PI
+const WHITE: u32 = carving.WHITE
+
+@derive(Copy, Eq) pub enum Floor { Planks, Tiles, Carpet }
+
+@derive(Copy, Eq) pub enum Pattern { Plain, Panelled, Papered, Tiled }
+
+@derive(Copy) pub struct Decor {
+    pub wall: u32
+    pub pattern: Pattern = .Plain
+    pub floor: Floor = .Planks
+    pub ground: u32
+    pub joinery: u32 = 0xf1e9d8
+    pub ceiling: u32 = 0xf6f1e6
+}
+
+@derive(Copy) pub struct Room { pub x0: f64, pub x1: f64, pub z0: f64, pub z1: f64, pub decor: Decor }
+
+@derive(Copy, Eq) pub enum Side { Back, Right, Front, Left }
+
+@derive(Copy) pub struct Opening { pub x: f64, pub z: f64, pub turn: f64, pub wide: f64, pub low: f64 = 0.0, pub tall: f64 }
+
+pub struct Thing { pub model: str, pub at: (f64, f64, f64), pub turn: f64, pub scale: (f64, f64, f64), pub tint: u32 }
+
+@derive(Copy) pub struct Spot { pub thing: u64, pub at: (f64, f64, f64), pub turn: f64 }
+
+pub struct Home {
+    pub name: str
+    pub height: f64
+    pub rooms: Vec<Room>
+    pub doors: Vec<Opening>
+    pub windows: Vec<Opening>
+    pub things: Vec<Thing>
+    base: u64 = 0
+}
+
+struct Set {
+    out: f64 = 0.0
+    up: f64 = 0.0
+    turn: f64 = 0.0
+    tint: u32 = WHITE
+    scale: (f64, f64, f64) = life_size()
+}
+
+fn life_size() -> (f64, f64, f64) { (1.0, 1.0, 1.0) }
+
+fn wall_of(room: Room, side: Side) -> (f64, f64, f64, f64) {
+    match side {
+        .Back => (room.x0, room.z0, 0.0, room.x1 - room.x0),
+        .Front => (room.x1, room.z1, PI, room.x1 - room.x0),
+        .Left => (room.x0, room.z1, HALF, room.z1 - room.z0),
+        .Right => (room.x1, room.z0, -HALF, room.z1 - room.z0),
+    }
+}
+
+fn along_wall(room: Room, side: Side, along: f64, out: f64) -> (f64, f64, f64) {
+    let (x, z, turn, long) = wall_of(room, side)
+    let across = if along < 0.0 { long + along } else { along }
+    (x + turn.cos() * across + turn.sin() * out, z - turn.sin() * across + turn.cos() * out, turn)
+}
+
+fn Home.wall(mut h: Home, room: u64, side: Side, along: f64, model: str, set: Set = Set {}) {
+    let (x, z, turn) = along_wall(h.rooms[room], side, along, set.out)
+    h.things.push(Thing { model: model.clone(), at: (x, set.up, z), turn: turn + set.turn, scale: set.scale, tint: set.tint })
+}
+
+fn Home.free(mut h: Home, x: f64, z: f64, model: str, set: Set = Set {}) {
+    h.things.push(Thing { model: model.clone(), at: (x, set.up, z), turn: set.turn, scale: set.scale, tint: set.tint })
+}
+
+fn Home.wall_base(mut h: Home, room: u64, side: Side, along: f64, model: str, set: Set = Set {}) {
+    h.base = h.things.len()
+    h.wall(room, side, along, model, set)
+}
+
+fn Home.free_base(mut h: Home, x: f64, z: f64, model: str, set: Set = Set {}) {
+    h.base = h.things.len()
+    h.free(x, z, model, set)
+}
+
+fn Home.on(mut h: Home, across: f64, up: f64, ahead: f64, model: str, set: Set = Set {}) {
+    let base = h.things[h.base]
+    let turn = base.turn + set.turn
+    let at = base.spot((across, up, ahead))
+    h.things.push(Thing { model: model.clone(), at, turn, scale: set.scale, tint: set.tint })
+}
+
+fn Home.window(mut h: Home, room: u64, side: Side, along: f64, wide: f64 = 1.4) {
+    let (x, z, turn) = along_wall(h.rooms[room], side, along, 0.0)
+    h.windows.push(Opening { x, z, turn, wide, low: 0.85, tall: 1.3 })
+}
+
+fn Home.door(mut h: Home, room: u64, side: Side, along: f64, wide: f64 = 0.86) {
+    let (x, z, turn) = along_wall(h.rooms[room], side, along, -PARTITION / 2.0)
+    h.doors.push(Opening { x, z, turn, wide, tall: 2.05 })
+}
+
+pub fn Thing.spot(thing: Thing, at: (f64, f64, f64)) -> (f64, f64, f64) {
+    let (x, y, z) = (at.0 * thing.scale.0, at.1 * thing.scale.1, at.2 * thing.scale.2)
+    (thing.at.0 + x * thing.turn.cos() + z * thing.turn.sin(), thing.at.1 + y, thing.at.2 - x * thing.turn.sin() + z * thing.turn.cos())
+}
+
+fn Home.places(h: Home, is_lying: bool) -> Vec<Spot> {
+    let spots: Vec<Spot> = []
+    for i in 0..h.things.len() {
+        for place in furniture.places(h.things[i].model) { if place.is_lying == is_lying { spots.push(Spot { thing: i, at: h.things[i].spot(place.at), turn: h.things[i].turn + place.turn }) } }
+    }
+    spots
+}
+
+pub fn Home.seats(h: Home) -> Vec<Spot> { h.places(false) }
+
+pub fn Home.beds(h: Home) -> Vec<Spot> { h.places(true) }
+
+pub fn Home.standing(h: Home) -> Vec<Spot> {
+    let spots: Vec<Spot> = []
+    for i in 0..h.things.len() {
+        if furniture.stands_at(h.things[i].model) is .Some(place) { spots.push(Spot { thing: i, at: h.things[i].spot(place.at), turn: h.things[i].turn + place.turn }) }
+    }
+    spots
+}
+
+pub fn Home.entrance(h: Home) -> (f64, f64, f64) {
+    let door = h.doors[0]
+    (door.x + door.turn.sin() * 0.45, door.z + door.turn.cos() * 0.45, door.turn)
+}

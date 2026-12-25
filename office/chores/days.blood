@@ -1,0 +1,61 @@
+namespace chores
+
+const STAYS: u64 = 32000
+const COMES_TO_THE_DOOR: u64 = 9000
+const WAVES_FROM: u64 = 1600
+const WAVES_TO: u64 = 4200
+const TAKEN_WITHIN: f64 = 0.45
+const BESIDE_THE_DOOR: Stand = Stand { at: (-0.3, 0.0, -3.4), turn: -1.41, body: .Standing }
+
+@derive(Copy, Show) pub struct Stand { pub at: (f64, f64, f64), pub turn: f64, pub body: Body, pub pace: f64 = 0.0 }
+
+@derive(Copy) pub struct Hours { pub from: u64, pub to: u64 }
+
+pub struct Habits { pub door: Stand, pub bed: Stand, pub out: Hours, pub asleep: Hours, pub tasks: Vec<Stand> }
+
+@derive(Copy, Show) pub struct Errand { pub stand: Stand, pub is_out: bool, pub is_waving: bool }
+
+pub fn Hours.holds(hours: Hours, minute: u64) -> bool {
+    if hours.from < hours.to { minute >= hours.from && minute < hours.to } else { minute >= hours.from || minute < hours.to }
+}
+
+pub fn habits(home: str) -> Option<Habits> {
+    match home {
+        "synth_builder" => .Some(Habits {
+            door: BESIDE_THE_DOOR, bed: Stand { at: (-2.5, 0.6, -1.62), turn: UPRIGHT * 2.0, body: .Lying },
+            out: Hours { from: 1110, to: 1260 }, asleep: Hours { from: 360, to: 810 },
+            tasks: [at_the_desk(), Stand { at: (2.42, 0.47, -2.2), turn: UPRIGHT, body: .Sitting, pace: 2.2 }, Stand { at: (-0.6, 0.0, -1.0), turn: 0.0, body: .Standing, pace: 5.1 }, at_the_desk(), Stand { at: (2.65, 0.0, -5.35), turn: PI, body: .Standing, pace: 1.7 }],
+        }),
+        "tram_driver" => .Some(Habits {
+            door: BESIDE_THE_DOOR, bed: Stand { at: (2.38, 0.62, -5.76), turn: -UPRIGHT, body: .Lying },
+            out: Hours { from: 312, to: 450 }, asleep: Hours { from: 1320, to: 312 },
+            tasks: [at_the_bench(), Stand { at: (2.68, 0.46, -2.58), turn: 0.0, body: .Sitting }, at_the_bench(), Stand { at: (-2.5, 0.0, -1.8), turn: -UPRIGHT, body: .Standing, pace: 1.7 }],
+        }),
+        _ => .None,
+    }
+}
+
+const UPRIGHT: f64 = PI / 2.0
+
+fn at_the_desk() -> Stand { Stand { at: (0.12, 0.47, -2.1), turn: UPRIGHT, body: .Sitting, pace: 4.3 } }
+
+fn at_the_bench() -> Stand { Stand { at: (-0.66, 0.47, -1.3), turn: 0.0, body: .Sitting, pace: 3.1 } }
+
+pub fn Habits.errand(habits: Habits, now: u64, minute: u64, knocked: Option<u64>, guests: [(f64, f64)]) -> Errand {
+    if habits.out.holds(minute) { return Errand { stand: habits.door, is_out: true, is_waving: false } }
+    if habits.asleep.holds(minute) { return Errand { stand: habits.bed, is_out: false, is_waving: false } }
+    if knocked is .Some(at) && now - at < COMES_TO_THE_DOOR { return Errand { stand: habits.door, is_out: false, is_waving: now - at > WAVES_FROM && now - at < WAVES_TO } }
+    let (first, count) = (now / STAYS, habits.tasks.len())
+    for i in 0..count {
+        let task = habits.tasks[(first + i) % count]
+        if !guests.any({ guest => (guest.0 - task.at.0).hypot(guest.1 - task.at.2) < TAKEN_WITHIN }) { return Errand { stand: task, is_out: false, is_waving: false } }
+    }
+    Errand { stand: habits.tasks[0], is_out: false, is_waving: false }
+}
+
+pub fn Stand.hands(stand: Stand, now: u64) -> Hands {
+    if stand.pace == 0.0 { return Hands {} }
+    let clock = seconds(now % 3600000)
+    let stroke = wave(clock, stand.pace) * 0.6 + wave(clock, stand.pace * 0.37) * 0.4
+    Hands { right: arm(-0.12 + stroke * 0.05, 1.0 + stroke * 0.03, 0.4, DOWN), left: arm(0.14, 0.98 - stroke * 0.012, 0.36, INWARD), nod: LOOKS_DOWN }
+}

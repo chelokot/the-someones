@@ -1,0 +1,172 @@
+namespace chores
+
+const ROUND: u64 = 24262
+const STOP: u64 = 21000
+
+fn close(a: f64, b: f64) -> bool { (a - b).abs() < 0.0006 }
+
+test "every deed ends, also when it is broken off, and never runs backwards" {
+    for deed in deeds() {
+        assert deed.steps.len() >= 2
+        let ends = deed.ends()
+        assert deed.at(ends).is_over && !deed.at(ends - 1).is_over
+        let step: u64 = 0
+        for i in 0..200 {
+            let here = deed.at(ends * i / 200)
+            assert here.step >= step && here.since < deed.steps[here.step].lasts
+            step = here.step
+        }
+        let broken_off = ends / 3
+        assert deed.ends(.Some(broken_off)) <= ends && deed.ends(.Some(broken_off)) >= broken_off
+        assert deed.at(broken_off, .Some(broken_off)).step == deed.last()
+        assert deed.at(deed.ends(.Some(broken_off)), .Some(broken_off)).is_over
+        assert !deed.is_done(.Some(broken_off)) && deed.is_done(.None) && deed.is_done(.Some(ends))
+    }
+}
+
+test "a deed sounds the same however time is cut" {
+    for deed in deeds() {
+        let breaks: [Option<u64>; 2] = [.None, .Some(deed.ends() / 2)]
+        for left in breaks {
+            let whole = deed.sounds(0, 200000, left)
+            let pieces: Vec<(str, u64)> = []
+            for i in 0..200 { pieces.append_move(move deed.sounds(i * 1000, i * 1000 + 1000, left)) }
+            assert whole.len() == pieces.len()
+            for (_, at) in whole { assert at < deed.ends(left) }
+        }
+    }
+}
+
+test "deeds are done with furniture and tools that exist, and what one needs another gives" {
+    let (wrong, given): (Vec<str>, Vec<str>) = ([], ["dirty_clothes"])
+    let names: Vec<str> = []
+    for deed in deeds() {
+        if names.contains(deed.name) { wrong.push("${deed.name} twice") }
+        names.push(deed.name.clone())
+        for thing in deed.gives { given.push(thing.clone()) }
+        for model in deed.at { if furniture.model(model) is .None { wrong.push("${deed.name} at $model") } }
+        for step in deed.steps { if step.holds != "" && furniture.model(step.holds) is .None { wrong.push("${deed.name} holds ${step.holds}") } }
+    }
+    for deed in deeds() { for thing in deed.needs { if !given.contains(thing) { wrong.push("nothing gives $thing") } } }
+    for work in works() { for model in work.models { if furniture.model(model) is .None { wrong.push(model.clone()) } } }
+    assert std.text.join(wrong, "\n") == ""
+    assert names.len() >= 50
+}
+
+test "the right hand is on the side where people have their right arm" {
+    let hands = drumming(0.0)
+    if hands.right is .Some(right) && hands.left is .Some(left) { assert right.at.x > 0.0 && left.at.x < 0.0 }
+}
+
+test "hands stay within reach and move without jumps" {
+    let wrong: Vec<str> = []
+    for deed in deeds() {
+        for step in deed.steps {
+            let hands = step.hands
+            for i in 0..step.lasts / 20 {
+                let (now, soon) = (hands(i.to_f64() * 0.02), hands((i + 1).to_f64() * 0.02))
+                for (arm, next) in [(now.right, soon.right), (now.left, soon.left)] {
+                    if arm is .Some(a) && next is .Some(b) {
+                        let shoulder = (a.at.x.abs() - 0.17, a.at.y - 1.38, a.at.z)
+                        let reach = (shoulder.0 * shoulder.0 + shoulder.1 * shoulder.1 + shoulder.2 * shoulder.2).sqrt()
+                        let moved = ((a.at.x - b.at.x) * (a.at.x - b.at.x) + (a.at.y - b.at.y) * (a.at.y - b.at.y) + (a.at.z - b.at.z) * (a.at.z - b.at.z)).sqrt()
+                        if reach > 0.78 || moved > 0.04 { wrong.push("${deed.name} ${step.name} $reach $moved") }
+                    }
+                }
+            }
+            if wrong.len() > 20 { break }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "going to bed follows the original, moment by moment" {
+    for (key, across, back, thigh, arm, elbow, nod, hem_ahead, hem_up, shin) in [
+        (700u64, 0.0f64, 0.816726f64, -0.93f64, -0.725435f64, -0.248894f64, 0.130676f64, 0.66f64, 0.045f64, -0.089908f64),
+        (2400, 0.0, 0.0, -1.38037, 0.6, -0.1, 0.0, 0.66, 0.045, 0.111654),
+        (2900, 0.246363, -0.337846, -2.04, 0.612066, -0.250828, 0.0, 0.66, 0.045, -0.942848),
+        (3200, 0.93052, -0.320988, -1.803867, 0.619769, -0.347117, 0.0, 0.66, 0.045, -1.327058),
+        (4500, 1.0, 0.485, -1.34, -0.864639, -0.334128, 0.102289, 0.66, 0.045, -1.53),
+        (5600, 1.0, -0.029315, -1.34, -0.314826, -0.304336, 0.227197, 0.017873, 0.443801, -1.53),
+        (7100, 1.0, -1.386402, -1.34, 0.05, -0.3, 0.165, -0.72, 0.31, -1.53),
+    ] {
+        let here = bedded(key, .None, MATTRESS)
+        assert close(here.across, across) && close(here.back, back) && close(here.thigh, thigh) && close(here.shin, shin)
+        assert close(here.arm, arm) && close(here.elbow, elbow) && close(here.nod, nod) && close(here.hem_ahead, hem_ahead) && close(here.hem_up, hem_up)
+    }
+}
+
+test "a sleeper turns over smoothly, wakes and ends up sitting on the edge" {
+    let before = bedded(0, .None, 0.56)
+    for i in 1..12000u64 {
+        let here = bedded(i * 20, .Some(200000), 0.56)
+        assert (here.rolled - before.rolled).abs() < 0.03 && (here.height - before.height).abs() < 0.03 && (here.back - before.back).abs() < 0.12
+        before = here
+    }
+    let up = bedded(200000 + GETS_UP, .Some(200000), 0.56)
+    assert close(up.across, 0.0) && close(up.back, 0.0) && !up.is_asleep && !up.is_shoeless
+    assert bedded(60000, .Some(200000), 0.56).is_asleep
+}
+
+test "a switch glides, may be turned back half way and goes off by itself" {
+    let open = Switch { is_on: false, at: 0 }.flipped(1000, FOR_GOOD)
+    assert open.share(1000, FOR_GOOD) == 0.0 && close(open.share(1225, FOR_GOOD), 0.5) && open.share(1450, FOR_GOOD) == 1.0 && open.is_on_at(9000000, FOR_GOOD)
+    let shut = open.flipped(1225, FOR_GOOD)
+    assert close(shut.share(1225, FOR_GOOD), 0.5) && shut.share(1450, FOR_GOOD) == 0.0
+    let water = Switch { is_on: true, at: 0 }
+    assert water.is_on_at(44999, 45000) && !water.is_on_at(45000, 45000) && water.share(45450, 45000) == 0.0
+}
+
+test "furniture moves its own parts, and the kettle boils after fourteen seconds" {
+    let on = Switch { is_on: true, at: 0 }
+    for work in works() { for model in work.models { for part in moving_parts(model, on, 20000) { assert furniture.model(part.model) is .Some(_) } } }
+    let door = moving_parts("fridge", on, 5000)
+    assert close(door[0].turn, -1.9) && close(door[0].at.0, -0.285)
+    assert moving_parts("cooker", on, 13999).len() == 2 && moving_parts("cooker", on, 14001).len() == 8 && moving_parts("cooker", on, 120001).len() == 1
+}
+
+test "both neighbours spend their day as in the original" {
+    let nobody: Vec<(f64, f64)> = []
+    for (name, now, minute, x, z, is_out) in [
+        ("synth_builder", 10000u64, 900u64, 0.12f64, -2.1f64, false), ("synth_builder", 40000, 900, 2.42, -2.2, false), ("synth_builder", 70000, 900, -0.6, -1.0, false),
+        ("synth_builder", 140000, 900, 2.65, -5.35, false), ("synth_builder", 100000, 420, -2.5, -1.62, false), ("synth_builder", 100000, 1140, -0.3, -3.4, true),
+        ("tram_driver", 10000, 900, -0.66, -1.3, false), ("tram_driver", 40000, 900, 2.68, -2.58, false), ("tram_driver", 100000, 900, -2.5, -1.8, false),
+        ("tram_driver", 100000, 420, -0.3, -3.4, true), ("tram_driver", 100000, 1380, 2.38, -5.76, false), ("tram_driver", 100000, 306, 2.38, -5.76, false),
+    ] {
+        let .Some(own) = habits(name) else { continue }
+        let errand = own.errand(now, minute, .None, nobody)
+        assert close(errand.stand.at.0, x) && close(errand.stand.at.2, z) && errand.is_out == is_out
+    }
+    let .Some(own) = habits("tram_driver") else { return }
+    assert own.errand(100000, 900, .Some(97000), nobody).is_waving && !own.errand(100000, 900, .Some(99000), nobody).is_waving
+    assert close(own.errand(100000, 900, .None, [(-2.5, -1.8)]).stand.at.0, -0.66)
+}
+
+test "the little tram runs and stops as in the original" {
+    for (notch, from, since, is_stopping, now, travelled, is_standing) in [
+        (4u64, 0u64, 0u64, false, 10000u64, 3000u64, false), (4, 0, 0, true, 10000, 3000, false), (4, 0, 0, true, 72000, 21000, true), (4, 0, 0, true, 80000, 22200, false),
+        (9, 20000, 5000, true, 6000, 20675, false), (9, 20000, 5000, true, 9000, 21000, true), (9, 20000, 5000, true, 14000, 22025, false),
+    ] {
+        let order = TramOrder { notch, from, since, is_stopping }
+        assert order.travelled(now, ROUND, STOP) == travelled && order.is_standing(now, ROUND, STOP) == is_standing
+    }
+    let order = TramOrder {}.changed(90000, ROUND, STOP, 12, false)
+    assert order.notch == NOTCHES && order.from == 27000 - ROUND
+}
+
+test "the sequencer plays its pads once each, however time is cut" {
+    let sequence = Sequence {}.with(1)
+    assert sequence.is_set(1) && sequence.is_set(0) && !sequence.is_set(3)
+    let notes = sequence.notes(0, 25600)
+    assert notes.len() == 50 && notes[0].hertz == 110.0
+    let cut: Vec<Note> = []
+    for i in 0..256 { cut.append_move(move sequence.notes(i * 100, i * 100 + 100)) }
+    assert cut == notes
+}
+
+test "a letter flies, opens, is read and slips away" {
+    assert close(opened_letter(300, .None).arc, 0.22) && opened_letter(500, .None).shows_envelope && !opened_letter(500, .None).shows_sheet
+    let read = opened_letter(OPENS_LETTER, .None)
+    assert read.shows_sheet && !read.shows_envelope && close(read.fold, 0.0) && !read.is_gone
+    assert opened_letter(5300, .Some(5000)).is_gone
+}

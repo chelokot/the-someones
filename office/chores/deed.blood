@@ -1,0 +1,79 @@
+namespace chores
+
+@derive(Copy) pub struct Hands { pub right: Option<people.ArmPose> = .None, pub left: Option<people.ArmPose> = .None, pub nod: f64 = 0.0, pub bow: f64 = 0.0 }
+
+@derive(Copy, Eq, Show) pub enum Body { Standing, Sitting, Bathing, Lying }
+
+pub struct Step { pub name: str, pub lasts: u64, pub hands: fn(f64) -> Hands, pub holds: str, pub sound: str, pub every: u64 }
+
+pub struct Deed {
+    pub name: str
+    pub verb: str
+    pub at: Vec<str>
+    pub body: Body
+    pub needs: Vec<str>
+    pub gives: Vec<str>
+    pub mends: Vec<(str, u64)>
+    pub steps: Vec<Step>
+}
+
+@derive(Copy, Eq, Show) pub struct Progress { pub step: u64, pub since: u64, pub is_over: bool }
+
+fn Deed.last(deed: Deed) -> u64 { deed.steps.len() - 1 }
+
+fn Deed.before_last(deed: Deed) -> u64 {
+    let sum: u64 = 0
+    for i in 0..deed.last() { sum += deed.steps[i].lasts }
+    sum
+}
+
+pub fn Deed.ends(deed: Deed, left: Option<u64> = .None) -> u64 {
+    let whole = deed.before_last()
+    let closing = if left is .Some(at) { std.num.min(at, whole) } else { whole }
+    closing + deed.steps[deed.last()].lasts
+}
+
+pub fn Deed.is_done(deed: Deed, left: Option<u64>) -> bool { if left is .Some(at) { at >= deed.before_last() } else { true } }
+
+pub fn Deed.at(deed: Deed, since: u64, left: Option<u64> = .None) -> Progress {
+    let (last, ends) = (deed.last(), deed.ends(left))
+    let closing = ends - deed.steps[last].lasts
+    if since >= ends { return Progress { step: last, since: deed.steps[last].lasts, is_over: true } }
+    if since >= closing { return Progress { step: last, since: since - closing, is_over: false } }
+    let (step, start): (u64, u64) = (0, 0)
+    while since >= start + deed.steps[step].lasts {
+        start += deed.steps[step].lasts
+        step += 1
+    }
+    Progress { step, since: since - start, is_over: false }
+}
+
+pub fn Deed.hands(deed: Deed, progress: Progress) -> Hands {
+    let hands = deed.steps[progress.step].hands
+    if progress.is_over { Hands {} } else { hands(seconds(progress.since)) }
+}
+
+pub fn Deed.sounds(deed: Deed, from: u64, to: u64, left: Option<u64> = .None) -> Vec<(str, u64)> {
+    let heard: Vec<(str, u64)> = []
+    let (start, closing): (u64, u64) = (0, deed.ends(left) - deed.steps[deed.last()].lasts)
+    for i in 0..deed.steps.len() {
+        let begins = if i == deed.last() { closing } else { start }
+        let ends = if i == deed.last() { deed.ends(left) } else { std.num.min(closing, start + deed.steps[i].lasts) }
+        start += deed.steps[i].lasts
+        if deed.steps[i].sound == "" { continue }
+        let at = begins
+        while at < ends {
+            if at >= from && at < to { heard.push((deed.steps[i].sound.clone(), at)) }
+            at += if deed.steps[i].every == 0 { ends } else { deed.steps[i].every }
+        }
+    }
+    heard
+}
+
+pub fn seconds(ms: u64) -> f64 { ms.to_f64() / 1000.0 }
+
+pub fn eased(share: f64) -> f64 { share * share * (3.0 - 2.0 * share) }
+
+fn within(share: f64) -> f64 { share.max(0.0).min(1.0) }
+
+fn mixed(from: f64, to: f64, share: f64) -> f64 { from + (to - from) * share }

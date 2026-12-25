@@ -1,0 +1,207 @@
+namespace office.homes
+
+const CELL: f64 = 0.04
+const SKIN: f64 = 0.025
+const FROM: (f64, f64, f64) = (-3.8, -0.2, -6.6)
+const WIDE: u64 = 290
+const TALL: u64 = 80
+const DEEP: u64 = 180
+const NOBODY: u64 = 9999
+const RESTS: f64 = 0.045
+const SILL: f64 = 0.6
+const BODY: f64 = 0.19
+const KNEE: f64 = 0.12
+const HEAD: f64 = 1.7
+
+struct Survey { crossed: Vec<(u64, u64, u64)>, outside: Vec<u64>, blocked: Vec<bool> }
+
+fn cell(at: f64, from: f64) -> u64 { ((at - from) / CELL).floor().to_u64() }
+
+fn Home.holds(h: Home, x: f64, z: f64, spare: f64) -> bool {
+    for room in h.rooms { if x > room.x0 - spare && x < room.x1 + spare && z > room.z0 - spare && z < room.z1 + spare { return true } }
+    false
+}
+
+fn Thing.samples(thing: Thing, model: carving.Model) -> Vec<(f64, f64, f64)> {
+    let samples: Vec<(f64, f64, f64)> = []
+    let corners = [thing.spot(model.spot(i)) for i in 0..model.position.len() / 4]
+    let (sin, cos) = (thing.turn.sin(), thing.turn.cos())
+    for i in 0..model.index.len() / 3 {
+        let first = model.index[i * 3].to_u64()
+        let (a, b, c) = (corners[first], corners[model.index[i * 3 + 1].to_u64()], corners[model.index[i * 3 + 2].to_u64()])
+        let (nx, ny, nz) = (model.normal[first * 4].to_f64() / 127.0 * SKIN, model.normal[first * 4 + 1].to_f64() / 127.0 * SKIN, model.normal[first * 4 + 2].to_f64() / 127.0 * SKIN)
+        let (sx, sz) = (nx * cos + nz * sin, nz * cos - nx * sin)
+        let steps = 1 + (apart(a, b).max(apart(a, c)).max(apart(b, c)) / (CELL * 0.8)).to_u64()
+        for j in 0..=steps {
+            for k in 0..=steps - j {
+                let (one, two) = (j.to_f64() / steps.to_f64(), k.to_f64() / steps.to_f64())
+                samples.push((a.0 + (b.0 - a.0) * one + (c.0 - a.0) * two - sx, a.1 + (b.1 - a.1) * one + (c.1 - a.1) * two - ny, a.2 + (b.2 - a.2) * one + (c.2 - a.2) * two - sz))
+            }
+        }
+    }
+    samples
+}
+
+fn apart(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 { ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1) + (a.2 - b.2) * (a.2 - b.2)).sqrt() }
+
+fn Home.has_view(h: Home, x: f64, z: f64) -> bool {
+    for window in h.windows {
+        let (dx, dz) = (x - window.x, z - window.z)
+        if (dx * window.turn.cos() - dz * window.turn.sin()).abs() < window.wide / 2.0 + 0.25 && (dx * window.turn.sin() + dz * window.turn.cos()).abs() < SILL { return true }
+    }
+    false
+}
+
+fn Home.survey(h: Home) -> Survey {
+    let owner = Vec.filled(WIDE * TALL * DEEP, NOBODY)
+    let seen = Vec.filled(WIDE * TALL * DEEP, NOBODY)
+    let survey = Survey { crossed: [], outside: [], blocked: Vec.filled(WIDE * DEEP, false) }
+    let sizes: Vec<u64> = []
+    for i in 0..h.things.len() {
+        let .Some(model) = furniture.model(h.things[i].model) else { continue }
+        let meets = Vec.filled(h.things.len(), 0u64)
+        let (is_out, size) = (false, 0u64)
+        for (x, y, z) in h.things[i].samples(model) {
+            if !h.holds(x, z, 0.03) && !h.has_view(x, z) { is_out = true }
+            let (across, up, along) = (cell(x, FROM.0), cell(y, FROM.1), cell(z, FROM.2))
+            if y > KNEE && y < HEAD { survey.blocked[along * WIDE + across] = true }
+            let at = (along * TALL + up) * WIDE + across
+            if seen[at] == i { continue }
+            seen[at] = i
+            size += 1
+            if owner[at] == NOBODY { owner[at] = i } else if y > h.things[i].at.1 + model.low.1 + RESTS { meets[owner[at]] += 1 }
+        }
+        if is_out { survey.outside.push(i) }
+        sizes.push(size)
+        for k in 0..i { if meets[k] > 0 { survey.crossed.push((k, i, meets[k] * 100 / std.num.min(size, sizes[k]))) } }
+    }
+    survey
+}
+
+fn Home.is_floor(h: Home, x: f64, z: f64) -> bool {
+    if h.holds(x, z, -BODY) { return true }
+    for door in h.doors {
+        let (dx, dz) = (x - door.x, z - door.z)
+        let (aside, through) = (dx * door.turn.cos() - dz * door.turn.sin(), dx * door.turn.sin() + dz * door.turn.cos())
+        if aside.abs() < door.wide / 2.0 - BODY && through.abs() < PARTITION / 2.0 + BODY + CELL { return true }
+    }
+    false
+}
+
+fn Home.walked(h: Home, blocked: [bool]) -> Vec<bool> {
+    let reach = (BODY / CELL).ceil().to_i64()
+    let is_free = [h.is_floor(FROM.0 + ((i % WIDE).to_f64() + 0.5) * CELL, FROM.2 + ((i / WIDE).to_f64() + 0.5) * CELL) for i in 0..WIDE * DEEP]
+    for i in 0..WIDE * DEEP {
+        if !blocked[i] { continue }
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let (x, z) = ((i % WIDE).to_i64() + dx, (i / WIDE).to_i64() + dz)
+                if x < 0 || z < 0 || x >= WIDE.to_i64() || z >= DEEP.to_i64() || (dx * dx + dz * dz).to_f64().sqrt() * CELL > BODY { continue }
+                is_free[(z * WIDE.to_i64() + x).to_u64()] = false
+            }
+        }
+    }
+    let walked = Vec.filled(WIDE * DEEP, false)
+    let (x, z, _) = h.entrance()
+    let edge: Vec<u64> = [cell(z, FROM.2) * WIDE + cell(x, FROM.0)]
+    let looked: u64 = 0
+    while looked < edge.len() {
+        let i = edge[looked]
+        looked += 1
+        if walked[i] || !is_free[i] { continue }
+        walked[i] = true
+        for next in [i - 1, i + 1, i - WIDE, i + WIDE] { edge.push(next) }
+    }
+    walked
+}
+
+fn nearest(walked: [bool], at: (f64, f64, f64)) -> f64 {
+    let least: f64 = 99.0
+    for i in 0..WIDE * DEEP {
+        if !walked[i] { continue }
+        let (dx, dz) = (FROM.0 + ((i % WIDE).to_f64() + 0.5) * CELL - at.0, FROM.2 + ((i / WIDE).to_f64() + 0.5) * CELL - at.2)
+        least = least.min((dx * dx + dz * dz).sqrt())
+    }
+    least
+}
+
+fn Home.unreached(h: Home, walked: [bool], spots: [Spot], within: f64, mut wrong: Vec<str>) {
+    let left = Vec.filled(h.things.len(), 0.0f64)
+    for spot in spots { left[spot.thing] = 99.0 }
+    for spot in spots { left[spot.thing] = left[spot.thing].min(nearest(walked, spot.at)) }
+    for i in 0..left.len() { if left[i] > within { wrong.push("${h.name}: ${h.things[i].model} is ${(left[i] * 100.0).round()} cm out of reach") } }
+}
+
+fn Thing.is_built_in(thing: Thing) -> bool { thing.model.starts_with("rail_") || thing.model == "synth_gap" || thing.model == "synth_iron" }
+
+fn every_home() -> Vec<Home> {
+    let homes: Vec<Home> = []
+    for name in NAMES { if home(name) is .Some(h) { homes.push(h) } }
+    homes
+}
+
+test "every home has its furniture, and a place to sleep, sit and wash" {
+    let homes = every_home()
+    assert homes.len() == NAMES.len()
+    let wrong: Vec<str> = []
+    for h in homes {
+        for thing in h.things { if furniture.model(thing.model) is .None { wrong.push("${h.name}: ${thing.model}") } }
+        if h.beds().is_empty() || h.seats().len() < 3 || h.standing().len() < 3 { wrong.push("${h.name}: bare") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "things stand inside the walls and not in each other" {
+    let wrong: Vec<str> = []
+    for h in every_home() {
+        let survey = h.survey()
+        for i in survey.outside { if !h.things[i].is_built_in() { wrong.push("${h.name}: ${h.things[i].model} pokes out") } }
+        for (a, b, shared) in survey.crossed { if shared > 10 && !h.things[a].is_built_in() && !h.things[b].is_built_in() { wrong.push("${h.name}: ${h.things[a].model} and ${h.things[b].model} share $shared") } }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "from the door one can walk to everything that is used" {
+    let wrong: Vec<str> = []
+    for h in every_home() {
+        let walked = h.walked(h.survey().blocked)
+        let (on_the_floor, in_the_shower) = ([spot for spot in h.standing() if spot.at.1 == 0.0], [spot for spot in h.standing() if spot.at.1 > 0.0])
+        h.unreached(walked, on_the_floor, 0.15, mut wrong)
+        h.unreached(walked, in_the_shower, 0.75, mut wrong)
+        h.unreached(walked, h.seats(), 0.75, mut wrong)
+        h.unreached(walked, h.beds(), 1.25, mut wrong)
+        for i in 0..h.rooms.len() {
+            let room = h.rooms[i]
+            let is_entered = false
+            for k in 0..WIDE * DEEP {
+                let (x, z) = (FROM.0 + (k % WIDE).to_f64() * CELL, FROM.2 + (k / WIDE).to_f64() * CELL)
+                if walked[k] && x > room.x0 + 0.3 && x < room.x1 - 0.3 && z > room.z0 + 0.3 && z < room.z1 - 0.3 { is_entered = true }
+            }
+            if !is_entered { wrong.push("${h.name}: nobody gets into room $i") }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "the line lies where it lay in the original" {
+    assert (line_length() - 24.26159265358979).abs() < 0.000001
+    for (travelled, x, z, turn) in [(0.0f64, 3.14f64, -0.41f64, -3.142f64), (3.0, 0.14, -0.41, -3.142), (6.5, -3.333, -0.501, -4.022), (6.6, -3.38, -0.588, -4.422), (9.0, -2.835, -2.54, 0.0), (12.0, -0.721, -3.64, 0.0), (15.5, 0.68, -5.847, 1.571), (20.0, 3.39, -4.529, -1.571), (24.0, 3.356, -0.535, -2.095)] {
+        let here = on_the_line(travelled)
+        assert (here.0 - x).abs() < 0.001 && (here.2 - z).abs() < 0.001 && ((here.3 - turn) / 2.0).sin().abs() < 0.001
+    }
+}
+
+test "the little tram goes round through the walls of the flat and comes back" {
+    let whole = line_length()
+    let (x, _, z, turn) = on_the_line(0.0)
+    let (again_x, _, again_z, again) = on_the_line(whole * 3.0)
+    assert (x - again_x).abs() + (z - again_z).abs() + (turn - again).abs() < 0.000001
+    let steps = (whole / 0.01).to_u64()
+    let before = on_the_line(-0.01)
+    for i in 0..steps {
+        let here = on_the_line(i.to_f64() * 0.01)
+        assert ((here.0 - before.0).hypot(here.2 - before.2) - 0.01).abs() < 0.0001
+        assert here.1 == before.1
+        before = here
+    }
+}

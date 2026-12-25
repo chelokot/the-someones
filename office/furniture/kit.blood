@@ -1,0 +1,250 @@
+namespace furniture
+
+const UP: f64 = carving.UP
+const PI: f64 = carving.PI
+const TAU: f64 = carving.TAU
+const FLAT: (f64, f64, f64) = carving.FLAT
+const FACING: (f64, f64, f64) = (UP, 0.0, 0.0)
+const SIDES: [f64; 2] = [-1.0, 1.0]
+const OAKEN: carving.Look = .Of(.Oak)
+const LINEN: carving.Look = .Of(.Linen)
+const WOOLLEN: carving.Look = .Of(.Wool)
+
+const WHITE: u32 = carving.WHITE
+const CREAM: u32 = carving.CREAM
+const OAK: u32 = carving.OAK
+const WALNUT: u32 = carving.WALNUT
+const IRON: u32 = carving.IRON
+const STEEL: u32 = carving.STEEL
+const BRASS: u32 = carving.BRASS
+const ENAMEL: u32 = carving.ENAMEL
+const PAPER: u32 = carving.PAPER
+const INK: u32 = carving.INK
+const PINE: u32 = 0xd9b27c
+const MAHOGANY: u32 = 0x7a3b2a
+const EBONY: u32 = 0x2c2320
+const COAL: u32 = 0x1b1d22
+const COPPER: u32 = 0xc87a4c
+const GREEN: u32 = 0x2f5d46
+const NAVY: u32 = 0x24324f
+const RED: u32 = 0xb0322c
+const MUSTARD: u32 = 0xe0a030
+const SKY: u32 = 0x8fb8cc
+const ROSE: u32 = 0xd99a94
+const TERRACOTTA: u32 = 0xb5613c
+const RIPPLES: u64 = 18
+const BRIGHT: [u32; 6] = [0xe8483f, 0x3fa7d6, 0xf4c430, 0x59b36a, 0xe07ac0, 0xf08a3c]
+
+@derive(Copy) enum Foot { Square, Turned, Splayed, Hairpin, Bun }
+
+struct Legs {
+    size: (f64, f64)
+    tall: f64
+    color: u32 = WALNUT
+    middle: f64 = 0.0
+    foot: Foot = .Square
+    thick: f64 = 0.045
+}
+
+fn stand_on(mut a: carving.Carver, legs: Legs) {
+    let (wide, deep) = legs.size
+    let (h, r) = (legs.tall, legs.thick / 2.0)
+    for x in SIDES {
+        for y in SIDES {
+            let (px, py) = (x * (wide / 2.0 - legs.thick), legs.middle + y * (deep / 2.0 - legs.thick))
+            match legs.foot {
+                .Square => a.box((legs.thick, legs.thick, h), (px, py, h / 2.0), legs.color, bevel: 0.004, taper: 1.12, look: OAKEN),
+                .Turned => a.lathe(
+                    [(r * 0.62, 0.0), (r * 0.74, h * 0.05), (r * 0.6, h * 0.1), (r * 0.95, h * 0.42), (r * 1.06, h * 0.6), (r * 0.7, h * 0.68), (r * 1.1, h * 0.71), (r * 0.8, h * 0.74), (r * 1.15, h * 0.78), (r * 1.15, h)],
+                    (px, py, 0.0), legs.color, 16, smooth: .Some(38.0), look: OAKEN),
+                .Splayed => strut(mut a, (px + x * h * 0.12, py + y * h * 0.1, 0.0), (px, py, h), r * 0.55, r, legs.color),
+                .Hairpin => for bend in SIDES { a.tube([(px + x * 0.02, py, 0.006), (px + bend * 0.05 * x, py + bend * 0.05, h)], 0.006, legs.color, 6) },
+                .Bun => a.lathe([(r * 0.8, 0.0), (r * 1.35, h * 0.2), (r * 1.6, h * 0.5), (r * 1.3, h * 0.8), (r * 0.9, h)], (px, py, 0.0), legs.color, 16, smooth: .Some(60.0), look: OAKEN),
+            }
+        }
+    }
+}
+
+fn strut(mut a: carving.Carver, from: (f64, f64, f64), to: (f64, f64, f64), thin: f64, thick: f64, color: u32, look: carving.Look = OAKEN) {
+    let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2)
+    let long = (dx * dx + dy * dy + dz * dz).sqrt()
+    let turn: (f64, f64, f64) = ((-dy).atan2(dz), (dx / long).asin(), 0.0)
+    a.lathe([(thin * 0.8, 0.0), (thin, long * 0.02), (thick, long)], from, color, 12, turn: turn, smooth: .Some(50.0), look: look)
+}
+
+@derive(Copy, Eq) enum Front { Drawer, Door, Open, Pane }
+
+@derive(Copy) enum Handle { Knob, Bar, Ring, Cup }
+
+@derive(Copy) struct Row { tall: f64, count: u64, front: Front }
+
+struct Case {
+    size: (f64, f64, f64)
+    lift: f64 = 0.06
+    body: carving.Skin
+    top: carving.Skin
+    foot: Foot = .Bun
+    handle: Handle = .Knob
+    metal: u32 = BRASS
+    rows: Vec<Row>
+}
+
+fn case_floor(case: Case, row: u64) -> f64 {
+    let whole: f64 = 0.0
+    for each in case.rows { whole += each.tall }
+    let below: f64 = 0.0
+    for i in row..case.rows.len() { below += case.rows[i].tall }
+    case.lift + 0.02 + (case.size.2 - case.lift - 0.05) * (below - case.rows[row].tall) / whole
+}
+
+fn cased(mut a: carving.Carver, case: Case) {
+    let (wide, deep, tall) = case.size
+    let (body, base, high) = (case.body, case.lift, tall - 0.03)
+    let inside = carving.blend(body.color, WALNUT, 0.35)
+    if case.lift > 0.03 { stand_on(mut a, size: (wide, deep), tall: base, middle: -deep / 2.0, foot: case.foot, color: case.top.color, thick: 0.05) }
+    for x in SIDES { a.box((0.022, deep, high - base), (x * (wide / 2.0 - 0.011), -deep / 2.0, (high + base) / 2.0), body.color, bevel: 0.004, look: body.look) }
+    a.box((wide - 0.03, 0.012, high - base), (0.0, -0.008, (high + base) / 2.0), inside, look: OAKEN)
+    a.box((wide - 0.002, deep - 0.004, 0.022), (0.0, -deep / 2.0, base + 0.011), body.color, bevel: 0.004, look: body.look)
+    a.box((wide + 0.04, deep + 0.03, 0.032), (0.0, -deep / 2.0 - 0.012, tall - 0.016), case.top.color, bevel: 0.01, look: case.top.look)
+    let whole: f64 = 0.0
+    for row in case.rows { whole += row.tall }
+    let room = tall - case.lift - 0.05
+    for k in 0..case.rows.len() {
+        let row = case.rows[k]
+        let (low, h) = (case_floor(case, k), room * row.tall / whole)
+        if k + 1 < case.rows.len() { a.box((wide - 0.04, deep - 0.02, 0.016), (0.0, -deep / 2.0, low), body.color, bevel: 0.003, look: body.look) }
+        let each = (wide - 0.044) / row.count.to_f64()
+        carving.along(row.count, wide - 0.044) { x, i =>
+            if i > 0 { a.box((0.016, deep - 0.02, h), (x - each / 2.0, -deep / 2.0, low + h / 2.0), body.color, look: body.look) }
+            a.at((x, -deep + 0.004, low + h / 2.0), FLAT) { mut a => fronted(mut a, row.front, each - 0.01, h - 0.012, case, if i % 2 == 0 { 1.0 } else { -1.0 }) }
+        }
+    }
+}
+
+fn fronted(mut a: carving.Carver, front: Front, wide: f64, tall: f64, case: Case, side: f64) {
+    let look = case.body.look
+    let color = carving.blend(case.body.color, if case.body.look is .Paint { WHITE } else { PAPER }, 0.06)
+    match front {
+        .Drawer => {
+            a.box((wide, 0.02, tall), FLAT, color, bevel: 0.006, look: look)
+            if tall > 0.09 { a.box((wide - 0.05, 0.012, tall - 0.05), (0.0, -0.007, 0.0), color, bevel: 0.005, look: look) }
+            carving.along(if wide > 0.55 { 2 } else { 1 }, wide) { x, _ => grip(mut a, case.handle, (x, -0.014, 0.0), case.metal, false) }
+        },
+        .Door => {
+            a.framed(wide, tall, (0.0, 0.0, 0.0), color, FLAT, look)
+            grip(mut a, case.handle, (side * (wide / 2.0 - 0.032), -0.022, 0.0), case.metal, true)
+        },
+        .Pane => {
+            for x in SIDES { a.box((0.03, 0.018, tall), (x * (wide - 0.03) / 2.0, 0.0, 0.0), color, bevel: 0.004, look: look) }
+            for z in SIDES { a.box((wide, 0.018, 0.03), (0.0, 0.0, z * (tall - 0.03) / 2.0), color, bevel: 0.004, look: look) }
+            a.box((0.012, 0.014, tall - 0.04), FLAT, color, bevel: 0.003, look: look)
+            a.box((wide - 0.04, 0.014, 0.012), (0.0, 0.0, tall * 0.12), color, bevel: 0.003, look: look)
+            grip(mut a, .Knob, (side * (wide / 2.0 - 0.016), -0.009, 0.0), case.metal, true)
+        },
+        .Open => {},
+    }
+}
+
+fn grip(mut a: carving.Carver, handle: Handle, at: (f64, f64, f64), metal: u32, is_upright: bool) {
+    a.at(at, if is_upright { (0.0, UP, 0.0) } else { FLAT }) { mut a =>
+        match handle {
+            .Knob => a.lathe([(0.006, 0.0), (0.005, 0.012), (0.013, 0.018), (0.014, 0.024), (0.009, 0.03), (0.0, 0.031)], FLAT, metal, 14, turn: FACING, look: .Chrome, smooth: .Some(50.0)),
+            .Bar => a.tube([(-0.05, 0.0, 0.0), (-0.05, -0.024, 0.0), (0.05, -0.024, 0.0), (0.05, 0.0, 0.0)], 0.0048, metal, 8, look: .Chrome),
+            .Ring => {
+                a.ball(0.008, (0.0, -0.006, 0.01), metal, 1, look: .Chrome)
+                a.ring(0.018, 0.0032, (0.0, -0.009, -0.008), metal, 14, 6, FACING)
+            },
+            .Cup => a.lathe([(0.034, 0.0), (0.032, 0.012), (0.02, 0.02), (0.0, 0.022)], FLAT, metal, 16, turn: FACING, stretch: (1.0, 0.5, 1.0), look: .Chrome, smooth: .Some(60.0)),
+        }
+    }
+}
+
+fn wood(color: u32) -> carving.Skin { carving.Skin { color, look: OAKEN } }
+
+fn painted(color: u32 = WHITE) -> carving.Skin { carving.Skin { color, look: .Paint } }
+
+fn round_top(mut a: carving.Carver, radius: f64, thick: f64, z: f64, color: u32, look: carving.Look = OAKEN) {
+    a.lathe([(radius - 0.012, 0.0), (radius, 0.008), (radius, thick - 0.008), (radius - 0.008, thick)], (0.0, 0.0, z - thick), color, 40, smooth: .Some(35.0), look: look)
+}
+
+fn rounded_corners(wide: f64, deep: f64, radius: f64) -> Vec<(f64, f64)> {
+    let corners: Vec<(f64, f64)> = []
+    for (k, (sx, sy)) in carving.numbered([(1.0f64, 1.0f64), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]) {
+        for i in 0..6 {
+            let turn = (k.to_f64() + i.to_f64() / 5.0) * UP
+            corners.push((sx * (wide / 2.0 - radius) + turn.cos() * radius, sy * (deep / 2.0 - radius) + turn.sin() * radius))
+        }
+    }
+    corners
+}
+
+fn slab(mut a: carving.Carver, size: (f64, f64, f64), at: (f64, f64, f64), radius: f64, color: u32, look: carving.Look = OAKEN) {
+    a.plate(rounded_corners(size.0, size.1, radius), size.2, (at.0, at.1, at.2 - size.2), color, bevel: 0.006f64.min(size.2 * 0.3), look: look, smooth: .Some(30.0))
+}
+
+fn cushion(mut a: carving.Carver, size: (f64, f64, f64), at: (f64, f64, f64), color: u32, turn: (f64, f64, f64) = FLAT) {
+    a.stuffed(size, at, turn, color, carving.blend(color, WALNUT, 0.4))
+}
+
+fn draped(mut a: carving.Carver, size: (f64, f64), top: f64, drop: f64, color: u32, hem: u32) {
+    let folds: [(f64, f64, f64); 6] = [(-size.0.min(size.1) * 0.4999, 0.004, 0.0), (0.0, 0.004, 0.0), (0.008, -0.006, 0.001), (0.014, -drop * 0.5, 0.006), (0.02, -drop * 0.86, 0.012), (0.022, -drop, 0.014)]
+    a.sheet([rippled(size, grow, top + z, wave) for (grow, z, wave) in folds], (0.0, 0.0, top - drop), 60.0) { row, _ => carving.Skin { color: if row == 4 { hem } else { color }, look: LINEN } }
+}
+
+fn rippled(size: (f64, f64), grow: f64, z: f64, wave: f64) -> Vec<(f64, f64, f64)> {
+    carving.path(RIPPLES * 4 + 1) { i =>
+        let turn = (i % (RIPPLES * 4)).to_f64() / (RIPPLES * 4).to_f64() * TAU
+        let ripple = grow + wave * (turn * RIPPLES.to_f64()).sin()
+        (carving.squared(turn.cos(), 0.28) * (size.0 / 2.0 + ripple), carving.squared(turn.sin(), 0.28) * (size.1 / 2.0 + ripple), z)
+    }
+}
+
+fn glazed(mut a: carving.Carver, profile: [(f64, f64)], at: (f64, f64, f64), color: u32) {
+    a.turned(profile, at, color, 24, look: .Gloss)
+}
+
+fn square(x: f64) -> f64 { x * x }
+
+fn see_through(mut a: carving.Carver, profile: [(f64, f64)], at: (f64, f64, f64)) {
+    let (mouth, top) = profile[profile.len() - 1]
+    let widest: f64 = 0.0
+    for (out, _) in profile { widest = widest.max(out) }
+    a.at(at, FLAT) { mut a =>
+        for turn in [0.75f64, 2.4, 2.62, 4.0, 5.3, 5.5] { a.tube([(turn.cos() * out, turn.sin() * out, up) for (out, up) in profile], widest * 0.013, 0xe8f7fb, 4, look: .Gloss) }
+        a.ring(mouth.max(0.001), widest * 0.024, (0.0, 0.0, top), 0xe8f7fb, 26, 5)
+    }
+}
+
+fn knob_on(mut a: carving.Carver, at: (f64, f64, f64), radius: f64, color: u32) {
+    a.lathe([(radius, 0.0), (radius * 0.94, radius * 0.9), (radius * 0.8, radius * 1.1), (0.0, radius * 1.12)], at, color, 16, turn: FACING, look: .Gloss, smooth: .Some(40.0))
+}
+
+fn lined(mut a: carving.Carver, count: u64, wide: f64, at: (f64, f64, f64), step: f64, color: u32) {
+    for i in 0..count {
+        let long = wide * (0.7 + 0.3 * a.random())
+        a.quad(long, step * 0.28, (at.0 - (wide - long) / 2.0, at.1, at.2 - i.to_f64() * step), color)
+    }
+}
+
+fn bouquet(mut a: carving.Carver, at: (f64, f64, f64), tall: f64, blooms: [u32], count: u64) {
+    for i in 0..count {
+        let turn = i.to_f64() * 2.4
+        let lean = 0.12 + 0.5 * (i.to_f64() / count.to_f64())
+        let tip = (at.0 + turn.cos() * lean * tall * 0.7, at.1 + turn.sin() * lean * tall * 0.7, at.2 + tall * (1.0 - lean * 0.35))
+        a.tube([at, ((at.0 + tip.0) / 2.0 - turn.cos() * 0.01, (at.1 + tip.1) / 2.0, at.2 + tall * 0.55), tip], 0.0026, 0x5f8a4a, 5)
+        a.leaf(tall * 0.34, tall * 0.1, (at.0, at.1, at.2 + tall * 0.25), (0.75, 0.0, turn), 0x79a85a, 0x3f7a48, 0.05)
+        flower(mut a, tip, tall * 0.11, (0.5 * turn.sin(), 0.5 * turn.cos(), turn), blooms[i % blooms.len()])
+    }
+}
+
+fn flower(mut a: carving.Carver, at: (f64, f64, f64), size: f64, turn: (f64, f64, f64), color: u32) {
+    a.at(at, turn) { mut a =>
+        for ring in 0..2u64 {
+            for i in 0..6u64 {
+                let round = (i.to_f64() + ring.to_f64() * 0.5) / 6.0 * TAU
+                a.leaf(size * (1.0 - ring.to_f64() * 0.3), size * 0.62, (0.0, 0.0, ring.to_f64() * size * 0.06), (0.42 + ring.to_f64() * 0.35, 0.0, round), carving.blend(color, WHITE, 0.18), carving.blend(color, WALNUT, 0.12), 0.02)
+            }
+        }
+        a.ball(size * 0.24, (0.0, 0.0, size * 0.1), 0xe8b93c, 1, stretch: (1.0, 1.0, 0.6))
+    }
+}

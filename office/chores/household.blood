@@ -1,0 +1,137 @@
+namespace chores
+
+const FOR_GOOD: u64 = 0
+const GLIDES: u64 = 450
+const WHOLE: u64 = 1000
+const FRIDGE_OPENS: f64 = 1.9
+const WARDROBE_OPENS: f64 = 1.75
+const DRAWER_DEEP: f64 = 0.28
+const VALVE_TURNS: f64 = 2.4
+const HOTPLATE: (f64, f64, f64) = (-0.15, 0.91, 0.41)
+const PUFFS: u64 = 6
+const PUFF_RISES: u64 = 1800
+const CURTAIN_WIDE: f64 = 0.54
+const CURTAIN_OPEN: f64 = 0.11
+const DAY: [u64; 4] = [360, 510, 1020, 1170]
+pub const BOILS_AFTER: u64 = 14000
+
+pub struct Works { pub models: Vec<str>, pub on: str, pub off: str, pub sounds: (str, str), pub lasts: u64 }
+
+@derive(Copy, Eq, Show) pub struct Switch { pub is_on: bool, pub at: u64, pub from: u64 = 0 }
+
+pub struct Part { pub model: str, pub at: (f64, f64, f64), pub turn: f64 = 0.0, pub pitch: f64 = 0.0, pub roll: f64 = 0.0, pub scale: (f64, f64, f64) = life_size() }
+
+fn life_size() -> (f64, f64, f64) { (1.0, 1.0, 1.0) }
+
+pub fn works() -> Vec<Works> {
+    [
+        Works { models: ["fridge", "fridge_body"], on: "Open the fridge", off: "Shut the fridge", sounds: ("latch", "latch"), lasts: FOR_GOOD },
+        Works { models: ["wardrobe", "wardrobe_body"], on: "Open the wardrobe", off: "Shut the wardrobe", sounds: ("creak", "latch"), lasts: FOR_GOOD },
+        Works { models: ["kitchen_sink", "basin", "tub"], on: "Turn the tap on", off: "Turn the tap off", sounds: ("click", "click"), lasts: 45000 },
+        Works { models: ["cooker"], on: "Put the kettle on", off: "Turn the stove off", sounds: ("gas", "click"), lasts: 120000 },
+        Works { models: ["curtain"], on: "Draw the curtains", off: "Open the curtains", sounds: ("rustle", "rustle"), lasts: FOR_GOOD },
+        Works { models: ["ceiling_lamp"], on: "Switch the light on", off: "Switch the light off", sounds: ("click", "click"), lasts: FOR_GOOD },
+        Works { models: ["radiator"], on: "Turn the heating up", off: "Turn the heating down", sounds: ("click", "click"), lasts: FOR_GOOD },
+        Works { models: ["kitchen_counter", "nightstand", "tram_workbench"], on: "Pull the drawer open", off: "Push the drawer shut", sounds: ("drawer", "latch"), lasts: FOR_GOOD },
+        Works { models: ["doormat"], on: "Look under the mat", off: "Put the mat back", sounds: ("rustle", "rustle"), lasts: FOR_GOOD },
+        Works { models: ["synth_iron"], on: "Solder the board", off: "Put the iron down", sounds: ("solder", "click"), lasts: 6000 },
+        Works { models: ["tram_open"], on: "Try the motor", off: "Stop the motor", sounds: ("motor", "click"), lasts: 4000 },
+        Works { models: ["tram_photo_0", "tram_photo_1", "tram_photo_2"], on: "Look at the back", off: "Turn the photo round", sounds: ("rustle", "rustle"), lasts: FOR_GOOD },
+        Works { models: ["neon_wave", "lava_lamp"], on: "Switch it on", off: "Switch it off", sounds: ("click", "click"), lasts: FOR_GOOD },
+    ]
+}
+
+pub fn works_of(model: str) -> Option<Works> {
+    for one in works() { if one.models.contains(model) { return .Some(one.clone()) } }
+    .None
+}
+
+fn Switch.settled(switch: Switch, now: u64, lasts: u64) -> Switch {
+    if !switch.is_on || lasts == FOR_GOOD || now < switch.at + lasts { switch } else { Switch { is_on: false, at: switch.at + lasts, from: WHOLE } }
+}
+
+fn Switch.glided(switch: Switch, now: u64) -> u64 {
+    let gone = (now - switch.at) * WHOLE / GLIDES
+    if switch.is_on { std.num.min(WHOLE, switch.from + gone) } else { switch.from - std.num.min(switch.from, gone) }
+}
+
+pub fn Switch.is_on_at(switch: Switch, now: u64, lasts: u64) -> bool { switch.settled(now, lasts).is_on }
+
+pub fn Switch.share(switch: Switch, now: u64, lasts: u64) -> f64 { eased(switch.settled(now, lasts).glided(now).to_f64() / WHOLE.to_f64()) }
+
+pub fn Switch.flipped(switch: Switch, now: u64, lasts: u64) -> Switch {
+    let here = switch.settled(now, lasts)
+    Switch { is_on: !here.is_on, at: now, from: here.glided(now) }
+}
+
+pub fn daylight(minute: u64) -> f64 {
+    let (dawn, morning, evening, dusk) = (DAY[0], DAY[1], DAY[2], DAY[3])
+    if minute <= dawn || minute >= dusk { return 0.0 }
+    let (up, down) = ((minute - dawn).to_f64() / (morning - dawn).to_f64(), (dusk - minute).to_f64() / (dusk - evening).to_f64())
+    eased(within(up.min(down)))
+}
+
+pub fn drawn_curtain(wide: f64, side: f64, share: f64) -> (f64, f64) {
+    let half = CURTAIN_OPEN + (wide / 4.0 + 0.05 - CURTAIN_OPEN) * share
+    (side * (wide / 2.0 + 0.05 - half), half * 2.0 / CURTAIN_WIDE)
+}
+
+pub fn drawer_out(nth: u64, share: f64) -> f64 { share * DRAWER_DEEP * (0.75 - nth.to_f64() * 0.22) }
+
+pub fn plume(mouth: (f64, f64, f64), rises: f64, wide: f64, now: u64) -> Vec<Part> {
+    [{
+        let share = ((now + i * PUFF_RISES / PUFFS) % PUFF_RISES).to_f64() / PUFF_RISES.to_f64()
+        let size = wide * (PI * share.pow(0.8)).sin().max(0.01)
+        let sway = (share * 5.0 + i.to_f64() * 2.4).sin() * share * wide
+        Part { model: "puff", at: (mouth.0 + sway, mouth.1 + share * rises, mouth.2 + sway * 0.6), scale: (size, size * 1.25, size) }
+    } for i in 0..PUFFS]
+}
+
+pub fn opened_body(model: str) -> str {
+    match model { "fridge" => "fridge_body", "wardrobe" => "wardrobe_body", _ => model.clone() }
+}
+
+pub fn moving_parts(model: str, switch: Switch, now: u64) -> Vec<Part> {
+    let .Some(work) = works_of(model) else { return [] }
+    let (share, is_on) = (switch.share(now, work.lasts), switch.is_on_at(now, work.lasts))
+    match model {
+        "fridge" | "fridge_body" => [Part { model: "fridge_door", at: (-0.285, 0.0, 0.59), turn: -share * FRIDGE_OPENS }],
+        "wardrobe" | "wardrobe_body" => [Part { model: "wardrobe_door", at: (side * 0.47, 0.0, 0.545), turn: side * share * WARDROBE_OPENS + (if side > 0.0 { PI } else { 0.0 }) } for side in [-1.0f64, 1.0]],
+        "kitchen_sink" => if is_on { [falling((-0.2, 1.16, 0.23), 0.23)] } else { [] },
+        "basin" => if is_on { [falling((0.0, 0.91, 0.14), 0.17)] } else { [] },
+        "tub" => if is_on { [falling((0.46, 0.74, 0.2), 0.32)] } else { [] },
+        "cooker" => boiling(is_on, now - switch.at, now),
+        "radiator" => [Part { model: "valve", at: (0.44, 0.56, 0.08), pitch: share * VALVE_TURNS }],
+        "kitchen_counter" => [Part { model: "drawer", at: (0.0, 0.72, 0.575 + drawer_out(0, share) * 1.6), scale: (1.07, 1.1, 1.6) }],
+        "tram_workbench" => [Part { model: "drawer", at: (if i < 3 { -0.4 } else { 0.4 }, 0.2 + (i % 3).to_f64() * 0.2, 0.585 + drawer_out(i % 3, share) * 1.5), scale: (0.94, 1.0, 1.5) } for i in 0..6u64],
+        "nightstand" => [Part { model: "drawer", at: (0.0, 0.43, 0.385 + drawer_out(0, share) * 1.1), scale: (1.02, 1.0, 1.1) }],
+        "doormat" => [Part { model: "doormat", at: (0.0, share * 0.16, 0.0), roll: share * 0.8 }, Part { model: "door_key", at: (0.0, 0.0, 0.0), turn: 0.6 }],
+        "ceiling_lamp" => if is_on { [Part { model: "bulb", at: (0.0, 0.0, 0.0) }] } else { [] },
+        "synth_iron" => soldering(share, now),
+        "tram_open" => {
+            let shake = if is_on { wave(seconds(now % 60000), 71.0) * 0.0025 } else { 0.0 }
+            [Part { model: "tram_open", at: (0.0, shake.abs(), 0.0), roll: shake * 3.0 }]
+        },
+        "tram_photo_0" | "tram_photo_1" | "tram_photo_2" => [Part { model: model.clone(), at: (0.0, 0.0, (share * PI).sin() * 0.17 + share * 0.03), turn: share * PI }],
+        _ => [],
+    }
+}
+
+fn falling(spout: (f64, f64, f64), fall: f64) -> Part { Part { model: "stream", at: spout, scale: (1.0, fall, 1.0) } }
+
+fn boiling(is_on: bool, since: u64, now: u64) -> Vec<Part> {
+    let is_boiling = is_on && since > BOILS_AFTER
+    let (x, y, z) = HOTPLATE
+    let parts = [Part { model: "kettle", at: (x, y + 0.012, z), turn: 2.4, roll: if is_boiling { wave(seconds(now % 60000), 47.0) * 0.02 } else { 0.0 } }]
+    if is_on { parts.push(Part { model: "gas_flame", at: HOTPLATE }) }
+    if is_boiling { parts.append_move(move plume((x + 0.155 * (2.4f64).cos(), y + 0.162, z - 0.155 * (2.4f64).sin()), 0.45, 0.085, now)) }
+    parts
+}
+
+fn soldering(share: f64, now: u64) -> Vec<Part> {
+    let dab = wave(seconds(now % 60000), 3.0).abs() * 0.02 * share
+    let tip = (0.244f64, 0.07f64, 0.089f64)
+    let parts = [Part { model: "synth_iron", at: (tip.0 * share, tip.1 * share + dab, tip.2 * share) }]
+    if share > 0.9 { parts.append_move(move plume(tip, 0.3, 0.03, now)) }
+    parts
+}

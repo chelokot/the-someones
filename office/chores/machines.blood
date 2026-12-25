@@ -1,0 +1,66 @@
+namespace chores
+
+pub const NOTCHES: u64 = 9
+const MILLIMETRES_A_NOTCH: u64 = 75
+const STANDS_FOR: u64 = 6000
+const PADS: u64 = 8
+const PENTATONIC: [f64; 8] = [220.0, 261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33]
+const LEAF_NOTES: [f64; 4] = [523.25, 587.33, 659.25, 783.99]
+const TEMPI: [u64; 4] = [320, 240, 180, 440]
+const LEVELS: [f64; 3] = [0.5, 1.0, 0.12]
+const CORD_SWINGS: u64 = 1400
+
+@derive(Copy, Eq, Show) pub struct TramOrder { pub notch: u64 = 4, pub from: u64 = 0, pub since: u64 = 0, pub is_stopping: bool = false }
+
+pub fn TramOrder.travelled(order: TramOrder, now: u64, round: u64, stop: u64) -> u64 {
+    let speed = order.notch * MILLIMETRES_A_NOTCH
+    let gone = (now - std.num.min(now, order.since)) * speed / 1000
+    if !order.is_stopping || order.notch == 0 { return order.from + gone }
+    let (ahead, stood) = ((stop + round - order.from % round) % round, STANDS_FOR * speed / 1000)
+    order.from + std.num.max(std.num.min(gone, ahead), gone - std.num.min(gone, stood))
+}
+
+pub fn TramOrder.is_standing(order: TramOrder, now: u64, round: u64, stop: u64) -> bool { order.travelled(now, round, stop) == order.travelled(now + 50, round, stop) }
+
+pub fn TramOrder.changed(order: TramOrder, now: u64, round: u64, stop: u64, notch: u64, is_stopping: bool) -> TramOrder {
+    TramOrder { notch: std.num.min(notch, NOTCHES), from: order.travelled(now, round, stop) % round, since: now, is_stopping }
+}
+
+pub fn crank_turn(notch: u64) -> f64 { 2.4 - notch.to_f64() * 0.5 }
+
+pub fn cord_swing(since_struck: u64) -> f64 {
+    if since_struck >= CORD_SWINGS { return 0.0 }
+    (1.0 - since_struck.to_f64() / CORD_SWINGS.to_f64()) * wave(seconds(since_struck), 9.0) * 0.25
+}
+
+pub fn clock_hands(minute_of_day: u64) -> (f64, f64) { (-(minute_of_day % 720).to_f64() / 720.0 * PI * 2.0, -(minute_of_day % 60).to_f64() / 60.0 * PI * 2.0) }
+
+@derive(Copy, Eq, Show) pub struct Sequence { pub steps: u64 = 0b10010101, pub tempo: u64 = 0, pub level: u64 = 0, pub is_bright: bool = false }
+
+@derive(Copy, Eq, Show) pub struct Note { pub at: u64, pub hertz: f64, pub level: f64, pub is_bright: bool }
+
+pub fn Sequence.is_set(sequence: Sequence, pad: u64) -> bool { (sequence.steps >> pad) & 1 == 1 }
+
+pub fn Sequence.with(sequence: Sequence, pad: u64) -> Sequence { Sequence { steps: sequence.steps ^ (1 << pad), ..sequence } }
+
+pub fn Sequence.pad_now(sequence: Sequence, now: u64) -> u64 { now / TEMPI[sequence.tempo] % PADS }
+
+pub fn Sequence.pad_model(sequence: Sequence, pad: u64, now: u64) -> str {
+    if !sequence.is_set(pad) { "synth_pad" } else if sequence.pad_now(now) == pad { "synth_pad_now" } else { "synth_pad_on" }
+}
+
+pub fn Sequence.notes(sequence: Sequence, from: u64, to: u64) -> Vec<Note> {
+    let beat = TEMPI[sequence.tempo]
+    let notes: Vec<Note> = []
+    for nth in (from + beat - 1) / beat..(to + beat - 1) / beat {
+        let (step, bar) = (nth % PADS, nth / PADS)
+        if sequence.is_set(step) { notes.push(Note { at: nth * beat, hertz: PENTATONIC[(step * 3 + bar * 2) % PADS] / 2.0, level: LEVELS[sequence.level], is_bright: sequence.is_bright }) }
+    }
+    notes
+}
+
+pub fn key_note(nth: u64) -> f64 { PENTATONIC[nth * 5 % PADS] }
+
+pub fn leaf_note(now: u64) -> f64 { LEAF_NOTES[now / 250 % 4] }
+
+pub fn sought_drawer(before: u64) -> u64 { (before * 7 + 11) % 60 }

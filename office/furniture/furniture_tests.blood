@@ -1,0 +1,85 @@
+namespace furniture
+
+const MOST_TRIANGLES: u64 = 23000
+const USUAL_TRIANGLES: u64 = 2500
+const LARGEST: f64 = 3.2
+
+fn tilt(m: carving.Model, i: u64) -> f64 {
+    let (x, y, z) = (m.normal[i * 4].to_f64(), m.normal[i * 4 + 1].to_f64(), m.normal[i * 4 + 2].to_f64())
+    ((x * x + y * y + z * z).sqrt() - 127.0).abs()
+}
+
+fn is_sound(m: carving.Model) -> bool {
+    let count = m.position.len() / 4
+    if count == 0 || m.normal.len() != count * 4 || m.tone.len() != count * 4 || m.index.len() % 3 != 0 { return false }
+    for corner in m.index { if corner.to_u64() >= count { return false } }
+    for i in 0..count { if tilt(m, i) > 3.0 { return false } }
+    true
+}
+
+fn surface_under(m: carving.Model, x: f64, z: f64, ceiling: f64) -> f64 {
+    let highest: f64 = 0.0
+    for i in 0..m.index.len() / 3 {
+        let (a, b, c) = (m.spot(m.index[i * 3].to_u64()), m.spot(m.index[i * 3 + 1].to_u64()), m.spot(m.index[i * 3 + 2].to_u64()))
+        let area = (b.0 - a.0) * (c.2 - a.2) - (c.0 - a.0) * (b.2 - a.2)
+        if area.abs() < 0.0000001 { continue }
+        let far = ((x - a.0) * (c.2 - a.2) - (c.0 - a.0) * (z - a.2)) / area
+        let aside = ((b.0 - a.0) * (z - a.2) - (x - a.0) * (b.2 - a.2)) / area
+        if far < 0.0 || aside < 0.0 || far + aside > 1.0 { continue }
+        let y = a.1 + far * (b.1 - a.1) + aside * (c.1 - a.1)
+        if y < ceiling { highest = highest.max(y) }
+    }
+    highest
+}
+
+test "every model is a sound mesh, no larger than a room and no heavier than its budget" {
+    let (broken, whole): (Vec<str>, u64) = ([], 0)
+    for name in names() {
+        let .Some(m) = model(name) else {
+            broken.push(name.clone())
+            continue
+        }
+        let size = m.size()
+        if !is_sound(m) || m.index.len() / 3 > MOST_TRIANGLES || (size.half_x.max(size.half_z) * 2.0).max(size.tall) > LARGEST { broken.push("$name ${m.index.len() / 3}") }
+        whole += m.index.len() / 3
+    }
+    assert std.text.join(broken, "\n") == ""
+    assert whole / names().len() < USUAL_TRIANGLES
+}
+
+test "every name is said once and none is taken from the town's own furniture" {
+    let (said, twice): (Vec<str>, Vec<str>) = (carving.names(), [])
+    for name in names() {
+        if said.contains(name) { twice.push(name.clone()) }
+        said.push(name.clone())
+    }
+    assert std.text.join(twice, " ") == ""
+}
+
+test "a model is carved the same every time" {
+    for name in ["bookshelf", "patchwork_quilt", "worn_sofa", "fig_tree"] {
+        if model(name) is .Some(one) && model(name) is .Some(two) { assert one.position == two.position && one.index == two.index && one.tone == two.tone }
+    }
+}
+
+test "people sit and lie on the furniture, not in the air or inside it" {
+    let missed: Vec<str> = []
+    for name in names() {
+        for place in places(name) {
+            let (x, y, z) = place.at
+            if model(name) is .Some(m) && (surface_under(m, x, z, y + 0.1) - y).abs() > 0.07 { missed.push("$name ${surface_under(m, x, z, y + 0.1)} not $y") }
+        }
+    }
+    assert std.text.join(missed, "\n") == ""
+}
+
+test "one stands beside a thing, not in it" {
+    let inside: Vec<str> = []
+    for name in names() {
+        if name != "shower_cabin" && stands_at(name) is .Some(place) && model(name) is .Some(m) {
+            let ahead = if place.at.2 < 0.0 { m.low.2 - place.at.2 } else { place.at.2 - m.high.2 }
+            if ahead < 0.15 || ahead > 0.65 { inside.push("$name $ahead") }
+        }
+    }
+    assert std.text.join(inside, "\n") == ""
+}
