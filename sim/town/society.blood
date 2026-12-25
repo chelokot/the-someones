@@ -1,0 +1,460 @@
+namespace town
+
+pub fn World.pass_promises(mut w: World) {
+    for i in 0..w.promises.len() {
+        let vow = w.promises[i]
+        if !vow.live { continue }
+        let hopeless = vow.duty is .Pay { .. } && vow.broken > vow.kept + 2
+        if hopeless || !w.is_person(vow.from) || !w.is_person(vow.to) && vow.to != EVERYONE || !w.holds(vow) {
+            w.promises[i].live = false
+            continue
+        }
+        if vow.every == 0 || w.now < vow.due { continue }
+        w.promises[i].due = vow.due + vow.every
+        match vow.duty {
+            .Work { spot, .. } => w.closes_shift(Vow { n: i }, spot),
+            .Pay { coins } => w.pays(Vow { n: i }, coins),
+            .Silence { .. } => {}
+        }
+    }
+}
+
+priv fn World.closes_shift(mut w: World, vow: Vow, spot: Spot) {
+    let deal = w.promises[vow.n]
+    w.promises[vow.n].done = false
+    if deal.done {
+        w.promises[vow.n].kept += 1
+        return
+    }
+    w.promises[vow.n].broken += 1
+    let causes: Vec<Because> = []
+    let sick = w.lack(deal.from, .Health) > 350
+    if sick { because(mut causes, w.souls[deal.from.n].body_because[Need.Health.slot()], .Body) }
+    let mood = w.strongest_feeling(deal.from)
+    if mood is .Some(feeling) { because(mut causes, .Some(feeling.because), .Emotion) }
+    because(mut causes, w.bond(deal.from, deal.to).because, .Relationship)
+    let skipped = w.record(.Some(deal.from), .Skipped, .Some(deal.to), .None, spot, move causes)
+    w.felt(skipped)
+}
+
+priv fn World.strongest_feeling(w: World, who: Who) -> Option<Feeling> {
+    let best: Option<Feeling> = .None
+    let most: i64 = 150
+    for feeling in w.souls[who.n].feelings {
+        if feeling.strength > most && feeling.mood != .Joy {
+            best = .Some(feeling)
+            most = feeling.strength
+        }
+    }
+    best
+}
+
+priv fn World.pays(mut w: World, vow: Vow, coins: i64) {
+    let deal = w.promises[vow.n]
+    let spot = w.souls[deal.from.n].at
+    if w.souls[deal.from.n].purse >= coins && w.bond(deal.from, deal.to).warmth > -700 {
+        w.promises[vow.n].kept += 1
+        let causes: Vec<Because> = []
+        because(mut causes, deal.because, .Promise)
+        let paid = w.record(.Some(deal.from), .Paid, .Some(deal.to), .None, spot, move causes)
+        w.earn(deal.from, -coins, if coins > 60 { .Some(paid) } else { .None })
+        w.earn(deal.to, coins, .None)
+        w.learn(deal.to, .Did { who: deal.from, fact: paid }, FULL, .None, paid)
+        return
+    }
+    w.promises[vow.n].broken += 1
+    let causes: Vec<Because> = []
+    because(mut causes, w.souls[deal.from.n].purse_because, .Flow)
+    because(mut causes, w.bond(deal.from, deal.to).because, .Relationship)
+    because(mut causes, deal.because, .Promise)
+    let cheated = w.record(.Some(deal.from), .Cheated, .Some(deal.to), .None, spot, move causes)
+    w.learn(deal.to, .Did { who: deal.from, fact: cheated }, FULL, .None, cheated)
+    w.learn(deal.from, .Did { who: deal.from, fact: cheated }, FULL, .None, cheated)
+}
+
+pub fn World.pass_talk(mut w: World) {
+    if !w.has(.Place) { return }
+    for i in 0..w.sites.len() {
+        let here = w.present(Spot { n: i })
+        if here.len() < 2 { continue }
+        for who in here {
+            let other = here[w.dice.below(here.len())]
+            if other == who { continue }
+            w.strain(who, .Company, -110, .None)
+            if w.bond(who, other).warmth < -250 { continue }
+            w.warms(who, other)
+            w.gossips(who, other)
+        }
+    }
+}
+
+priv fn World.warms(mut w: World, who: Who, other: Who) {
+    if !w.has(.Relationship) { return }
+    let gap = w.souls[who.n].taste - w.souls[other.n].taste
+    let alike = if w.has(.Taste) { 5 - std.num.max(gap, -gap) / 120 } else { 2 }
+    let warmth = w.souls[who.n].bonds[other.n].warmth
+    if warmth < 500 && w.chance(350) { w.souls[who.n].bonds[other.n].warmth = std.num.max(warmth + alike, -FULL) }
+}
+
+priv fn World.gossips(mut w: World, who: Who, other: Who) {
+    let best: Option<Belief> = .None
+    let most: i64 = 140
+    for belief in w.souls[who.n].beliefs {
+        let .Did { who: doer, fact } = belief.claim else { continue }
+        if doer == who || doer == other || w.deeds[fact.n].to == .Some(other) && w.deeds[fact.n].verb.kindness() > 0 { continue }
+        let age = (w.now - belief.at).to_i64()
+        let worth = belief.weight - age / 2
+        if worth > most && w.knows(other, fact) is .None {
+            best = .Some(belief)
+            most = worth
+        }
+    }
+    let .Some(belief) = best else { return }
+    let .Did { who: doer, fact } = belief.claim else { return }
+    if !w.chance(150 + w.souls[who.n].nature.openness / 2) { return }
+    let secret = w.sworn(who, fact)
+    if secret && w.chance(700 + w.souls[who.n].nature.honesty / 4) { return }
+    let verb = if secret { Verb.Blabbed } else { Verb.Told }
+    let spot = w.souls[who.n].at
+    let causes: Vec<Because> = [Because { fact: belief.because, through: .Knowledge }]
+    because(mut causes, w.bond(who, other).because, .Relationship)
+    let told = w.record(.Some(who), verb, .Some(if secret { doer } else { other }), .None, spot, move causes)
+    let trust = w.bond(other, who).trust
+    w.learn(other, belief.claim, belief.sure * (800 + trust / 6) / FULL, .Some(who), told)
+    if secret { w.learn(doer, .Did { who, fact: told }, 500, .Some(other), told) }
+}
+
+pub fn World.pass_signs(mut w: World) {
+    if !w.has(.Sign) { return }
+    for i in 0..w.things.len() {
+        let thing = w.things[i]
+        let .Some(claim) = thing.says else { continue }
+        let .Lying(spot) = thing.place else { continue }
+        if w.now > thing.born + 24 * 6 { w.things[i].place = .Gone }
+        for who in w.present(spot) {
+            if who == thing.owner || !w.chance(140) { continue }
+            let .Some(left) = thing.because else { continue }
+            w.learn(who, claim, 780, .None, left)
+            w.things[i].place = .Gone
+        }
+    }
+}
+
+pub fn World.pass_mysteries(mut w: World) {
+    if w.hour() != 9 { return }
+    let i = w.deeds.len()
+    while i > 0 && w.deeds[i - 1].at + 24 * 3 > w.now {
+        i -= 1
+        let verb = w.deeds[i].verb
+        if verb != .Stole && verb != .Wrecked || w.deeds[i].at + 24 > w.now { continue }
+        let .Some(victim) = w.deeds[i].to else { continue }
+        let fact = Fact { n: i }
+        if !w.is_person(victim) || w.knows(victim, fact).is_some() { continue }
+        if w.suspect(victim) is .Some(suspect) { w.learn(victim, .Did { who: suspect, fact }, 460, .None, fact) }
+    }
+}
+
+priv fn World.suspect(w: World, victim: Who) -> Option<Who> {
+    let worst: Option<Who> = .None
+    let least: i64 = 150
+    for other in w.people() {
+        let trust = w.bond(victim, other).trust
+        if other != victim && trust < least {
+            worst = .Some(other)
+            least = trust
+        }
+    }
+    worst
+}
+
+pub fn World.pass_posts(mut w: World) {
+    if w.hour() != 8 { return }
+    for i in 0..w.promises.len() {
+        let deal = w.promises[i]
+        let .Work { spot, .. } = deal.duty else { continue }
+        if !deal.live || deal.to == EVERYONE { continue }
+        let view = w.bond(deal.to, deal.from)
+        let mood = w.bond(deal.from, deal.to)
+        if w.has(.Right) && w.may(deal.to, spot, .Dismiss) && view.trust < -60 {
+            w.ends_post(Vow { n: i }, spot, .Dismissed, view.because, .Right)
+        } else if mood.warmth < -180 || w.unpaid(deal.from, deal.to) >= 2 {
+            w.ends_post(Vow { n: i }, spot, .Quit, mood.because, .Relationship)
+        }
+    }
+    for i in 0..w.sites.len() {
+        let spot = Spot { n: i }
+        let owner = w.sites[i].owner
+        if w.sites[i].sells && w.is_person(owner) && w.day() % 3 == 1 && w.vacant(spot) && w.souls[owner.n].purse > 150 { w.hires(owner, spot) }
+    }
+}
+
+priv fn World.ends_post(mut w: World, vow: Vow, spot: Spot, verb: Verb, cause: Option<Fact>, through: Word) {
+    let deal = w.promises[vow.n]
+    w.promises[vow.n].live = false
+    for other in mut w.promises {
+        if other.from == deal.to && other.to == deal.from && other.only == (Condition.WhileKept { vow }) { other.live = false }
+    }
+    w.rights.retain { right => right.who != deal.from || right.spot != spot }
+    let causes: Vec<Because> = []
+    because(mut causes, cause, through)
+    because(mut causes, deal.because, .Promise)
+    let ended = if verb == .Dismissed {
+        w.record(.Some(deal.to), verb, .Some(deal.from), .None, spot, move causes)
+    } else {
+        w.record(.Some(deal.from), verb, .Some(deal.to), .None, spot, move causes)
+    }
+    if verb == .Dismissed { w.souls[deal.from.n].purse_because = .Some(ended) }
+    w.felt(ended)
+}
+
+priv fn World.vacant(w: World, spot: Spot) -> bool {
+    let vacant = false
+    for deal in w.promises {
+        if deal.to != EVERYONE && deal.duty is .Work { spot: at, .. } && at == spot {
+            if deal.live { return false }
+            vacant = true
+        }
+    }
+    vacant
+}
+
+priv fn World.employed(w: World, who: Who) -> bool {
+    for deal in w.promises {
+        if deal.live && deal.from == who && deal.duty is .Work { .. } { return true }
+    }
+    false
+}
+
+priv fn World.hires(mut w: World, owner: Who, spot: Spot) {
+    let best: Option<Who> = .None
+    let most: i64 = -100
+    for other in w.people() {
+        let bond = w.bond(owner, other)
+        let willing = w.bond(other, owner).warmth > -150
+        let worth = bond.warmth + bond.trust
+        if other != owner && willing && !w.employed(other) && worth > most {
+            best = .Some(other)
+            most = worth
+        }
+    }
+    let .Some(worker) = best else { return }
+    let causes: Vec<Because> = []
+    because(mut causes, w.latest(.Dismissed, spot, 24 * 30), .Right)
+    because(mut causes, w.latest(.Quit, spot, 24 * 30), .Promise)
+    because(mut causes, w.bond(owner, worker).because, .Relationship)
+    let hired = w.record(.Some(owner), .Hired, .Some(worker), .None, spot, move causes)
+    w.employs(owner, worker, spot, w.sites[spot.n].opens, w.sites[spot.n].closes, 10, .Some(hired))
+    for c in 0..w.souls[owner.n].crafts.len() { w.passes_on(owner, worker, c, hired) }
+    w.felt(hired)
+}
+
+pub fn World.pass_groups(mut w: World) {
+    if w.hour() != 18 || !w.has(.Group) { return }
+    for target in w.people() {
+        let cross = [who for who in w.people() if who != target && w.resents(who, target)]
+        let band = w.band_against(target)
+        if band is .Some(group) {
+            if cross.len() < 2 { w.disbands(group, target) }
+            continue
+        }
+        if cross.len() < 2 { continue }
+        let friends = [who for who in cross if w.gets_on(who, cross)]
+        if friends.len() >= 2 { w.bands(move friends, target) }
+    }
+}
+
+priv fn World.resents(w: World, who: Who, target: Who) -> bool {
+    w.mood(who, .Anger, .Some(target)) > 90 || w.bond(who, target).warmth < -180
+}
+
+priv fn World.gets_on(w: World, who: Who, others: Vec<Who>) -> bool {
+    for other in others {
+        if other != who && w.bond(who, other).warmth > 50 { return true }
+    }
+    false
+}
+
+priv fn World.band_against(w: World, target: Who) -> Option<Who> {
+    for norm in w.norms {
+        if norm.toward == .Some(target) && norm.scope is .Within(group) { return .Some(group) }
+    }
+    .None
+}
+
+priv fn World.bands(mut w: World, move members: Vec<Who>, target: Who) {
+    let first = members[0]
+    let causes: Vec<Because> = []
+    for who in members { because(mut causes, w.bond(who, target).because, .Group) }
+    let spot = w.souls[first.n].at
+    let group = w.settle_as("those against ${w.souls[target.n].name}", w.yard, w.souls[first.n].nature)
+    let banded = w.record(.Some(group), .Banded, .Some(target), .None, spot, move causes)
+    w.souls[group.n].members = move members
+    for verb in [Verb.Bought, Verb.Gave, Verb.Played] {
+        if w.has(.Norm) { w.norms.push(Norm { scope: .Within { group }, verb, toward: .Some(target), severity: 500, because: .Some(banded) }) }
+    }
+    let shunned = w.record(.Some(group), .Shunned, .Some(target), .None, spot, [Because { fact: banded, through: .Norm }])
+    w.learn(target, .Did { who: group, fact: shunned }, FULL, .None, shunned)
+}
+
+priv fn World.disbands(mut w: World, group: Who, target: Who) {
+    let causes: Vec<Because> = []
+    for norm in w.norms {
+        if norm.scope == (Scope.Within { group }) { because(mut causes, norm.because, .Group) }
+    }
+    causes.truncate(1)
+    w.norms.retain { norm => norm.scope != (Scope.Within { group }) }
+    let _ = w.record(.Some(group), .Parted, .Some(target), .None, w.yard, move causes)
+    w.souls[group.n].alive = false
+}
+
+pub fn World.pass_rules(mut w: World) {
+    if w.hour() != 20 || !w.has(.Right) || !w.has(.Norm) { return }
+    for i in 0..w.sites.len() {
+        let spot = Spot { n: i }
+        let owner = w.sites[i].owner
+        if !w.is_person(owner) || !w.may(owner, spot, .Rule) { continue }
+        for desire in w.souls[owner.n].desires.clone() {
+            let .Answer { fact, .. } = desire.want else { continue }
+            let verb = w.deeds[fact.n].verb
+            if w.deeds[fact.n].spot != spot || verb.harm() < 200 || w.ruled(spot, verb) { continue }
+            let forbade = w.record(.Some(owner), .Forbade, .None, .None, spot, [Because { fact, through: .Right }])
+            w.norms.push(Norm { scope: .At { spot }, verb, toward: .None, severity: 450, because: .Some(forbade) })
+        }
+    }
+    for norm in mut w.norms {
+        if norm.toward.is_none() { norm.severity = std.num.max(norm.severity - 1, 60) }
+    }
+}
+
+priv fn World.ruled(w: World, spot: Spot, verb: Verb) -> bool {
+    for norm in w.norms {
+        if norm.scope == (Scope.At { spot }) && norm.verb == verb { return true }
+    }
+    false
+}
+
+pub fn World.pass_lives(mut w: World) {
+    if w.hour() != 4 || !w.has(.Growth) { return }
+    for who in w.people() {
+        let years = (w.souls[who.n].age / 365).to_i64()
+        let frail = w.lack(who, .Health) > 850
+        let risk = if years > 65 { (years - 65) / 6 } else { 0 } + if frail { 25 } else { 0 }
+        if risk > 0 && w.chance(risk) { w.dies(who) }
+    }
+}
+
+priv fn World.dies(mut w: World, who: Who) {
+    let causes: Vec<Because> = []
+    because(mut causes, w.souls[who.n].body_because[Need.Health.slot()], .Body)
+    let died = w.record(.Some(who), .Died, .None, .None, w.souls[who.n].at, move causes)
+    let heir = w.heir(who)
+    for other in w.people() {
+        if other != who { w.learn(other, .Did { who, fact: died }, FULL, .None, died) }
+    }
+    w.souls[who.n].alive = false
+    let .Some(next) = heir else { return }
+    let inherited = w.record(.Some(next), .Inherited, .Some(who), .None, w.souls[who.n].home, [Because { fact: died, through: .Inheritance }])
+    w.earn(next, w.souls[who.n].purse, .None)
+    w.souls[who.n].purse = 0
+    for c in 0..w.souls[who.n].crafts.len() { w.passes_on(who, next, c, inherited) }
+    let home = w.souls[who.n].home
+    for i in 0..w.sites.len() {
+        if w.sites[i].owner == who && home != (Spot { n: i }) { w.sites[i].owner = next }
+    }
+    for thing in mut w.things {
+        if thing.owner == who { thing.owner = next }
+    }
+    for right in mut w.rights {
+        if right.who == who && right.spot != home { right.who = next; right.because = .Some(inherited) }
+    }
+    for i in 0..w.promises.len() {
+        let deal = w.promises[i]
+        if deal.live && deal.to == EVERYONE && deal.from == who { w.promises[i].from = next }
+    }
+}
+
+priv fn World.heir(w: World, who: Who) -> Option<Who> {
+    let best: Option<Who> = .None
+    let most: i64 = -2000
+    for other in w.people() {
+        let warmth = w.bond(who, other).warmth
+        if other != who && warmth > most {
+            best = .Some(other)
+            most = warmth
+        }
+    }
+    best
+}
+
+const NEWCOMERS: [str; 12] = ["Lev", "Sana", "Igor", "Noor", "Elif", "Pavel", "Rin", "Olga", "Mateo", "Ines", "Yuri", "Hana"]
+
+pub fn World.pass_newcomers(mut w: World) {
+    if w.hour() != 12 || !w.has(.Flow) { return }
+    for i in 0..w.souls.len() {
+        let gone = Who { n: i }
+        if gone == EVERYONE || w.souls[i].alive || w.souls[i].home == w.yard { continue }
+        if !w.chance(80) { continue }
+        let home = w.souls[i].home
+        w.souls[i].home = w.yard
+        let cause = w.latest_of(gone)
+        let causes: Vec<Because> = []
+        because(mut causes, cause, .Inheritance)
+        let old = w.souls[i].nature
+        let nature = Nature {
+            temper: w.varied(old.temper), honesty: w.varied(old.honesty), conscience: w.varied(old.conscience),
+            diligence: w.varied(old.diligence), openness: w.varied(old.openness),
+        }
+        let taste = w.varied(w.souls[i].taste)
+        let name = NEWCOMERS[w.souls.len() % NEWCOMERS.len()].clone()
+        let next = w.settle_as(name, home, nature)
+        w.souls[next.n].age = 22 * 365
+        w.souls[next.n].taste = taste
+        w.brings(next, 150)
+        w.sites[home.n].owner = next
+        for right in mut w.rights {
+            if right.who == gone { right.who = next }
+        }
+        for flow in mut w.flows {
+            if flow.target == (Target.To { who: gone }) { flow.target = .To { who: next } }
+        }
+        let moved = w.record(.Some(next), .Arrived, .None, .None, home, move causes)
+        w.souls[next.n].purse_because = .Some(moved)
+    }
+}
+
+priv fn World.varied(mut w: World, value: i64) -> i64 {
+    if w.has(.Inheritance) { level(value + w.dice.range_i64(-200, 200)) } else { w.dice.range_i64(0, 1000) }
+}
+
+priv fn World.latest_of(w: World, who: Who) -> Option<Fact> {
+    let i = w.deeds.len()
+    while i > 0 {
+        i -= 1
+        if w.deeds[i].verb == .Died && w.deeds[i].who == .Some(who) { return .Some(Fact { n: i }) }
+    }
+    .None
+}
+
+pub fn World.pass(mut w: World) {
+    w.pass_flows()
+    w.pass_growth()
+    w.pass_traits()
+    w.pass_body()
+    w.pass_promises()
+    let people = w.people()
+    w.dice.shuffle(mut people)
+    for who in people {
+        let act = w.choose(who)
+        w.perform(who, act)
+    }
+    w.pass_talk()
+    w.pass_signs()
+    w.pass_mysteries()
+    w.pass_posts()
+    w.pass_groups()
+    w.pass_rules()
+    w.pass_lives()
+    w.pass_newcomers()
+    w.pass_mind()
+    w.now += 1
+}

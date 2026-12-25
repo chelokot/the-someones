@@ -1,0 +1,233 @@
+namespace town
+
+pub const FULL: i64 = 1000
+
+pub fn level(x: i64) -> i64 { std.num.clamp(x, 0, FULL) }
+
+pub fn World.strain(mut w: World, who: Who, need: Need, by: i64, because: Option<Fact>) {
+    if !w.has(.Body) { return }
+    let slot = need.slot()
+    let before = w.souls[who.n].body[slot]
+    w.souls[who.n].body[slot] = level(before + by)
+    if by > 0 && because.is_some() { w.souls[who.n].body_because[slot] = because }
+    if before + by <= 0 { w.souls[who.n].body_because[slot] = .None }
+}
+
+pub fn World.stain(mut w: World, who: Who, which: Trait, by: i64, because: Option<Fact>) {
+    if !w.has(.Property) { return }
+    let slot = which.slot()
+    let now = level(w.souls[who.n].traits[slot] + by)
+    w.souls[who.n].traits[slot] = now
+    if by > 0 && because.is_some() { w.souls[who.n].traits_because[slot] = because }
+    if now == 0 { w.souls[who.n].traits_because[slot] = .None }
+}
+
+pub fn World.taint(mut w: World, spot: Spot, which: Trait, by: i64, because: Option<Fact>) {
+    if !w.has(.Property) { return }
+    let slot = which.slot()
+    let now = level(w.sites[spot.n].traits[slot] + by)
+    w.sites[spot.n].traits[slot] = now
+    if by > 0 && because.is_some() { w.sites[spot.n].traits_because[slot] = because }
+    if now == 0 { w.sites[spot.n].traits_because[slot] = .None }
+}
+
+pub fn World.pass_body(mut w: World) {
+    for who in w.people() {
+        let slept = w.souls[who.n].asleep
+        w.strain(who, .Food, 11, .None)
+        w.strain(who, .Rest, if slept { -125 } else { 55 }, .None)
+        w.strain(who, .Company, if slept { 2 } else { 9 }, .None)
+        w.strain(who, .Delight, if slept { 0 } else { 6 }, .None)
+        w.strain(who, .Warmth, if w.sites[w.souls[who.n].at.n].sheltered { -30 } else { -5 }, .None)
+        w.strain(who, .Health, if slept { -9 } else { -4 }, .None)
+        if w.souls[who.n].body[Need.Food.slot()] > 900 {
+            w.strain(who, .Health, 8, w.souls[who.n].body_because[Need.Food.slot()])
+        }
+    }
+}
+
+pub fn World.pass_traits(mut w: World) {
+    if !w.has(.Property) { return }
+    for rule in w.spreads.clone() {
+        for i in 0..w.sites.len() { w.pass_site_trait(rule, Spot { n: i }) }
+        for who in w.people() { w.pass_soul_trait(rule, who) }
+    }
+}
+
+priv fn World.pass_site_trait(mut w: World, rule: Spread, spot: Spot) {
+    let now = w.sites[spot.n].traits[rule.which.slot()]
+    if now == 0 { return }
+    let cause = w.sites[spot.n].traits_because[rule.which.slot()]
+    w.taint(spot, rule.which, -rule.fades, .None)
+    if now < 400 { return }
+    if rule.drips is .Some(leak) && w.sites[spot.n].below is .Some(under) { w.taint(under, leak, 60, cause) }
+    if rule.grows_into is .Some(next) && w.has(.Growth) && w.sites[spot.n].sheltered {
+        let had = w.sites[spot.n].traits[next.0.slot()]
+        w.taint(spot, next.0, next.1, cause)
+        if had < 400 && had + next.1 >= 400 {
+            let causes: Vec<Because> = []
+            because(mut causes, cause, .Growth)
+            because(mut causes, cause, .Property)
+            let sprouted = w.record(.None, .Sprouted, .Some(w.sites[spot.n].owner), .None, spot, move causes)
+            w.sites[spot.n].traits_because[next.0.slot()] = .Some(sprouted)
+            w.seen(sprouted)
+        }
+    }
+}
+
+priv fn World.pass_soul_trait(mut w: World, rule: Spread, who: Who) {
+    let slot = rule.which.slot()
+    let spot = w.souls[who.n].at
+    let around = w.sites[spot.n].traits[slot]
+    if around > 200 && rule.touch > 0 && w.dice.range_i64(0, 1000) < rule.touch {
+        w.stain(who, rule.which, around / 3, w.sites[spot.n].traits_because[slot])
+    }
+    let now = w.souls[who.n].traits[slot]
+    if now > 0 {
+        if rule.raises is .Some(hurt) { w.strain(who, hurt.0, hurt.1 * now / FULL, w.souls[who.n].traits_because[slot]) }
+        w.stain(who, rule.which, -rule.fades, .None)
+        if w.souls[who.n].traits[slot] == 0 && rule.which == .Contagious {
+            let _ = w.record(.Some(who), .Recovered, .None, .None, spot, [])
+        }
+    }
+    if rule.sparks is .Some(spark) {
+        let source = w.souls[who.n].traits[spark.0.slot()]
+        if now == 0 && source >= spark.1 && w.chance(spark.2) {
+            w.catches(who, rule.which, w.souls[who.n].traits_because[spark.0.slot()], .Property)
+        }
+    }
+    if rule.touch > 0 && now > 300 && w.has(.Place) {
+        for other in w.present(spot) {
+            if other != who && w.souls[other.n].traits[slot] == 0 && w.chance(rule.touch * now / FULL) {
+                w.catches(other, rule.which, w.souls[who.n].traits_because[slot], .Place)
+            }
+        }
+    }
+}
+
+pub fn World.catches(mut w: World, who: Who, which: Trait, cause: Option<Fact>, through: Word) {
+    if which != .Contagious {
+        w.stain(who, which, 300, cause)
+        return
+    }
+    if w.now < w.souls[who.n].immune_until { return }
+    w.souls[who.n].immune_until = w.now + 24 * 25
+    let causes: Vec<Because> = []
+    because(mut causes, cause, through)
+    because(mut causes, cause, .Property)
+    let culprit: Option<Who> = match cause {
+        .Some(fact) => match through {
+            .Place => w.deeds[fact.n].to,
+            .Transformation => w.deeds[fact.n].who,
+            _ => .None,
+        },
+        .None => .None,
+    }
+    let caught = w.record(culprit, .Caught, .Some(who), .None, w.souls[who.n].at, move causes)
+    w.stain(who, which, 900, .Some(caught))
+    w.learn(who, .Did { who: culprit ?? who, fact: caught }, 600, .None, caught)
+}
+
+pub fn World.pass_flows(mut w: World) {
+    if !w.has(.Flow) { return }
+    for i in 0..w.flows.len() {
+        let flow = w.flows[i]
+        if w.hour() != flow.hour || w.day() % flow.every != 0 { continue }
+        match flow.cargo {
+            .Goods { kind, count, cost } => if flow.target is .Into(spot) { w.deliver(spot, kind, count, cost) },
+            .Coins { amount } => if flow.target is .To(who) && w.souls[who.n].alive { w.brings(who, amount) },
+            .Trouble { which, chance, amount } => if w.chance(chance) { w.trouble(flow.target, which, amount) },
+        }
+    }
+}
+
+priv fn World.deliver(mut w: World, spot: Spot, kind: Kind, count: u64, cost: i64) {
+    let owner = w.sites[spot.n].owner
+    if !w.is_person(owner) { return }
+    let stock = w.stock(spot, kind)
+    if stock >= count * 2 { return }
+    if w.souls[owner.n].purse < cost {
+        let causes: Vec<Because> = []
+        because(mut causes, w.souls[owner.n].purse_because, .Flow)
+        let _ = w.record(.None, .FellShort, .Some(owner), .Some(kind), spot, move causes)
+        return
+    }
+    w.brings(owner, -cost)
+    for _ in 0..count { let _ = w.lay(kind, owner, spot, .None, 500, 600, 0, .None) }
+}
+
+priv fn World.trouble(mut w: World, target: Target, which: Trait, amount: i64) {
+    let spot = match target { .Into(at) => at, .To(who) => w.souls[who.n].at, .Outdoors => w.yard }
+    if target is .To(who) {
+        if w.is_person(who) { w.catches(who, which, .None, .Flow) }
+        return
+    }
+    let fell = w.record(.None, .Rained, .None, .None, spot, [])
+    if target is .Outdoors {
+        for i in 0..w.sites.len() {
+            if !w.sites[i].sheltered { w.taint(Spot { n: i }, which, amount, .Some(fell)) }
+        }
+    } else {
+        w.taint(spot, which, amount, .Some(fell))
+    }
+}
+
+pub fn World.lay(mut w: World, kind: Kind, owner: Who, spot: Spot, maker: Option<Who>, style: i64, quality: i64, hot: i64, because: Option<Fact>) -> Item {
+    let traits: [i64; 6] = [0; 6]
+    traits[Trait.Hot.slot()] = hot
+    w.things.push(Thing { kind, owner, place: .Lying(spot), traits, style, quality, born: w.now, maker, says: .None, because })
+    Item { n: w.things.len() - 1 }
+}
+
+pub fn World.stock(w: World, spot: Spot, kind: Kind) -> u64 {
+    let count = 0
+    for thing in w.things {
+        if thing.kind == kind && thing.place is .Lying(place) && place == spot { count += 1 }
+    }
+    count
+}
+
+pub fn World.uses(mut w: World, spot: Spot, kind: Kind, count: u64) {
+    let left = count
+    for thing in mut w.things {
+        if left > 0 && thing.kind == kind && thing.place is .Lying(place) && place == spot {
+            thing.place = .Gone
+            left -= 1
+        }
+    }
+}
+
+pub fn World.earn(mut w: World, who: Who, amount: i64, because: Option<Fact>) {
+    let hurts = -amount * 4 >= w.souls[who.n].purse
+    w.souls[who.n].purse += amount
+    if hurts && because.is_some() { w.souls[who.n].purse_because = because }
+}
+
+pub fn World.pass_growth(mut w: World) {
+    if !w.has(.Growth) { return }
+    for i in 0..w.things.len() {
+        let thing = w.things[i]
+        if thing.place is .Lying(spot) && w.sorts[thing.kind.n].lasts is .Some(hours) && w.now >= thing.born + hours {
+            w.things[i].place = .Gone
+            if thing.maker.is_some() {
+                let causes: Vec<Because> = []
+                because(mut causes, thing.because, .Growth)
+                let _ = w.record(.None, .Spoiled, .Some(thing.owner), .Some(thing.kind), spot, move causes)
+            }
+        }
+    }
+    if w.hour() != 0 { return }
+    for i in 0..w.sites.len() {
+        w.sites[i].wear += w.sites[i].wears
+        if w.sites[i].wear >= FULL {
+            w.sites[i].wear = 0
+            let broke = w.record(.None, .Broke, .Some(w.sites[i].owner), .None, Spot { n: i }, [])
+            w.taint(Spot { n: i }, .Broken, FULL, .Some(broke))
+        }
+    }
+    for soul in mut w.souls {
+        soul.age += 1
+        for craft in mut soul.crafts { craft.skill = std.num.max(craft.skill - 1, 50) }
+    }
+    w.things.retain { thing => thing.place is .Lying(_) }
+}

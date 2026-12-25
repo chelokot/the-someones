@@ -1,0 +1,180 @@
+namespace town
+
+pub const HOURS_A_DAY: u64 = 24
+
+pub struct World {
+    pub now: u64
+    pub dice: std.rand.Rng
+    pub off: [bool; 20]
+    pub yard: Spot
+    pub souls: Vec<Soul>
+    pub sites: Vec<Site>
+    pub sorts: Vec<Sort>
+    pub recipes: Vec<Recipe>
+    pub things: Vec<Thing>
+    pub flows: Vec<Flow>
+    pub spreads: Vec<Spread>
+    pub promises: Vec<Promise>
+    pub norms: Vec<Norm>
+    pub rights: Vec<Right>
+    pub deeds: Vec<Deed>
+    pub coins_from_outside: i64
+}
+
+pub fn World.new(seed: u64) -> World {
+    let w = World {
+        now: 0, dice: std.rand.seeded(seed), off: [false; 20], yard: Spot { n: 0 },
+        souls: [], sites: [], sorts: [], recipes: [], things: [], flows: [], spreads: [],
+        promises: [], norms: [], rights: [], deeds: [], coins_from_outside: 0,
+    }
+    let everyone = w.settle_as("the yard", Spot { n: 0 }, Nature { temper: 0, honesty: 1000, conscience: 1000, diligence: 0, openness: 0 })
+    w.yard = w.build(Site { name: "the courtyard", owner: everyone, ..open_ground() })
+    w
+}
+
+pub const EVERYONE: Who = Who { n: 0 }
+
+priv fn open_ground() -> Site {
+    Site {
+        name: "", owner: EVERYONE, sheltered: false, sells: false, opens: 0, closes: 24,
+        traits: [0; 6], traits_because: [.None; 6], wear: 0, wears: 0, below: .None,
+    }
+}
+
+pub fn room(name: str, owner: Who) -> Site {
+    Site { name: name.clone(), owner, sheltered: true, ..open_ground() }
+}
+
+pub fn shop(name: str, owner: Who, opens: u64, closes: u64) -> Site {
+    Site { name: name.clone(), owner, sheltered: true, sells: true, opens, closes, ..open_ground() }
+}
+
+pub fn World.has(w: World, word: Word) -> bool { !w.off[word.slot()] }
+
+pub fn World.without(mut w: World, word: Word) { w.off[word.slot()] = true }
+
+pub fn World.hour(w: World) -> u64 { w.now % HOURS_A_DAY }
+
+pub fn World.day(w: World) -> u64 { w.now / HOURS_A_DAY }
+
+pub fn World.chance(mut w: World, permille: i64) -> bool { w.dice.range_i64(0, 1000) < permille }
+
+pub fn World.build(mut w: World, move site: Site) -> Spot {
+    let spot = Spot { n: w.sites.len() }
+    for power in [Power.Take, Power.Dismiss, Power.Rule] {
+        w.rights.push(Right { who: site.owner, spot, power, because: .None })
+    }
+    w.sites.push(move site)
+    spot
+}
+
+pub fn World.sort(mut w: World, name: str) -> Kind {
+    for i in 0..w.sorts.len() {
+        if w.sorts[i].name == name { return Kind { n: i } }
+    }
+    w.sorts.push(Sort { name: name.clone(), feeds: [0; 6], lasts: .None, price: 0 })
+    Kind { n: w.sorts.len() - 1 }
+}
+
+pub fn World.feeds(mut w: World, kind: Kind, need: Need, amount: i64) { w.sorts[kind.n].feeds[need.slot()] = amount }
+
+pub fn World.priced(mut w: World, kind: Kind, price: i64) { w.sorts[kind.n].price = price }
+
+pub fn World.lasts(mut w: World, kind: Kind, hours: u64) { w.sorts[kind.n].lasts = .Some(hours) }
+
+pub fn World.recipe(mut w: World, name: str, move inputs: Vec<(Kind, u64)>, outcome: Outcome) -> u64 {
+    w.recipes.push(Recipe { name: name.clone(), inputs, outcome })
+    w.recipes.len() - 1
+}
+
+pub fn World.settle_as(mut w: World, name: str, home: Spot, nature: Nature) -> Who {
+    let who = Who { n: w.souls.len() }
+    for soul in mut w.souls { soul.bonds.push(strangers()) }
+    w.souls.push(Soul {
+        name: name.clone(), members: [], alive: true, age: 30 * 365,
+        body: [150, 100, 0, 200, 0, 200], body_because: [.None; 6],
+        traits: [0; 6], traits_because: [.None; 6],
+        nature, taste: w.dice.range_i64(0, 1000), taste_because: .None, crafts: [],
+        purse: 0, purse_because: .None, home, at: home, asleep: false,
+        beliefs: [], feelings: [], bonds: Vec.filled<Bond>(who.n + 1, strangers()), desires: [], immune_until: 0,
+    })
+    who
+}
+
+pub fn World.settle(mut w: World, name: str, nature: Nature) -> Who {
+    let who = w.settle_as(name, w.yard, nature)
+    let home = w.build(room("the home of $name", who))
+    w.souls[who.n].home = home
+    w.souls[who.n].at = home
+    w.brings(who, 150)
+    who
+}
+
+pub fn World.brings(mut w: World, who: Who, coins: i64) {
+    w.souls[who.n].purse += coins
+    w.coins_from_outside += coins
+}
+
+priv fn strangers() -> Bond { Bond { warmth: 40, trust: 60, because: .None } }
+
+pub fn World.learns_craft(mut w: World, who: Who, recipe: u64, skill: i64) {
+    let style = w.dice.range_i64(0, 1000)
+    w.souls[who.n].crafts.push(Craft { recipe, skill, style, from: .None, because: .None })
+}
+
+pub fn World.promise(mut w: World, from: Who, to: Who, duty: Duty, every: u64, only: Condition, because: Option<Fact>) -> Vow {
+    let due = match duty {
+        .Work { from: _, to: until, .. } => (w.day() + 1) * HOURS_A_DAY + until,
+        .Pay { .. } => w.now + every,
+        .Silence { .. } => w.now,
+    }
+    w.promises.push(Promise { from, to, duty, every, due, only, live: w.has(.Promise), kept: 0, broken: 0, done: false, because })
+    Vow { n: w.promises.len() - 1 }
+}
+
+pub fn World.employs(mut w: World, owner: Who, worker: Who, spot: Spot, from: u64, to: u64, wage: i64, because: Option<Fact>) {
+    let work = w.promise(worker, owner, .Work { spot, from, to }, HOURS_A_DAY, .Always, because)
+    let _ = w.promise(owner, worker, .Pay { coins: wage * 7 }, 7 * HOURS_A_DAY, .WhileKept { vow: work }, because)
+    w.rights.push(Right { who: worker, spot, power: .Take, because })
+}
+
+pub fn World.norm(mut w: World, scope: Scope, verb: Verb, severity: i64) {
+    w.norms.push(Norm { scope, verb, toward: .None, severity, because: .None })
+}
+
+pub fn World.may(w: World, who: Who, spot: Spot, power: Power) -> bool {
+    for right in w.rights {
+        if right.who == who && right.spot == spot && right.power == power { return true }
+    }
+    false
+}
+
+pub fn World.is_person(w: World, who: Who) -> bool {
+    who != EVERYONE && w.souls[who.n].members.is_empty() && w.souls[who.n].alive
+}
+
+pub fn World.people(w: World) -> Vec<Who> {
+    [Who { n: i } for i in 0..w.souls.len() if w.is_person(Who { n: i })]
+}
+
+pub fn World.present(w: World, spot: Spot) -> Vec<Who> {
+    [Who { n: i } for i in 0..w.souls.len() if w.is_person(Who { n: i }) && w.souls[i].at == spot && !w.souls[i].asleep]
+}
+
+pub fn World.bond(w: World, from: Who, to: Who) -> Bond {
+    if !w.has(.Relationship) { return strangers() }
+    w.souls[from.n].bonds[to.n]
+}
+
+pub fn World.lies_at(w: World, item: Item, spot: Spot) -> bool {
+    w.things[item.n].place is .Lying(place) && place == spot
+}
+
+pub fn World.record(mut w: World, who: Option<Who>, verb: Verb, to: Option<Who>, kind: Option<Kind>, spot: Spot, move because: Vec<Because>) -> Fact {
+    w.deeds.push(Deed { at: w.now, who, verb, to, kind, spot, because })
+    Fact { n: w.deeds.len() - 1 }
+}
+
+pub fn because(mut causes: Vec<Because>, fact: Option<Fact>, through: Word) {
+    if fact is .Some(known) { causes.push(Because { fact: known, through }) }
+}

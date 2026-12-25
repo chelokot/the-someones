@@ -1,0 +1,238 @@
+namespace town
+
+pub fn World.breach(w: World, fact: Fact) -> i64 {
+    if !w.has(.Norm) { return 0 }
+    let deed = w.deeds[fact.n]
+    let worst = 0
+    for norm in w.norms {
+        let covers = match norm.scope {
+            .Town => true,
+            .At(spot) => spot == deed.spot,
+            .Within(group) => match deed.who { .Some(who) => w.souls[group.n].members.contains(who), .None => false },
+        }
+        let aimed = match norm.toward { .Some(target) => deed.to == .Some(target), .None => true }
+        if covers && aimed && norm.verb == deed.verb { worst = std.num.max(worst, norm.severity) }
+    }
+    worst
+}
+
+pub fn World.closeness(w: World, from: Who, to: Who) -> i64 {
+    if from == to { return FULL }
+    if w.has(.Group) && !w.souls[to.n].members.is_empty() && w.souls[to.n].members.contains(from) { return 500 }
+    if to == EVERYONE { return 300 }
+    std.num.max(w.bond(from, to).warmth, 0) * 7 / 10
+}
+
+pub fn World.tie(mut w: World, from: Who, to: Who, warmth: i64, trust: i64, because: Fact) {
+    if !w.has(.Relationship) || from == to { return }
+    let bond = w.souls[from.n].bonds[to.n]
+    w.souls[from.n].bonds[to.n] = Bond {
+        warmth: std.num.clamp(bond.warmth + warmth, -FULL, FULL),
+        trust: std.num.clamp(bond.trust + trust, -FULL, FULL),
+        because: if std.num.max(warmth, -warmth) >= 40 { .Some(because) } else { bond.because },
+    }
+}
+
+pub fn World.feel(mut w: World, who: Who, mood: Mood, strength: i64, toward: Option<Who>, because: Fact) {
+    if !w.has(.Emotion) || strength < 20 { return }
+    for feeling in mut w.souls[who.n].feelings {
+        if feeling.mood == mood && feeling.toward == toward {
+            if strength >= feeling.strength { feeling.because = because }
+            feeling.strength = level(feeling.strength + strength)
+            return
+        }
+    }
+    w.souls[who.n].feelings.push(Feeling { mood, strength: level(strength), toward, because })
+}
+
+pub fn World.mood(w: World, who: Who, mood: Mood, toward: Option<Who>) -> i64 {
+    let total = 0
+    for feeling in w.souls[who.n].feelings {
+        if feeling.mood == mood && (toward.is_none() || feeling.toward == toward) { total += feeling.strength }
+    }
+    level(total)
+}
+
+pub fn World.desire(mut w: World, who: Who, want: Want, strength: i64, because: Fact) {
+    if !w.has(.Desire) || strength < 60 { return }
+    for desire in mut w.souls[who.n].desires {
+        if desire.want == want {
+            desire.strength = level(std.num.max(desire.strength, strength) + strength / 4)
+            return
+        }
+    }
+    w.souls[who.n].desires.push(Desire { want, strength: level(strength), because })
+}
+
+pub fn World.knows(w: World, who: Who, fact: Fact) -> Option<Belief> {
+    for belief in w.souls[who.n].beliefs {
+        if belief.claim is .Did { fact: known, .. } && known == fact { return .Some(belief) }
+    }
+    .None
+}
+
+pub fn World.believes(w: World, who: Who, claim: Claim) -> bool {
+    for belief in w.souls[who.n].beliefs {
+        if belief.claim == claim { return true }
+    }
+    false
+}
+
+pub fn World.recalls(w: World, who: Who, doer: Who, verb: Verb, within: u64) -> bool {
+    for belief in w.souls[who.n].beliefs {
+        if belief.claim is .Did { who: blamed, fact } && blamed == doer && w.deeds[fact.n].verb == verb && w.now - belief.at < within { return true }
+    }
+    false
+}
+
+pub fn World.is_true(w: World, claim: Claim) -> bool {
+    match claim {
+        .Did { who, fact } => w.deeds[fact.n].who == .Some(who),
+        .Knows { who, fact } => w.knows(who, fact).is_some(),
+    }
+}
+
+pub fn World.learn(mut w: World, who: Who, claim: Claim, sure: i64, from: Option<Who>, because: Fact) {
+    if !w.has(.Knowledge) || sure < 150 || !w.is_person(who) { return }
+    if claim is .Knows { .. } {
+        if !w.believes(who, claim) {
+            w.souls[who.n].beliefs.push(Belief { claim, sure, weight: 0, from, because, at: w.now })
+        }
+        return
+    }
+    let .Did { who: doer, fact } = claim else { return }
+    let weight = w.weigh(who, fact)
+    let fresh = Belief { claim, sure, weight, from, because, at: w.now }
+    for i in 0..w.souls[who.n].beliefs.len() {
+        let old = w.souls[who.n].beliefs[i]
+        if old.claim is .Did { who: blamed, fact: known } && known == fact {
+            if blamed == doer {
+                w.souls[who.n].beliefs[i].sure = std.num.max(old.sure, sure)
+                return
+            }
+            if sure <= old.sure { return }
+            w.souls[who.n].beliefs[i] = fresh
+            w.regrets(who, blamed, fact)
+            w.appraise(who, doer, fact, sure, because)
+            return
+        }
+    }
+    w.souls[who.n].beliefs.push(fresh)
+    w.appraise(who, doer, fact, sure, because)
+}
+
+priv fn World.weigh(w: World, who: Who, fact: Fact) -> i64 {
+    let deed = w.deeds[fact.n]
+    std.num.max(std.num.max(deed.verb.harm(), deed.verb.kindness()), w.breach(fact))
+}
+
+priv fn World.regrets(mut w: World, who: Who, blamed: Who, fact: Fact) {
+    w.souls[who.n].desires.retain { desire => desire.want != Want.Answer { who: blamed, fact } }
+    w.souls[who.n].feelings.retain { feeling => feeling.mood != .Anger || feeling.toward != .Some(blamed) }
+    w.tie(who, blamed, 80, 80, fact)
+}
+
+priv fn World.appraise(mut w: World, who: Who, doer: Who, fact: Fact, sure: i64, because: Fact) {
+    let deed = w.deeds[fact.n]
+    let verb = deed.verb
+    let victim = deed.to
+    let breach = w.breach(fact)
+    if doer == who {
+        w.own_conscience(who, fact, breach)
+        return
+    }
+    let near = match victim { .Some(target) => w.closeness(who, target), .None => 100 }
+    let nature = w.souls[who.n].nature
+    let harm = (verb.harm() * near / FULL + breach * nature.conscience / 3000) * sure / FULL
+    let kindness = verb.kindness() * std.num.max(near, 150) / FULL * sure / FULL
+    if verb == .Died {
+        w.feel(who, .Grief, std.num.max(w.bond(who, doer).warmth, 0), .None, because)
+        return
+    }
+    if verb == .Accused && victim == .Some(who) && w.deserved(who, fact) {
+        w.feel(who, .Shame, harm * nature.conscience / FULL, .None, because)
+        return
+    }
+    if harm > 0 {
+        w.feel(who, .Anger, harm * (500 + nature.temper) / FULL, .Some(doer), because)
+        w.tie(who, doer, -harm / 3, -harm / 3, because)
+        if harm > 110 && !verb.is_words() { w.desire(who, .Answer { who: doer, fact }, harm, because) }
+        if harm > 380 && nature.temper > 550 { w.desire(who, .Hurt { who: doer }, harm * nature.temper / FULL, because) }
+        if verb == .Wrecked || verb == .Extorted { w.feel(who, .Fear, harm / 2, .Some(doer), because) }
+    }
+    if kindness > 0 {
+        w.tie(who, doer, kindness / 3, kindness / 4, because)
+        w.feel(who, .Joy, kindness / 2, .Some(doer), because)
+        if kindness > 200 { w.desire(who, .Repay { who: doer }, kindness, because) }
+    }
+    if verb == .Hired && victim != .Some(who) && w.souls[who.n].purse < 80 {
+        if victim is .Some(lucky) { w.feel(who, .Envy, 200, .Some(lucky), because) }
+    }
+}
+
+priv fn World.deserved(w: World, who: Who, accusation: Fact) -> bool {
+    for cause in w.deeds[accusation.n].because {
+        if cause.through == .Emotion && w.deeds[cause.fact.n].who == .Some(who) { return true }
+    }
+    false
+}
+
+priv fn World.own_conscience(mut w: World, who: Who, fact: Fact, breach: i64) {
+    if breach < 100 { return }
+    w.feel(who, .Shame, breach * w.souls[who.n].nature.conscience / FULL, .None, fact)
+    w.desire(who, .Hide { fact }, breach, fact)
+}
+
+pub fn World.seen(mut w: World, fact: Fact) {
+    let deed = w.deeds[fact.n]
+    let spot = deed.spot
+    let doer = match deed.who { .Some(who) => who, .None => return }
+    if w.breach(fact) > 0 { w.learn(doer, .Did { who: doer, fact }, FULL, .None, fact) }
+    if deed.verb.harm() == 0 && deed.verb.kindness() == 0 && deed.verb != .Died && w.breach(fact) == 0 { return }
+    if w.has(.Place) {
+        for witness in w.present(spot) {
+            if witness != doer { w.learn(witness, .Did { who: doer, fact }, 950, .None, fact) }
+        }
+    }
+}
+
+pub fn World.felt(mut w: World, fact: Fact) {
+    let deed = w.deeds[fact.n]
+    if deed.who is .Some(doer) && deed.to is .Some(target) && doer != target { w.learn(target, .Did { who: doer, fact }, FULL, .None, fact) }
+    w.seen(fact)
+}
+
+pub fn World.pass_mind(mut w: World) {
+    for who in w.people() {
+        for feeling in mut w.souls[who.n].feelings { feeling.strength = feeling.strength * 97 / 100 - 1 }
+        w.souls[who.n].feelings.retain { feeling => feeling.strength > 15 }
+        for desire in mut w.souls[who.n].desires { desire.strength = desire.strength * 99 / 100 - 1 }
+        w.souls[who.n].desires.retain { desire => desire.strength > 40 }
+    }
+    if w.hour() != 3 { return }
+    for who in w.people() {
+        let now = w.now
+        for belief in mut w.souls[who.n].beliefs { belief.sure = belief.sure * 98 / 100 }
+        w.souls[who.n].beliefs.retain { belief => belief.sure > 150 && now - belief.at < 24 * 90 }
+        for i in 0..w.souls[who.n].bonds.len() {
+            let bond = w.souls[who.n].bonds[i]
+            w.souls[who.n].bonds[i].warmth = bond.warmth * 985 / 1000
+            w.souls[who.n].bonds[i].trust = bond.trust + (80 - bond.trust) / 40
+        }
+    }
+}
+
+pub fn World.savours(mut w: World, who: Who, thing: Thing) -> i64 {
+    if !w.has(.Taste) { return 0 }
+    let taste = w.souls[who.n].taste
+    let apart = std.num.max(taste - thing.style, thing.style - taste)
+    let fit = 220 - apart
+    let pull = match thing.maker { .Some(maker) => 15 + std.num.max(w.bond(who, maker).warmth, 0) / 25, .None => 5 }
+    w.souls[who.n].taste = level(taste + (thing.style - taste) * pull / FULL)
+    if thing.maker is .Some(maker) && maker != who && thing.because is .Some(made) {
+        w.souls[who.n].taste_because = .Some(made)
+        w.tie(who, maker, fit / 40, 0, made)
+        if fit > 120 { w.feel(who, .Joy, fit / 3, .Some(maker), made) }
+    }
+    fit
+}

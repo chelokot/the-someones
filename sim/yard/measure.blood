@@ -1,0 +1,70 @@
+namespace yard
+
+fn census(seeds: u64, days: u64) -> str {
+    let counts = Map.new<str, u64>()
+    for seed in 1..=seeds {
+        let w = furnish(seed, everything())
+        live(mut w, days)
+        for deed in w.deeds {
+            let name = deed.verb.name()
+            let count = (counts.lookup(name) ?? 0) + 1
+            counts.insert(name, count)
+        }
+    }
+    let rows = counts.entries()
+    rows.sort_by { a, b => b.1.cmp(a.1) }
+    let page = "per 1000 days:\n"
+    for row in rows { page.push("${row.1 * 1000 / seeds / days} ${row.0}\n") }
+    page
+}
+
+@derive(Copy)
+struct Year { turns: u64, long: u64, variety: u64 }
+
+fn lives_without(seed: u64, days: u64, part: Option<Part>, word: Option<town.Word>) -> Year {
+    let w = furnish(seed, [each for each in PARTS if part != .Some(each)])
+    if word is .Some(gone) { w.without(gone) }
+    live(mut w, days)
+    let tally = w.tally(MONTH)
+    Year { turns: tally.turns * 100 / days, long: tally.long * 100 / days, variety: tally.variety }
+}
+
+fn years(seeds: Vec<u64>, days: u64, part: Option<Part>, word: Option<town.Word>) -> Vec<Year> needs { std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(seeds.view_of(), 1) { seed => lives_without(seed, days, part, word) }
+}
+
+fn quartiles(move xs: Vec<u64>) -> str {
+    xs.sort()
+    "${xs[xs.len() / 2]} (${xs[xs.len() / 4]}..${xs[xs.len() * 3 / 4]})"
+}
+
+fn row(name: str, whole: Vec<Year>, cut: Vec<Year>) -> str {
+    let poorer: u64 = 0
+    for i in 0..whole.len() {
+        if cut[i].variety < whole[i].variety { poorer += 1 }
+    }
+    let turns = quartiles([year.turns for year in cut])
+    let long = quartiles([year.long for year in cut])
+    let variety = quartiles([year.variety for year in cut])
+    "| $name | $turns | $long | $variety | ${poorer * 100 / whole.len()}% |\n"
+}
+
+const HEAD: str = "| without | turns per 100 days | long stories per 100 days | variety | poorer yards |\n| --- | --- | --- | --- | --- |\n"
+
+fn without_words(count: u64, days: u64) -> str needs { std.tasks.Tasks } {
+    let seeds = [seed for seed in 1..=count]
+    let whole = years(seeds, days, .None, .None)
+    let page = HEAD.clone()
+    page.push(row("nothing", whole, whole))
+    for word in town.WORDS { page.push(row(word.name(), whole, years(seeds, days, .None, .Some(word)))) }
+    page
+}
+
+fn without_parts(count: u64, days: u64) -> str needs { std.tasks.Tasks } {
+    let seeds = [seed for seed in 1..=count]
+    let whole = years(seeds, days, .None, .None)
+    let page = HEAD.clone()
+    page.push(row("nothing", whole, whole))
+    for part in PARTS { page.push(row(part.name(), whole, years(seeds, days, .Some(part), .None))) }
+    page
+}

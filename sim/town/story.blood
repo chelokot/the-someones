@@ -1,0 +1,117 @@
+namespace town
+
+pub fn Deed.is_turn(deed: Deed) -> bool {
+    match deed.verb {
+        .Stole | .Refused | .Skipped | .Cheated | .Hired | .Dismissed | .Quit | .Inherited | .Lied | .Blabbed | .Accused => true,
+        .Quarrelled | .Apologised | .Wrecked | .Mended | .Taught | .Extorted | .Banded | .Parted | .Forbade | .Died | .Gave => true,
+        .Rained | .Sprouted | .Spoiled | .Broke | .Delivered | .FellShort | .Caught | .Recovered | .Arrived => false,
+        .Made | .Ate | .Bought | .Waited | .Begged | .Worked | .Paid | .Told | .Shunned | .Played => false,
+    }
+}
+
+pub fn World.thread(w: World, from: Fact, horizon: u64) -> Vec<Fact> {
+    let steps: Vec<Fact> = [from]
+    let end = w.deeds[from.n].at
+    let at = from
+    while !w.deeds[at.n].because.is_empty() {
+        let next = w.deeds[at.n].because[0].fact
+        for cause in w.deeds[at.n].because {
+            if w.deeds[next.n].because.is_empty() && !w.deeds[cause.fact.n].because.is_empty() { next = cause.fact }
+        }
+        if w.deeds[next.n].at + horizon < end || next.n >= at.n { break }
+        steps.push(next)
+        at = next
+    }
+    steps
+}
+
+pub fn World.words_along(w: World, steps: Vec<Fact>) -> u64 {
+    let used: [bool; 20] = [false; 20]
+    for i in 0..steps.len() {
+        if i + 1 == steps.len() { break }
+        for cause in w.deeds[steps[i].n].because { used[cause.through.slot()] = true }
+    }
+    let count: u64 = 0
+    for word in WORDS {
+        if used[word.slot()] { count += 1 }
+    }
+    count
+}
+
+pub fn World.describe(w: World, fact: Fact) -> str {
+    let deed = w.deeds[fact.n]
+    let who = match deed.who { .Some(doer) => w.souls[doer.n].name.clone(), .None => "" }
+    let to = match deed.to { .Some(target) => w.souls[target.n].name.clone(), .None => "" }
+    let kind = match deed.kind { .Some(sort) => w.sorts[sort.n].name.clone(), .None => "" }
+    let place = w.sites[deed.spot.n].name.clone()
+    let line = match deed.verb {
+        .Waited => "$to found nobody serving, blames $who",
+        .Caught => if who == to || who == "" { "$to fell ill" } else { "$to caught a cold from $who" },
+        .FellShort => "no $kind for $to",
+        .Rained => "it rained",
+        .Broke => "the pipe burst at the place of $to",
+        .Sprouted => "mould grew at the place of $to",
+        .Spoiled => "$kind of $to spoiled",
+        .Stole | .Bought => "$who ${deed.verb.name()} $kind of $to",
+        .Made => "$who made $kind",
+        _ => "$who ${deed.verb.name()} $to",
+    }
+    "day ${deed.at / HOURS_A_DAY} ${deed.at % HOURS_A_DAY}:00, $place: $line"
+}
+
+pub fn World.why(w: World, fact: Fact, horizon: u64) -> str {
+    let steps = w.thread(fact, horizon)
+    let text = ""
+    for i in 0..steps.len() {
+        text.push(if i == 0 { "" } else { "\n  because " })
+        text.push(w.describe(steps[i]))
+        if i + 1 < steps.len() {
+            text.push(" [")
+            let seen: Vec<Word> = []
+            for cause in w.deeds[steps[i].n].because {
+                if seen.contains(cause.through) { continue }
+                if !seen.is_empty() { text.push(", ") }
+                text.push(cause.through.name())
+                seen.push(cause.through)
+            }
+            text.push("]")
+        }
+    }
+    text
+}
+
+@derive(Copy)
+pub struct Tally {
+    pub turns: u64
+    pub steps: u64
+    pub words: u64
+    pub long: u64
+    pub shapes: u64
+    pub variety: u64
+}
+
+pub fn World.tally(w: World, horizon: u64) -> Tally {
+    let shapes = Map.new<str, u64>()
+    let sum = Tally { turns: 0, steps: 0, words: 0, long: 0, shapes: 0, variety: 0 }
+    for i in 0..w.deeds.len() {
+        if !w.deeds[i].is_turn() { continue }
+        let steps = w.thread(Fact { n: i }, horizon)
+        let words = w.words_along(steps)
+        sum.turns += 1
+        sum.steps += steps.len()
+        sum.words += words
+        if steps.len() >= 4 && words >= 4 { sum.long += 1 }
+        let shape = ""
+        for at in 0..std.num.min(steps.len(), 4) {
+            shape.push(w.deeds[steps[at].n].verb.name())
+            shape.push(" < ")
+        }
+        let count = (shapes.lookup(shape) ?? 0) + 1
+        shapes.insert(shape, count)
+    }
+    sum.shapes = shapes.len()
+    let repeats: u64 = 0
+    for count in shapes.values_view() { repeats += count * count }
+    sum.variety = if repeats == 0 { 0 } else { sum.turns * sum.turns / repeats }
+    sum
+}

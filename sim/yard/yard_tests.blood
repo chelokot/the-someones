@@ -1,0 +1,109 @@
+namespace yard
+
+fn year(seed: u64) -> town.World {
+    let w = furnish(seed, everything())
+    live(mut w, 365)
+    w
+}
+
+fn chronicle(w: town.World) -> str {
+    let text = ""
+    for i in 0..w.deeds.len() {
+        text.push(w.describe(town.Fact { n: i }))
+        text.push("\n")
+    }
+    text
+}
+
+fn count(w: town.World, verb: town.Verb) -> u64 {
+    let total: u64 = 0
+    for deed in w.deeds {
+        if deed.verb == verb { total += 1 }
+    }
+    total
+}
+
+test "the same seed tells the same year and another seed another one" {
+    let first = chronicle(year(4))
+    assert first == chronicle(year(4))
+    assert first != chronicle(year(5))
+}
+
+test "coins only enter and leave through flows" (seed: u64) {
+    let w = year(seed)
+    let held: i64 = 0
+    for soul in w.souls { held += soul.purse }
+    assert held == w.coins_from_outside
+}
+
+test "nobody is served a bowl that nobody cooked" (seed: u64) {
+    let w = year(seed)
+    let bowl = w.sort("ramen")
+    let taken: u64 = 0
+    let cooked: u64 = 0
+    for deed in w.deeds {
+        if deed.kind != .Some(bowl) { continue }
+        if deed.verb is .Bought | .Stole { taken += 1 }
+        if deed.verb == .Made { cooked += 1 }
+    }
+    assert cooked > 0
+    assert taken <= cooked * 3
+}
+
+test "every deed can be asked why and the answer lies in the past" (seed: u64) {
+    let w = year(seed)
+    for i in 0..w.deeds.len() {
+        for cause in w.deeds[i].because {
+            assert cause.fact.n < i
+            assert w.deeds[cause.fact.n].at <= w.deeds[i].at
+        }
+    }
+}
+
+test "every body and every bond stays within its measure" (seed: u64) {
+    let w = year(seed)
+    for soul in w.souls {
+        for lack in soul.body { assert lack >= 0 && lack <= town.FULL }
+        for bond in soul.bonds {
+            assert bond.warmth >= -town.FULL && bond.warmth <= town.FULL
+            assert bond.trust >= -town.FULL && bond.trust <= town.FULL
+        }
+    }
+}
+
+test "every word changes the life of the yard" {
+    let whole = chronicle(year(2))
+    for word in town.WORDS {
+        let w = furnish(2, everything())
+        w.without(word)
+        live(mut w, 365)
+        assert chronicle(w) != whole
+    }
+}
+
+test "somebody innocent gets accused sooner or later" {
+    let wronged: u64 = 0
+    for seed in 1..=8u64 {
+        let w = year(seed)
+        for deed in w.deeds {
+            if deed.verb != .Accused { continue }
+            for cause in deed.because {
+                if cause.through == .Emotion && w.deeds[cause.fact.n].who != deed.to { wronged += 1 }
+            }
+        }
+    }
+    assert wronged > 0
+}
+
+test "stories grow that no part contains" {
+    let blackmail: u64 = 0
+    let bands: u64 = 0
+    let lies: u64 = 0
+    for seed in 1..=8u64 {
+        let w = year(seed)
+        blackmail += count(w, .Extorted)
+        bands += count(w, .Banded)
+        lies += count(w, .Lied)
+    }
+    assert blackmail > 0 && bands > 0 && lies > 0
+}
