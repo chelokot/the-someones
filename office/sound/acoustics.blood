@@ -1,0 +1,122 @@
+namespace sound
+
+pub const OPEN_CUTOFF: f64 = 15000.0
+pub const WALL: Passage = Passage { gain: 0.17, cutoff: 480.0 }
+pub const DOORWAY: Passage = Passage { gain: 0.72, cutoff: 4200.0 }
+pub const WINDOWS: Passage = Passage { gain: 0.4, cutoff: 1500.0 }
+pub const EARTH: Passage = Passage { gain: 0.05, cutoff: 130.0 }
+pub const ROOM_ECHO: f64 = 0.24
+pub const HALL_ECHO: f64 = 0.5
+const AIR_ABSORBS: f64 = 16.0
+const SOUND_SPEED: f64 = 343.0
+const PAN_WIDTH: f64 = 0.8
+const NEAR_SHARE: f64 = 0.18
+const FAINTEST: f64 = 0.008
+const OUT_OF_THE_WAY: f64 = 4.0
+
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 = 0.0, pub z: f64 }
+
+@derive(Copy)
+pub struct Passage { pub gain: f64, pub cutoff: f64 }
+
+@derive(Copy)
+pub struct Space { pub low: Point, pub high: Point, pub building: u64, pub facade: Passage = WINDOWS, pub echo: f64 = ROOM_ECHO }
+
+@derive(Copy)
+pub struct Door { pub at: Point, pub sides: (Option<u64>, Option<u64>), pub passage: Passage = DOORWAY }
+
+pub struct Acoustics { pub spaces: Vec<Space>, pub doors: Vec<Door> }
+
+@derive(Copy)
+pub struct Listener { pub at: Point, pub yaw: f64 }
+
+@derive(Copy)
+pub struct Heard { pub gain: f64, pub pan: f64, pub cutoff: f64, pub echo: f64, pub delay: f64 }
+
+pub const RIGHT_HERE: Heard = Heard { gain: 1.0, pan: 0.0, cutoff: OPEN_CUTOFF, echo: 0.2, delay: 0.0 }
+
+pub fn ajar(openness: f64) -> Passage { Passage { gain: WALL.gain + (DOORWAY.gain - WALL.gain) * openness, cutoff: WALL.cutoff + (DOORWAY.cutoff - WALL.cutoff) * openness } }
+
+pub fn hatch(openness: f64) -> Passage { Passage { gain: 0.6, cutoff: 260.0 + 2600.0 * openness } }
+
+fn Point.apart(a: Point, b: Point) -> f64 { ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)).sqrt() }
+
+pub fn Acoustics.space_at(a: Acoustics, p: Point) -> Option<u64> {
+    for (order, space) in indexed(a.spaces) {
+        if p.x >= space.low.x && p.x <= space.high.x && p.y >= space.low.y && p.y <= space.high.y && p.z >= space.low.z && p.z <= space.high.z { return .Some(order) }
+    }
+    .None
+}
+
+@derive(Copy)
+struct SoundPath { from: Point, length: f64, gain: f64, cutoff: f64, passages: f64 }
+
+fn SoundPath.loudness(p: SoundPath, reach: f64) -> f64 {
+    if p.length >= reach { return 0.0 }
+    let (near, share) = (reach * NEAR_SHARE, p.length / reach)
+    p.gain * near / near.max(p.length) * (1.0 - share * share) * (1.0 - share * share)
+}
+
+fn SoundPath.through(p: SoundPath, passage: Passage) -> SoundPath { SoundPath { gain: p.gain * passage.gain, cutoff: p.cutoff.min(passage.cutoff), passages: p.passages + 1.0, ..p } }
+
+fn Acoustics.across(a: Acoustics, listener: Point, source: Point, here: Option<u64>, there: Option<u64>) -> SoundPath {
+    let path = SoundPath { from: source, length: listener.apart(source), gain: 1.0, cutoff: OPEN_CUTOFF, passages: 0.0 }
+    if here == there { return path }
+    let is_indoors = here is .Some(first) && there is .Some(second) && a.spaces[first].building == a.spaces[second].building
+    if is_indoors { return path.through(WALL) }
+    for place in [here, there] { if place is .Some(space) { path = path.through(a.spaces[space].facade) } }
+    path
+}
+
+fn Acoustics.around(a: Acoustics, listener: Point, source: Point, here: Option<u64>, there: Option<u64>, reach: f64) -> Option<SoundPath> {
+    let best: Option<SoundPath> = .None
+    let heard: Vec<f64> = Vec.filled(a.doors.len(), 0.0f64)
+    let fronts: Vec<(Option<u64>, Point, SoundPath)> = [(here, listener, SoundPath { from: listener, length: 0.0, gain: 1.0, cutoff: OPEN_CUTOFF, passages: 0.0 })]
+    while fronts.len() > 0 {
+        let (place, at, path) = fronts[fronts.len() - 1]
+        fronts.truncate(fronts.len() - 1)
+        if place == there && path.passages > 0.0 {
+            let whole = SoundPath { length: path.length + at.apart(source), ..path }
+            let is_better = if best is .Some(found) { whole.loudness(reach) > found.loudness(reach) } else { true }
+            if is_better { best = .Some(whole) }
+            continue
+        }
+        for (order, door) in indexed(a.doors) {
+            let beyond = if door.sides.0 == place { door.sides.1 } else if door.sides.1 == place { door.sides.0 } else { continue }
+            let step = SoundPath { from: if path.passages == 0.0 { door.at } else { path.from }, length: path.length + at.apart(door.at), ..path }.through(door.passage)
+            let loudness = step.loudness(reach)
+            if loudness > heard[order] && loudness > FAINTEST {
+                heard[order] = loudness
+                fronts.push((beyond, door.at, step))
+            }
+        }
+    }
+    best
+}
+
+pub fn Acoustics.hear(a: Acoustics, listener: Listener, source: Point, reach: f64) -> Option<Heard> {
+    if listener.at.apart(source) >= reach { return .None }
+    let (here, there) = (a.space_at(listener.at), a.space_at(source))
+    let path = a.across(listener.at, source, here, there)
+    if here != there {
+        if a.around(listener.at, source, here, there, reach) is .Some(around) { if around.loudness(reach) >= path.loudness(reach) { path = around } }
+    }
+    let gain = path.loudness(reach)
+    if gain < FAINTEST { return .None }
+    let echo = if there is .Some(space) { a.spaces[space].echo } else { 0.0 }
+    let (sin, cos) = listener.yaw.sin_cos()
+    let sideways = (path.from.x - listener.at.x) * cos - (path.from.z - listener.at.z) * sin
+    let air = path.length / AIR_ABSORBS
+    .Some(Heard { gain, pan: PAN_WIDTH * sideways / listener.at.apart(path.from).max(3.0), cutoff: (path.cutoff / path.passages.max(1.0)).min(OPEN_CUTOFF / (1.0 + air * air)), echo: echo * gain.sqrt(), delay: path.length / SOUND_SPEED })
+}
+
+pub fn Acoustics.spot_outside(a: Acoustics, listener: Point, angle: f64, distance: f64) -> Point {
+    let (sin, cos) = angle.sin_cos()
+    let away = distance
+    loop {
+        let spot = Point { x: listener.x + cos * away, y: listener.y, z: listener.z + sin * away }
+        if a.space_at(spot).is_none() { return spot }
+        away += OUT_OF_THE_WAY
+    }
+}

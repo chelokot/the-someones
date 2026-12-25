@@ -1,0 +1,172 @@
+namespace sound
+
+const PHRASE_BARS: f64 = 4.0
+const LOW_REGISTER: f64 = 52.0
+const FAINT_THIRD: f64 = 0.04
+const BOWS_PER_SECOND: f64 = 8.0
+const STRUCK: f64 = 0.56
+const GIRDER: [(f64, f64, f64); 6] = [(0.43, 0.3, 0.09), (1.0, 0.26, 0.13), (1.87, 0.2, 0.1), (3.23, 0.16, 0.07), (4.91, 0.1, 0.05), (7.55, 0.06, 0.03)]
+
+@derive(Copy, Eq)
+pub enum Tension { Pulse, Drive, Dread, Machine }
+
+pub const TENSIONS: [Tension; 4] = [.Pulse, .Drive, .Dread, .Machine]
+
+pub fn Tension.gain(t: Tension, tension: f64) -> f64 {
+    let (from, to): (f64, f64) = match t {
+        .Pulse => (0.0, 0.45),
+        .Drive => (0.0, 0.85),
+        .Dread => (0.15, 0.97),
+        .Machine => (0.4, 0.97),
+    }
+    let share = ((tension - from) / (to - from)).clamp(0.0, 1.0)
+    share * share * (3.0 - 2.0 * share)
+}
+
+@derive(Copy)
+struct Chord { bass: f64, third: f64 }
+
+fn raise_to(pitch: f64, low: f64) -> f64 { low + (pitch - low).rem_euclid(12.0) }
+
+fn Score.chord_beats(s: Score) -> f64 { if s.setting.beats_per_bar % 2 == 0 { s.setting.beats_per_bar.to_f64() / 2.0 } else { s.setting.beats_per_bar.to_f64() } }
+
+fn Score.harmony(s: Score) -> Vec<Chord> {
+    let span = s.chord_beats()
+    let count = ((s.setting.bars * s.setting.beats_per_bar).to_f64() / span).round().to_u64()
+    let chords: Vec<Chord> = []
+    let last = Chord { bass: 0.0, third: 0.0 }
+    for order in 0..count {
+        let (from, until) = (order.to_f64() * span, (order + 1).to_f64() * span)
+        let (low, all): ([f64; 12], [f64; 12]) = ([0.0; 12], [0.0; 12])
+        let (total, low_total) = (0.0f64, 0.0f64)
+        for part in s.parts {
+            for note in part.notes {
+                let overlap = until.min(note.beat + note.beats) - from.max(note.beat)
+                if overlap <= 0.0 { continue }
+                let (tone, weight) = (note.midi.round().to_u64() % 12, note.gain * part.gain * overlap.sqrt())
+                all[tone] += weight
+                total += weight
+                if note.midi < LOW_REGISTER {
+                    low[tone] += weight
+                    low_total += weight
+                }
+            }
+        }
+        let best: f64 = 0.0
+        for bass in 0..12 {
+            let (minor, major) = (all[(bass + 3) % 12], all[(bass + 4) % 12])
+            let heard = minor.max(major)
+            let fit = (all[bass] + 0.8 * all[(bass + 7) % 12] + 0.7 * heard) / total.max(0.0001) + 0.5 * low[bass] / (low_total + total * 0.05).max(0.0001)
+            if fit <= best { continue }
+            best = fit
+            last = Chord { bass: bass.to_f64(), third: if heard < FAINT_THIRD * total { 0.0 } else if heard == major { 4.0 } else { 3.0 } }
+        }
+        chords.push(last)
+    }
+    chords
+}
+
+fn Score.is_shuffled(s: Score) -> bool {
+    let (thirds, quarters) = (0u64, 0u64)
+    for part in s.parts {
+        for note in part.notes {
+            let step = (note.beat.fract() * 24.0).round().to_u64()
+            if step == 8 || step == 16 { thirds += 1 }
+            if step == 6 || step == 18 || step == 12 { quarters += 1 }
+        }
+    }
+    thirds > quarters
+}
+
+fn slope(octave: f64, count: u64) -> Vec<f64> { [-octave * (k + 1).to_f64().log2() for k in 0..count] }
+
+fn engine_bass() -> Instrument { timbre(0.003, 0.03, 0.05, (28.0, 0.5), slope(4.5, 24), (52.0, 0.4), slope(6.0, 24)).detuned(6.0).opens(1900.0, 190.0, 0.045) }
+
+fn low_strings() -> Instrument { timbre(0.05, 0.04, 0.0, (40.0, 6.0), slope(6.5, 12), (76.0, 5.0), slope(9.0, 12)).detuned(7.0).sways(5.3, 9.0) }
+
+fn beaten(modes: [Mode], grains: [Grain], pan: f64, send: f64, move hits: Vec<Hit>) -> Drum { Drum { modes: modes.to_vec(), grains: grains.to_vec(), pan, send, gain: STRUCK, hits } }
+
+pub fn Score.tensed(s: Score, tension: Tension) -> Score {
+    let Setting { bpm, beats_per_bar, bars, .. } = s.setting
+    let setting = Setting { bpm, beats_per_bar, bars, gain: 1.0, room: Room { seconds: 1.1, bright: 3200.0, gain: 0.4 }, touch: Touch { timing: 0.004, dynamics: 0.8, wide: if tension == .Dread { 0.6 } else { 0.1 } } }
+    let (parts, drums): (Vec<Part>, Vec<Drum>) = match tension {
+        .Pulse => ([], s.pulse()),
+        .Drive => ([engine_bass().plays(s.drive(), 0.347, 0.0, 0.06)], []),
+        .Dread => ([low_strings().plays(s.dread(), 0.187, 0.0, 0.5)], []),
+        .Machine => ([], s.machine()),
+    }
+    Score { setting, parts, drums }
+}
+
+fn Score.beats(s: Score) -> f64 { (s.setting.bars * s.setting.beats_per_bar).to_f64() }
+
+fn Score.pulse(s: Score) -> Vec<Drum> {
+    let ticks = if s.is_shuffled() { hits("6.x", 1.0 / 3.0, s.beats()) } else { hits("63x3", 0.25, s.beats()) }
+    let beats = hits(if s.is_shuffled() { "x.7" } else { "x.7." }, if s.is_shuffled() { 1.0 / 3.0 } else { 0.25 }, s.beats())
+    let hearts: Vec<Hit> = [hit for hit in beats if hit.beat % s.setting.beats_per_bar.to_f64() < 1.0]
+    [
+        beaten([Mode { hz: 2870.0, gain: 0.03, decay: 0.006 }], [Grain { low: 2200.0, high: 5200.0, gain: 0.075, decay: 0.011 }], 0.2, 0.1, ticks),
+        beaten([Mode { hz: 46.0, starts: 1.7, gain: 0.45, decay: 0.075, attack: 0.004 }], [Grain { low: 120.0, high: 420.0, gain: 0.08, decay: 0.012 }], 0.0, 0.0, hearts),
+    ]
+}
+
+fn Score.drive(s: Score) -> Vec<Note> {
+    let (span, chords) = (s.chord_beats(), s.harmony())
+    let late: f64 = if s.is_shuffled() { 2.0 / 3.0 } else { 0.5 }
+    let notes: Vec<Note> = []
+    for order in 0..chords.len() {
+        let (midi, next) = (raise_to(chords[order].bass, 28.0), raise_to(chords[(order + 1) % chords.len()].bass, 28.0))
+        let at = order.to_f64() * span
+        let swell = 3.0 * (at % (PHRASE_BARS * s.setting.beats_per_bar.to_f64())) / (PHRASE_BARS * s.setting.beats_per_bar.to_f64())
+        let strokes = (span * 2.0).round().to_u64()
+        for stroke in 0..strokes {
+            let is_off = stroke % 2 == 1
+            let leads: f64 = if next < midi { 1.0 } else { -1.0 }
+            let pitch = if stroke + 1 == strokes && next != midi { next + leads } else { midi }
+            notes.push(Note { beat: at + (stroke / 2).to_f64() + (if is_off { late } else { 0.0 }), midi: pitch, beats: 0.4, gain: gain_of((if is_off { -15.0 } else { -11.0 }) + swell) })
+        }
+    }
+    notes
+}
+
+fn Score.dread(s: Score) -> Vec<Note> {
+    let (span, chords) = (s.chord_beats(), s.harmony())
+    let phrase = PHRASE_BARS * s.setting.beats_per_bar.to_f64()
+    let bows = (BOWS_PER_SECOND * 60.0 / s.setting.bpm).round().min(4.0)
+    let notes: Vec<Note> = []
+    for order in 0..chords.len() {
+        let (chord, next) = (chords[order], chords[(order + 1) % chords.len()])
+        let place = (order.to_f64() * span) % phrase
+        let voices: Vec<f64> = [raise_to(chord.bass, 40.0), raise_to(chord.bass + 7.0, 55.0), raise_to(chord.bass + chord.third, 60.0)]
+        if place >= phrase - span && next.bass != chord.bass {
+            voices.push(raise_to(next.bass + 11.0, 55.0))
+            voices.push(raise_to(next.bass + 5.0, 60.0))
+        }
+        for bow in 0..(span * bows).to_u64() {
+            let along = place + bow.to_f64() / bows
+            let gain = gain_of(-20.0 + 8.0 * (along / phrase).pow(1.5) - (if bow % 2 == 1 { 3.0 } else { 0.0 }))
+            for midi in voices { notes.push(Note { beat: order.to_f64() * span + bow.to_f64() / bows, midi, beats: 1.0 / bows, gain }) }
+        }
+    }
+    notes
+}
+
+fn Score.phrased(s: Score, pattern: str) -> Vec<Hit> { [Hit { gain: hit.gain * gain_of((hit.beat / s.setting.beats_per_bar.to_f64()).floor() % PHRASE_BARS + 1.0 - PHRASE_BARS), ..hit } for hit in hits(pattern, 1.0, s.beats())] }
+
+fn Score.machine(s: Score) -> Vec<Drum> {
+    let beats = s.setting.beats_per_bar
+    let counts: [u64; 12] = [0; 12]
+    let tonic: u64 = 0
+    for chord in s.harmony() {
+        counts[chord.bass.to_u64()] += 1
+        if counts[chord.bass.to_u64()] > counts[tonic] { tonic = chord.bass.to_u64() }
+    }
+    let ring = hz_of(raise_to(tonic.to_f64(), 65.0))
+    let girder: Vec<Mode> = [Mode { hz: ring * ratio, gain, decay } for (ratio, gain, decay) in GIRDER]
+    let is_even = beats % 2 == 0
+    [
+        beaten([Mode { hz: 43.0, starts: 4.42, glide: 0.016, gain: 1.0, decay: 0.12, attack: 0.001 }], [Grain { low: 900.0, high: 5200.0, gain: 0.3, decay: 0.006 }, Grain { low: 150.0, high: 700.0, gain: 0.2, decay: 0.03 }], 0.0, 0.1, s.phrased(if is_even { "x777" } else { "x.." })),
+        beaten(girder, [Grain { low: 700.0, high: 7500.0, gain: 0.32, decay: 0.035, hold: 0.03 }], -0.25, 0.3, s.phrased(if is_even { ".5.5" } else { ".5." })),
+        beaten([], [Grain { low: 2600.0, high: 11000.0, gain: 0.1, decay: 0.045, attack: 0.03 }], 0.35, 0.2, s.phrased(if is_even { ".......x" } else { ".....x" })),
+    ]
+}

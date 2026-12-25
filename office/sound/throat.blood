@@ -1,0 +1,143 @@
+namespace sound
+
+const FORMANT_WIDTHS: [f64; 5] = [75.0, 95.0, 140.0, 220.0, 300.0]
+const UPPER_FORMANTS: (f64, f64) = (3500.0, 4500.0)
+const SPEECH_GAIN: f64 = 0.02
+const HISS_GAIN: f64 = 15.0
+const PRESENCE: f64 = 4.0
+const CHILD_PITCH: f64 = 300.0
+const OLD_PITCH: f64 = 150.0
+const CONTROL: u64 = 32
+
+@derive(Copy)
+pub struct Throat { pub pitch: f64, pub tract: f64, pub breath: f64, pub rough: f64, pub pace: f64, pub lilt: f64, pub bright: f64, pub tremble: f64 }
+
+pub fn Throat.of(identity: str, age: f64, depth: Option<f64> = .None) -> Throat {
+    let random = Random.from_name(identity)
+    let chance = if random.next() < 0.5 { random.between(0.05, 0.4) } else { random.between(0.6, 0.95) }
+    let height = 1.0 - (depth ?? 1.0 - chance)
+    let young = ((16.0 - age) / 12.0).clamp(0.0, 1.0)
+    let old = ((age - 58.0) / 30.0).clamp(0.0, 1.0)
+    let grown = between(92.0, 235.0, height) * (random.between(-1.5, 1.5) / 12.0).exp2()
+    Throat {
+        pitch: between(between(grown, OLD_PITCH, old * 0.35), CHILD_PITCH * random.between(0.92, 1.12), young),
+        tract: between(between(0.93, 1.17, height), 1.42, young) * random.between(0.96, 1.04),
+        breath: random.between(0.03, 0.22) + old * 0.12 + young * 0.05,
+        rough: random.between(0.0, 0.3) * (1.0 - young) + old * 0.35,
+        pace: random.between(0.9, 1.12) * (1.0 - old * 0.14),
+        lilt: random.between(0.8, 1.25) + young * 0.25,
+        bright: random.between(4000.0, 8500.0),
+        tremble: old * 0.5,
+    }
+}
+
+@derive(Copy)
+struct Formant { gain: f64 = 0.0, near: f64 = 0.0, far: f64 = 0.0, last: f64 = 0.0, before: f64 = 0.0 }
+
+fn Formant.tune(mut f: Formant, hz: f64, width: f64) {
+    let keep = (-TAU / 2.0 * width / RATE).exp()
+    f.near = 2.0 * keep * (TAU * hz.min(RATE * HIGHEST) / RATE).cos()
+    f.far = -keep * keep
+    f.gain = 1.0 - f.near - f.far
+}
+
+@inline
+fn Formant.pass(mut f: Formant, sample: f64) -> f64 {
+    let heard = f.gain * sample + f.near * f.last + f.far * f.before
+    f.before = f.last
+    f.last = heard
+    heard
+}
+
+@derive(Copy)
+struct Moment { until: f64, phone: Phone, from: f64, to: f64, loud: f64 }
+
+pub struct Speech {
+    pub subtitle: str
+    pub seconds: f64 = 0.0
+    moments: Vec<Moment> = []
+    throat: Throat
+    random: Random
+    now: u64 = 0
+    at: u64 = 0
+    shape: Phone = Phone { seconds: 0.0, first: 500.0, second: 1500.0, third: 2500.0 }
+    semitones: f64 = 0.0
+    loud: f64 = 0.0
+    flutter: f64 = 0.0
+    turn: f64 = 0.0
+    step: f64 = 0.0
+    pulse: f64 = 0.0
+    is_odd: bool = false
+    tilt: f64 = 0.0
+    formants: [Formant; 5] = [Formant {}; 5]
+    rubbing: Biquad = Biquad.new(.Band, 4000.0, 1.0)
+}
+
+fn Speech.add(mut s: Speech, phone: Phone, seconds: f64, from: f64, to: f64, loud: f64) {
+    s.seconds += seconds
+    s.moments.push(Moment { until: s.seconds, phone, from, to, loud })
+}
+
+pub fn Speech.is_over(s: Speech) -> bool { s.now.to_f64() / RATE > s.seconds + 0.25 }
+
+pub fn Speech.mouth(s: Speech, seconds: f64) -> f64 {
+    for moment in s.moments { if seconds < moment.until { return moment.phone.open * moment.loud.min(1.0) } }
+    0.0
+}
+
+fn towards(mut value: f64, target: f64, seconds: f64) { value += (target - value) * (1.0 - (-BLOCK_SECONDS / seconds).exp()) }
+
+fn Speech.steer(mut s: Speech) {
+    let seconds = s.now.to_f64() / RATE
+    while s.at < s.moments.len() && seconds >= s.moments[s.at].until { s.at += 1 }
+    let is_speaking = s.at < s.moments.len()
+    let last = s.moments[std.num.min(s.at, s.moments.len() - 1)]
+    let began = if s.at == 0 || !is_speaking { 0.0 } else { s.moments[s.at - 1].until }
+    let share = if is_speaking { (seconds - began) / (last.until - began) } else { 1.0 }
+    let Moment { phone, from, to, loud, .. } = last
+    let near: f64 = if phone.is_vowel { 0.016 } else { 0.009 }
+    if s.now == 0 { s.shape = Phone { voice: 0.0, breath: 0.0, hiss: 0.0, ..phone } }
+    towards(mut s.shape.first, phone.first, near)
+    towards(mut s.shape.second, phone.second, near)
+    towards(mut s.shape.third, phone.third, near)
+    towards(mut s.shape.voice, if is_speaking { phone.voice } else { 0.0 }, 0.007)
+    towards(mut s.shape.breath, if is_speaking { phone.breath } else { 0.0 }, 0.009)
+    towards(mut s.shape.hiss, if is_speaking { phone.hiss } else { 0.0 }, 0.004)
+    towards(mut s.loud, loud, 0.02)
+    let target = from + (to - from) * share
+    if s.now == 0 { s.semitones = target }
+    towards(mut s.semitones, target, 0.028)
+    towards(mut s.flutter, s.random.gauss() * 1.2, 0.06)
+    let shake = s.throat.tremble * (TAU * 5.4 * seconds).sin() * 0.7
+    s.step = s.throat.pitch * ((s.semitones + s.flutter + shake) / 12.0).exp2() / RATE
+    let nose = if phone.is_nose { 1.9 } else { 1.0 }
+    let places: [f64; 5] = [s.shape.first, s.shape.second, s.shape.third, UPPER_FORMANTS.0, UPPER_FORMANTS.1]
+    for k in 0..5 { s.formants[k].tune((places[k] * s.throat.tract).max(s.step * RATE * (if k == 0 { 1.02 } else { 0.0 })), FORMANT_WIDTHS[k] * nose * (1.0 + s.throat.breath)) }
+    if phone.hiss > 0.0 { s.rubbing.retune(.Band, phone.hiss_hz * s.throat.tract.sqrt(), 1.1) }
+}
+
+pub fn Speech.fill(mut s: Speech, mut out: [f32]) {
+    let shut = 0.62 + s.throat.breath * 0.3
+    let peak = shut * 0.68
+    let dull = 1.0 - (-TAU * s.throat.bright / RATE).exp()
+    for i in 0..out.len() {
+        if s.now % CONTROL == 0 { s.steer() }
+        s.now += 1
+        s.turn += s.step
+        if s.turn >= 1.0 {
+            s.turn -= 1.0
+            s.is_odd = !s.is_odd
+            let uneven = s.throat.rough * (if s.is_odd { 0.45 } else { -0.45 })
+            s.pulse = 1.0 + uneven + s.random.gauss() * (0.04 + s.throat.rough * 0.16)
+            s.turn = (s.turn + s.random.gauss() * (0.004 + s.throat.rough * 0.03)).max(0.0)
+        }
+        let flow = if s.turn < peak { (TAU / 2.0 * s.turn / peak).sin() / peak } else if s.turn < shut { -(TAU / 4.0 * (s.turn - peak) / (shut - peak)).sin() / (shut - peak) } else { 0.0 }
+        let before = s.tilt
+        s.tilt += dull * (flow * s.pulse - s.tilt)
+        let noise = s.random.swing()
+        let air = noise * (if s.turn < shut { 1.0 } else { 0.3 })
+        let sample = (s.tilt + PRESENCE * (s.tilt - before)) * s.shape.voice * (1.0 - s.throat.breath * 0.6) + air * (s.shape.breath * 2.2 + s.shape.voice * s.throat.breath * 2.4)
+        for k in 0..5 { sample = s.formants[k].pass(sample) }
+        out[i] = ((sample + s.rubbing.pass(noise) * s.shape.hiss * HISS_GAIN) * s.loud * SPEECH_GAIN).to_f32()
+    }
+}

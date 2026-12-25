@@ -1,0 +1,132 @@
+namespace sound
+
+pub const CHORDS: [str; 8] = ["G", "Em", "C", "D", "Am", "Bm", "Cadd9", "Dsus4"]
+pub const STRUM_SECONDS: f64 = 2.4
+const EIGHTH: f64 = 0.3
+const STILL_MOVING: f64 = 0.35
+const LEAST_DELAY: f64 = 0.2
+const STRUMMED: [(f64, f64, bool); 6] = [(0.0, 1.0, false), (2.0, 0.82, false), (3.0, 0.5, true), (5.0, 0.55, true), (6.0, 0.85, false), (7.0, 0.5, true)]
+const WALKED: [(f64, f64, bool); 5] = [(0.0, 1.0, false), (3.0, 0.7, false), (4.0, 0.85, true), (6.0, 0.75, false), (7.0, 0.6, true)]
+const SIX_STRINGS: str = "G2+B2+D3+G3+B3+G4 E2+B2+E3+G3+B3+E4 C3+E3+G3+C4+E4 D3+A3+D4+F#4 A2+E3+A3+C4+E4 B2+F#3+B3+D4+F#4 C3+E3+G3+D4+E4 D3+A3+D4+G4"
+const FOUR_STRINGS: str = "G4+D4+G4+B4 G4+E4+G4+B4 G4+C4+E4+C5 A4+D4+F#4+A4 A4+C4+E4+A4 B4+D4+F#4+B4 G4+D4+E4+C5 G4+D4+G4+A4"
+const BASS_STRINGS: str = "G1+D2 E1+B1 C2+G2 D2+A2 A1+E2 B1+F#2 C2+G2 D2+A2"
+
+@derive(Copy, Eq)
+pub enum GuitarKind { Dreadnought, Classical, Solid, Hollow, Bass, Ukulele }
+
+struct GuitarBody { chords: str, ring: f64, mellow: f64, softness: f64, pick_at: f64, rake: f64, direct: f64, drive: f64, top: f64, resonances: Vec<(f64, f64, f64)>, level: f64 }
+
+fn GuitarKind.body(k: GuitarKind) -> GuitarBody {
+    match k {
+        .Dreadnought => GuitarBody { chords: SIX_STRINGS, ring: 4.2, mellow: 0.2, softness: 0.25, pick_at: 0.16, rake: 0.012, direct: 0.55, drive: 0.0, top: 9500.0, resonances: [(98.0, 7.0, 0.9), (196.0, 8.0, 0.7), (385.0, 6.0, 0.45), (2400.0, 1.2, 0.5)], level: 0.223 },
+        .Classical => GuitarBody { chords: SIX_STRINGS, ring: 2.6, mellow: 0.42, softness: 0.66, pick_at: 0.24, rake: 0.017, direct: 0.5, drive: 0.0, top: 5200.0, resonances: [(104.0, 8.0, 1.0), (215.0, 7.0, 0.85), (430.0, 5.0, 0.5)], level: 0.251 },
+        .Solid => GuitarBody { chords: SIX_STRINGS, ring: 6.5, mellow: 0.12, softness: 0.3, pick_at: 0.11, rake: 0.01, direct: 0.9, drive: 0.426, top: 4300.0, resonances: [(740.0, 0.9, 0.4), (2600.0, 1.6, 0.5)], level: 0.468 },
+        .Hollow => GuitarBody { chords: SIX_STRINGS, ring: 4.6, mellow: 0.26, softness: 0.45, pick_at: 0.21, rake: 0.013, direct: 0.8, drive: 0.224, top: 3600.0, resonances: [(165.0, 4.0, 0.4), (520.0, 1.4, 0.45)], level: 0.92 },
+        .Bass => GuitarBody { chords: BASS_STRINGS, ring: 5.5, mellow: 0.4, softness: 0.72, pick_at: 0.2, rake: 0.0, direct: 1.0, drive: 0.271, top: 2100.0, resonances: [(85.0, 1.4, 0.5), (620.0, 1.2, 0.35)], level: 0.92 },
+        .Ukulele => GuitarBody { chords: FOUR_STRINGS, ring: 1.25, mellow: 0.38, softness: 0.55, pick_at: 0.28, rake: 0.011, direct: 0.55, drive: 0.0, top: 6200.0, resonances: [(235.0, 7.0, 0.7), (520.0, 6.0, 0.65), (1100.0, 3.0, 0.35)], level: 0.318 },
+    }
+}
+
+struct TunedString { midi: f64, line: Vec<f64>, at: u64 = 0, keep: f64, tune: f64, last: f64 = 0.0, lag_in: f64 = 0.0, lag_out: f64 = 0.0 }
+
+fn TunedString.new(midi: f64, body: GuitarBody) -> TunedString {
+    let hz = hz_of(midi)
+    let period = RATE / hz
+    let length = (period - body.mellow - LEAST_DELAY).floor()
+    let rest = period - body.mellow - length
+    TunedString { midi, line: Vec.filled(length.to_u64(), 0.0f64), keep: 10.0f64.pow(-3.0 / (hz * body.ring)), tune: (1.0 - rest) / (1.0 + rest) }
+}
+
+fn TunedString.pluck(mut s: TunedString, body: GuitarBody, strength: f64, mut random: Random) {
+    let length = s.line.len()
+    let smooth = (body.softness + (1.0 - strength) * 0.3).min(0.92)
+    let noise: Vec<f64> = [random.swing() for _ in 0..length]
+    let level: f64 = 0.0
+    for i in 0..length * 2 {
+        level = level * smooth + noise[i % length] * (1.0 - smooth)
+        noise[i % length] = level
+    }
+    let gap = std.num.max(1, (length.to_f64() * body.pick_at).round().to_u64())
+    let plucked: Vec<f64> = [noise[i] - noise[(i + length - gap) % length] for i in 0..length]
+    let (sum, power) = (0.0f64, 0.0f64)
+    for value in plucked { sum += value }
+    let middle = sum / length.to_f64()
+    for value in plucked { power += (value - middle) * (value - middle) }
+    let gain = strength / (power / length.to_f64()).sqrt()
+    for i in 0..length { s.line[(s.at + i) % length] = s.line[(s.at + i) % length] * STILL_MOVING + (plucked[i] - middle) * gain }
+}
+
+@inline
+fn TunedString.next(mut s: TunedString, mellow: f64) -> f64 {
+    let sample = s.line[s.at]
+    let damped = s.keep * ((1.0 - mellow) * sample + mellow * s.last)
+    s.last = sample
+    let turned = s.tune * damped + s.lag_in - s.tune * s.lag_out
+    s.lag_in = damped
+    s.lag_out = turned
+    s.line[s.at] = turned
+    s.at = if s.at + 1 == s.line.len() { 0 } else { s.at + 1 }
+    sample
+}
+
+@derive(Copy)
+struct Finger { at: u64, string: u64, midi: f64, strength: f64 }
+
+pub struct Guitar { body: GuitarBody, strings: Vec<TunedString> = [], fingers: Vec<Finger> = [], box: Vec<(Biquad, f64)>, soft: [f64; 2] = [0.0; 2], now: u64 = 0, random: Random }
+
+pub fn Guitar.new(kind: GuitarKind, seed: u32 = 11) -> Guitar {
+    let body = kind.body()
+    let box: Vec<(Biquad, f64)> = [(Biquad.new(.Band, hz, q), gain) for (hz, q, gain) in body.resonances]
+    Guitar { body, box, random: Random.new(seed) }
+}
+
+pub fn Guitar.play(mut g: Guitar, chord: u64) {
+    let pitches = read_word(g.body.chords.split(" ")[chord], []).pitches
+    let is_bass = pitches.len() == 2
+    let strokes: Vec<(f64, f64, bool)> = if is_bass { WALKED.to_vec() } else { STRUMMED.to_vec() }
+    let fingers: Vec<Finger> = []
+    for (eighth, strength, is_up) in strokes {
+        let count = if is_bass { 1 } else if is_up { std.num.min(4, pitches.len()) } else { pitches.len() }
+        for order in 0..count {
+            let string = if is_up { pitches.len() - 1 - order } else { order }
+            let late = eighth * EIGHTH + order.to_f64() * g.body.rake * (1.25 - strength * 0.4)
+            fingers.push(Finger { at: g.now + frames_of(late), string, midi: pitches[string], strength: strength * g.random.between(0.9, 1.1) })
+        }
+    }
+    fingers.sort_by { a, b => b.at.cmp(a.at) }
+    g.fingers = fingers
+}
+
+fn Guitar.touch(mut g: Guitar, finger: Finger) {
+    while g.strings.len() <= finger.string { g.strings.push(TunedString.new(finger.midi, g.body)) }
+    if g.strings[finger.string].midi != finger.midi { g.strings[finger.string] = TunedString.new(finger.midi, g.body) }
+    g.strings[finger.string].pluck(g.body, finger.strength, mut g.random)
+}
+
+pub fn Guitar.fill(mut g: Guitar, mut out: [f32]) {
+    let share = 1.0 - (-TAU * g.body.top / RATE).exp()
+    for i in 0..out.len() {
+        while g.fingers.len() > 0 && g.fingers[g.fingers.len() - 1].at <= g.now {
+            let finger = g.fingers[g.fingers.len() - 1]
+            g.fingers.truncate(g.fingers.len() - 1)
+            g.touch(finger)
+        }
+        g.now += 1
+        let plain: f64 = 0.0
+        for k in 0..g.strings.len() { plain += g.strings[k].next(g.body.mellow) }
+        let heard = plain * g.body.direct
+        for k in 0..g.box.len() { heard += g.box[k].0.pass(plain) * g.box[k].1 }
+        if g.body.drive > 0.0 { heard = (heard * g.body.drive).tanh() }
+        g.soft[0] += (heard - g.soft[0]) * share
+        g.soft[1] += (g.soft[0] - g.soft[1]) * share
+        out[i] = (g.soft[1] * g.body.level).to_f32()
+    }
+}
+
+const FILM: [(GuitarKind, str); 4] = [(.Ukulele, ".03012303............."), (.Bass, "...01230341257........"), (.Hollow, ".........4167........."), (.Classical, ".............05631230.")]
+
+pub fn film_chords(bar: u64) -> Vec<(GuitarKind, u64)> {
+    let chords: Vec<(GuitarKind, u64)> = []
+    for (kind, bars) in FILM { if is_digit(bars.byte(bar)) { chords.push((kind, digit_of(bars.byte(bar)).to_u64())) } }
+    chords
+}

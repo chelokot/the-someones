@@ -1,0 +1,119 @@
+namespace sound
+
+struct Playing { voice: Voice, waits: u64, left: f64, right: f64, send: f64 }
+
+pub struct Player {
+    score: Score
+    events: Vec<Event>
+    now: u64
+    next: u64
+    lap_from: u64
+    playing: Vec<Playing> = []
+    mix: [Vec<f32>; 4]
+    hall: Hall
+    hisses: Vec<(Hiss, Random)>
+}
+
+pub fn Player.new(move score: Score, from_seconds: f64 = 0.0) -> Player {
+    let Setting { room, hiss, .. } = score.setting
+    let events = score.events()
+    let now = frames_of(from_seconds) % score.setting.frames()
+    let next: u64 = 0
+    while next < events.len() && events[next].start < now { next += 1 }
+    let random = Random.new(5)
+    let hisses: Vec<(Hiss, Random)> = if hiss > 0.0 { [(Hiss.new(HISS_BANDS[i % 2].0, HISS_BANDS[i % 2].1, mut random), random) for i in 0..4] } else { [] }
+    let player = Player { hall: Hall.new(room), score, events, now, next, lap_from: 0, mix: [[], [], [], []], hisses }
+    for i in 0..next { player.join(player.events[i], now) }
+    player
+}
+
+fn Player.join(mut p: Player, event: Event, now: u64) {
+    if event.cue is .Note { held, .. } {
+        let late = (now - event.start).to_f64() / RATE
+        if late < held {
+            let playing = p.begin(event, 0)
+            playing.voice.join_after(late)
+            p.playing.push(playing)
+        }
+    }
+}
+
+fn Player.begin(p: Player, event: Event, waits: u64) -> Playing {
+    match event.cue {
+        .Note { note, held, slides_from } => {
+            let part = p.score.parts[event.voice]
+            Playing { voice: part.instrument.sound(note, held, slides_from, event.seed), waits, left: event.left, right: event.right, send: part.send }
+        },
+        .Hit(gain) => {
+            let drum = p.score.drums[event.voice]
+            let random = event.seed
+            let strands = drum.strands(gain, mut random)
+            Playing { voice: Voice { strands, random }, waits, left: event.left, right: event.right, send: drum.send }
+        },
+    }
+}
+
+pub fn Player.fill(mut p: Player, mut left: [f32], mut right: [f32]) {
+    let count = left.len()
+    for side in 0..4 { while p.mix[side].len() < count + BLOCK { p.mix[side].push(0.0f32) } }
+    while p.events.len() > 0 {
+        let start = p.lap_from + p.events[p.next].start
+        if start >= p.now + count { break }
+        let playing = p.begin(p.events[p.next], start - p.now)
+        p.playing.push(playing)
+        p.next += 1
+        if p.next == p.events.len() {
+            p.next = 0
+            p.lap_from += p.score.setting.frames()
+        }
+    }
+    let kept: u64 = 0
+    for i in 0..p.playing.len() {
+        let is_heard = true
+        let at = p.playing[i].waits
+        let (near, far, send) = (p.playing[i].left, p.playing[i].right, p.playing[i].send)
+        while is_heard && at < count {
+            let heard: [f32; 32] = [0.0f32; 32]
+            is_heard = p.playing[i].voice.add(mut heard)
+            for k in 0..BLOCK {
+                let sample = heard[k].to_f64()
+                p.mix[0][at + k] += (sample * near).to_f32()
+                p.mix[1][at + k] += (sample * far).to_f32()
+                p.mix[2][at + k] += (sample * near * send).to_f32()
+                p.mix[3][at + k] += (sample * far * send).to_f32()
+            }
+            at += BLOCK
+        }
+        if is_heard {
+            p.playing[i].waits = at - count
+            p.playing.swap(kept, i)
+            kept += 1
+        }
+    }
+    p.playing.truncate(kept)
+    for i in 0..count {
+        left[i] = p.mix[0][i]
+        right[i] = p.mix[1][i]
+    }
+    p.hall.add(mut left, mut right, p.mix[2][0..count], p.mix[3][0..count])
+    for side in 0..4 {
+        for k in 0..BLOCK {
+            p.mix[side][k] = p.mix[side][count + k]
+        }
+        for k in BLOCK..count + BLOCK { p.mix[side][k] = 0.0f32 }
+    }
+    let gain = p.score.setting.gain / TAPE_DRIVE
+    saturate(mut left, TAPE_DRIVE, gain)
+    saturate(mut right, TAPE_DRIVE, gain)
+    p.whisper(mut left, 0)
+    p.whisper(mut right, 2)
+    p.now += count
+}
+
+fn Player.whisper(mut p: Player, mut out: [f32], side: u64) {
+    if p.hisses.is_empty() { return }
+    for band in 0..2 {
+        let gain = p.score.setting.hiss *HISS_BANDS[band].2
+        for i in 0..out.len() { out[i] += (p.hisses[side + band].0.next(mut p.hisses[side + band].1) * gain).to_f32() }
+    }
+}

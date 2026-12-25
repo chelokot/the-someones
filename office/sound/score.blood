@@ -1,0 +1,136 @@
+namespace sound
+
+const LEGATO_GAP: f64 = 0.1
+const PLAYER_SEED: u64 = 1000003
+const TAPE_DRIVE: f64 = 1.35
+const HISS_BANDS: [(f64, f64, f64); 2] = [(1200.0, 2700.0, 1.0), (2500.0, 5600.0, 0.55)]
+const DRIFTS: [f64; 4] = [0.0, 0.6, 0.9, 0.975]
+const QUIET_NOTE: f64 = 0.3
+
+@derive(Copy)
+struct Touch { timing: f64 = 0.0, dynamics: f64 = 0.0, strum: f64 = 0.0, lazy: f64 = 0.0, skip: f64 = 0.0, wide: f64 = 0.3 }
+
+struct Part { instrument: Instrument, pan: f64, send: f64, gain: f64, notes: Vec<Note> }
+
+@derive(Copy)
+struct Hit { beat: f64, gain: f64 }
+
+struct Drum { modes: Vec<Mode> = [], grains: Vec<Grain> = [], pan: f64 = 0.0, wide: f64 = 0.0, send: f64, gain: f64, hits: Vec<Hit> }
+
+@derive(Copy)
+struct Setting { bpm: f64, beats_per_bar: u64 = 4, bars: u64, gain: f64, room: Room, touch: Touch = Touch {}, hiss: f64 = 0.0 }
+
+pub struct Score { setting: Setting, parts: Vec<Part>, drums: Vec<Drum> }
+
+pub fn Score.beat_seconds(s: Score) -> f64 { 60.0 / s.setting.bpm }
+
+pub fn Score.seconds(s: Score) -> f64 { s.setting.frames().to_f64() / RATE }
+
+fn Setting.bar_frames(s: Setting) -> u64 { frames_of(s.beats_per_bar.to_f64() * 60.0 / s.bpm) }
+
+fn Setting.frames(s: Setting) -> u64 { s.bars * s.bar_frames() }
+
+struct Drift { values: [f64; 4] }
+
+fn Drift.new(mut random: Random) -> Drift {
+    let values: [f64; 4] = [0.0; 4]
+    for i in 0..DRIFTS.len() { values[i] = random.gauss() }
+    Drift { values }
+}
+
+fn Drift.next(mut d: Drift, mut random: Random) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..DRIFTS.len() {
+        d.values[i] = DRIFTS[i] * d.values[i] + (1.0 - DRIFTS[i] * DRIFTS[i]).sqrt() * random.gauss()
+        sum += d.values[i]
+    }
+    sum / 2.0
+}
+
+@derive(Copy)
+struct Played { note: Note, late: f64 }
+
+fn in_order(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+fn perform(notes: [Note], touch: Touch, seed: Random) -> Vec<Played> {
+    let random = seed
+    let pulse = Drift.new(mut random)
+    let force = Drift.new(mut random)
+    let sorted: Vec<Note> = [note for note in notes]
+    sorted.sort_by { a, b => if a.beat == b.beat { in_order(a.midi, b.midi) } else { in_order(a.beat, b.beat) } }
+    let loudest: f64 = 0.0
+    for note in sorted { loudest = loudest.max(note.gain) }
+    let played: Vec<Played> = []
+    let from: u64 = 0
+    while from < sorted.len() {
+        let until = from + 1
+        while until < sorted.len() && sorted[until].beat == sorted[from].beat { until += 1 }
+        let late = pulse.next(mut random) * touch.timing
+        let push = force.next(mut random) * touch.dynamics
+        let hurry = random.next()
+        let lingers = until - from > 2 && random.next() < touch.lazy
+        for i in from..until {
+            let note = sorted[i]
+            if note.gain < loudest * QUIET_NOTE && random.next() < touch.skip { continue }
+            let decibels = push + random.gauss() * touch.dynamics * 0.8
+            let waits = if lingers && i + 1 == until { random.between(0.07, 0.19) } else { 0.0 }
+            played.push(Played { note: Note { gain: note.gain * gain_of(decibels), ..note }, late: late + (i - from).to_f64() * hurry * hurry * touch.strum + waits })
+        }
+        from = until
+    }
+    played
+}
+
+@derive(Copy)
+enum Cue { Note { note: Note, held: f64, slides_from: f64 }, Hit { gain: f64 } }
+
+@derive(Copy)
+struct Event { start: u64, voice: u64, seed: Random, left: f64, right: f64, cue: Cue }
+
+fn sides(pan: f64) -> (f64, f64) {
+    let (sin, cos) = ((pan + 1.0) * TAU / 8.0).sin_cos()
+    (cos * 2.0f64.sqrt(), sin * 2.0f64.sqrt())
+}
+
+fn Score.events(s: Score) -> Vec<Event> {
+    let events: Vec<Event> = []
+    let Setting { touch, beats_per_bar, .. } = s.setting
+    let total = s.setting.frames().to_f64()
+    let beat = s.setting.bar_frames().to_f64() / beats_per_bar.to_f64()
+    for (voice, part) in indexed(s.parts) {
+        let seed = Random.new(0).apart((voice + 1) * PLAYER_SEED)
+        let played = perform(part.notes, touch, seed)
+        for order in 0..played.len() {
+            let Played { note, late } = played[order]
+            let last = if order == 0 { note } else { played[order - 1].note }
+            let slides_from = if last.beat + last.beats > note.beat - LEGATO_GAP { last.midi } else { note.midi }
+            let (left, right) = sides(if order % 2 == 1 { part.pan + touch.wide } else { part.pan - touch.wide })
+            let start = (note.beat * beat + late * RATE).round().rem_euclid(total).to_u64()
+            events.push(Event { start, voice, seed: seed.apart(order), left, right, cue: .Note { note: Note { gain: note.gain * part.gain, ..note }, held: note.beats * beat / RATE, slides_from } })
+        }
+    }
+    for (voice, drum) in indexed(s.drums) {
+        let random = Random.new(77).apart((voice + 1) * PLAYER_SEED)
+        let (left, right) = sides(drum.pan)
+        let (sin, cos) = (drum.wide * TAU / 4.0).sin_cos()
+        for (order, hit) in indexed(drum.hits) {
+            let start = ((hit.beat * beat + random.between(0.0, 0.004) * RATE).round().rem_euclid(total)).to_u64()
+            let gain = hit.gain * drum.gain * random.between(0.92, 1.08)
+            let seed = random.apart(order * 104729)
+            events.push(Event { start, voice, seed, left, right: right * cos, cue: .Hit { gain } })
+            if drum.wide > 0.0 { events.push(Event { start, voice, seed: seed.apart(31337), left: 0.0, right: right * sin, cue: .Hit { gain } }) }
+        }
+    }
+    events.sort_by { a, b => a.start.cmp(b.start) }
+    events
+}
+
+fn indexed<T>(list: [T]) -> Vec<(u64, view T)> { [(i, list[i]) for i in 0..list.len()] }
+
+fn Drum.strands(d: Drum, gain: f64, mut random: Random) -> Vec<Strand> {
+    let strands: Vec<Strand> = []
+    for mode in d.modes { strands.push(Mode { hz: mode.hz * random.between(0.96, 1.04), gain: mode.gain * gain * random.between(0.75, 1.2), ..mode }.strand()) }
+    for grain in d.grains { strands.push(Grain { gain: grain.gain * gain * random.between(0.75, 1.2), ..grain }.strand(mut random)) }
+    strands
+}
+

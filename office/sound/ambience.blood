@@ -1,0 +1,193 @@
+namespace sound
+
+const SWELL_FRAMES: u64 = 64
+
+@derive(Copy)
+struct Breathing { low: f64, high: f64, gain: f64, sway: f64, depth: f64 }
+
+@derive(Copy)
+struct Gusting { breathing: Breathing, hiss: Hiss, swell: Biquad, lift: f64, level: f64, slope: f64 = 0.0 }
+
+fn Breathing.start(b: Breathing, mut random: Random) -> Gusting {
+    let gusting = Gusting { breathing: b, hiss: Hiss.new(b.low, b.high, mut random), swell: Biquad.new(.Low, b.sway * SWELL_FRAMES.to_f64()), lift: (RATE / SWELL_FRAMES.to_f64() / b.sway).sqrt() * 1.4, level: 0.0 }
+    for _ in 0..500 { gusting.level = gusting.drift(mut random) }
+    gusting
+}
+
+fn Gusting.drift(mut g: Gusting, mut random: Random) -> f64 { g.breathing.gain * (1.0 + g.breathing.depth * (g.swell.pass(random.swing()) * g.lift).clamp(-1.0, 1.6)) }
+
+@derive(Copy)
+enum Fall { Drop, Plop, Tap, Knock, Chirps, Passing, Honk, Crackle }
+
+fn Fall.strands(f: Fall, mut random: Random) -> Vec<Strand> {
+    match f {
+        .Drop => [Grain { low: 900.0, high: random.between(2500.0, 5500.0), gain: 0.008 / (0.09 + random.next()), decay: random.between(0.0015, 0.005) }.strand(mut random)],
+        .Plop => [Mode { hz: random.between(720.0, 1800.0), starts: 1.0 / 1.5, gain: random.between(0.006, 0.025), decay: 0.014, attack: 0.003 }.strand()],
+        .Tap => [Grain { low: 700.0, high: random.between(1800.0, 3600.0), gain: 0.006 / (0.09 + random.next()), decay: random.between(0.002, 0.005) }.strand(mut random)],
+        .Knock => [Mode { hz: random.between(260.0, 900.0), starts: 1.25, glide: 0.006, gain: 0.006 / (0.12 + random.next()), decay: random.between(0.006, 0.014), attack: 0.0015 }.strand()],
+        .Chirps => {
+            let (hz, gain, pace) = (random.between(3900.0, 4900.0), random.between(0.004, 0.02), random.between(0.034, 0.05))
+            [Mode { hz, gain, decay: 0.006, attack: 0.004, hold: 0.008, at: i.to_f64() * pace }.strand() for i in 0..3 + random.under(3)]
+        },
+        .Passing => {
+            let (low, lasts) = (random.between(150.0, 260.0), random.between(1.2, 2.6))
+            [Grain { low, high: low * 3.4, gain: random.between(0.02, 0.05), attack: lasts, decay: lasts * 0.6 }.strand(mut random)]
+        },
+        .Honk => {
+            let (hz, hold) = (random.between(330.0, 460.0), random.between(0.1, 0.35))
+            [Mode { hz: hz * ratio, gain: 0.006, attack: 0.03, hold, decay: 0.05 }.strand() for ratio in [1.0f64, 1.26]]
+        },
+        .Crackle => {
+            let (hz, gain) = (random.between(2300.0, 4600.0), random.between(0.03, 0.065))
+            let strands: Vec<Strand> = [Grain { low: hz * 0.86, high: hz * 1.16, gain, decay: 0.0014, attack: 0.0005 }.strand(mut random)]
+            if random.next() < 0.45 {
+                strands.push(Grain { low: hz * 0.9, high: hz * 1.25, gain: gain * 0.65, decay: 0.0012, attack: 0.0005, at: random.between(0.018, 0.05) }.strand(mut random))
+                strands.push(Mode { hz: 95.0, starts: random.between(2.2, 3.05), glide: 0.009, gain: 0.12, decay: 0.003, at: 0.004 }.strand())
+            }
+            strands
+        },
+    }
+}
+
+@derive(Copy)
+struct Shower { every: f64, fall: Fall }
+
+struct Weather { reach: f64 = 400.0, gain: f64, is_wide: bool = false, breaths: Vec<Breathing>, hums: Vec<(f64, f64)> = [], showers: Vec<Shower> = [] }
+
+@derive(Copy, Eq)
+pub enum Ambience { Rain, RainInside, Breeze, Wind, Night, Street, Hearth, Car, Workstation }
+
+fn Ambience.weather(a: Ambience) -> Weather {
+    match a {
+        .Rain => Weather {
+            gain: 0.299, is_wide: true, breaths: [Breathing { low: 300.0, high: 1300.0, gain: 0.014, sway: 0.4, depth: 0.35 }, Breathing { low: 1300.0, high: 5000.0, gain: 0.005, sway: 0.5, depth: 0.4 }],
+            showers: [Shower { every: 1.0 / 90.0, fall: .Drop }, Shower { every: 1.0 / 8.0, fall: .Plop }],
+        },
+        .RainInside => Weather {
+            gain: 0.184, is_wide: true, breaths: [Breathing { low: 180.0, high: 800.0, gain: 0.012, sway: 0.4, depth: 0.4 }],
+            showers: [Shower { every: 1.0 / 45.0, fall: .Knock }, Shower { every: 1.0 / 35.0, fall: .Tap }],
+        },
+        .Breeze => Weather { gain: 0.0129, is_wide: true, breaths: [Breathing { low: 140.0, high: 750.0, gain: 0.05, sway: 0.2, depth: 0.85 }, Breathing { low: 1400.0, high: 4800.0, gain: 0.008, sway: 0.35, depth: 0.95 }] },
+        .Wind => Weather { gain: 0.0229, is_wide: true, breaths: [Breathing { low: 60.0, high: 260.0, gain: 0.05, sway: 0.25, depth: 0.8 }, Breathing { low: 380.0, high: 560.0, gain: 0.03, sway: 0.3, depth: 1.0 }, Breathing { low: 760.0, high: 980.0, gain: 0.012, sway: 0.45, depth: 1.0 }] },
+        .Night => Weather {
+            gain: 0.0355, is_wide: true, breaths: [Breathing { low: 90.0, high: 320.0, gain: 0.02, sway: 0.2, depth: 0.5 }, Breathing { low: 3900.0, high: 4500.0, gain: 0.006, sway: 3.0, depth: 0.7 }],
+            showers: [Shower { every: 0.9, fall: .Chirps }],
+        },
+        .Street => Weather {
+            gain: 0.0305, is_wide: true, breaths: [Breathing { low: 45.0, high: 180.0, gain: 0.05, sway: 0.15, depth: 0.5 }, Breathing { low: 180.0, high: 650.0, gain: 0.02, sway: 0.2, depth: 0.7 }], hums: [(55.0, 0.004), (110.0, 0.002)],
+            showers: [Shower { every: 6.0, fall: .Passing }, Shower { every: 23.0, fall: .Honk }],
+        },
+        .Hearth => Weather {
+            reach: 13.0, gain: 0.0184, breaths: [Breathing { low: 35.0, high: 220.0, gain: 0.05, sway: 1.0, depth: 0.1 }, Breathing { low: 280.0, high: 1000.0, gain: 0.0075, sway: 1.0, depth: 0.1 }],
+            showers: [Shower { every: 0.54, fall: .Crackle }],
+        },
+        .Car => Weather { reach: 34.0, gain: 0.19, breaths: [Breathing { low: 110.0, high: 480.0, gain: 0.014, sway: 2.0, depth: 0.35 }, Breathing { low: 480.0, high: 1300.0, gain: 0.005, sway: 3.0, depth: 0.3 }], hums: [(62.0, 0.05), (124.0, 0.034), (186.0, 0.008), (248.0, 0.005)] },
+        .Workstation => Weather { reach: 11.0, gain: 0.0086, breaths: [Breathing { low: 160.0, high: 900.0, gain: 0.03, sway: 0.5, depth: 0.35 }] },
+    }
+}
+
+pub fn Ambience.reach(a: Ambience) -> f64 { a.weather().reach }
+
+struct Side { gusts: Vec<Gusting>, strands: Vec<Strand> = [], next: Vec<f64>, random: Random }
+
+pub struct Backdrop { weather: Weather, sides: Vec<Side>, now: u64 = 0 }
+
+pub fn Backdrop.new(kind: Ambience, seed: u32 = 4099) -> Backdrop {
+    let weather = kind.weather()
+    let sides: Vec<Side> = []
+    let count: u64 = if weather.is_wide { 2 } else { 1 }
+    for side in 0..count {
+        let random = Random.new(seed + side.to_u32() * 101)
+        let gusts: Vec<Gusting> = [breath.start(mut random) for breath in weather.breaths]
+        let next: Vec<f64> = [random.next() * shower.every for shower in weather.showers]
+        sides.push(Side { gusts, next, random })
+    }
+    Backdrop { weather, sides }
+}
+
+fn Side.fill(mut s: Side, showers: [Shower], from: u64, mut out: [f32]) {
+    let seconds = (from + out.len()).to_f64() / RATE
+    for k in 0..showers.len() {
+        while s.next[k] < seconds {
+            let waits = frames_of((s.next[k] - from.to_f64() / RATE).max(0.0))
+            for strand in showers[k].fall.strands(mut s.random) { s.strands.push(Strand { waits: strand.waits + waits, ..strand }) }
+            s.next[k] -= showers[k].every * (1.0 - s.random.next()).ln()
+        }
+    }
+    for k in 0..s.gusts.len() {
+        for i in 0..out.len() {
+            if (from + i) % SWELL_FRAMES == 0 { s.gusts[k].slope = (s.gusts[k].drift(mut s.random) - s.gusts[k].level) / SWELL_FRAMES.to_f64() }
+            s.gusts[k].level += s.gusts[k].slope
+            out[i] += (s.gusts[k].level * s.gusts[k].hiss.next(mut s.random)).to_f32()
+        }
+    }
+    let kept: u64 = 0
+    for k in 0..s.strands.len() {
+        s.strands[k].add(mut out, mut s.random)
+        if !s.strands[k].is_over() {
+            s.strands.swap(kept, k)
+            kept += 1
+        }
+    }
+    s.strands.truncate(kept)
+}
+
+pub fn Backdrop.fill(mut a: Backdrop, mut left: [f32], mut right: [f32]) {
+    for i in 0..left.len() {
+        left[i] = 0.0f32
+        right[i] = 0.0f32
+    }
+    a.sides[0].fill(a.weather.showers, a.now, mut left)
+    if a.weather.is_wide { a.sides[1].fill(a.weather.showers, a.now, mut right) }
+    for i in 0..left.len() {
+        let hum: f64 = 0.0
+        for (hz, gain) in a.weather.hums { hum += gain * (TAU * hz * ((a.now + i).to_f64() / RATE)).sin() }
+        left[i] = ((left[i].to_f64() + hum) * a.weather.gain).to_f32()
+        right[i] = if a.weather.is_wide { ((right[i].to_f64() + hum) * a.weather.gain).to_f32() } else { left[i] }
+    }
+    a.now += left.len()
+}
+
+@derive(Copy)
+pub struct Sky { pub hour: f64, pub rain: f64 = 0.0, pub wind: f64 = 0.0, pub is_outside: bool = true, pub warmth: f64 = 1.0, pub bustle: f64 = 1.0 }
+
+pub fn Sky.day(s: Sky) -> f64 { ((TAU * (s.hour - 6.0) / 24.0).sin() * 1.6 + 0.5).clamp(0.0, 1.0) }
+
+pub fn Sky.airs(s: Sky) -> Vec<(Ambience, Heard)> {
+    let airs: Vec<(Ambience, Heard)> = []
+    let day = s.day()
+    let calm = (1.0 - s.rain * 1.6).max(0.0)
+    let (muffled, through) = if s.is_outside { (1.0f64, OPEN_CUTOFF) } else { (0.16f64, 700.0f64) }
+    let rush = (1.0 - ((s.hour - 8.5) / 1.6).abs()).max(1.0 - ((s.hour - 17.8) / 2.0).abs()).max(0.0)
+    let gains: [(Ambience, f64, f64); 5] = [
+        (if s.is_outside { .Rain } else { .RainInside }, s.rain, OPEN_CUTOFF),
+        (.Breeze, calm * (0.45 + 0.55 * day) * muffled, through),
+        (.Wind, s.wind * (if s.is_outside { 1.0 } else { 0.3 }), if s.is_outside { OPEN_CUTOFF } else { 900.0 }),
+        (.Night, calm * s.warmth * (1.0 - day) * muffled, through),
+        (.Street, s.bustle * (0.12 + 0.5 * day + 0.38 * rush) * (if s.is_outside { 1.0 } else { 0.3 }), if s.is_outside { 1800.0 } else { 420.0 }),
+    ]
+    for (ambience, gain, cutoff) in gains { if gain > 0.01 { airs.push((ambience, Heard { gain, cutoff, echo: 0.0, ..RIGHT_HERE })) } }
+    airs
+}
+
+pub struct Call { pub sound: str, pub at: f64, pub angle: f64, pub distance: f64, pub gain: f64 }
+
+const CALLS: [(str, f64, f64, f64); 3] = [("bird", 5.1, 9.0, 32.0), ("cricket", 1.65, 9.0, 32.0), ("thunder", 28.0, 30.0, 90.0)]
+
+pub fn Sky.calls(s: Sky, seed: u32, from: f64, until: f64) -> Vec<Call> {
+    let day = s.day()
+    let calls: Vec<Call> = []
+    let is_dry = s.rain < 0.3
+    let gains: [f64; 3] = [if is_dry && day > 0.35 { 1.0 } else { 0.0 }, if is_dry && day <= 0.35 { s.warmth } else { 0.0 }, if s.rain > 0.35 { 0.4 + s.rain * 0.6 } else { 0.0 }]
+    for order in 0..CALLS.len() {
+        let (name, every, near, far) = CALLS[order].clone()
+        let gain = gains[order]
+        if gain == 0.0 { continue }
+        for slot in (from / every).floor().to_u64()..(until / every).floor().to_u64() + 1 {
+            let random = Random.new(seed).apart(slot * 7919 + order * 104729)
+            let at = (slot.to_f64() + random.next()) * every
+            if at >= from && at < until { calls.push(Call { sound: name.clone(), at, angle: random.next() * TAU, distance: random.between(near, far), gain }) }
+        }
+    }
+    calls
+}

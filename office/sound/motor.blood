@@ -1,0 +1,127 @@
+namespace sound
+
+const MEASURED_AT: f64 = 1500.0
+const PIPES: [(f64, f64, f64); 4] = [(88.0, 0.03, 1.0), (176.0, 0.02, 0.55), (420.0, 0.007, 0.4), (1150.0, 0.0022, 0.22)]
+const PUFF: (f64, f64, f64) = (0.06, 0.34, 0.35)
+const LOUDEST_STROKE: f64 = 1.5
+const STILL_AIR: (f64, f64) = (0.135, 0.0313)
+const SHIFTS_AT: f64 = 0.82
+
+pub struct Engine { pub name: str, pub idle: f64, pub redline: f64, pub gears: Vec<f64>, pub cylinders: u64, pub horn: (f64, f64) }
+
+pub fn engines() -> Vec<Engine> {
+    [
+        Engine { name: "delorean", idle: 850.0, redline: 6400.0, gears: [7.5, 12.5, 18.0, 26.0], cylinders: 4, horn: (392.0, 494.0) },
+        Engine { name: "two_cylinders", idle: 980.0, redline: 5600.0, gears: [5.5, 10.0, 18.5], cylinders: 2, horn: (523.0, 659.0) },
+        Engine { name: "straight_six", idle: 720.0, redline: 5000.0, gears: [6.5, 11.5, 16.5, 23.0], cylinders: 6, horn: (330.0, 415.0) },
+        Engine { name: "pickup", idle: 800.0, redline: 4800.0, gears: [5.5, 10.0, 15.0, 21.0], cylinders: 4, horn: (294.0, 370.0) },
+        Engine { name: "scooter", idle: 1200.0, redline: 6800.0, gears: [4.5, 8.5, 12.5, 17.5], cylinders: 1, horn: (622.0, 740.0) },
+        Engine { name: "racer", idle: 700.0, redline: 5200.0, gears: [16.0], cylinders: 8, horn: (880.0, 1109.0) },
+        Engine { name: "spider", idle: 780.0, redline: 6200.0, gears: [8.0, 13.5, 19.5, 28.0], cylinders: 6, horn: (349.0, 440.0) },
+    ]
+}
+
+pub fn Engine.revs_at(e: Engine, speed: f64, push: f64) -> f64 {
+    let (pace, last) = (speed.abs(), e.gears.len() - 1)
+    let eager: f64 = if push > 1.0 { 1.0 } else { SHIFTS_AT }
+    let gear: u64 = 0
+    while gear < last && pace >= e.gears[gear] * eager { gear += 1 }
+    let from = if gear == 0 { 0.0 } else { e.gears[gear - 1] * 0.5 }
+    let share = ((pace - from) / (e.gears[gear] - from)).clamp(0.0, 1.0)
+    e.idle + (e.redline - e.idle) * share * 0.94 + (if push > 1.0 { 250.0 } else { 0.0 })
+}
+
+@derive(Copy)
+pub struct Drive { pub revs: f64, pub share: f64, pub load: f64 = 0.0, pub slip: f64 = 0.0, pub horn: f64 = 0.0, pub wind: f64 = 0.0 }
+
+pub struct Motor {
+    cylinders: u64
+    horn: (f64, f64)
+    now: Drive
+    wanted: Drive
+    turn: f64 = 0.0
+    fires: u64 = 0
+    late: f64 = 0.0
+    rise: f64 = 0.0
+    puff: f64 = 0.0
+    sin: [f64; 4] = [0.0; 4]
+    cos: [f64; 4] = [0.0; 4]
+    reeds: [f64; 4] = [0.0; 4]
+    muffler: Biquad = Biquad.new(.Low, 300.0, 1.1)
+    squeal: Biquad = Biquad.new(.Band, 820.0, 7.0)
+    reed: Biquad = Biquad.new(.Low, 2100.0, 1.12)
+    hollow: Biquad = Biquad.new(.Low, 620.0, 1.12)
+    random: Random
+}
+
+pub fn Motor.new(engine: Engine) -> Motor {
+    let idle = Drive { revs: engine.idle, share: engine.idle / engine.redline }
+    Motor { cylinders: engine.cylinders, horn: engine.horn, now: idle, wanted: idle, random: Random.new(engine.cylinders.to_u32() * 101) }
+}
+
+pub fn Motor.drive(mut m: Motor, drive: Drive) { m.wanted = drive }
+
+fn Motor.ease(mut m: Motor) {
+    let Drive { revs, share, load, slip, horn, wind } = m.wanted
+    towards(mut m.now.revs, revs, 0.07)
+    towards(mut m.now.share, share, 0.05)
+    towards(mut m.now.load, load, 0.05)
+    towards(mut m.now.slip, slip, 0.03)
+    towards(mut m.now.horn, horn, 0.012)
+    towards(mut m.now.wind, wind, 0.15)
+    m.muffler.retune(.Low, 260.0 + m.now.share * 1500.0 + m.now.load * 1700.0, 1.1)
+    m.squeal.retune(.Band, 820.0 + m.now.slip * 420.0, 7.0)
+}
+
+fn Motor.fire(mut m: Motor) {
+    m.turn -= 1.0
+    m.fires += 1
+    m.late = m.random.between(-0.003, 0.003) * m.cylinders.to_f64()
+    let side: f64 = if (m.fires % m.cylinders) % 2 == 0 { 0.09 } else { -0.09 }
+    let level = 1.0 + m.random.between(-0.08, 0.08) + side
+    for k in 0..4 { m.cos[k] += level * PIPES[k].2 }
+    m.rise = level
+}
+
+pub fn Motor.fill(mut m: Motor, mut out: [f32]) {
+    let count = m.cylinders.to_f64()
+    let still = STILL_AIR.0 + STILL_AIR.1 * count
+    let pipes: [(f64, f64, f64); 4] = [(0.0, 1.0, 0.0); 4]
+    let (step, body, puff_fades) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..out.len() {
+        if i % BLOCK == 0 {
+            m.ease()
+            let rate = m.now.revs / MEASURED_AT
+            for k in 0..4 {
+                let (sin, cos) = (TAU * PIPES[k].0 * rate / RATE).sin_cos()
+                pipes[k] = (sin, cos, (-rate / (PIPES[k].1 * RATE)).exp())
+            }
+            step = m.now.revs / 120.0 * count / RATE
+            puff_fades = (-step / PUFF.1).exp()
+            body = 0.17 * (0.42 + m.now.share * 0.4 + m.now.load * 0.35)
+        }
+        m.turn += step
+        if m.turn >= 1.0 + m.late { m.fire() }
+        if m.turn < PUFF.0 { m.puff += m.rise * step / PUFF.0 } else { m.puff *= puff_fades }
+        let sample = m.puff * (PUFF.2 + m.random.between(-0.05, 0.05)) - still
+        for k in 0..4 {
+            let (sin, cos, keep) = pipes[k]
+            let (wave, swing) = (m.sin[k], m.cos[k])
+            m.sin[k] = (wave * cos + swing * sin) * keep
+            m.cos[k] = (swing * cos - wave * sin) * keep
+            sample += m.sin[k]
+        }
+        let white = m.random.swing()
+        let heard = m.muffler.pass((sample * 1.7 / LOUDEST_STROKE).tanh()) * body
+        heard += m.squeal.pass(white) * 0.075 * m.now.slip + m.hollow.pass(white) * 0.05 * m.now.wind * m.now.wind
+        if m.now.horn > 0.001 {
+            let blare: f64 = 0.0
+            for (k, hz) in indexed([m.horn.0, m.horn.0 * 1.004, m.horn.1, m.horn.1 * 1.004]) {
+                m.reeds[k] = (m.reeds[k] + hz / RATE).fract()
+                blare += EVEN_PEAK * saw(m.reeds[k], hz / RATE)
+            }
+            heard += m.reed.pass(blare) * 0.075 * m.now.horn
+        }
+        out[i] = heard.to_f32()
+    }
+}

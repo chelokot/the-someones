@@ -1,0 +1,56 @@
+namespace sound
+
+const RUMBLE: f64 = 38.0
+const TAKE_APART: u64 = 7919
+const COMMON_REACH: f64 = 16.0
+
+@derive(Copy, Eq)
+pub enum Crowd { Alone, Keys, Steps }
+
+pub struct Sound {
+    pub name: str
+    pub variants: u64 = 1
+    pub seconds: f64 = 0.0
+    pub level: Option<f64> = .None
+    pub reach: f64 = COMMON_REACH
+    pub echo: f64 = 1.0
+    pub rest: f64 = 0.0
+    pub crowd: Crowd = .Alone
+    pub is_tuned: bool = false
+    pub draw: fn(mut Canvas) -> ()
+}
+
+pub fn sounds() -> Vec<Sound> {
+    let all = everyday()
+    let shelves: Vec<Vec<Sound>> = [in_hand(), at_home(), around_town(), in_shops(), at_play(), from_elsewhere()]
+    for shelf in move shelves { std.Vec.append_move(mut all, move shelf) }
+    all
+}
+
+pub fn take(sound: Sound, variant: u64) -> Vec<f32> { take_from(sound, Random.from_name(sound.name), variant) }
+
+fn take_from(sound: Sound, seed: Random, variant: u64) -> Vec<f32> {
+    let canvas = Canvas.new(sound.seconds, seed.apart(variant * TAKE_APART), variant)
+    let draw = sound.draw
+    draw(mut canvas)
+    let out = std.mem.take(mut canvas.out)
+    let .Some(level) = sound.level else { return out }
+    filter(mut out, .High, RUMBLE)
+    fade_edges(mut out, 0.0006, (sound.seconds * 0.2).min(0.12))
+    let gain = gain_of(level - loudness(out))
+    scale(mut out, gain)
+    out
+}
+
+fn numbered<T: Copy>(list: [T]) -> Vec<(f64, T)> { [(i.to_f64(), list[i]) for i in 0..list.len()] }
+
+fn filter(mut out: [f32], pass: Pass, hz: f64) {
+    let biquad = Biquad.new(pass, hz)
+    for i in 0..out.len() { out[i] = biquad.pass(out[i].to_f64()).to_f32() }
+}
+
+fn fade_edges(mut out: [f32], rise: f64, fall: f64) {
+    let (first, last) = (frames_of(rise), frames_of(fall))
+    for i in 0..first { out[i] = (out[i].to_f64() * i.to_f64() / first.to_f64()).to_f32() }
+    for i in 0..last { out[out.len() - 1 - i] = (out[out.len() - 1 - i].to_f64() * i.to_f64() / last.to_f64()).to_f32() }
+}

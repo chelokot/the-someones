@@ -1,0 +1,129 @@
+namespace sound
+
+const SEMITONES: [f64; 7] = [9.0, 11.0, 0.0, 2.0, 4.0, 5.0, 7.0]
+const ACCENT: f64 = 1.5
+const SOFT_HIT: f64 = 0.35
+
+struct Word { pitches: Vec<f64> = [], steps: f64 = 1.0, gain: f64 = 1.0, is_hold: bool = false }
+
+fn is_digit(letter: u8) -> bool { letter >= '0' && letter <= '9' }
+
+fn digit_of(letter: u8) -> f64 { (letter - '0').to_f64() }
+
+fn read_word(text: str, chord: [f64]) -> Word {
+    let word = Word {}
+    let (is_length, place, is_named) = (false, 0.0f64, false)
+    for i in 0..text.len() {
+        let letter = text.byte(i)
+        let last = if word.pitches.is_empty() { 0 } else { word.pitches.len() - 1 }
+        match letter {
+            _ if is_digit(letter) => {
+                if is_length {
+                    word.steps = if place == 0.0 { word.steps * 10.0 + digit_of(letter) } else { word.steps + digit_of(letter) * place }
+                    place /= 10.0
+                } else if is_named {
+                    word.pitches[last] += digit_of(letter) * 12.0
+                    is_named = false
+                } else {
+                    word.pitches.push(chord[digit_of(letter).to_u64()])
+                }
+            },
+            _ if letter >= 'A' && letter <= 'G' => {
+                word.pitches.push(SEMITONES[(letter - 'A').to_u64()] + 12.0)
+                is_named = true
+            },
+            '*' => { word.pitches = chord.to_vec() },
+            '#' => { word.pitches[last] += 1.0 },
+            'b' => { word.pitches[last] -= 1.0 },
+            '\'' => { word.pitches[last] += 12.0 },
+            ',' => { word.pitches[last] -= 12.0 },
+            '!' => { word.gain = ACCENT },
+            '-' => { word.is_hold = true },
+            ':' => {
+                is_length = true
+                word.steps = 0.0
+            },
+            '.' => { if is_length { place = 0.1 } },
+            _ => {},
+        }
+    }
+    word
+}
+
+@derive(Copy)
+struct Manner { step: f64 = 1.0, held: f64 = 0.94, gain: f64 = 0.7, bar: f64 = 4.0 }
+
+fn tune(text: str, manner: Manner = Manner {}) -> Vec<Note> { read_tune(text, manner, []) }
+
+fn read_tune(text: str, manner: Manner, chord: [f64]) -> Vec<Note> {
+    let Manner { step, held, gain, .. } = manner
+    let notes: Vec<Note> = []
+    let (beat, from) = (0.0f64, 0u64)
+    for word in text.split(" ") {
+        let read = read_word(word, chord)
+        let beats = read.steps * step
+        if read.is_hold { for k in from..notes.len() { notes[k].beats += beats * held } }
+        if !read.pitches.is_empty() { from = notes.len() }
+        for midi in read.pitches { notes.push(Note { beat, midi, beats: beats * held, gain: gain * read.gain }) }
+        beat += beats
+    }
+    notes
+}
+
+fn over(harmony: str, pattern: str, manner: Manner = Manner {}) -> Vec<Note> {
+    let notes: Vec<Note> = []
+    let figures = pattern.split("|")
+    let chords = harmony.split(" ")
+    for order in 0..chords.len() {
+        let chord = read_word(chords[order], [])
+        notes.append_move(later(read_tune(figures[order % figures.len()], manner, chord.pitches), order.to_f64() * manner.bar))
+    }
+    notes
+}
+
+fn hits(pattern: str, step: f64, beats: f64) -> Vec<Hit> {
+    let struck: Vec<Hit> = []
+    for at in 0..(beats / step).round().to_u64() {
+        let letter = pattern.byte(at % pattern.len())
+        let gain: f64 = match letter {
+            'x' => 1.0,
+            'o' => SOFT_HIT,
+            _ if is_digit(letter) => digit_of(letter) / 10.0,
+            _ => 0.0,
+        }
+        if gain > 0.0 { struck.push(Hit { beat: at.to_f64() * step, gain }) }
+    }
+    struck
+}
+
+fn scattered(seed: u32, count: u64, beats: f64) -> Vec<Hit> {
+    let random = Random.new(seed)
+    let struck: Vec<Hit> = []
+    for _ in 0..count {
+        let (beat, chance) = (random.next() * beats, random.next())
+        struck.push(Hit { beat, gain: 0.25 + chance * chance * 0.75 })
+    }
+    struck
+}
+
+fn later(notes: [Note], beats: f64) -> Vec<Note> { [Note { beat: note.beat + beats, ..note } for note in notes] }
+
+fn raised(notes: [Note], semitones: f64) -> Vec<Note> { [Note { midi: note.midi + semitones, ..note } for note in notes] }
+
+fn quieter(notes: [Note], share: f64) -> Vec<Note> { [Note { gain: note.gain * share, ..note } for note in notes] }
+
+fn mirrored(notes: [Note], axis: f64) -> Vec<Note> { [Note { midi: axis * 2.0 - note.midi, ..note } for note in notes] }
+
+fn joined(first: [Note], second: [Note]) -> Vec<Note> {
+    let all: Vec<Note> = [note for note in first]
+    for note in second { all.push(note) }
+    all
+}
+
+fn repeated(notes: [Note], every: f64, until: f64) -> Vec<Note> {
+    let all: Vec<Note> = []
+    for round in 0..(until / every).ceil().to_u64() {
+        for note in later(notes, round.to_f64() * every) { if note.beat < until { all.push(note) } }
+    }
+    all
+}

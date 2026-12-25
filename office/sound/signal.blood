@@ -1,0 +1,214 @@
+namespace sound
+
+pub const RATE: f64 = 32000.0
+const TAU: f64 = 6.283185307179586
+const FLAT: f64 = 0.7071067811865476
+const HIGHEST: f64 = 0.47
+const SETTLES: u64 = 96
+const GLIDE_FRAMES: u64 = 16
+
+@derive(Copy)
+pub struct Random { priv state: u32 }
+
+pub fn Random.new(seed: u32) -> Random { Random { state: seed } }
+
+@overflow(wrap)
+pub fn Random.from_name(name: str, start: u32 = 7) -> Random {
+    let state = start
+    for letter in name.chars() { state = state * 31 + letter }
+    Random { state }
+}
+
+@overflow(wrap)
+pub fn Random.apart(r: Random, step: u64) -> Random { Random { state: r.state + step.to_u32() } }
+
+@overflow(wrap)
+@inline
+pub fn Random.next(mut r: Random) -> f64 {
+    r.state += 0x6d2b79f5
+    let mixed = (r.state ^ (r.state >> 15)) * (1 | r.state)
+    mixed = (mixed + (mixed ^ (mixed >> 7)) * (61 | mixed)) ^ mixed
+    (mixed ^ (mixed >> 14)).to_f64() / 4294967296.0
+}
+
+@inline
+fn Random.swing(mut r: Random) -> f64 { r.next() * 2.0 - 1.0 }
+
+pub fn Random.between(mut r: Random, from: f64, to: f64) -> f64 { from + (to - from) * r.next() }
+
+fn Random.under(mut r: Random, count: u64) -> u64 { (r.next() * count.to_f64()).to_u64() }
+
+fn Random.pick<T: std.Clone>(mut r: Random, options: [T]) -> T { options[r.under(options.len())].clone() }
+
+fn Random.gauss(mut r: Random) -> f64 {
+    let far = (-2.0 * (1.0 - r.next()).ln()).sqrt()
+    far * (TAU * r.next()).cos()
+}
+
+fn hz_of(midi: f64) -> f64 { 440.0 * ((midi - 69.0) / 12.0).exp2() }
+
+fn between(from: f64, to: f64, share: f64) -> f64 { from.pow(1.0 - share) * to.pow(share) }
+
+fn gain_of(decibels: f64) -> f64 { 10.0f64.pow(decibels / 20.0) }
+
+fn frames_of(seconds: f64) -> u64 { (seconds * RATE).round().to_u64() }
+
+@inline
+fn fade_over(seconds: f64, frames: f64) -> f64 { (-frames / (seconds * RATE)).exp() }
+
+@derive(Copy, Eq)
+enum Pass { Low, High, Band }
+
+@derive(Copy)
+struct Biquad { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, z1: f64 = 0.0, z2: f64 = 0.0 }
+
+fn Biquad.new(pass: Pass, hz: f64, q: f64 = FLAT) -> Biquad {
+    let (sin, cos) = (TAU * hz.min(RATE * HIGHEST) / RATE).sin_cos()
+    let alpha = sin / (2.0 * q)
+    let whole = 1.0 + alpha
+    let (b0, b1, b2) = match pass {
+        .Low => ((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0),
+        .High => ((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0),
+        .Band => (alpha, 0.0f64, -alpha),
+    }
+    Biquad { b0: b0 / whole, b1: b1 / whole, b2: b2 / whole, a1: -2.0 * cos / whole, a2: (1.0 - alpha) / whole }
+}
+
+fn Biquad.retune(mut b: Biquad, pass: Pass, hz: f64, q: f64) { b = Biquad { z1: b.z1, z2: b.z2, ..Biquad.new(pass, hz, q) } }
+
+@inline
+fn Biquad.pass(mut b: Biquad, sample: f64) -> f64 {
+    let heard = b.b0 * sample + b.z1
+    b.z1 = b.b1 * sample - b.a1 * heard + b.z2
+    b.z2 = b.b2 * sample - b.a2 * heard
+    heard
+}
+
+@derive(Copy)
+struct Hiss { high: Biquad, low: Biquad, level: f64 }
+
+fn Hiss.new(from: f64, to: f64, mut random: Random) -> Hiss {
+    let level = (3.0 * RATE / 2.0 / (to.min(RATE / 2.0) - from)).sqrt()
+    let hiss = Hiss { high: Biquad.new(.High, from), low: Biquad.new(.Low, to), level }
+    for _ in 0..SETTLES { hiss.next(mut random) }
+    hiss
+}
+
+@inline
+fn Hiss.next(mut h: Hiss, mut random: Random) -> f64 { h.level * h.low.pass(h.high.pass(random.swing())) }
+
+@derive(Copy)
+struct Ringing { step: f64, offset: f64, settle: f64, sin: f64 = 0.0, cos: f64 = 1.0, turn_sin: f64 = 0.0, turn_cos: f64 = 1.0, age: u64 = 0 }
+
+fn Ringing.new(hz: f64, starts: f64, glide: f64) -> Ringing {
+    Ringing { step: TAU * hz / RATE, offset: TAU * (starts - hz) / RATE, settle: fade_over(glide, GLIDE_FRAMES.to_f64()) }
+}
+
+@inline
+fn Ringing.next(mut r: Ringing) -> f64 {
+    if r.age == 0 || (r.offset != 0.0 && r.age % GLIDE_FRAMES == 0) {
+        let (sin, cos) = (r.step + r.offset).sin_cos()
+        r.turn_sin = sin
+        r.turn_cos = cos
+        r.offset *= r.settle
+    }
+    r.age += 1
+    let (sin, cos) = (r.sin, r.cos)
+    r.sin = sin * r.turn_cos + cos * r.turn_sin
+    r.cos = cos * r.turn_cos - sin * r.turn_sin
+    sin
+}
+
+@derive(Copy)
+struct Envelope { rise: f64, sustain: f64, level: f64, fade: f64, age: f64 = 0.0 }
+
+@inline
+fn Envelope.next(mut e: Envelope) -> f64 {
+    if e.age > e.sustain { e.level *= e.fade }
+    let rising = if e.age < e.rise { e.age / e.rise } else { 1.0 }
+    e.age += 1.0
+    rising * e.level
+}
+
+@derive(Copy)
+struct Mode { hz: f64, gain: f64, decay: f64, at: f64 = 0.0, attack: f64 = 0.0008, hold: f64 = 0.0, starts: f64 = 1.0, glide: f64 = 0.02 }
+
+@derive(Copy)
+struct Grain { low: f64, high: f64, gain: f64, decay: f64, at: f64 = 0.0, attack: f64 = 0.0008, hold: f64 = 0.0 }
+
+@derive(Copy)
+enum Source { Ringing(Ringing), Hiss(Hiss) }
+
+@derive(Copy)
+struct Strand { waits: u64, frames: u64, envelope: Envelope, source: Source }
+
+fn strand(source: Source, gain: f64, at: f64, attack: f64, hold: f64, decay: f64) -> Strand {
+    let envelope = Envelope { rise: attack * RATE, sustain: (attack + hold) * RATE, level: gain, fade: fade_over(decay, 1.0) }
+    Strand { waits: frames_of(at), frames: ((attack + hold + decay * 8.0) * RATE).ceil().to_u64(), envelope, source }
+}
+
+fn Mode.strand(m: Mode) -> Strand {
+    strand(Source.Ringing(Ringing.new(m.hz, m.hz * m.starts, m.glide)), m.gain, m.at, m.attack, m.hold, m.decay)
+}
+
+fn Grain.strand(g: Grain, mut random: Random) -> Strand {
+    strand(Source.Hiss(Hiss.new(g.low, g.high, mut random)), g.gain, g.at, g.attack, g.hold, g.decay)
+}
+
+fn Strand.add(mut s: Strand, mut out: [f32], mut random: Random) {
+    let from = std.num.min(s.waits, out.len())
+    s.waits -= from
+    let until = std.num.min(from + s.frames, out.len())
+    s.frames -= until - from
+    let envelope = s.envelope
+    match s.source {
+        .Ringing(kept) => {
+            let ringing = kept
+            for i in from..until { out[i] += (envelope.next() * ringing.next()).to_f32() }
+            s.source = Source.Ringing(ringing)
+        },
+        .Hiss(kept) => {
+            let hiss = kept
+            for i in from..until { out[i] += (envelope.next() * hiss.next(mut random)).to_f32() }
+            s.source = Source.Hiss(hiss)
+        },
+    }
+    s.envelope = envelope
+}
+
+fn Strand.pour(s: Strand, mut out: [f32], mut random: Random) {
+    let whole = s
+    whole.add(mut out, mut random)
+}
+
+fn Strand.is_over(s: Strand) -> bool { s.frames == 0 }
+
+const EAR: (f64, f64, f64) = (41.0, 92.0, 818.0)
+const EAR_SMOOTHS: f64 = 0.65
+const EAR_GAIN: f64 = 1.47
+const GLANCE: f64 = 0.05
+
+pub fn loudness(heard: [f32], window: f64 = GLANCE) -> f64 {
+    let (slow, middle, fast) = (1.0 - (-TAU * EAR.0 / RATE).exp(), 1.0 - (-TAU * EAR.1 / RATE).exp(), 1.0 - (-TAU * EAR.2 / RATE).exp())
+    let (deep, low, body, smooth) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let size = frames_of(window)
+    let powers: Vec<f64> = Vec.filled(size, 0.0)
+    let (sum, loudest) = (0.0f64, 0.0f64)
+    for i in 0..heard.len() {
+        let x = heard[i].to_f64()
+        deep += slow * (x - deep)
+        low += middle * (x - deep - low)
+        let near = x - deep - low
+        body += fast * (near - body)
+        smooth += EAR_SMOOTHS * (near - body - smooth)
+        let power = (smooth * EAR_GAIN) * (smooth * EAR_GAIN)
+        sum += power - powers[i % size]
+        powers[i % size] = power
+        loudest = loudest.max(sum)
+    }
+    10.0 * (loudest / size.to_f64()).log10()
+}
+
+fn scale(mut heard: [f32], gain: f64) {
+    for i in 0..heard.len() { heard[i] = (heard[i].to_f64() * gain).to_f32() }
+}

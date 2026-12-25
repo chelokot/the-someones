@@ -1,0 +1,104 @@
+namespace sound
+
+pub const MUSIC_BOX_TEETH: u64 = 9
+pub const MUSIC_BOX_STEPS: u64 = 16
+pub const RUNNER_BARS: u64 = 8
+pub const DANCE_BARS: u64 = 26
+pub const ARCADE_BAR_SECONDS: f64 = 2.0
+const HALF_BEAT: f64 = 0.25
+const FULL_DRUMS_FROM: u64 = 5
+const MOON_HARMONY: str = "A3+C4+E4+A4 F3+A3+C4+F4 C3+G3+C4+E4 G3+B3+D4+G4 A3+C4+E4+A4 F3+A3+C4+F4 G3+B3+D4+G4 E3+G#3+B3+E4"
+const LANES: str = "LDUR"
+const DANCE: [str; 24] = [
+    "L---R---", "L---R---", "D---U---", "L-R-H---", "L-R-L-R-", "D-U-D-U-", "L-D-U-R-", "R-U-D-H-", "L-L-R-R-", "D-LRU---", "R-R-L-L-", "U-RLD---",
+    "H---V---", "H---V---", "L-D-R-U-", "LDURH---", "LR-LR-U-", "DU-DU-R-", "RL-RL-D-", "UD-UD-H-", "LDUR--V-", "RUDL--V-", "LRLRDUDU", "H-V-H---",
+]
+const TOOTH_STEP: f64 = 0.21
+const TINES: [(f64, f64, f64); 3] = [(1.0, 1.0, 0.25), (2.76, 0.34, 0.105), (5.4, 0.12, 0.045)]
+const MUSIC_BOX_PEAK: f64 = 0.7
+
+pub struct Arrow { pub seconds: f64, pub lane: u64 }
+
+pub fn dance_arrows() -> Vec<Arrow> {
+    let arrows: Vec<Arrow> = []
+    for bar in 0..DANCE.len() {
+        for slot in 0..8 {
+            let step = DANCE[bar].byte(slot)
+            for lane in 0..4 {
+                let is_pair = (step == 'H' && lane % 3 == 0) || (step == 'V' && lane % 3 != 0)
+                if step == LANES.byte(lane) || is_pair { arrows.push(Arrow { seconds: (bar + 1).to_f64() * ARCADE_BAR_SECONDS + slot.to_f64() * HALF_BEAT, lane }) }
+            }
+        }
+    }
+    arrows
+}
+
+fn chip_canvas() -> Canvas { Canvas.new(ARCADE_BAR_SECONDS + 0.15, Random.new(808), 0) }
+
+fn moon_chord(bar: u64) -> Vec<f64> { read_word(MOON_HARMONY.split(" ")[bar % RUNNER_BARS], []).pitches }
+
+fn Canvas.backing(mut c: Canvas, bar: u64) {
+    let chord = moon_chord(bar)
+    for i in 0..8 {
+        let hz = hz_of(chord[0] - (if i % 2 == 0 { 12.0 } else { 0.0 }))
+        c.chip(hz, hz, 0.34, 0.21, after: i.to_f64() * HALF_BEAT, shape: .Triangle)
+    }
+    for i in 0..16 {
+        let hz = hz_of(chord[i % 4] + 12.0)
+        c.chip(hz, hz, 0.05, 0.09, after: i.to_f64() * HALF_BEAT / 2.0, shape: .Pulse)
+    }
+}
+
+pub fn runner_bar(bar: u64) -> Vec<f32> {
+    let c = chip_canvas()
+    c.backing(bar)
+    std.mem.take(mut c.out)
+}
+
+pub fn dance_bar(bar: u64) -> Vec<f32> {
+    let c = chip_canvas()
+    if bar == 0 {
+        for beat in 0..4 {
+            let hz: f64 = if beat == 3 { 1320.0 } else { 880.0 }
+            c.chip(hz, hz, 0.16, 0.09, after: beat.to_f64() * HALF_BEAT * 2.0, shape: .Square)
+        }
+    } else if bar == DANCE_BARS - 1 {
+        for (i, midi) in numbered(moon_chord(0)) { c.chip(hz_of(midi + 12.0), hz_of(midi + 12.0), 0.1, 1.4, after: i * 0.09, shape: .Square) }
+    } else {
+        for beat in 0..4 {
+            let at = beat.to_f64() * HALF_BEAT * 2.0
+            c.chip(150.0, 40.0, 0.5, 0.14, after: at, shape: .Triangle)
+            c.chip(16000.0, 16000.0, 0.09, 0.04, after: at + HALF_BEAT, shape: .Dust)
+            if bar >= FULL_DRUMS_FROM && beat % 2 == 1 { c.chip(9000.0, 9000.0, 0.2, 0.13, after: at, shape: .Dust) }
+        }
+        c.backing(bar)
+        let (chord, from) = (moon_chord(bar), bar.to_f64() * ARCADE_BAR_SECONDS)
+        for arrow in dance_arrows() {
+            let hz = hz_of(chord[arrow.lane] + 12.0)
+            if arrow.seconds >= from && arrow.seconds < from + ARCADE_BAR_SECONDS { c.chip(hz, hz, 0.13, 0.4, after: arrow.seconds - from, shape: .Square) }
+        }
+    }
+    std.mem.take(mut c.out)
+}
+
+pub fn play_pins(pins: [u16; 16]) -> Vec<f32> {
+    let step = frames_of(TOOTH_STEP)
+    let whole = step * MUSIC_BOX_STEPS
+    let out: Vec<f32> = Vec.filled(whole * 2, 0.0f32)
+    let random = Random.new(0)
+    for (tooth, hz) in indexed(TEETH) {
+        for at in 0..MUSIC_BOX_STEPS {
+            if (pins[at] >> tooth.to_u16()) & 1 == 1 {
+                for (times, gain, decay) in TINES { Mode { hz: hz * times, gain, decay, at: at.to_f64() * TOOTH_STEP, attack: 0.004 }.strand().pour(mut out, mut random) }
+            }
+        }
+    }
+    let peak: f64 = MUSIC_BOX_PEAK
+    for i in 0..whole {
+        out[i] += out[whole + i]
+        peak = peak.max(out[i].to_f64().abs())
+    }
+    out.truncate(whole)
+    scale(mut out, MUSIC_BOX_PEAK / peak)
+    out
+}

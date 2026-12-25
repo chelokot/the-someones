@@ -1,0 +1,48 @@
+namespace sound
+
+const LINES: u64 = 8
+const LENGTHS: [u64; 8] = [1031, 1327, 1523, 1871, 2053, 2311, 2539, 2801]
+const TO_LEFT: [f64; 8] = [1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0]
+const TO_RIGHT: [f64; 8] = [0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0]
+const LN_1000: f64 = 6.907755278982137
+
+@derive(Copy)
+pub struct Room { pub seconds: f64, pub bright: f64, pub gain: f64, pub low: f64 = 240.0, pub blend: f64 = 0.25 }
+
+pub struct Hall { memories: Vec<Vec<f64>>, at: [u64; 8], low: [f64; 8], keep: [f64; 8], damp: f64, thin: [Biquad; 2], gain: f64, blend: f64 }
+
+pub fn Hall.new(room: Room) -> Hall {
+    let keep: [f64; 8] = [0.0; 8]
+    for i in 0..LINES { keep[i] = (-LN_1000 * LENGTHS[i].to_f64() / RATE / room.seconds).exp() }
+    let thin = Biquad.new(.High, room.low)
+    Hall { memories: [Vec.filled(length, 0.0f64) for length in LENGTHS], at: [0; 8], low: [0.0; 8], keep, damp: 1.0 - (-TAU * room.bright / RATE).exp(), thin: [thin, thin], gain: room.gain, blend: room.blend }
+}
+
+pub fn Hall.add(mut h: Hall, mut left: [f32], mut right: [f32], to_left: [f32], to_right: [f32]) {
+    for i in 0..left.len() {
+        let (sum, near, far) = (0.0f64, 0.0f64, 0.0f64)
+        for k in 0..LINES {
+            h.low[k] += h.damp * (h.memories[k][h.at[k]] - h.low[k])
+            sum += h.low[k]
+            near += h.low[k] * TO_LEFT[k]
+            far += h.low[k] * TO_RIGHT[k]
+        }
+        for k in 0..LINES {
+            let sent = if k % 2 == 0 { to_left[i] } else { to_right[i] }
+            h.memories[k][h.at[k]] = sent.to_f64() + (h.low[k] - sum / 4.0) * h.keep[k]
+            h.at[k] = if h.at[k] + 1 == LENGTHS[k] { 0 } else { h.at[k] + 1 }
+        }
+        left[i] += (h.gain * h.thin[0].pass(near + (far - near) * h.blend)).to_f32()
+        right[i] += (h.gain * h.thin[1].pass(far + (near - far) * h.blend)).to_f32()
+    }
+}
+
+fn saturate(mut out: [f32], drive: f64, gain: f64) {
+    for i in 0..out.len() {
+        let x = (out[i].to_f64() * drive).clamp(-4.9, 4.9)
+        let square = x * x
+        let above = x * (135135.0 + square * (17325.0 + square * (378.0 + square)))
+        let below = 135135.0 + square * (62370.0 + square * (3150.0 + square * 28.0))
+        out[i] = (above / below * gain).to_f32()
+    }
+}

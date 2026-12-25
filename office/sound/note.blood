@@ -1,0 +1,188 @@
+namespace sound
+
+const BLOCK: u64 = 32
+const BLOCK_FRAMES: f64 = 32.0
+const BLOCK_SECONDS: f64 = 0.001
+const SILENT: f64 = 0.00004
+const HIGHEST_OVERTONE: f64 = 14720.0
+const PLUCKED: [f64; 3] = [4.6, 8.3, 11.2]
+const FOREVER: f64 = 1000000.0
+
+struct Register { midi: f64, decay: f64, partials: Vec<f64> }
+
+@derive(Copy)
+struct Wobble { hz: f64, cents: f64 }
+
+@derive(Copy)
+struct Filter { from: f64, to: f64, seconds: f64, resonance: f64 = 0.5 }
+
+@derive(Copy)
+struct Ring { ratio: f64, gain: f64, decay: f64 }
+
+@derive(Copy)
+struct Breath { low: f64, high: f64, gain: f64, decay: Option<f64> = .None }
+
+struct Instrument {
+    attack: f64
+    release: f64
+    damp: f64 = 0.0
+    sustain: f64 = 0.0
+    low: Register
+    high: Register
+    ring: Option<Ring> = .None
+    pluck: f64 = 0.0
+    detune: f64 = 0.0
+    stretch: f64 = 0.0
+    vibrato: Option<Wobble> = .None
+    glide: f64 = 0.0
+    breath: Option<Breath> = .None
+    filter: Option<Filter> = .None
+}
+
+@derive(Copy)
+struct Note { beat: f64, midi: f64, beats: f64, gain: f64 }
+
+@derive(Copy)
+struct Overtone {
+    hz: f64
+    phase: f64
+    step: f64
+    sin: f64 = 0.0
+    cos: f64 = 1.0
+    turn_sin: f64 = 0.0
+    turn_cos: f64 = 1.0
+    beat: f64
+    beat_step: f64
+    body: f64
+    fade: f64
+    let_go: f64
+    swell: f64 = 0.0
+    rise: f64
+    level: f64 = 0.0
+}
+
+@derive(Copy)
+struct Partial { hz: f64, gain: f64, attack: f64, decay: f64, release: f64, phase: f64, beat_hz: f64 = 0.0, beat_phase: f64 = 0.0 }
+
+fn Partial.overtone(p: Partial) -> Overtone {
+    let (sin, cos) = (TAU * p.phase).sin_cos()
+    Overtone {
+        hz: p.hz, phase: p.phase, step: p.hz / RATE, sin, cos, beat: p.beat_phase, beat_step: p.beat_hz * BLOCK_SECONDS, body: p.gain,
+        fade: (-BLOCK_SECONDS / p.decay).exp(), let_go: (-BLOCK_SECONDS / p.release).exp(), rise: 1.0 - (-BLOCK_SECONDS / p.attack).exp(),
+    }
+}
+
+struct Voice {
+    overtones: Vec<Overtone> = []
+    strands: Vec<Strand> = []
+    random: Random
+    seconds: f64 = 0.0
+    is_new: bool = true
+    held: f64 = 0.0
+    sway: Option<Wobble> = .None
+    sway_phase: f64 = 0.0
+    slide_cents: f64 = 0.0
+    slide_seconds: f64 = 0.0
+    filter: Option<Filter> = .None
+}
+
+fn Instrument.sound(i: Instrument, note: Note, held: f64, slides_from: f64, seed: Random) -> Voice {
+    let random = seed
+    let share = ((note.midi - i.low.midi) / (i.high.midi - i.low.midi)).clamp(0.0, 1.0)
+    let decay = between(i.low.decay, i.high.decay, share)
+    let hz = hz_of(note.midi)
+    let sway_phase = random.next()
+    let overtones: Vec<Overtone> = []
+    for k in 0..std.num.min(i.low.partials.len(), i.high.partials.len()) {
+        let order = (k + 1).to_f64()
+        let own = hz * order * (1.0 + i.stretch * order * order).sqrt()
+        if own > HIGHEST_OVERTONE { continue }
+        let gain = note.gain * gain_of(i.low.partials[k] * (1.0 - share) + i.high.partials[k] * share)
+        let dulling = i.damp * k.to_f64()
+        let partial = Partial { hz: own, gain: gain * (1.0 - i.sustain), attack: i.attack, decay: decay / (1.0 + dulling), release: i.release, phase: 0.0 }
+        let tuned = if i.detune > 0.0 { partial.detuned(i.detune, mut random) } else { Partial { phase: if k == 0 { 0.0 } else { random.next() }, ..partial } }
+        overtones.push(tuned.overtone())
+        if i.sustain > 0.0 { overtones.push(Partial { gain: tuned.gain * i.sustain / (1.0 - i.sustain), decay: if dulling > 0.0 { decay / dulling } else { FOREVER }, ..tuned }.overtone()) }
+    }
+    if i.ring is .Some(ring) {
+        if hz * ring.ratio <= HIGHEST_OVERTONE { overtones.push(Partial { hz: hz * ring.ratio, gain: note.gain * ring.gain, attack: i.attack, decay: ring.decay, release: i.release, phase: 0.0 }.overtone()) }
+    }
+    if i.pluck > 0.0 {
+        for ratio in PLUCKED {
+            if hz * ratio <= HIGHEST_OVERTONE { overtones.push(Partial { hz: hz * ratio, gain: note.gain * i.pluck, attack: 0.0006, decay: 0.012, release: i.release, phase: 0.0 }.overtone()) }
+        }
+    }
+    let strands: Vec<Strand> = []
+    if i.breath is .Some(breath) {
+        let hold = if breath.decay.is_some() { 0.0 } else { (held - i.attack).max(0.0) }
+        strands.push(Grain { low: breath.low, high: breath.high, gain: breath.gain * note.gain, decay: breath.decay ?? i.release, attack: i.attack, hold }.strand(mut random))
+    }
+    Voice { overtones, strands, random, held, sway: i.vibrato, sway_phase, slide_cents: (slides_from - note.midi) * 100.0, slide_seconds: i.glide, filter: i.filter }
+}
+
+fn Partial.detuned(p: Partial, cents: f64, mut random: Random) -> Partial {
+    let (flat, sharp) = ((-cents / 1200.0).exp2(), (cents / 1200.0).exp2())
+    let (flat_phase, sharp_phase) = (random.next(), random.next())
+    Partial { hz: p.hz * (sharp + flat) / 2.0, gain: p.gain * 2.0f64.sqrt(), phase: (sharp_phase + flat_phase) / 2.0, beat_hz: p.hz * (sharp - flat) / 2.0, beat_phase: (sharp_phase - flat_phase) / 2.0, ..p }
+}
+
+fn Voice.bend(v: Voice) -> f64 {
+    let cents: f64 = 0.0
+    if v.sway is .Some(sway) { cents += sway.cents * (v.seconds * 3.0).min(1.0) * (TAU * (sway.hz * v.seconds + v.sway_phase)).sin() }
+    if v.slide_seconds > 0.0 { cents += v.slide_cents * (-v.seconds / v.slide_seconds).exp() }
+    (cents / 1200.0).exp2()
+}
+
+fn Voice.join_after(mut v: Voice, seconds: f64) {
+    v.seconds = seconds
+    for k in 0..v.overtones.len() { v.overtones[k].body *= v.overtones[k].fade.pow(seconds / BLOCK_SECONDS) }
+}
+
+fn Voice.add(mut v: Voice, mut out: [f32]) -> bool {
+    v.seconds += BLOCK_SECONDS
+    let is_held = v.seconds < v.held
+    let is_moving = v.sway.is_some() || (v.slide_seconds > 0.0 && v.slide_cents != 0.0)
+    let is_new = v.is_new
+    v.is_new = false
+    let bend = if is_moving { v.bend() } else { 1.0 }
+    let loudest: f64 = 0.0
+    for k in 0..v.overtones.len() {
+        let tone = v.overtones[k]
+        tone.body *= tone.fade
+        if !is_held { tone.body *= tone.let_go }
+        loudest = loudest.max(tone.body)
+        if tone.body < SILENT { continue }
+        tone.swell += (1.0 - tone.swell) * tone.rise
+        tone.beat += tone.beat_step * bend
+        let target = tone.body * tone.swell * (TAU * tone.beat).cos()
+        if v.filter is .Some(filter) {
+            let ratio = tone.hz / (filter.to + (filter.from - filter.to) * (-v.seconds / filter.seconds).exp())
+            let (pass, peak) = (1.0 - ratio * ratio, ratio / filter.resonance)
+            target = target / (pass * pass + peak * peak).sqrt()
+        }
+        if is_moving || is_new {
+            let (sin, cos) = (TAU * tone.step * bend).sin_cos()
+            tone.turn_sin = sin
+            tone.turn_cos = cos
+        }
+        let slope = (target - tone.level) / BLOCK_FRAMES
+        let (sin, cos, level) = (tone.sin, tone.cos, tone.level)
+        for i in 0..BLOCK {
+            out[i] += (level * sin).to_f32()
+            level += slope
+            let next = sin * tone.turn_cos + cos * tone.turn_sin
+            cos = cos * tone.turn_cos - sin * tone.turn_sin
+            sin = next
+        }
+        tone.sin = sin
+        tone.cos = cos
+        tone.level = target
+        v.overtones[k] = tone
+    }
+    let is_heard = loudest >= SILENT
+    for k in 0..v.strands.len() {
+        v.strands[k].add(mut out, mut v.random)
+        is_heard = is_heard || !v.strands[k].is_over()
+    }
+    is_heard
+}

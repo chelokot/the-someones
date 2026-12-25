@@ -1,0 +1,141 @@
+namespace sound
+
+const BENDS_FROM: f64 = 1.3
+const BENDS_FOR: f64 = 0.03
+const STRIKES_IN: f64 = 0.004
+const MIDDLE_C: f64 = 261.63
+
+fn steps_up(steps: f64) -> f64 { MIDDLE_C * (steps / 12.0).exp2() }
+
+fn Canvas.struck(mut c: Canvas, tones: [(f64, f64, f64)]) {
+    for (pitch, level, ring) in tones { c.scoop(Path { from: pitch * BENDS_FROM, via: pitch, after: BENDS_FOR, to: pitch }, level, STRIKES_IN + ring, attack: STRIKES_IN) }
+}
+
+fn Canvas.toll(mut c: Canvas, tones: [(f64, f64, f64)], strikes: [f64], attack: f64 = 0.0) {
+    for after in strikes {
+        for (pitch, level, ring) in tones { c.tone(pitch, level, ring + attack, after: after, attack: attack) }
+    }
+}
+
+fn Canvas.sung(mut c: Canvas, lines: [(f64, f64, f64, f64, f64)], shape: Shape = .Sine, attack: f64 = 0.005) {
+    for (after, from, to, level, lasts) in lines { c.slide(from, to, level, lasts, after: after, shape: shape, attack: attack) }
+}
+
+fn Canvas.blown(mut c: Canvas, winds: [(f64, f64, f64, f64, f64, f64)], attack: f64 = 0.005, pass: Pass = .Band) {
+    for (after, from, to, level, lasts, width) in winds { c.sweep(from, to, level, lasts, after: after, width: width, attack: attack, pass: pass) }
+}
+
+fn Canvas.notes(mut c: Canvas, lines: [(f64, f64, f64, f64, f64)], shape: Shape = .Triangle) {
+    for (after, from, to, level, lasts) in lines { c.slide(from, to, level, lasts, after: after, shape: shape, attack: (lasts * 0.25).min(0.03)) }
+}
+
+fn Canvas.bursts(mut c: Canvas, bursts: [(f64, f64, f64, f64)]) {
+    for (after, pitch, level, lasts) in bursts { c.hiss(pitch, level, lasts, after: after, width: 1.4, attack: 0.001) }
+}
+
+fn Canvas.breath(mut c: Canvas, path: Path, level: f64, lasts: f64, how: Where, press: f64 -> f64) {
+    let (start, length) = c.open(how.after, lasts)
+    let width = if how.pass == .Band { how.width } else { gain_of(how.width) }
+    let band = Biquad.new(how.pass, path.from, width)
+    for i in 0..length {
+        if i % GLIDE_FRAMES == 0 { band.retune(how.pass, path.at(i.to_f64() / RATE, lasts), width) }
+        let share = i.to_f64() / length.to_f64()
+        c.out[start + i] += (band.pass(c.random.swing() * press(share)) * level).to_f32()
+    }
+}
+
+@derive(Copy)
+struct Held { shape: Shape = .Sine, rises: f64, falls: f64, trembles: f64 = 0.0, tremble_hz: f64 = 5.2 }
+
+fn Canvas.held(mut c: Canvas, path: Path, level: f64, lasts: f64, how: Held) {
+    let (start, length) = c.open(0.0, lasts)
+    let (phase, step) = (0.0f64, 0.0f64)
+    for i in 0..length {
+        let at = i.to_f64() / RATE
+        if i % GLIDE_FRAMES == 0 { step = (path.at(at, lasts) + how.trembles * (TAU * how.tremble_hz * at).sin()) / RATE }
+        c.out[start + i] += (level * (at / how.rises).min((lasts - at) / how.falls).min(1.0) * how.shape.at(phase, step)).to_f32()
+        phase = (phase + step).fract()
+    }
+}
+
+fn Canvas.sing_pot(mut c: Canvas, pitch: f64, seconds: f64) {
+    c.held(straight(pitch, pitch), 0.34, seconds + 0.22, rises: 0.05, falls: 0.22, trembles: pitch * 0.004)
+    c.hiss(pitch, 0.12, 0.3, width: 9.0, attack: 0.03)
+}
+
+fn Canvas.hum_along(mut c: Canvas, pitch: f64, seconds: f64) {
+    c.held(straight(pitch / 2.0, pitch / 2.0), 0.12, seconds + 0.22, shape: .Triangle, rises: 0.09, falls: 0.22, trembles: pitch * 0.006)
+    c.hiss(pitch / 2.0, 0.01, 0.3, width: 9.0, attack: 0.03)
+}
+
+fn Canvas.purr(mut c: Canvas) {
+    for (after, lasts, pitch, level) in [(0.0f64, 1.05f64, 24.0f64, 0.8f64), (1.12, 1.2, 27.0, 1.0)] {
+        let (start, length) = c.open(after, lasts)
+        let muffled = Biquad.new(.Low, 420.0, gain_of(1.0))
+        for i in 0..length {
+            let share = i.to_f64() / length.to_f64()
+            let press = (share / 0.22).min((1.0 - share) / 0.78)
+            let throat: f64 = 0.0
+            for hz in [pitch, pitch * (34.0f64 / 1200.0).exp2()] { throat += saw((i.to_f64() * hz / RATE + 0.5).fract(), hz / RATE) }
+            c.out[start + i] += (muffled.pass(throat * press * level * 0.11)).to_f32()
+        }
+    }
+}
+
+fn Canvas.gulp(mut c: Canvas, pitch: f64, throat: f64, after: f64, level: f64, sway: f64) {
+    let own = pitch * sway * c.roll(0.96, 1.04)
+    c.scoop(Path { from: own * 1.18, via: own * 0.72, after: 0.068, to: own * 1.28 }, 0.032 * level, 0.145, after: after, attack: 0.026)
+    c.scoop(Path { from: own * 2.05, via: own * 1.35, after: 0.055, to: own * 1.85 }, 0.008 * level, 0.115, after: after + 0.012, shape: .Triangle, attack: 0.024)
+    c.gust(Path { from: throat * sway, via: 270.0 * sway, after: 0.085, to: 380.0 * sway }, 0.036 * level, 0.16, after: after, width: 2.6, is_brown: true, attack: 0.034)
+}
+
+fn Canvas.touch(mut c: Canvas, rings: [(f64, f64, f64)], from: f64, to: f64, level: f64, lasts: f64) {
+    for (pitch, peak, seconds) in rings { c.slide(pitch * c.roll(0.96, 1.04), pitch * 0.92, peak, seconds, attack: 0.002) }
+    c.sweep(from, to, level, lasts, width: 0.7, attack: 0.002)
+}
+
+fn Canvas.binned(mut c: Canvas, notes: [f64]) {
+    c.slide(240.0, 130.0, 0.22, 0.12, shape: .Triangle, attack: 0.002)
+    for (i, pitch) in numbered(notes) { c.tone(pitch, 0.055, 0.2, after: 0.1 + i * 0.07, shape: .Triangle, attack: 0.004) }
+    for after in [0.0f64, 0.05, 0.11] { c.sweep(2600.0 - after * 9000.0, 700.0, 0.14 - after, 0.07, after: after, width: 1.1, attack: 0.002) }
+}
+
+fn Canvas.bowled(mut c: Canvas, modes: [(f64, f64, f64)], pitch: f64, click: f64) {
+    for (hz, level, ring) in modes { c.tone(hz * pitch, level, 0.0015 + ring, attack: 0.0015) }
+    if click > 0.0 { c.hiss(2600.0 * pitch, click, 0.0215, width: 0.7, attack: 0.0015) }
+}
+
+fn Canvas.whistle_of_train(mut c: Canvas) {
+    for pitch in [659.0f64, 784.0, 988.0] {
+        c.slide(pitch, pitch * 0.97, 0.05, 0.5, shape: .Triangle)
+        c.slide(pitch, pitch * 0.95, 0.05, 0.9, after: 0.55, shape: .Triangle)
+    }
+}
+
+fn Canvas.puff(mut c: Canvas, i: u64, after: f64) { c.hiss(if i % 2 == 1 { 1500.0 } else { 1100.0 }, 0.07, 0.09, after: after) }
+
+fn Canvas.ticks_down(mut c: Canvas, pitch: f64, level: f64, lasts: f64, count: u64) {
+    for i in 0..count {
+        let share = i.to_f64() / count.to_f64()
+        c.hiss(pitch, level * (1.0 - share / 2.0), 0.022, after: lasts * (1.0 - (1.0 - share).sqrt()), width: 3.0)
+    }
+}
+
+fn Canvas.steel(mut c: Canvas, pitch: f64) {
+    for (after, level) in [(0.0f64, 0.35f64), (0.15, 1.0)] {
+        c.slide(118.0 * pitch, 46.0 * pitch, 1.6 * level, 0.13, after: after, attack: 0.0015)
+        for (hz, share, ring) in [(148.0f64, 1.0f64, 0.16f64), (412.0, 0.5, 0.11), (967.0, 0.34, 0.19), (1583.0, 0.16, 0.13)] { c.slide(hz * pitch, hz * pitch * 0.985, share * level, ring, after: after, attack: 0.0015) }
+    }
+    scale(mut c.out, 0.085)
+}
+
+fn Canvas.grind(mut c: Canvas, seconds: f64) {
+    let (start, length) = c.open(0.0, seconds)
+    let body = Biquad.new(.Low, 420.0, gain_of(1.0))
+    let slow: f64 = 0.0
+    for i in 0..length {
+        slow = slow * 0.985 + c.random.swing() * 0.15
+        let press = (0.6 + 0.4 * (i.to_f64() * 0.0392).sin()) * (TAU / 2.0 * i.to_f64() / length.to_f64()).sin().max(0.0).pow(0.4)
+        c.out[start + i] += (2.4 * body.pass(slow * press)).to_f32()
+    }
+}

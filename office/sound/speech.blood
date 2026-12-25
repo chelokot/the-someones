@@ -1,0 +1,167 @@
+namespace sound
+
+const FINAL_STRETCH: f64 = 1.8
+
+@derive(Copy, Eq)
+pub enum Mood { Calm, Happy, Angry, Sad, Flirting, Scared, Shy, Sour, Tired }
+
+@derive(Copy, Eq)
+pub enum Tone { Say, Ask, Exclaim, Trail }
+
+@derive(Copy, Eq)
+pub enum Interjection { Laugh, Giggle, Sigh, Gasp, Hum, Sob, Yawn, Scoff, Cheer, Ouch }
+
+@derive(Copy)
+struct Temper { pitch: f64 = 0.0, range: f64 = 1.0, pace: f64 = 1.0, loud: f64 = 0.0, breath: f64 = 0.0, rough: f64 = 0.0, bright: f64 = 1.0, drawl: f64 = 1.0, tremble: f64 = 0.0, bounce: f64 = 0.0, falls: f64 = 0.0 }
+
+fn Mood.temper(m: Mood) -> Temper {
+    match m {
+        .Calm => Temper {},
+        .Happy => Temper { pitch: 2.5, range: 1.5, pace: 1.14, loud: 2.0, bright: 1.35, bounce: 2.5 },
+        .Angry => Temper { pitch: 2.0, range: 1.25, pace: 1.12, loud: 5.0, rough: 0.45, bright: 2.0, drawl: 0.75, falls: 3.0 },
+        .Sad => Temper { pitch: -2.0, range: 0.55, pace: 0.74, loud: -4.0, breath: 0.18, bright: 0.6, drawl: 1.35, tremble: 0.35, falls: 2.5 },
+        .Flirting => Temper { pitch: -1.0, range: 1.35, pace: 0.8, loud: -2.0, breath: 0.25, bright: 0.75, drawl: 1.7, bounce: -2.5 },
+        .Scared => Temper { pitch: 5.0, range: 0.8, pace: 1.3, loud: -1.0, breath: 0.2, drawl: 0.8, tremble: 1.1 },
+        .Shy => Temper { pitch: 1.0, range: 0.6, pace: 0.9, loud: -6.0, breath: 0.25, bright: 0.7 },
+        .Sour => Temper { pitch: -2.0, range: 0.7, pace: 0.92, loud: 0.0, rough: 0.3, drawl: 1.3, falls: 2.0 },
+        .Tired => Temper { pitch: -3.0, range: 0.5, pace: 0.72, loud: -4.0, breath: 0.15, rough: 0.25, bright: 0.6, drawl: 1.4, falls: 1.5 },
+    }
+}
+
+fn Throat.feeling(t: Throat, temper: Temper) -> Throat {
+    Throat {
+        pitch: t.pitch * (temper.pitch / 12.0).exp2(), breath: t.breath + temper.breath, rough: t.rough + temper.rough, pace: t.pace * temper.pace,
+        lilt: t.lilt * temper.range, bright: t.bright * temper.bright, tremble: t.tremble + temper.tremble, ..t
+    }
+}
+
+pub fn Throat.says(t: Throat, topics: [str], tone: Tone, mood: Mood, seed: u32) -> Speech {
+    let temper = mood.temper()
+    let throat = t.feeling(temper)
+    let random = Random.new(seed)
+    let words: Vec<Spoken> = []
+    for topic in topics {
+        if random.next() < 0.45 { words.push(little_word(mut random)) }
+        words.push(gibberish(topic))
+    }
+    if tone == .Ask && random.next() < 0.6 { words.push(little_word(mut random)) }
+    let speech = Speech { subtitle: "", throat, random }
+    let count: u64 = 0
+    for word in words { count += word.syllables.len() }
+    let (order, accents) = (0u64, 0u64)
+    for w in 0..words.len() {
+        let pause = random.next()
+        if w > 0 && w % 3 == 0 && pause < 0.5 { speech.rest(random.between(0.1, 0.24) / throat.pace) }
+        for syllable in words[w].syllables {
+            let is_last = order + 1 == count
+            let share = if count > 1 { order.to_f64() / (count - 1).to_f64() } else { 0.0 }
+            let lift = if syllable.is_stressed { 3.2 + (if accents % 2 == 0 { temper.bounce } else { -temper.bounce * 0.4 }) } else { -0.8 }
+            let middle = (1.6 - share * 3.6 + lift + random.between(-0.8, 0.8)) * throat.lilt
+            let tail = 5.0 * throat.lilt
+            let (from, to) = if !is_last { (middle - 0.8, middle + 0.6 - (if syllable.is_stressed { temper.falls } else { 0.0 })) } else {
+                match tone {
+                    .Say => (middle, -tail - temper.falls),
+                    .Ask => (middle * 0.3, tail * 2.0),
+                    .Exclaim => (middle + tail * 0.9, middle - tail * 0.5 - temper.falls),
+                    .Trail => (middle, middle + 1.0),
+                }
+            }
+            let push: f64 = if tone == .Exclaim { 2.5 } else { 0.0 }
+            let loud = gain_of(temper.loud + push) * (if syllable.is_stressed { 1.0 } else { 0.7 }) * (if is_last && tone == .Say { 0.8 } else { 1.0 })
+            let stretch = (if syllable.is_stressed { 1.35 } else { 0.85 }) * (if is_last { FINAL_STRETCH * temper.drawl } else { 1.0 }) * (if syllable.is_stressed { temper.drawl.sqrt() } else { 1.0 })
+            speech.pronounce(syllable.phones, from, to, loud, stretch / throat.pace, 1.0 / throat.pace)
+            if syllable.is_stressed { accents += 1 }
+            order += 1
+        }
+    }
+    speech.subtitle = subtitle(words, tone)
+    speech
+}
+
+fn subtitle(words: [Spoken], tone: Tone) -> str {
+    let joined = ""
+    for word in words { joined = if joined == "" { word.spelled.clone() } else { "$joined ${word.spelled}" } }
+    let text = "${std.text.upper(joined[0..1])}${joined[1..]}"
+    match tone {
+        .Say => "$text.",
+        .Ask => "$text?",
+        .Exclaim => "$text!",
+        .Trail => "$text...",
+    }
+}
+
+fn Speech.rest(mut s: Speech, seconds: f64) {
+    let last = s.moments[s.moments.len() - 1]
+    s.add(Phone { voice: 0.0, breath: 0.0, hiss: 0.0, open: 0.1, ..last.phone }, seconds, last.to, last.to, last.loud)
+}
+
+fn Speech.pronounce(mut s: Speech, phones: [Phone], from: f64, to: f64, loud: f64, vowels: f64, others: f64) {
+    let whole: f64 = 0.0
+    for phone in phones { whole += phone.seconds * (if phone.is_vowel { vowels } else { others }) }
+    let gone: f64 = 0.0
+    for i in 0..phones.len() {
+        let next = phones[std.num.min(i + 1, phones.len() - 1)]
+        let phone = if phones[i].is_shaped_by_next { Phone { first: next.first, second: next.second, third: next.third, open: next.open, ..phones[i] } } else { phones[i] }
+        let seconds = phone.seconds * (if phone.is_vowel { vowels } else { others })
+        s.add(phone, seconds, from + (to - from) * gone / whole, from + (to - from) * (gone + seconds) / whole, loud)
+        gone += seconds
+    }
+}
+
+struct Outburst { sounded: str, pitches: Vec<(f64, f64)>, stretch: f64, breath: f64 = 0.0, tremble: f64 = 0.0, loud: f64 = 1.0, gap: f64 = 0.0, written: str }
+
+fn Interjection.outburst(i: Interjection) -> Outburst {
+    match i {
+        .Laugh => Outburst { sounded: "h a", pitches: [(5.0, 9.0), (8.0, 6.0), (6.5, 4.5), (5.0, 3.0), (3.0, 0.0)], stretch: 0.8, breath: 0.1, loud: 1.4, gap: 0.035, written: "Ha ha ha!" },
+        .Giggle => Outburst { sounded: "h ee", pitches: [(9.0, 11.0), (12.0, 10.0), (10.0, 12.0), (12.0, 9.0), (10.0, 8.0), (8.0, 5.0)], stretch: 0.6, breath: 0.15, gap: 0.02, written: "Hee hee!" },
+        .Sigh => Outburst { sounded: "h a uh", pitches: [(3.0, -5.0)], stretch: 4.0, breath: 0.55, loud: 0.7, written: "Haah..." },
+        .Gasp => Outburst { sounded: "h h h a", pitches: [(6.0, 9.0)], stretch: 0.9, breath: 0.7, written: "Hah!" },
+        .Hum => Outburst { sounded: "m m", pitches: [(0.0, 1.0), (4.0, 3.0), (2.0, -2.0)], stretch: 1.6, loud: 0.8, written: "Mm-hm-hm" },
+        .Sob => Outburst { sounded: "h uh", pitches: [(5.0, 3.0), (6.0, 3.0), (4.0, 2.0), (7.0, -1.0)], stretch: 1.6, breath: 0.25, tremble: 1.4, gap: 0.09, written: "Huh-huh..." },
+        .Yawn => Outburst { sounded: "h a ow", pitches: [(-2.0, 5.0), (5.0, -6.0)], stretch: 3.4, breath: 0.35, loud: 0.8, written: "Aaaow..." },
+        .Scoff => Outburst { sounded: "p h uh", pitches: [(-1.0, -5.0)], stretch: 0.8, breath: 0.5, written: "Pfuh." },
+        .Cheer => Outburst { sounded: "w oo", pitches: [(2.0, 11.0), (12.0, 6.0)], stretch: 2.4, loud: 1.7, written: "Woo-hoo!" },
+        .Ouch => Outburst { sounded: "ow", pitches: [(10.0, 1.0)], stretch: 1.8, loud: 1.6, written: "Ow!" },
+    }
+}
+
+pub fn Throat.utters(t: Throat, noise: Interjection, seed: u32) -> Speech {
+    let outburst = noise.outburst()
+    let random = Random.new(seed)
+    let shift = random.between(-1.0, 1.0)
+    let speech = Speech { subtitle: outburst.written.clone(), throat: Throat { breath: t.breath + outburst.breath, tremble: t.tremble + outburst.tremble, ..t }, random }
+    let phones = all_phones(outburst.sounded)
+    for (from, to) in outburst.pitches {
+        if outburst.gap > 0.0 && speech.seconds > 0.0 { speech.rest(outburst.gap) }
+        speech.pronounce(phones, from * t.lilt + shift, to * t.lilt + shift, outburst.loud, outburst.stretch * random.between(0.92, 1.08) / t.pace, (outburst.stretch / t.pace).clamp(0.7, 1.4))
+    }
+    speech
+}
+
+pub fn Throat.sings(t: Throat, melody: str, beats_per_minute: f64, seed: u32) -> Speech {
+    let random = Random.new(seed)
+    let notes = tune(melody)
+    let beat = 60.0 / beats_per_minute
+    let own = 69.0 + 12.0 * (t.pitch / 440.0).log2()
+    let middle: f64 = 0.0
+    for note in notes { middle += note.midi / notes.len().to_f64() }
+    let octave = ((own + 5.0 - middle) / 12.0).round() * 12.0
+    let speech = Speech { subtitle: "La la la", throat: Throat { tremble: t.tremble + 0.45, rough: t.rough * 0.5, ..t }, random }
+    for note in notes {
+        let pitch = note.midi + octave - own
+        let waits = note.beat * beat - speech.seconds
+        if waits > 0.05 && speech.seconds > 0.0 { speech.rest(waits) }
+        let consonant = phones_of(random.pick(["l", "d", "m", "y"]))
+        let vowels = phones_of(random.pick(["a", "a", "ee", "oo", "ay"]))
+        let (short, long) = (seconds_of(consonant), seconds_of(vowels))
+        speech.pronounce(consonant, pitch, pitch, 1.0, 1.0, 1.0)
+        speech.pronounce(vowels, pitch, pitch, 1.1, ((note.beats * beat - short) / long).max(0.4), 1.0)
+    }
+    speech
+}
+
+fn seconds_of(phones: [Phone]) -> f64 {
+    let seconds: f64 = 0.0
+    for phone in phones { seconds += phone.seconds }
+    seconds
+}

@@ -1,0 +1,264 @@
+namespace sound
+
+const MOST_TAKES: u64 = 24
+const INAUDIBLE: f64 = 0.000178
+const HEADROOM: f64 = 0.85
+const CROWD_REMEMBERS: f64 = 0.7
+const CROWD_MASKS: f64 = 0.1
+const FADES_OUT: f64 = 0.09
+const FOLLOWS: f64 = 0.12
+pub const COMMON_ROOM: Room = Room { seconds: 1.2, bright: 950.0, gain: 1.85, low: 130.0 }
+const SQUEEZE: (f64, f64, f64) = (0.2, 18.0, 0.6667)
+const MAKEUP: f64 = 1.29
+
+@derive(Copy)
+pub struct Volumes { pub master: f64 = 1.0, pub weather: f64 = 0.37, pub music: f64 = 0.85, pub effects: f64 = 1.0, pub voices: f64 = 1.0 }
+
+@derive(Copy)
+struct Strip { heard: Heard, gain: f64, echo: f64, pan: f64, cutoff: f64, tones: [Biquad; 2], is_leaving: bool = false }
+
+fn Strip.new(heard: Heard, gain: f64) -> Strip {
+    let tone = Biquad.new(.Low, heard.cutoff)
+    Strip { heard, gain, echo: gain * heard.echo / heard.gain, pan: heard.pan, cutoff: heard.cutoff, tones: [tone, tone] }
+}
+
+struct Desk { left: Vec<f32>, right: Vec<f32>, sends: [Vec<f32>; 2] }
+
+fn Strip.mix(mut s: Strip, mut desk: Desk, near: [f32], far: [f32], is_stereo: bool, volume: f64) {
+    let count = near.len()
+    let settles = 1.0 - (-count.to_f64() / RATE / (if s.is_leaving { FADES_OUT } else { FOLLOWS })).exp()
+    let (from, echo_from) = (s.gain, s.echo)
+    let (gain, echo) = if s.is_leaving { (0.0f64, 0.0f64) } else { (s.heard.gain, s.heard.echo) }
+    s.gain += (gain - s.gain) * settles
+    s.echo += (echo - s.echo) * settles
+    s.pan += (s.heard.pan - s.pan) * settles
+    if (s.heard.cutoff - s.cutoff).abs() > 1.0 {
+        s.cutoff += (s.heard.cutoff - s.cutoff) * settles
+        for side in 0..2 { s.tones[side].retune(.Low, s.cutoff, FLAT) }
+    }
+    let (sin, cos) = ((s.pan.clamp(-1.0, 1.0) + 1.0) * TAU / 8.0).sin_cos()
+    let spread: (f64, f64) = if is_stereo { ((cos * 1.414).min(1.0), (sin * 1.414).min(1.0)) } else { (cos, sin) }
+    for i in 0..count {
+        let share = i.to_f64() / count.to_f64()
+        let level = (from + (s.gain - from) * share) * volume
+        let sent = (echo_from + (s.echo - echo_from) * share) * volume
+        let one = s.tones[0].pass(near[i].to_f64())
+        let other = if is_stereo { s.tones[1].pass(far[i].to_f64()) } else { one }
+        desk.left[i] += (one * level * spread.0).to_f32()
+        desk.right[i] += (other * level * spread.1).to_f32()
+        desk.sends[0][i] += (one * sent).to_f32()
+        desk.sends[1][i] += (other * sent).to_f32()
+    }
+}
+
+fn Strip.is_silent(s: Strip) -> bool { s.is_leaving && s.gain < INAUDIBLE && s.echo < INAUDIBLE }
+
+@derive(Copy)
+struct Playback { take: u64, at: f64, rate: f64, waits: u64, loudness: f64, strip: Strip }
+
+enum Performer { Music(Player), Voice(Speech), Guitar(Guitar), Motor(Motor), Backdrop(Backdrop) }
+
+struct Channel { id: u64, source: Performer, strip: Strip }
+
+pub struct Stage {
+    pub volumes: Volumes = Volumes {}
+    takes: Vec<Vec<f32>> = []
+    playbacks: Vec<Playback> = []
+    channels: Vec<Channel> = []
+    desk: Desk = Desk { left: [], right: [], sends: [[], []] }
+    near: Vec<f32> = []
+    far: Vec<f32> = []
+    room: Hall = Hall.new(COMMON_ROOM)
+    crowds: [f64; 2] = [0.0; 2]
+    squeezed: f64 = 0.0
+}
+
+pub fn Stage.enters(mut s: Stage, room: Room) { s.room = Hall.new(room) }
+
+pub fn Stage.keeps(mut s: Stage, move take: Vec<f32>) -> u64 {
+    s.takes.push(take)
+    s.takes.len() - 1
+}
+
+fn Stage.blends(mut s: Stage, crowd: Crowd, loudness: f64) -> f64 {
+    let place: u64 = match crowd {
+        .Alone => return 1.0,
+        .Keys => 0,
+        .Steps => 1,
+    }
+    let recent = s.crowds[place]
+    let power = loudness * loudness
+    if power < recent * CROWD_MASKS { return 0.0 }
+    let share = 1.0 / (1.0 + recent / power).sqrt()
+    s.crowds[place] = recent + power * share * share
+    share
+}
+
+pub fn Stage.strikes(mut s: Stage, take: u64, sound: Sound, heard: Heard, gain: f64 = 1.0, semitones: f64 = 0.0) {
+    let level = gain_of(sound.level ?? -30.0)
+    let presence = heard.gain * gain * s.blends(sound.crowd, heard.gain * gain * level)
+    let loudness = presence * level
+    if loudness < INAUDIBLE { return }
+    let placed = Heard { gain: presence, echo: sound.echo * heard.echo * presence / heard.gain, ..heard }
+    let playback = Playback { take, at: 0.0, rate: (semitones / 12.0).exp2(), waits: frames_of(heard.delay), loudness, strip: Strip.new(placed, presence) }
+    if s.playbacks.len() < MOST_TAKES {
+        s.playbacks.push(playback)
+        return
+    }
+    let quietest: u64 = 0
+    for k in 1..s.playbacks.len() { if s.playbacks[k].loudness < s.playbacks[quietest].loudness { quietest = k } }
+    if s.playbacks[quietest].loudness < loudness { s.playbacks[quietest] = playback }
+}
+
+fn Stage.opens(mut s: Stage, id: u64, move source: Performer, heard: Heard, gain: f64) {
+    s.leaves(id)
+    s.channels.push(Channel { id, source, strip: Strip.new(heard, gain) })
+}
+
+pub fn Stage.plays(mut s: Stage, id: u64, move score: Score, from_seconds: f64, heard: Heard) { s.opens(id, Performer.Music(Player.new(score, from_seconds)), heard, 0.0) }
+
+pub fn Stage.says(mut s: Stage, id: u64, move speech: Speech, heard: Heard) { s.opens(id, Performer.Voice(speech), heard, heard.gain) }
+
+pub fn Stage.starts(mut s: Stage, id: u64, engine: Engine, heard: Heard) { s.opens(id, Performer.Motor(Motor.new(engine)), heard, 0.0) }
+
+pub fn Stage.surrounds(mut s: Stage, id: u64, ambience: Ambience, heard: Heard) { s.opens(id, Performer.Backdrop(Backdrop.new(ambience)), heard, 0.0) }
+
+pub fn Stage.takes_guitar(mut s: Stage, id: u64, kind: GuitarKind, heard: Heard) { s.opens(id, Performer.Guitar(Guitar.new(kind)), heard, heard.gain) }
+
+pub fn Stage.strums(mut s: Stage, id: u64, chord: u64) {
+    for channel in move std.mem.replace(mut s.channels, []) {
+        let Channel { id: own, source, strip } = channel
+        let played = match move source {
+            .Guitar(kept) => {
+                let guitar = kept
+                if own == id { guitar.play(chord) }
+                Performer.Guitar(guitar)
+            },
+            other => other,
+        }
+        s.channels.push(Channel { id: own, source: played, strip })
+    }
+}
+
+pub fn Stage.drives(mut s: Stage, id: u64, drive: Drive) {
+    for channel in move std.mem.replace(mut s.channels, []) {
+        let Channel { id: own, source, strip } = channel
+        let driven = match move source {
+            .Motor(kept) => {
+                let motor = kept
+                if own == id { motor.drive(drive) }
+                Performer.Motor(motor)
+            },
+            other => other,
+        }
+        s.channels.push(Channel { id: own, source: driven, strip })
+    }
+}
+
+pub fn Stage.moves(mut s: Stage, id: u64, heard: Heard) { for k in 0..s.channels.len() { if s.channels[k].id == id && !s.channels[k].strip.is_leaving { s.channels[k].strip.heard = heard } } }
+
+pub fn Stage.leaves(mut s: Stage, id: u64) { for k in 0..s.channels.len() { if s.channels[k].id == id { s.channels[k].strip.is_leaving = true } } }
+
+fn Stage.fill_takes(mut s: Stage, count: u64) {
+    let kept: u64 = 0
+    for k in 0..s.playbacks.len() {
+        let playback = s.playbacks[k]
+        let length = s.takes[playback.take].len()
+        for i in 0..count {
+            s.near[i] = 0.0f32
+            if playback.waits > 0 {
+                playback.waits -= 1
+                continue
+            }
+            let whole = playback.at.to_u64()
+            if whole + 1 < length {
+                let (one, next) = (s.takes[playback.take][whole], s.takes[playback.take][whole + 1])
+                s.near[i] = one + (next - one) * playback.at.fract().to_f32()
+            }
+            playback.at += playback.rate
+        }
+        playback.strip.mix(mut s.desk, s.near, s.near, false, s.volumes.effects)
+        s.playbacks[k] = playback
+        if playback.at.to_u64() < length {
+            s.playbacks.swap(kept, k)
+            kept += 1
+        }
+    }
+    s.playbacks.truncate(kept)
+}
+
+fn Stage.fill_channels(mut s: Stage) {
+    for channel in move std.mem.replace(mut s.channels, []) {
+        let Channel { id, source, strip } = channel
+        let (is_stereo, is_over, volume) = (true, false, s.volumes.music)
+        let filled = match move source {
+            .Music(kept) => {
+                let player = kept
+                player.fill(mut s.near, mut s.far)
+                Performer.Music(player)
+            },
+            .Backdrop(kept) => {
+                let backdrop = kept
+                backdrop.fill(mut s.near, mut s.far)
+                volume = s.volumes.weather
+                Performer.Backdrop(backdrop)
+            },
+            .Voice(kept) => {
+                let speech = kept
+                speech.fill(mut s.near)
+                is_stereo = false
+                is_over = speech.is_over()
+                volume = s.volumes.voices
+                Performer.Voice(speech)
+            },
+            .Guitar(kept) => {
+                let guitar = kept
+                guitar.fill(mut s.near)
+                is_stereo = false
+                Performer.Guitar(guitar)
+            },
+            .Motor(kept) => {
+                let motor = kept
+                motor.fill(mut s.near)
+                is_stereo = false
+                volume = s.volumes.effects
+                Performer.Motor(motor)
+            },
+        }
+        let mixed = strip
+        mixed.mix(mut s.desk, s.near, s.far, is_stereo, volume)
+        if !is_over && !mixed.is_silent() { s.channels.push(Channel { id, source: filled, strip: mixed }) }
+    }
+}
+
+pub fn Stage.fill(mut s: Stage, mut left: [f32], mut right: [f32]) {
+    let count = left.len()
+    s.desk = Desk { left: Vec.filled(count, 0.0f32), right: Vec.filled(count, 0.0f32), sends: [Vec.filled(count, 0.0f32), Vec.filled(count, 0.0f32)] }
+    s.near = Vec.filled(count, 0.0f32)
+    s.far = Vec.filled(count, 0.0f32)
+    let forgets = (-count.to_f64() / RATE / CROWD_REMEMBERS).exp()
+    for k in 0..2 { s.crowds[k] *= forgets }
+    s.fill_takes(count)
+    s.fill_channels()
+    s.room.add(mut s.desk.left, mut s.desk.right, s.desk.sends[0], s.desk.sends[1])
+    let (rises, falls) = (1.0 - fade_over(0.004, 1.0), 1.0 - fade_over(0.14, 1.0))
+    let master = HEADROOM * s.volumes.master
+    let gain: f64 = 1.0
+    for i in 0..count {
+        let (one, other) = (s.desk.left[i].to_f64() * master, s.desk.right[i].to_f64() * master)
+        let peak = one.abs().max(other.abs())
+        s.squeezed += (peak - s.squeezed) * (if peak > s.squeezed { rises } else { falls })
+        if i % GLIDE_FRAMES == 0 { gain = squeeze(s.squeezed) }
+        left[i] = (one * gain).to_f32()
+        right[i] = (other * gain).to_f32()
+    }
+    saturate(mut left, 1.0, 1.0)
+    saturate(mut right, 1.0, 1.0)
+}
+
+fn squeeze(peak: f64) -> f64 {
+    if peak <= SQUEEZE.0 { return MAKEUP }
+    let over = 20.0 * (peak / SQUEEZE.0).log10()
+    let (knee, share) = (SQUEEZE.1, SQUEEZE.2)
+    MAKEUP * gain_of(-(if over < knee { share * over * over / (2.0 * knee) } else { share * (over - knee / 2.0) }))
+}

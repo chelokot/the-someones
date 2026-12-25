@@ -1,0 +1,241 @@
+namespace sound
+
+const AIR_FRAMES: u64 = 32
+const GUSTS: f64 = 448.0
+const EDGE: (f64, f64) = (0.006, 0.012)
+const LONGEST_ATTACK: f64 = 0.45
+const SILENCE: f64 = 0.0001
+const EVEN_PEAK: f64 = 0.8487
+const CHIP_FADE: f64 = 0.004
+const BROWN: (f64, f64, f64) = (0.04, 1.04, 2.4)
+
+pub struct Canvas { out: Vec<f32>, random: Random, variant: u64 }
+
+fn Canvas.new(seconds: f64, random: Random, variant: u64) -> Canvas { Canvas { out: Vec.filled(frames_of(seconds), 0.0f32), random, variant } }
+
+fn Canvas.roll(mut c: Canvas, from: f64, to: f64) -> f64 { c.random.between(from, to) }
+
+fn Canvas.mode(mut c: Canvas, mode: Mode) { mode.strand().pour(mut c.out, mut c.random) }
+
+fn Canvas.grain(mut c: Canvas, grain: Grain) { grain.strand(mut c.random).pour(mut c.out, mut c.random) }
+
+@derive(Copy)
+struct Body { low: f64, high: f64, modes: u64, tilt: f64, ring: f64, damping: f64 }
+
+@derive(Copy)
+struct Impact { at: f64, contact: f64, gain: f64 = 1.0, pitch: f64 = 1.0 }
+
+fn Canvas.impact(mut c: Canvas, body: Body, hit: Impact) { strike_body(mut c.out, mut c.random, body, hit) }
+
+fn strike_body(mut out: [f32], mut random: Random, body: Body, hit: Impact) {
+    let shape = Random.new(body.modes.to_u32())
+    let count = body.modes.to_f64()
+    for i in 0..body.modes {
+        let natural = body.low * (body.high / body.low).pow((i.to_f64() + shape.next()) / count)
+        let hz = natural * hit.pitch
+        let edge = (TAU / 2.0 * (i.to_f64() + 0.5) / count).sin().sqrt()
+        let soft = 2.0 * hz * hit.contact
+        let colour = edge * (natural / 1000.0).pow(body.tilt / 6.0) / (1.0 + soft * soft)
+        let side: f64 = if shape.next() < 0.5 { -1.0 } else { 1.0 }
+        let mode = Mode { hz, gain: hit.gain * colour * side * random.between(0.2, 1.0), decay: body.ring * (1000.0 / hz).pow(body.damping), at: hit.at }
+        mode.strand().pour(mut out, mut random)
+    }
+}
+
+fn swell(share: f64, peak: f64) -> f64 { (TAU / 4.0 * (if share < peak { share / peak } else { (1.0 - share) / (1.0 - peak) })).sin() }
+
+@derive(Copy)
+struct Friction { at: f64 = 0.0, seconds: f64, peak: f64 = 0.5, low: f64, high: f64, gain: f64, grain: f64 }
+
+fn Canvas.span(c: Canvas, at: f64, seconds: f64) -> (u64, u64) {
+    let start = std.num.min(frames_of(at), c.out.len())
+    (start, std.num.min(frames_of(seconds), c.out.len() - start))
+}
+
+fn Canvas.friction(mut c: Canvas, rub: Friction) {
+    let hiss = Hiss.new(rub.low, rub.high, mut c.random)
+    let (start, length) = c.span(rub.at, rub.seconds)
+    let roughness = Biquad.new(.Low, rub.grain)
+    let lift = (RATE / rub.grain).sqrt() * 1.6
+    for i in 0..length {
+        let flutter = (roughness.pass(c.random.swing()).abs() * lift).min(2.2)
+        let press = swell((i.to_f64() + 0.5) / length.to_f64(), rub.peak)
+        c.out[start + i] += (rub.gain * press * press.sqrt() * (0.35 + flutter * 0.65) * hiss.next(mut c.random)).to_f32()
+    }
+}
+
+@derive(Copy)
+struct Creak { at: f64, seconds: f64, from: f64, to: f64, gain: f64 }
+
+fn Canvas.creak(mut c: Canvas, body: Body, creak: Creak) {
+    let place = Random.new((c.random.next() * 4294967296.0).to_u32())
+    let share: f64 = 0.0
+    while share < 1.0 {
+        let gain = creak.gain * (TAU / 2.0 * share).sin() * c.roll(0.4, 1.0)
+        let again = Random.new(place.state)
+        let slip = Impact { at: creak.at + share * creak.seconds, gain, contact: 0.00009, pitch: c.roll(0.97, 1.03) }
+        strike_body(mut c.out, mut again, body, slip)
+        share += c.roll(0.75, 1.25) / (creak.from + (creak.to - creak.from) * share) / creak.seconds
+    }
+}
+
+@derive(Copy)
+struct Squeak { at: f64, seconds: f64, path: [f64; 3], rough: f64, overtones: [f64; 4], gain: f64 }
+
+fn Canvas.squeak(mut c: Canvas, squeak: Squeak) {
+    let start = frames_of(squeak.at)
+    let length = frames_of(squeak.seconds)
+    let shares = [share * c.roll(0.5, 1.0) for share in squeak.overtones]
+    let (phase, drift, grip, next_grip) = (0.0f64, 1.0f64, 1.0f64, 1.0f64)
+    for i in 0..length {
+        let share = i.to_f64() / length.to_f64() * 2.0
+        let hz = if share < 1.0 { squeak.path[0] + (squeak.path[1] - squeak.path[0]) * share } else { squeak.path[1] + (squeak.path[2] - squeak.path[1]) * (share - 1.0) }
+        phase += hz * drift / RATE
+        if phase >= 1.0 {
+            phase -= 1.0
+            drift = c.roll(1.0 - squeak.rough, 1.0 + squeak.rough)
+            grip = next_grip
+            next_grip = c.roll(1.0 - squeak.rough * 4.0, 1.0)
+        }
+        let edge = (i.to_f64() / (EDGE.0 * RATE)).min((length - i).to_f64() / (EDGE.1 * RATE)).min(1.0)
+        let wave: f64 = 0.0
+        for k in 0..shares.len() { wave += shares[k] * (TAU * (k + 1).to_f64() * phase).sin() }
+        if start + i < c.out.len() { c.out[start + i] += (squeak.gain * edge * (grip + (next_grip - grip) * phase) * wave).to_f32() }
+    }
+}
+
+@derive(Copy)
+struct Air { at: f64 = 0.0, seconds: f64, peak: f64 = 0.5, hz: f64, sweep: f64, focus: f64 = 1.0, gain: f64 }
+
+fn Canvas.air(mut c: Canvas, air: Air) {
+    let (start, length) = c.span(air.at, air.seconds)
+    let gust = Biquad.new(.Low, GUSTS)
+    let (low, band, level, turn, scale) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for i in 0..length {
+        if i % AIR_FRAMES == 0 {
+            let press = swell(i.to_f64() / length.to_f64(), air.peak)
+            let speed = press * press
+            turn = (TAU / 2.0 * air.hz * (air.sweep * (speed - 1.0)).exp2() / RATE).tan()
+            scale = 1.0 / (1.0 + turn * (turn + 1.0 / air.focus))
+            level = air.gain * speed * (1.0 + 2.1 * gust.pass(c.random.swing()))
+        }
+        let high = (c.random.swing() - (1.0 / air.focus + turn) * band - low) * scale
+        let pass = turn * high + band
+        band = turn * high + pass
+        let floor = turn * pass + low
+        low = turn * pass + floor
+        c.out[start + i] += (level * pass).to_f32()
+    }
+}
+
+@derive(Copy, Eq)
+enum Shape { Sine, Triangle, Saw, Square, Pulse, Dust }
+
+@derive(Copy)
+struct Path { from: f64, via: f64, after: f64, to: f64 }
+
+fn Path.at(p: Path, seconds: f64, lasts: f64) -> f64 {
+    if seconds < p.after { return p.from * (p.via / p.from).pow(seconds / p.after) }
+    p.via * (p.to / p.via).pow((seconds - p.after) / (lasts - p.after))
+}
+
+fn straight(from: f64, to: f64) -> Path { Path { from, via: from, after: 0.0, to } }
+
+@derive(Copy)
+struct How { after: f64 = 0.0, attack: f64 = 0.005, shape: Shape = .Sine }
+
+@derive(Copy)
+struct Where { after: f64 = 0.0, attack: f64 = 0.005, width: f64 = 1.0, pass: Pass = .Band, is_brown: bool = false }
+
+@derive(Copy)
+struct Swell { level: f64, rise: f64, fade: f64 }
+
+fn Swell.new(level: f64, attack: f64, lasts: f64) -> Swell {
+    let rise = attack.min(lasts * LONGEST_ATTACK)
+    Swell { level, rise: rise * RATE, fade: (SILENCE / level).ln() / ((lasts - rise) * RATE) }
+}
+
+@inline
+fn Swell.at(s: Swell, frame: f64) -> f64 { if frame < s.rise { s.level * frame / s.rise } else { s.level * ((frame - s.rise) * s.fade).exp() } }
+
+fn Canvas.open(mut c: Canvas, after: f64, lasts: f64) -> (u64, u64) {
+    let (start, length) = (frames_of(after), frames_of(lasts))
+    while c.out.len() < start + length { c.out.push(0.0f32) }
+    (start, length)
+}
+
+fn soften_edge(phase: f64, step: f64) -> f64 {
+    if phase < step { return -(1.0 - phase / step) * (1.0 - phase / step) }
+    if phase > 1.0 - step { return (1.0 - (1.0 - phase) / step) * (1.0 - (1.0 - phase) / step) }
+    0.0
+}
+
+fn saw(phase: f64, step: f64) -> f64 { 2.0 * phase - 1.0 - soften_edge(phase, step) }
+
+fn Shape.at(shape: Shape, phase: f64, step: f64) -> f64 {
+    match shape {
+        .Sine => (TAU * phase).sin(),
+        .Triangle => 1.0 - 4.0 * ((phase + 0.25).fract() - 0.5).abs(),
+        .Saw => EVEN_PEAK * saw((phase + 0.5).fract(), step),
+        .Square => EVEN_PEAK * (saw((phase + 0.5).fract(), step) - saw(phase, step)),
+        .Pulse => saw(phase, step) - saw((phase + 0.75).fract(), step) - 0.5,
+        .Dust => 0.0,
+    }
+}
+
+fn Canvas.draw_tone(mut c: Canvas, path: Path, level: f64, lasts: f64, how: How) {
+    let (start, length) = c.open(how.after, lasts)
+    let swell = Swell.new(level, how.attack, lasts)
+    let (phase, step) = (0.0f64, 0.0f64)
+    for i in 0..length {
+        if i % GLIDE_FRAMES == 0 { step = path.at(i.to_f64() / RATE, lasts) / RATE }
+        c.out[start + i] += (swell.at(i.to_f64()) * how.shape.at(phase, step)).to_f32()
+        phase = (phase + step).fract()
+    }
+}
+
+fn Canvas.draw_hiss(mut c: Canvas, path: Path, level: f64, lasts: f64, how: Where) {
+    let (start, length) = c.open(how.after, lasts)
+    let swell = Swell.new(level, how.attack, lasts)
+    let width = if how.pass == .Band { how.width } else { gain_of(how.width) }
+    let band = Biquad.new(how.pass, path.from, width)
+    let brown: f64 = 0.0
+    for i in 0..length {
+        if i % GLIDE_FRAMES == 0 { band.retune(how.pass, path.at(i.to_f64() / RATE, lasts), width) }
+        let white = c.random.swing()
+        brown = (brown + BROWN.0 * white) / BROWN.1
+        c.out[start + i] += (swell.at(i.to_f64()) * band.pass(if how.is_brown { brown * BROWN.2 } else { white })).to_f32()
+    }
+}
+
+fn Canvas.tone(mut c: Canvas, pitch: f64, level: f64, lasts: f64, how: How = How {}) { c.draw_tone(straight(pitch, pitch), level, lasts, how) }
+
+fn Canvas.slide(mut c: Canvas, from: f64, to: f64, level: f64, lasts: f64, how: How = How {}) { c.draw_tone(straight(from, to), level, lasts, how) }
+
+fn Canvas.scoop(mut c: Canvas, path: Path, level: f64, lasts: f64, how: How = How {}) { c.draw_tone(path, level, lasts, how) }
+
+fn Canvas.hiss(mut c: Canvas, pitch: f64, level: f64, lasts: f64, how: Where = Where {}) { c.draw_hiss(straight(pitch, pitch), level, lasts, how) }
+
+fn Canvas.sweep(mut c: Canvas, from: f64, to: f64, level: f64, lasts: f64, how: Where = Where {}) { c.draw_hiss(straight(from, to), level, lasts, how) }
+
+fn Canvas.gust(mut c: Canvas, path: Path, level: f64, lasts: f64, how: Where = Where {}) { c.draw_hiss(path, level, lasts, how) }
+
+fn Canvas.chip(mut c: Canvas, from: f64, to: f64, level: f64, lasts: f64, how: How = How {}) {
+    let (start, length) = c.open(how.after, lasts)
+    let (phase, dust) = (0.0f64, 0.0f64)
+    for i in 0..length {
+        let share = i.to_f64() / length.to_f64()
+        let step = (from + (to - from) * share) / RATE
+        phase += step
+        if phase >= 1.0 {
+            phase = phase.fract()
+            dust = c.random.swing()
+        }
+        let wave = match how.shape {
+            .Dust => dust,
+            .Square => how.shape.at(phase, step) / EVEN_PEAK,
+            _ => how.shape.at(phase, step),
+        }
+        c.out[start + i] += (wave * level * (1.0 - share) * (i.to_f64() / (CHIP_FADE * RATE)).min(1.0)).to_f32()
+    }
+}
