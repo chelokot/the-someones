@@ -2,136 +2,128 @@
 
 ![The yard in the evening](docs/yard.png)
 
-A multiplayer life sim where everything is made of [twenty shared words](docs/keywords.md), written entirely in Blood. The game lives in [sim](sim/README.md): `sim/play.sh` starts it.
+A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
-It grew out of T3 Office, which is still here and gives it its people and furniture.
+## Play
 
-# T3 Office
+You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM.
 
-Multiplayer 2D virtual office for [T3 Code](https://github.com/pingdotgg/t3code) agents and subagents with spatial cubicle routing and native T3 voice reuse.
-
-## Core ideas
-
-- **Spatial routing instead of tab switching:** Each T3 thread is a room with a **Main Agent Desk** and individual **Subagent Cubicles** around it. Walk into a desk or cubicle (WASD / Arrow keys / click-to-walk) to open its live chat, inline images, and route Push-to-Talk straight into that agent's composer. Step into the **Hallway** for a neutral zone where no agent listens.
-- **Zero duplicated AI/STT/TTS stack:** Reuses T3 Code's own `/mcp` (projects, threads, subagents, `steer`/`queue`, image uploads), `/ws/voice` (live streaming 16 kHz PCM16 transcription straight into the editable composer), and `/api/voice/synthesis` (Read Aloud).
-- **BYO-T3 hosts:** Anyone in the room can connect their own T3 Code instance — either directly over Tailscale (`*.ts.net`) / LAN or behind NAT via the built-in 1-command connector CLI (`packages/connector`) — and optionally route their own voice through **their own local T3 STT**.
-- **Discord-ready architecture:** `VoiceAudioIngress` (`speakerId`, `pcm16`), `IdentityProvider`, and `DiscordVoiceOutput` seams are decoupled from browser transport so Discord Voice Bot + Discord Activity plug in without rewriting office, layout, or T3 bridge logic.
-
-## Quick start
-
-```bash
-pnpm install
+```sh
+./play.sh                     # http://localhost:8080
+./play.sh 9000 my-yard.txt
 ```
 
-### 1. Run with your real T3 Code server
+- **Camera:** drag with the left button to move, with the right button to turn, scroll to come closer. WASD, Q and E do the same.
+- **Family:** pick one and its people listen to you. The others live their own lives.
+- **Order:** pick one of your people, then click a place or a neighbour to see what they can do there. The right button walks there at once. With Shift the order waits its turn.
+- **Be someone:** `be Mika` puts you behind their eyes. Mouse, WASD, a click on a person or a place, and Q to step out.
+- **News:** click a line to see why it happened.
+- **Time** is one for everybody.
 
-Generate a bearer token on your T3 Code machine (`t3 auth session issue`), then run:
+The server listens on your own computer only. To invite friends, put a tunnel or a proxy in front of it.
 
-```bash
-T3_URL="http://127.0.0.1:3773" T3_TOKEN="<token>" pnpm dev
+![Boris blackmails Tomo](docs/blackmail.png)
+
+## How it is built
+
+- `town` is the core: the words, deeds, reasons, families, orders, choices, houses and paths. It knows none of the parts.
+- `parts/*` are the parts of the yard: the ramen bar, the cold, the rain, the pipes, the busker, the homes, the pharmacy, the past of the people. Each is a package that sees only `town`; the compiler does not let it import a neighbour.
+- `yard` puts the parts together and checks them, `measure` measures them.
+- `lobby` is the players: who leads which family, who is inside whom, and how they agree on the pace of time.
+- `wire` is the language between players and the server, `server` is the server.
+- `people`, `carving`, `houses` and `nature` are the looks of the world: bodies and their motion, furniture, houses, plants and sky.
+- `office/*` is what came from [T3 Office](https://github.com/Chipi-Chapa-Corp/t3-office), rewritten in Blood: models, layouts and first interactions. The game does not use them yet. They wait to be tied to the twenty words with care.
+- `client` draws the yard and runs the interface.
+
+**Time is continuous.** Everything people do has a start and a length: they walk the path at 1.4 m/s, sit down, eat for 12 to 22 minutes, talk to a neighbour who listens all that while. An hour of the yard takes a minute.
+
+**Only commands cross the network.** The server stamps a command with the time and gives it to everybody, and every player's machine works out the yard itself. All of it is integer arithmetic, so the yards agree. Checked with two players: after a vote and four hours of the yard at top speed, people stood at the same points of the screen.
+
+**A save is the number of the yard and the list of commands.** The server lives it again when it starts, so after the rules change an old save leads to another yard.
+
+## Measure it without pictures
+
+```sh
+blood test --release
+blood build --release measure.main -o build/measure
+./build/measure diary 2 60      # what happened in 60 days of yard 2
+./build/measure longest 2 365   # the longest stories of a year, with reasons
+./build/measure census 20 365   # how much of everything happens
+./build/measure words 60 200    # what is lost without each word
+./build/measure parts 60 200    # what is lost without each part
 ```
 
-Or start without env vars and connect any number of T3 hosts live from the UI (**Connect T3** button):
+## Players
 
-```bash
-pnpm dev
+- **A family** is a group. A player is given a family and leads everybody in it. One player may lead several families, and several players may share one. The rest live on their own.
+- **The first family** a player takes freely, if nobody leads it. After that an admin gives them out.
+- **Families grow:** whoever marries one of your people and moves in becomes yours, and so do the children. A grown child may leave for a free house, and that new family belongs to nobody.
+- **An order** is not a remote control. People take it seriously, but refuse what disgusts them, such as wrecking the home of a friend. Orders queue up, and an urgent one cancels the rest.
+- **Being someone** is full control. While you are inside, they do nothing on their own and nobody else can order them. Shame, quarrels and consequences stay.
+- **With nobody at home** a family lives on, but nothing irreversible happens: nobody ages, dies, marries, divorces or moves out.
+
+## One time for everybody
+
+There is one clock with a pause and three speeds, and a lobby with admins, members and guests. Whoever comes first is the admin.
+
+- An admin changes the speed at once.
+- A member proposes, the others vote. The admin picks the rule: admins only, a majority, or everybody. A vote lasts 30 seconds.
+- A guest neither proposes nor votes.
+- When everybody leaves, the yard returns to its usual pace. A pause stays a pause.
+
+The rules are checked exhaustively: a lobby of three has 10,527 reachable states, and in none of them does the speed change without the right to change it. The same check finds the mistake if the count of a majority is broken on purpose.
+
+## One story
+
+Yard 5, the first day. Before the game began Tomo stole bread from Kenji and Boris saw it. Nobody wrote the rest.
+
+```text
+day 0 18:23, the ramen bar: Boris lied to Ada [desire, norm]
+  because day 0 18:23, the ramen bar: Ada accused Boris [knowledge, emotion]
+  because day 0 10:46, the pharmacy: Tomo told Ada [knowledge, relationship]
+  because day 0 7:46, the home of Tomo: Boris blackmailed Tomo [knowledge, norm]
+  because day 0 0:00, the home of Kenji: Tomo stole bread of Kenji
 ```
 
-Open `http://localhost:5173`.
+![Tomo through the eyes of Boris](docs/inside.png)
 
-### 2. Try immediately in Demo Sandbox mode (no T3 server required)
+## What the measurements say
 
-```bash
-pnpm dev:demo
-```
+The yard lives 200 days without one of its words. Variety counts chains of events that really differ, so the same quarrel over and over does not raise it. Each cell is the median of 60 yards and the middle half of their spread.
 
-### 3. Link a teammate's local T3 behind NAT (including their local STT)
+| Without | Long stories per 100 days | Variety |
+| --- | --- | --- |
+| nothing removed | 227 (148..348) | 52 (45..65) |
+| knowledge | 0 (0..1) | 1 (1..1) |
+| flow | 52 (43..65) | 2 (2..3) |
+| body | 16 (11..21) | 10 (6..15) |
+| desire | 10 (7..14) | 12 (9..15) |
+| relationship | 74 (59..107) | 20 (14..23) |
+| transformation | 125 (90..242) | 20 (15..34) |
+| thing | 90 (39..136) | 27 (16..42) |
+| emotion | 198 (104..297) | 35 (28..45) |
+| inheritance | 142 (75..266) | 37 (21..47) |
+| sign | 211 (111..311) | 39 (30..54) |
+| property | 193 (103..310) | 41 (34..50) |
+| group | 43 (23..71) | 41 (31..51) |
+| promise | 67 (32..106) | 44 (34..52) |
+| place | 195 (134..323) | 46 (36..62) |
+| growth | 185 (85..357) | 51 (41..65) |
+| condition | 790 (469..1295) | 52 (40..65) |
+| skill | 258 (190..382) | 54 (43..62) |
+| right | 212 (125..344) | 56 (45..67) |
+| taste | 287 (204..416) | 59 (52..70) |
+| norm | 1485 (721..2014) | 61 (48..66) |
 
-On the teammate's machine:
+- **They hold everything up:** knowledge, flow, body, desire, relationship, transformation, thing. Without them the yard is flat.
+- **They are the brakes:** norm and condition. Without them there are several times more long stories, hardly more varied ones.
+- **They barely show yet:** growth, skill, right, taste. They need more occasions.
 
-```bash
-pnpm connector -- \
-  --server="wss://<your-server>.ts.net" \
-  --t3="http://127.0.0.1:3773" \
-  --token="<their-t3-token>" \
-  --name="Vasya Laptop T3" \
-  --owner="Vasya"
-```
+The measure counts quarrels, favours, dismissals, weddings and other turns. It does not say whether they are interesting to watch.
 
-### 4. Production single-port deploy (e.g. behind Tailscale Serve / Funnel)
+## Not there yet
 
-```bash
-pnpm build
-PORT=4100 pnpm --filter @t3-office/server start
-```
-
-The server serves the built frontend, `/ws/room`, `/ws/tunnel`, `/api/hosts/:hostId/asset`, and `/api/tts/:clipId` on one port.
-
-### 5. Automatic deploys
-
-CI verifies the exact content that `main` will have and publishes its build as the git ref `refs/builds/<tree hash>`. It does so for every pull request and for every push to `main`. The server watches `main`, downloads builds in advance, and switches as soon as `main` has content with a published build. Content without a build never goes live.
-
-Merging a pull request whose checks ran on the current `main` is live in seconds. Everything else is live as soon as its own checks pass.
-
-Set it up once, on the server, in the deployed checkout and as the user that runs the office:
-
-```bash
-git pull --ff-only && ./scripts/install-auto-deploy.sh
-```
-
-- Result of the last deploy: `https://<your-server>/deploy.json` (`commit`, and `failedCommit` if the newest commit was rejected)
-- Log: `journalctl --user -u t3-office-deploy`
-- Pause: `systemctl --user stop t3-office-deploy`, resume with `start`
-- Remove: `./scripts/install-auto-deploy.sh --uninstall`
-
-What changed decides how the switch happens:
-
-- Web client: changed files are swapped, the server keeps running.
-- Server: a new process boots next to the old one and takes over the port, once Vakhter is not listening, thinking or speaking (it waits up to 10 minutes).
-- `Containerfile`, `compose.yml` or the supervisor: the container is replaced in the same kind of pause. The office is away for a few seconds and open pages reconnect.
-
-The voice call is held by a separate container, `t3-office-voice`, so the bot never leaves the channel. If the code of the voice line changed, it is replaced after the call.
-
-If the new version does not start or dies within 5 seconds, the previous one comes back. A rejected commit is not retried: merge a fix or a revert. Reverts reuse the old build and are live in seconds.
-
-## Agent voices (experimental)
-
-Agents can say short phrases in the call with the `office_speak` MCP tool. It is off until a T3 host owner turns it on for their own agents: **Sound mixer → Let my agents speak in the call**. Only agents with a room on the map can speak; a locked room does not stop them.
-
-- One shared queue: agents speak one at a time, in quiet moments, and stop when a person or Vakhter speaks.
-- **Pause** in the top bar, or asking Vakhter, silences all agents at once. A phrase cut off by the pause continues after it; phrases older than 30 seconds are dropped then.
-- Limits per phrase: 200 characters, one per agent per minute, at most 6 waiting, dropped after 2 minutes.
-- Agent sessions started before the switch was turned on may not see the tool until they restart.
-
-## Discord Activity Setup
-
-1. Enable Activities for your app in the [Discord Developer Portal](https://discord.com/developers/applications) and set the office server's `DISCORD_CLIENT_ID` to its application ID.
-2. Set `DISCORD_CLIENT_SECRET` on the server only, then build and start the single-port deployment above. Use an isolated demo office for public tests. Discord sign-in supplies an avatar identity and does not restrict access to the room or connected T3 hosts.
-3. Under **Activities → URL Mappings**, map `/` to your public HTTPS host or tunnel with WebSocket support. Launch the Activity in a voice channel. Speaking indicators require [`rpc.voice.read`](https://docs.discord.com/developers/developer-tools/embedded-app-sdk#speaking_start).
-
-## Вахтёр call recordings
-
-Вахтёр can keep every phrase he heard in the call together with what he decided and how long each stage took, so that missed calls can be found and turned into tests.
-
-- `VAKHTER_RECORDING=1` turns it on (`compose.yml` does), `VAKHTER_RECORDING_DAYS` (30) and `VAKHTER_RECORDING_MAX_GB` (5) limit what is kept. Files stay in `vakhter-recordings` next to `T3_OFFICE_STATE_FILE`.
-- While it is on, every call is recorded. The bot keeps its usual name and posts nothing about it: `/vakhter status` shows whether a recording is running.
-- `/vakhter record` switches recording on and off for the call, or stops recording you and deletes what was stored.
-
-```bash
-podman exec t3-office-app node packages/server/dist/discord/recordingReport.js --days 1
-podman exec t3-office-app node packages/server/dist/discord/recordingReport.js --export <phrase id>
-```
-
-The first command lists outcomes, latency per stage and suspected misses. The second prints a phrase with its surroundings as a test case without names or conversation content: set the outcomes that should have happened and save it to `packages/server/src/discord/replayCases`.
-
-## Packages
-
-- `packages/protocol` — Zod-validated schemas for office state, T3 entities, tunnel frames, and transport-agnostic voice/identity interfaces
-- `packages/t3-bridge` — Typed T3 Code MCP client (`/mcp`), live streaming voice client (`/ws/voice`), Read Aloud TTS client, and Direct/Tunnel transports
-- `packages/connector` — Outbound WebSocket tunnel CLI linking any local T3 Code server behind NAT
-- `packages/server` — Multiplayer 2D office server, layout generator, BYO-T3 host registry, voice router, and Discord bridge seam
-- `packages/web` — React + HTML5 Canvas 2D virtual office, live chat & inline image viewer, Hold-to-Talk composer
-
-## License
-
-GPL-3.0-only — see [LICENSE](./LICENSE).
+- Building houses and moving furniture.
+- Phones: the controls expect a mouse and a keyboard.
+- After the third day much less happens, and the numbers were tuned on one yard.
+- A child is a smaller adult, and babies do not crawl.

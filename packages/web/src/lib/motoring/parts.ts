@@ -1,1 +1,0 @@
-export const PARTS = { glass: "#glass", far: "#distant", door: "#door", helm: "#helm", key: "#key", cover: "#cover", needle: "motor#needle", ground: "motor#ground", wheel: "wheel#", gatePost: "gate#post", gateArm: "gate#arm" } as const;

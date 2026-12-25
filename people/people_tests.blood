@@ -1,0 +1,109 @@
+namespace people
+
+const FRAME: f64 = 1.0 / 60.0
+
+struct Sewn { code: str, is_shoeless: bool, vertices: u64, corners: u64, sum: u64 }
+
+fn sum_of(figure: Figure) -> u64 {
+    let sum: u64 = 0
+    for value in figure.position { sum = (sum * 31 + value.to_u16().to_u64()) % 1000000007 }
+    for value in figure.normal { sum = (sum * 31 + value.to_u8().to_u64()) % 1000000007 }
+    for value in figure.tone { sum = (sum * 31 + value.to_u64()) % 1000000007 }
+    for value in figure.skin { sum = (sum * 31 + value.to_u64()) % 1000000007 }
+    for value in figure.cloth { sum = (sum * 31 + value.to_u16().to_u64()) % 1000000007 }
+    for value in figure.index { sum = (sum * 31 + value.to_u64()) % 1000000007 }
+    sum
+}
+
+fn at_origin(yaw: f64) -> Place { Place { at: ORIGIN, yaw } }
+
+fn Person.lives(mut person: Person, stance: Stance, place: Place, seconds: f64) {
+    for i in 0..(seconds / FRAME).to_u64() { person.step(stance, place, i.to_f64() * FRAME, FRAME) }
+}
+
+fn Person.find(person: Person, bone: Bone) -> V3 { person.skeleton.frames(person.at)[bone.slot()].at }
+
+test "a look keeps its code and a name keeps its look" {
+    for name in ["Ada", "Łukasz", "🙂", ""] {
+        let code = Look.of(name).encode()
+        assert Look.decode(code).encode() == code
+    }
+    assert Look.of("Ada").encode() != Look.of("Łukasz").encode()
+}
+
+test "sewing gives the same figures as T3 Office" {
+    let all: Vec<Sewn> = [
+        Sewn { code: "2542213030834D0J060M290I100A41G00E", is_shoeless: false, vertices: 16859, corners: 64791, sum: 561324319 },
+        Sewn { code: "9337130113C62L2M251D301J2B1212I114", is_shoeless: false, vertices: 18069, corners: 71625, sum: 227833911 },
+        Sewn { code: "8000002251651N1A422004050G0504J007", is_shoeless: true, vertices: 12702, corners: 49581, sum: 489710560 },
+    ]
+    for sewn in all {
+        let figure = sew_figure(Look.decode(sewn.code), false, sewn.is_shoeless)
+        assert figure.position.len() == sewn.vertices * 4
+        assert figure.index.len() == sewn.corners
+        assert sum_of(figure) == sewn.sum
+    }
+}
+
+fn Person.soles(person: Person) -> Vec<V3> {
+    let frames = person.skeleton.frames(person.at)
+    let points: Vec<V3> = []
+    for ankle in [Bone.LeftAnkle, .RightAnkle] {
+        for point in person.skeleton.leg.sole { points.push(frames[ankle.slot()].point(v3(0.0, point.y, point.z))) }
+    }
+    points
+}
+
+test "a planted foot does not slide while the body walks on" {
+    let person = Person.new("Ada", Look.of("Ada"), 30.0)
+    let place = at_origin(0.0)
+    let slid = 0.0
+    for i in 0..600 {
+        let before = person.soles()
+        place.at.z += 1.4 * FRAME
+        person.step(.Walking, place, i.to_f64() * FRAME, FRAME)
+        let after = person.soles()
+        let least_moved = 1.0
+        for k in 0..after.len() { least_moved = least(least_moved, after[k].minus(before[k]).size()) }
+        if i > 0 { slid += least_moved }
+    }
+    assert slid < place.at.z * 0.015
+}
+
+test "every stance puts the body where it belongs" {
+    let look = Look.of("Ada")
+    let sitting = Person.new("Ada", look, 30.0)
+    sitting.lives(.Sitting { height: 0.45 }, at_origin(1.0), 2.0)
+    assert sitting.find(.LeftAnkle).y < 0.12
+    let lying = Person.new("Ada", look, 30.0)
+    lying.lives(.Lying { height: 0.5, is_asleep: true }, at_origin(0.0), 2.0)
+    let (head, foot) = (lying.find(.Head), lying.find(.LeftAnkle))
+    assert head.y > 0.5 && head.y < 0.75 && foot.y > 0.5 && foot.y < 0.75
+    assert head.z < -0.5 && foot.z > 0.5
+    let working = Person.new("Ada", look, 30.0)
+    working.lives(.Working, at_origin(0.0), 2.0)
+    for wrist in [Bone.LeftWrist, .RightWrist] {
+        let hand = working.find(wrist)
+        assert hand.y > COUNTER && hand.y < COUNTER + 0.25 && hand.z > 0.2
+    }
+}
+
+test "a child on a chair hangs its feet and grows up to the full height" {
+    let child = Person.new("Ada", Look.of("Ada"), 6.0)
+    child.lives(.Sitting { height: 0.45 }, at_origin(0.0), 2.0)
+    assert child.find(.LeftAnkle).y > 0.2
+    assert stature(18.0).scale == 1.0 && stature(18.0).head == 1.0
+    for year in 0..18 {
+        let (now, later) = (stature(year.to_f64()), stature(year.to_f64() + 1.0))
+        assert now.scale < later.scale && now.head > later.head
+    }
+}
+
+test "a row holds every bone and both accents" {
+    let person = Person.new("Ada", Look.of("Ada"), 30.0)
+    person.lives(.Standing, at_origin(0.0), 1.0)
+    let row: Vec<f32> = []
+    person.write(mut row)
+    assert row.len() == ROW_TEXELS * 4
+    assert BONES.len() * 3 == ACCENTS_AT
+}

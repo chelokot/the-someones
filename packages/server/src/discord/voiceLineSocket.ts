@@ -1,1 +1,0 @@
-export const VOICE_LINE_SOCKET_ENV = "T3_OFFICE_VOICE_LINE";
