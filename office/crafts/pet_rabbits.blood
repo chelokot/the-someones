@@ -1,0 +1,134 @@
+namespace crafts.pets
+
+@derive(Copy, Eq) enum Mood { Sniff, Stand, Groom, Flop, Binky, Thump, Leap }
+
+@derive(Copy) struct Doing { stride: Stride, mood: Mood = .Sniff, share: f64 = 0.0, lift: f64 = 0.0 }
+
+@derive(Copy) struct Stance { pitch: f64 = 0.0, roll: f64 = 0.0, twist: f64 = 0.0, rise: f64 = 0.0, head: (f64, f64, f64), ears: (f64, f64), fore: f64 = 0.0, hind: f64 = 0.0 }
+
+const RABBIT_COUNT: u64 = 3
+const RABBIT_LEGS: [u32; 3] = [0x9a7a5d, 0xfbf7ef, CREAM]
+const BAR_COLORS: [u32; 4] = [0xd4544a, 0x3f86b8, 0xf0c04c, 0x5aa36a]
+const CUSHIONS: [(f64, f64, f64); 2] = [(-3.5, 0.0, -9.25), (-0.2, 0.0, -9.25)]
+const LAWN: (f64, f64, f64, f64) = (-4.35, 1.95, -10.55, -9.15)
+const MOODS: [(Mood, f64, f64); 5] = [(.Binky, 0.18, 0.75), (.Flop, 0.42, 9.0), (.Stand, 0.6, 3.4), (.Groom, 0.82, 5.0), (.Sniff, 1.0, 20.0)]
+const RUNS: f64 = 1.7
+const EACH_AFTER: f64 = 4.6
+const GATHERS: f64 = 2.0
+const COURSE_FROM: f64 = -4.3
+const COURSE_TO: f64 = 2.05
+const COURSE_MS: u64 = 31535
+const JUMP: f64 = 0.46
+const KNOCKS_PER_MILLE: u64 = 88
+const THUMPS: f64 = 5.0
+const SITS_BY: f64 = 0.42
+const RABBIT_TRUSTS: f64 = 3.0
+const HOP: f64 = 0.36
+
+fn lawn_at(i: u64, count: i64) -> (f64, f64, f64) {
+    let (x0, x1, z0, z1) = LAWN
+    let (third, plot, own) = ((x1 - x0) / 3.0, (i.to_i64() + (count.to_f64() / 3.0).floor().to_i64()) % 3, i.to_i64())
+    (x0 + (plot.to_f64() + 0.15 + chance([own, count, 11]) * 0.7) * third, 0.0, z0 + chance([own, count, 12]) * (z1 - z0))
+}
+
+fn is_knocked(rang: u64, rabbit: u64, hurdle: u64) -> bool { pick(1000, [(rang / 1000).to_i64(), rabbit.to_i64(), hurdle.to_i64(), 14]) < KNOCKS_PER_MILLE * (hurdle + 1) }
+
+fn reaches(rabbit: u64, x: f64) -> f64 { rabbit.to_f64() * EACH_AFTER + GATHERS + (x - COURSE_FROM) / RUNS }
+
+fn first_knock(hurdle: u64, rang: u64) -> Option<f64> {
+    for rabbit in 0..RABBIT_COUNT { if is_knocked(rang, rabbit, hurdle) { return .Some(reaches(rabbit, HURDLES[hurdle].0)) } }
+    .None
+}
+
+fn leaping(i: u64, x: f64, rang: u64, stride: Stride) -> Doing {
+    for hurdle in 0..HURDLES.len() {
+        let away = (x - HURDLES[hurdle].0) / JUMP
+        if away.abs() < 1.0 { return Doing { stride, mood: .Leap, share: away, lift: (HURDLES[hurdle].1 + if is_knocked(rang, i, hurdle) { -0.04 } else { 0.1 }) * (1.0 - away * away) } }
+    }
+    Doing { stride }
+}
+
+fn racing(i: u64, course: Option<Deed>, clock: f64, home: Stride) -> Option<Doing> {
+    let (gone, over) = (since(course, clock) - i.to_f64() * EACH_AFTER, (COURSE_TO - COURSE_FROM) / RUNS)
+    if course is .Some(race) && gone >= 0.0 && gone < GATHERS * 2.0 + over {
+        let (from, to) = ((COURSE_FROM, 0.0f64, COURSE), (COURSE_TO, 0.0f64, COURSE))
+        if gone < GATHERS { return .Some(Doing { stride: Stride { at: lerp(home.at, from, gone / GATHERS), look: heading_to(home.at, from), way: apart(home.at, from) * gone / GATHERS } }) }
+        let x = COURSE_FROM + (gone - GATHERS) * RUNS
+        if x < COURSE_TO { return .Some(leaping(i, x, race.at, Stride { at: (x, 0.0, COURSE), look: carving.UP, way: x - COURSE_FROM })) }
+        let share = (gone - GATHERS - over) / GATHERS
+        return .Some(Doing { stride: Stride { at: lerp(to, home.at, share), look: heading_to(to, home.at), way: apart(to, home.at) * share } })
+    }
+    .None
+}
+
+fn rabbit_at(i: u64, clock: f64, care: Care) -> Doing {
+    let (stride, rest) = stroll(clock, 13.0, i.to_f64() * 0.37, 0.9) { count => lawn_at(i, count) }
+    if racing(i, care.course, clock, stride) is .Some(race) { return race }
+    let danger = since(care.rabbits_scared, clock)
+    if rest.since > 0.0 && danger >= 0.0 && danger < THUMPS { return Doing { stride, mood: .Thump, share: danger } }
+    let feels = chance([i.to_i64(), rest.count, 13])
+    for (mood, below, lasts) in MOODS {
+        if feels >= below { continue }
+        let share = rest.since / lasts
+        return if share <= 0.0 || share > 1.0 { Doing { stride } } else { Doing { stride, mood, share, lift: if mood == .Binky { 0.38 * 4.0 * share * (1.0 - share) } else { 0.0 } } }
+    }
+    Doing { stride }
+}
+
+fn stance(mood: Mood, share: f64, clock: f64, i: f64) -> Stance {
+    let (held, twitch, arch) = (1.0f64.min(share * 9.0).min((1.0 - share) * 9.0), (clock * 9.0 + i).sin() * 0.03, (share * carving.PI).sin())
+    let still = Stance { head: (twitch + 0.05, (clock * 0.6 + i * 2.0).sin() * 0.2, 0.0), ears: ((clock * 0.8 + i).sin() * 0.08 - 0.0f64.max((clock * 0.37 + i * 2.0).sin() - 0.8) * 1.6, (clock * 0.53 + i * 4.0).sin() * 0.12) }
+    match mood {
+        .Stand => Stance { pitch: -1.02 * held, rise: 0.02 * held, head: (0.86 * held + twitch, (clock * 1.1 + i).sin() * 0.5 * held, 0.0), fore: 0.7 * held, ..still }
+        .Groom => Stance { pitch: -0.42 * held, head: ((0.75 + (clock * 11.0).sin() * 0.12) * held, (clock * 1.4).sin() * 0.6 * held, 0.0), ears: (-0.5 * held, 0.0), fore: (-0.9 + (clock * 11.0).sin() * 0.4) * held, ..still }
+        .Flop => Stance { roll: 1.32 * held, rise: 0.055 * held, head: (-0.12 * held, 0.0, -0.25 * held), fore: -0.9 * held, hind: 0.8 * held, ..still }
+        .Binky => Stance { pitch: -0.5 * (share * carving.PI).cos(), roll: arch * 0.6, twist: arch * if i == 1.0 { 1.5 } else { -1.5 }, hind: 1.1 * arch, ..still }
+        .Thump => Stance { pitch: -0.24, ears: (0.32, 0.0), hind: if round_at(share, 0.9).since < 0.16 { 0.9 } else { 0.0 }, ..still }
+        .Leap => Stance { pitch: share * 0.62, ears: (-0.75, 0.0), fore: -1.1 * (1.0 - share * share), hind: 1.2 * (1.0 - share * share), ..still }
+        .Sniff => still
+    }
+}
+
+fn in_the_run(mut pieces: Vec<crafts.Piece>, care: Care, laps: [Option<Visit>; 2], clock: f64) {
+    let raced = since(care.course, clock) - crafts.seconds(COURSE_MS)
+    for (i, breed) in [(0u64, "thistle"), (1, "dot"), (2, "button")] {
+        let (own, doing, sitter): (f64, Doing, Option<Visit>) = (i.to_f64(), rabbit_at(i, clock, care), if i < 2 { laps[i] } else { .None })
+        let cuddle = warmth(sitter, clock, RABBIT_TRUSTS, 0.9, 0.9) * if raced < 0.0 { (-0.9 * (raced + crafts.seconds(COURSE_MS))).exp() } else { 1.0 - (-0.9 * raced).exp() }
+        let gait = gait(clock) { then => rabbit_place(i, then, care, sitter, cuddle) }
+        let pose = stance(if cuddle > 0.3 { .Sniff } else { doing.mood }, doing.share, clock, own)
+        let (hop, pace) = (gait.way / HOP * carving.PI, if doing.mood == .Leap { 0.0 } else { 1.0f64.min(gait.speed * 1.6) })
+        let (is_hopping, spring) = (pace > 0.2, hop.sin().abs() * pace)
+        let (back, turn) = if is_hopping { (-0.35 * pace, 0.0f64) } else { pose.ears }
+        let ((x, up, z), rocks) = (gait.at, hop.cos() * hop.sin().signum() * 0.24 * pace)
+        let root = standing((x, up + doing.lift + pose.rise + spring * 0.075, z), gait.heading + pose.twist, pitch: pose.pitch - rocks, roll: pose.roll)
+        let head = root.holding((0.0, 0.175, 0.125), turn: pose.head)
+        pieces.push(root.holding((0.0, 0.075, -0.06), breath(clock * 1.4, own)).shown("rabbit_$breed"))
+        pieces.push(head.shown("rabbit_${breed}_head"))
+        pieces.push(head.shown("rabbit_snout"))
+        pieces.push(head.holding((0.0, 0.038, 0.036), blink(clock, own + 4.0)).shown("rabbit_eyes"))
+        for (side, ear, late) in [(-1.0f64, "left", 0.0f64), (1.0, "right", 1.4)] { pieces.push(head.holding((side * 0.024, 0.065, -0.033), turn: (back + flick(clock, own + late), side * turn, 0.0)).shown("rabbit_${breed}_$ear")) }
+        pieces.push(root.holding((0.0, 0.09, 0.09), turn: (if is_hopping { -0.8 * spring } else { pose.fore }, 0.0, 0.0)).shown("rabbit_fore").painted(RABBIT_LEGS[i]))
+        pieces.push(root.holding((0.0, 0.05, -0.05), turn: (if is_hopping { 0.95 * spring } else { pose.hind }, 0.0, 0.0)).shown("rabbit_hind"))
+    }
+    for hurdle in 0..HURDLES.len() {
+        let ((x, high), fallen) = (HURDLES[hurdle], bar_fell(hurdle, care.course, clock))
+        let drop = 1.0f64.min((fallen * 2.6).pow(2.0))
+        pieces.push(standing((x + drop * 0.16, high + (0.02 - high) * drop, COURSE + drop * 0.05), drop * 0.35, pitch: drop * 0.24, roll: drop * 5.0).shown("bar").painted(BAR_COLORS[hurdle]))
+    }
+}
+
+fn rabbit_place(i: u64, then: f64, care: Care, sitter: Option<Visit>, cuddle: f64) -> Stride {
+    let own = rabbit_at(i, then, care).stride
+    if sitter is .Some(known) {
+        let (x, _, z) = known.at
+        own.toward(Stride { at: (x + known.facing.sin() * SITS_BY, 0.04, z + known.facing.cos() * SITS_BY), look: known.facing + carving.PI }, cuddle)
+    } else { own }
+}
+
+fn bar_fell(hurdle: u64, course: Option<Deed>, clock: f64) -> f64 {
+    if course is .Some(race) {
+        let gone = since(course, clock)
+        if gone >= 0.0 && gone < crafts.seconds(COURSE_MS) && first_knock(hurdle, race.at) is .Some(at) { return 0.0f64.max(gone - at) }
+    }
+    0.0
+}

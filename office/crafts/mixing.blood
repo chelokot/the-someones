@@ -1,0 +1,261 @@
+namespace crafts.pharmacy
+
+@derive(Copy, Eq, Show) pub enum Effect { Bubbly, Glowing, Floating, Flowery, Steaming, Starry, Chirping, Wobbly, Snowy }
+
+pub struct Ingredient { pub name: str, pub effect: Effect, pub color: u32 }
+
+const INGREDIENTS: [Ingredient; 9] = [
+    Ingredient { name: "soapwort", effect: .Bubbly, color: 0xa9dcef },
+    Ingredient { name: "glow-worm light", effect: .Glowing, color: 0xf7c548 },
+    Ingredient { name: "moon dust", effect: .Floating, color: 0xbdb8ea },
+    Ingredient { name: "meadow seed", effect: .Flowery, color: 0x7cc06a },
+    Ingredient { name: "dragon pepper", effect: .Steaming, color: 0xe0503c },
+    Ingredient { name: "star anise", effect: .Starry, color: 0x8a5a34 },
+    Ingredient { name: "cricket song", effect: .Chirping, color: 0x2f8f78 },
+    Ingredient { name: "quince jelly", effect: .Wobbly, color: 0xf09a4a },
+    Ingredient { name: "frost mint", effect: .Snowy, color: 0xeaf4f6 },
+]
+const EFFECT_NAMES: [str; 9] = ["bubbly", "glowing", "floating", "flowery", "steaming", "starry", "chirping", "wobbly", "snowy"]
+const NEEDED: u64 = 3
+const GRINDS: u64 = 4
+const SIPS: u64 = 3
+const POUR_MS: u64 = 1100
+const GRIND_MS: u64 = 850
+const BREW_MS: u64 = 4000
+const LASTS_MS: u64 = 60000
+const HICCUP_MS: u64 = 4000
+const CHIRP_MS: u64 = 3000
+const MIXTURES: u64 = 84
+const SECRET: u64 = MIXTURES
+const MIDNIGHT: u32 = 0x4f58d8
+const DROPS: u64 = 5
+const GLOBE_JARS: [(u64, u32); 3] = [(6, 0x2fa38c), (4, 0xd84f42), (0, 0x3f86c8)]
+const ORDERS: [[u64; 3]; 6] = [[0, 1, 2], [2, 0, 1], [1, 2, 0], [2, 1, 0], [0, 2, 1], [1, 0, 2]]
+const DAY_MS: u64 = 86400000
+const ROUND_MS: u64 = 11000
+const GONE: (f64, f64, f64) = (0.0, 0.0, 0.0)
+const PETALS: [u32; 5] = [0xf2a0b8, 0xf7d35c, 0xf4efe2, 0xb59ae6, 0xf08a5a]
+
+@derive(Eq, Show) pub struct Mortar { pub jars: Vec<u64>, pub grinds: u64, pub sips: u64, pub is_secret: bool, pub at: u64 }
+
+@derive(Copy, Eq, Show) pub enum Phase { Filling, Grinding, Brewing, Ready }
+
+@derive(Copy, Eq, Show) pub struct Dose { pub mixture: u64, pub at: u64 }
+
+pub fn Mortar.empty(now: u64) -> Mortar { Mortar { jars: [], grinds: 0, sips: SIPS, is_secret: false, at: now } }
+
+pub fn Mortar.phase(mortar: Mortar, now: u64) -> Phase {
+    if mortar.jars.len() < NEEDED { return .Filling }
+    if mortar.grinds < GRINDS { return .Grinding }
+    if mortar.sips == SIPS && now - mortar.at < BREW_MS { .Brewing } else { .Ready }
+}
+
+pub fn Mortar.add(mortar: Mortar, jar: u64, now: u64) -> Option<Mortar> {
+    if mortar.phase(now) != .Filling || mortar.jars.contains(jar) { return .None }
+    let jars = carving.joined(mortar.jars, [jar])
+    let is_secret = jars == secret_order(now)
+    .Some(Mortar { jars, is_secret, at: now, ..mortar })
+}
+
+pub fn Mortar.grind(mortar: Mortar, now: u64) -> Option<Mortar> {
+    if mortar.phase(now) != .Grinding { return .None }
+    .Some(Mortar { jars: mortar.jars.clone(), grinds: mortar.grinds + 1, at: now, ..mortar })
+}
+
+pub fn Mortar.sip(mortar: Mortar, now: u64) -> Option<(Mortar, Dose)> {
+    if mortar.phase(now) != .Ready { return .None }
+    let left = if mortar.sips == 1 { Mortar.empty(now) } else { Mortar { jars: mortar.jars.clone(), sips: mortar.sips - 1, at: now, ..mortar } }
+    .Some((left, Dose { mixture: if mortar.is_secret { SECRET } else { number_of(mortar.jars) }, at: now }))
+}
+
+pub fn Mortar.sound(mortar: Mortar) -> str {
+    if mortar.sips < SIPS { "gulp" } else if mortar.grinds == GRINDS { "bubble up the glass" } else if mortar.grinds > 0 { "grind the stone" } else { "pour the powder" }
+}
+
+fn secret_order(now: u64) -> Vec<u64> { [GLOBE_JARS[globe].0 for globe in ORDERS[now / DAY_MS * 5 % ORDERS.len()]] }
+
+pub fn globe_shine(globe: u64, now: u64) -> f64 {
+    let turn: u64 = 0
+    for (place, one) in carving.numbered(ORDERS[now / DAY_MS * 5 % ORDERS.len()]) { if one == globe { turn = place } }
+    let (into, starts) = (now % ROUND_MS, 1000 + turn * 1500)
+    if into < starts || into >= starts + 1100 { 0.0 } else { ((into - starts).to_f64() / 1100.0 * carving.PI).sin() }
+}
+
+fn triples() -> Vec<Vec<u64>> {
+    let all: Vec<Vec<u64>> = []
+    for a in 0..INGREDIENTS.len() {
+        for b in a + 1..INGREDIENTS.len() {
+            for c in b + 1..INGREDIENTS.len() { all.push([a, b, c]) }
+        }
+    }
+    all
+}
+
+pub fn jars_of(mixture: u64) -> Vec<u64> { triples()[mixture].clone() }
+
+pub fn number_of(jars: Vec<u64>) -> u64 {
+    let (all, number): (Vec<Vec<u64>>, u64) = (triples(), 0)
+    for i in 0..all.len() { if jars.contains(all[i][0]) && jars.contains(all[i][1]) && jars.contains(all[i][2]) { number = i } }
+    number
+}
+
+pub fn title_of(mixture: u64) -> str {
+    if mixture == SECRET { return "midnight tonic" }
+    "${std.text.join([EFFECT_NAMES[jar].clone() for jar in jars_of(mixture)], ", ")} tonic"
+}
+
+pub fn color_of(jars: [u64]) -> u32 {
+    if jars.is_empty() { return 0 }
+    let mixed = crafts.each_light { i =>
+        let sum = 0.0f64
+        for jar in jars { sum += crafts.light_of(INGREDIENTS[jar].color, i) / jars.len().to_f64() }
+        sum
+    }
+    let (high, low) = (mixed[0].max(mixed[1]).max(mixed[2]), mixed[0].min(mixed[1]).min(mixed[2]))
+    let (light, spread) = ((high + low) / 2.0, high - low)
+    let rich = if spread == 0.0 { 0.0 } else { spread / (1.0 - (2.0 * light - 1.0).abs()) }
+    let more = if rich == 0.0 { 0.0 } else { (rich * 1.5).min(1.0) / rich }
+    crafts.color_from(crafts.each_light { i => light + (mixed[i] - light) * more })
+}
+
+fn jar_angle(jar: u64) -> f64 { JARS_FROM + jar.to_f64() * JARS_STEP }
+
+fn lifted(spot: (f64, f64, f64), by: f64) -> (f64, f64, f64) { (spot.0, spot.1 + by, spot.2) }
+
+fn jar_in_hand(jar: u64, since: f64) -> crafts.Piece {
+    let (home, angle, mortar) = (on_counter(jar_angle(jar)), jar_angle(jar), on_counter(MORTAR_ANGLE))
+    let resting = crafts.piece("pharmacy/counter_jar", home, angle).painted(INGREDIENTS[jar].color)
+    let share = since * 1000.0 / POUR_MS.to_f64()
+    if share >= 1.0 { return resting }
+    let away = crafts.eased((share * 3.2).min((1.0 - share) * 3.2).min(1.0))
+    let tipped = crafts.eased(crafts.within((share - 0.26).min(0.76 - share) * 8.0))
+    let (across, out) = (mortar.0 - home.0, mortar.2 - home.2)
+    let heading = across.atan2(out) - angle
+    let reach = 1.0 - 0.2 / across.hypot(out)
+    crafts.Piece {
+        at: (home.0 + across * reach * away, home.1 + 0.4 * away, home.2 + out * reach * away),
+        turn: angle + heading.sin().atan2(heading.cos()) * away, pitch: 2.1 * tipped, ..resting
+    }
+}
+
+fn pestle(is_turning: bool, since: f64) -> crafts.Piece {
+    let turn = 0.9 + if is_turning { since * 1000.0 / GRIND_MS.to_f64() * carving.PI * 4.0 } else { 0.0 }
+    let (x, up, z) = on_counter(MORTAR_ANGLE)
+    crafts.Piece { model: "pharmacy/stone_pestle", at: (x + turn.sin() * 0.05, up + 0.12, z + turn.cos() * 0.05), turn, pitch: if is_turning { 0.34 } else { 0.42 } }
+}
+
+pub fn Mortar.pieces(mortar: Mortar, now: u64) -> Vec<crafts.Piece> {
+    let (phase, since) = (mortar.phase(now), crafts.seconds(now - mortar.at))
+    let is_mixing = phase == .Filling || phase == .Grinding
+    let brewed = if phase == .Brewing { (now - mortar.at).to_f64() / BREW_MS.to_f64() } else { 1.0 }
+    let tint = if mortar.is_secret { MIDNIGHT } else { color_of(mortar.jars) }
+    let last = mortar.jars.len()
+    let pieces = crafts.chained([{
+        let is_pouring = last > 0 && mortar.jars[last - 1] == jar && mortar.grinds == 0
+        let placed = jar_in_hand(jar, if is_pouring { since } else { std.f64.INFINITY })
+        [placed.clone(), crafts.Piece { model: "pharmacy/jar_label_$jar", tint: .None, ..placed }]
+    } for jar in 0..INGREDIENTS.len()])
+    pieces.push(pestle(mortar.grinds > 0 && mortar.sips == SIPS && now - mortar.at < GRIND_MS, since))
+    let heap = if is_mixing { mortar.jars.len().to_f64() / NEEDED.to_f64() } else { 1.0 - brewed }
+    if heap > 0.0 {
+        pieces.push(crafts.Piece { size: (0.75 + heap * 0.3, 0.3 + heap, 0.75 + heap * 0.3), ..crafts.piece("pharmacy/mortar_powder", lifted(on_counter(MORTAR_ANGLE), 0.105)).painted(color_of(mortar.jars)) })
+    }
+    if !is_mixing {
+        let level = mortar.sips.to_f64() / SIPS.to_f64() * crafts.eased(brewed)
+        pieces.push(crafts.Piece { size: (1.0, level, 1.0), ..crafts.piece("pharmacy/flask_liquid", lifted(on_counter(FLASK_ANGLE), FLASK_FOOT)).painted(tint) })
+    }
+    if phase == .Brewing {
+        for i in 0..DROPS {
+            let share = (since - i.to_f64() * 0.42) / 2.1
+            if share > 0.0 && share < 1.0 { pieces.push(crafts.piece("pharmacy/coil_drop", coil_at(if mortar.is_secret { 1.0 - share } else { share })).painted(tint)) }
+        }
+    }
+    pieces
+}
+
+pub fn Dose.share(dose: Dose, now: u64) -> f64 { crafts.within((crafts.seconds(now - dose.at) * 1.5).min((LASTS_MS.to_f64() / 1000.0 - crafts.seconds(now - dose.at)) / 2.0)) }
+
+pub fn Dose.has(dose: Dose, effect: Effect) -> bool {
+    if dose.mixture == SECRET { return false }
+    for jar in jars_of(dose.mixture) { if INGREDIENTS[jar].effect == effect { return true } }
+    false
+}
+
+@derive(Copy) pub struct Sway { pub lift: f64, pub lean: f64, pub nod: f64, pub neck: f64 }
+
+fn swell(share: f64) -> f64 { (crafts.within(share) * carving.PI).sin() }
+
+pub fn Dose.sway(dose: Dose, now: u64) -> Sway {
+    let (since, share) = (crafts.seconds(now - dose.at), dose.share(now))
+    let sway = Sway { lift: 0.0, lean: 0.0, nod: 0.0, neck: 0.0 }
+    if dose.has(.Bubbly) { sway.lift += swell((since % 4.0) / 0.24) * 0.07 * share }
+    if dose.has(.Floating) { sway.lift += (0.3 + (since * 1.7).sin() * 0.06) * share }
+    if dose.has(.Wobbly) {
+        sway.lean = (since * 6.5).sin() * 0.13 * share
+        sway.nod = (since * 5.1).sin() * 0.07 * share
+        sway.neck = -(since * 6.5 - 0.9).sin() * 0.16 * share
+    }
+    sway
+}
+
+fn speck(model: str, at: (f64, f64, f64), size: f64, turn: f64 = 0.0) -> crafts.Piece { crafts.piece("pharmacy/$model", at, turn).sized(size) }
+
+fn drawn(effect: Effect, since: f64, share: f64) -> Vec<crafts.Piece> {
+    match effect {
+        .Bubbly => [{
+            let age = (since % 4.0 - i.to_f64() * 0.3) / 2.6
+            let rise = age.max(0.0)
+            speck("bubble", ((age * 7.0 + i.to_f64() * 2.0).sin() * 0.07 * age, 0.05 + rise * 0.75, 0.15 + rise * 0.2), if age > 0.0 && age < 1.0 { share * (0.6 + 0.5 * age + i.to_f64() * 0.12) } else { 0.0 })
+        } for i in 0..3],
+        .Glowing => [speck("ember", (side * 0.07, 0.075, 0.09), share * (0.85 + 0.15 * (since * 3.0).sin())) for side in carving.SIDES],
+        .Floating => [speck("crescent", (0.0, 0.6 + (since * 1.3).sin() * 0.03, 0.0), share, since * 0.7)],
+        .Steaming => [{
+            let age = (since * 0.8 + (i / 2).to_f64() * 0.5) % 1.0
+            let side = if i % 2 == 1 { 1.0 } else { -1.0 }
+            speck("puff", (side * (0.17 + age * 0.26), 0.14 + age * age * 0.22, 0.0), share * swell(age) * 0.75)
+        } for i in 0..4],
+        .Starry => [{
+            let angle = since * 2.2 + i.to_f64() / 3.0 * carving.TAU
+            speck("star", (angle.cos() * 0.38, 0.3 + (angle * 2.0).sin() * 0.04, angle.sin() * 0.38), share, -angle)
+        } for i in 0..3],
+        .Chirping => [{
+            let age = (since % 3.0 - i.to_f64() * 0.25) / 1.8
+            crafts.Piece { roll: (since * 4.0 + i.to_f64()).sin() * 0.25, ..speck("music_note", ((if i == 1 { 0.24 } else { -0.2 }) + (age * 6.0).sin() * 0.04, 0.3 + age * 0.45, 0.1), if age > 0.0 { share * swell(age) } else { 0.0 }) }
+        } for i in 0..2],
+        .Snowy => carving.joined([speck("puff", (0.0, 0.66, 0.0), share * 1.9).painted(0xdde7ee)], [{
+            let fallen = since * 0.45 + i.to_f64() * 0.27
+            let (age, angle) = (fallen % 1.0, i.to_f64() * 2.4 + fallen.floor() * 1.7)
+            speck("flake", (angle.cos() * 0.24 + (age * 8.0 + i.to_f64()).sin() * 0.03, 0.6 - age * 1.1, angle.sin() * 0.24), share * ((1.0 - age) * 5.0).min(1.0), age * 5.0)
+        } for i in 0..4]),
+        .Flowery | .Wobbly => [],
+    }
+}
+
+pub fn Dose.around_the_head(dose: Dose, now: u64) -> Vec<crafts.Piece> {
+    if dose.mixture == SECRET || now - dose.at >= LASTS_MS { return [] }
+    crafts.chained([drawn(INGREDIENTS[jar].effect, crafts.seconds(now - dose.at), dose.share(now)) for jar in jars_of(dose.mixture)])
+}
+
+pub fn footprint(at: (f64, f64, f64), left: u64, now: u64) -> crafts.Piece {
+    let since = crafts.seconds(now - left)
+    let petal = carving.rounded(at.0 * 7.0 + at.2 * 11.0).abs().to_u64() % PETALS.len()
+    speck("blossom", at, 1.8 * crafts.within((since * 3.0).min((9.0 - since) * 0.8)), at.0).painted(PETALS[petal])
+}
+
+pub fn Dose.cues(dose: Dose) -> Vec<crafts.Cue> {
+    crafts.chained([
+        [crafts.Cue { sound: if dose.mixture == SECRET { "fall asleep" } else { "gulp" }, at: 0 }],
+        if dose.has(.Bubbly) { crafts.spread_cues("hiccup", HICCUP_MS, HICCUP_MS, LASTS_MS) } else { [] },
+        if dose.has(.Chirping) { crafts.spread_cues("chirp", CHIRP_MS, CHIRP_MS, LASTS_MS) } else { [] },
+    ])
+}
+
+fn grinding(now: f64) -> crafts.Hands { crafts.turning_round(now, 14.8, 0.05, 1.18) }
+
+pub fn acts() -> Vec<crafts.Act> {
+    [
+        crafts.Act { name: "add a powder", spot: "counter", steps: [crafts.Step { name: "pour", lasts: POUR_MS, hands: crafts.pouring, cue: "pour the powder" }] },
+        crafts.Act { name: "grind", spot: "counter", needs: ["three powders"], steps: [crafts.Step { name: "grind", lasts: GRIND_MS, hands: grinding, cue: "grind the stone" }] },
+        crafts.Act { name: "drink", spot: "counter", needs: ["tonic"], gives: ["effect"], steps: [crafts.Step { name: "sip", lasts: 1800, hands: crafts.drinking, cue: "gulp" }] },
+    ]
+}

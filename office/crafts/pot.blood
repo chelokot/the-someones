@@ -1,0 +1,123 @@
+namespace crafts.pottery
+
+const SIDES: u64 = 32
+const OUTSIDE: u64 = 34
+const LIP: u64 = 3
+const INSIDE: u64 = 14
+const GROOVES: f64 = 0.0115
+const GROOVE_DEEP: f64 = 0.0006
+const POT_FLOOR: f64 = 0.009
+const DRIPS: f64 = 0.06
+const GLAZE_THINS: f64 = 0.045
+const GLOWS_FROM: f64 = 0.35
+const EMBER: u32 = 0xff7a2a
+const WET_CLAY: u32 = 0x8d5a45
+const DRY_CLAY: u32 = 0xc99a80
+const FIRED_CLAY: u32 = 0xb9694a
+
+pub struct Glaze { pub name: str, pub raw: u32, pub fired: u32, pub thin: u32 }
+
+@derive(Copy, Eq, Show) pub struct Dip { pub glaze: u64, pub from: u64, pub to: u64 }
+
+@derive(Copy, Eq, Show) pub enum Stage { Wet, Dry, Fired(u64) }
+
+pub struct Pot { pub clay: Clay, pub dips: Vec<Dip> = [], pub stage: Stage, pub heat: f64 = 0.0 }
+
+@derive(Copy) struct Row { radius: f64, up: f64, level: f64, depth: f64 }
+
+pub const GLAZES: [Glaze; 6] = [
+    Glaze { name: "Celadon", raw: 0xd9d3c4, fired: 0x7fb59c, thin: 0xc9dcc4 }, Glaze { name: "Cobalt", raw: 0xb9b4c4, fired: 0x23418f, thin: 0x6f86bd },
+    Glaze { name: "Tenmoku", raw: 0xa88f7d, fired: 0x2e1d1a, thin: 0xa4552a }, Glaze { name: "Shino", raw: 0xe2d6cb, fired: 0xf0dfc6, thin: 0xd98a55 },
+    Glaze { name: "Copper red", raw: 0xc7bdb2, fired: 0x9c2430, thin: 0xe2c9b4 }, Glaze { name: "Honey", raw: 0xd3bf98, fired: 0xc98a2c, thin: 0x8a4f1f },
+]
+
+fn rows_of(clay: Clay) -> Vec<Row> {
+    let (height, rim) = (clay.height(), clay.radius(1.0))
+    let (floor, inner) = (carving.mix(height, POT_FLOOR, clay.raised), inner_radius(rim, clay.raised))
+    let rows: Vec<Row> = [Row { radius: 0.0, up: 0.0, level: 0.0, depth: 0.0 }]
+    for i in 0..=OUTSIDE {
+        let level = i.to_f64() / OUTSIDE.to_f64()
+        rows.push(Row { radius: clay.radius(level) + (level * height * carving.TAU / GROOVES).sin() * GROOVE_DEEP, up: level * height, level, depth: 0.0 })
+    }
+    for i in 1..=LIP {
+        let turn = i.to_f64() / (LIP + 1).to_f64() * carving.PI
+        rows.push(Row { radius: carving.mix(rim, inner, (1.0 - turn.cos()) / 2.0), up: height + turn.sin() * (rim - inner) * 0.42, level: 1.0, depth: 0.0 })
+    }
+    for i in 0..INSIDE {
+        let depth = i.to_f64() / (INSIDE - 1).to_f64()
+        let up = carving.mix(height, floor, depth)
+        let curl = carving.mix(1.0 - depth * 0.9, (1.0 - (depth - 0.8).max(0.0).pow(2.0) / 0.06).sqrt(), clay.raised)
+        rows.push(Row { radius: inner_radius(clay.radius(up / height), clay.raised) * curl, up, level: up / height, depth })
+    }
+    rows.push(Row { radius: 0.0, up: floor, level: floor / height, depth: 1.0 })
+    rows
+}
+
+fn drip_at(turn: f64, seed: u64) -> f64 {
+    let phase = seed.to_f64()
+    let wave = (turn * 3.0 + phase).sin() + 0.7 * (turn * 7.0 + phase * 2.3).sin() + 0.5 * (turn * 13.0 - phase * 1.7).sin()
+    DRIPS * (wave * 0.6).max(-0.4)
+}
+
+fn Pot.skin(pot: Pot, row: Row, turn: f64) -> (u32, u8) {
+    let (band, drip) = (0.5 + 0.5 * (row.up * carving.TAU / GROOVES).sin(), if pot.stage is .Fired(seed) { drip_at(turn, seed) } else { 0.0 })
+    let over: Option<(u64, f64)> = .None
+    for dip in pot.dips {
+        let edge = if dip.from == 0 { 0.0 } else { dip.from.to_f64() / 100.0 - drip }
+        if row.up > 0.004 && row.level >= edge && row.level <= dip.to.to_f64() / 100.0 { over = .Some((dip.glaze, edge)) }
+    }
+    let (color, is_shiny) = match (over, pot.stage) {
+        (.None, .Wet) => (carving.blend(WET_CLAY, 0x3a2018, band * 0.1), true),
+        (.None, .Dry) => (carving.blend(DRY_CLAY, 0x3a2018, band * 0.1), false),
+        (.None, .Fired(_)) => (carving.blend(FIRED_CLAY, 0x3a2018, band * 0.1), false),
+        (.Some((glaze, edge)), .Fired(_)) => {
+            let (at_the_lip, at_the_edge) = ((1.0 - (1.0 - row.level) / 0.05).max(0.0), (1.0 - (row.level - edge).abs() / GLAZE_THINS).max(0.0))
+            (carving.blend(GLAZES[glaze].fired, GLAZES[glaze].thin, (at_the_lip * 0.85).max(at_the_edge * 0.6).max(band * 0.16)), true)
+        }
+        (.Some((glaze, _)), _) => (carving.blend(GLAZES[glaze].raw, GLAZES[glaze].fired, 0.12), false),
+    }
+    (carving.blend(carving.blend(0, color, 1.0 - row.depth * 0.62), EMBER, pot.heat), if pot.heat > GLOWS_FROM { carving.GLOW_CODE } else if is_shiny { carving.GLOSS_CODE } else { carving.MATTE_CODE })
+}
+
+fn turned(mut a: carving.Carver, pot: Pot) {
+    let rows = rows_of(pot.clay)
+    let (last, columns) = (rows.len() - 1, SIDES + 1)
+    for i in 0..=last {
+        let (row, below, above) = (rows[i], rows[if i == 0 { 0 } else { i - 1 }], rows[std.num.min(last, i + 1)])
+        let (rise, spread) = (above.up - below.up, above.radius - below.radius)
+        let long = rise.hypot(spread)
+        for side in 0..columns {
+            let turn = (side % SIDES).to_f64() / SIDES.to_f64() * carving.TAU
+            let (color, code) = pot.skin(row, turn)
+            a.body.spots.push((turn.cos() * row.radius, turn.sin() * row.radius, row.up))
+            a.body.facings.push((turn.cos() * rise / long, turn.sin() * rise / long, -spread / long))
+            a.body.paint.push(color)
+            a.body.codes.push(code)
+            if i < last && side < SIDES {
+                let low = i * columns + side
+                for corner in [low, low + 1, low + columns, low + 1, low + columns + 1, low + columns] { a.body.index.push(corner) }
+            }
+        }
+    }
+}
+
+pub fn Pot.model(pot: Pot) -> carving.Model {
+    let a = carving.Carver.new(1, 0.0)
+    turned(mut a, pot)
+    a.build()
+}
+
+fn shelf_pot(seed: u64) -> Pot {
+    let dips: Vec<Dip> = [Dip { glaze: seed % 6, from: 0, to: 100 }]
+    if seed % 2 == 1 { dips.push(Dip { glaze: (seed * 5 + 2) % 6, from: 62, to: 100 }) }
+    Pot { clay: form_of(seed * 5 + 1), dips, stage: .Fired(seed) }
+}
+
+fn shelf_pots() -> Vec<carving.Recipe> {
+    let draws: Vec<fn(mut carving.Carver)> = [
+        { mut a => turned(mut a, shelf_pot(0)) }, { mut a => turned(mut a, shelf_pot(1)) }, { mut a => turned(mut a, shelf_pot(2)) }, { mut a => turned(mut a, shelf_pot(3)) },
+        { mut a => turned(mut a, shelf_pot(4)) }, { mut a => turned(mut a, shelf_pot(5)) }, { mut a => turned(mut a, shelf_pot(6)) }, { mut a => turned(mut a, shelf_pot(7)) },
+        { mut a => turned(mut a, shelf_pot(8)) }, { mut a => turned(mut a, shelf_pot(9)) }, { mut a => turned(mut a, shelf_pot(10)) }, { mut a => turned(mut a, shelf_pot(11)) },
+    ]
+    [carving.Recipe { name: "pot_${i + 1}", seed: 1, reach: 0.0, draw } for (i, draw) in carving.numbered(draws)]
+}

@@ -1,0 +1,84 @@
+namespace crafts
+
+@derive(Copy) pub struct Hands { pub right: Option<people.ArmPose> = .None, pub left: Option<people.ArmPose> = .None }
+
+pub struct Step { pub name: str, pub lasts: u64, pub hands: fn(f64) -> Hands = idle(), pub cue: str = "" }
+
+pub struct Act { pub name: str, pub spot: str, pub needs: Vec<str> = [], pub gives: Vec<str> = [], pub steps: Vec<Step> }
+
+@derive(Copy, Eq, Show) pub struct Progress { pub step: u64, pub since: u64, pub lasts: u64, pub is_over: bool }
+
+@derive(Eq, Show) pub struct Cue { pub sound: str, pub at: u64 }
+
+fn idle() -> fn(f64) -> Hands { at_rest }
+
+fn at_rest(_: f64) -> Hands { Hands {} }
+
+pub fn seconds(ms: u64) -> f64 { ms.to_f64() / 1000.0 }
+
+pub fn Progress.share(progress: Progress) -> f64 { if progress.is_over { 1.0 } else { progress.since.to_f64() / progress.lasts.to_f64() } }
+
+pub fn Act.lasts(act: Act) -> u64 {
+    let sum: u64 = 0
+    for step in act.steps { sum += step.lasts }
+    sum
+}
+
+pub fn Act.at(act: Act, since: u64) -> Progress {
+    let left = since
+    for i in 0..act.steps.len() {
+        let lasts = act.steps[i].lasts
+        if left < lasts { return Progress { step: i, since: left, lasts, is_over: false } }
+        left -= lasts
+    }
+    let last = act.steps.len() - 1
+    Progress { step: last, since: act.steps[last].lasts, lasts: act.steps[last].lasts, is_over: true }
+}
+
+pub fn Act.hands(act: Act, since: u64) -> Hands {
+    let progress = act.at(since)
+    let hands = act.steps[progress.step].hands
+    if progress.is_over { Hands {} } else { hands(seconds(progress.since)) }
+}
+
+pub fn Act.cues(act: Act) -> Vec<Cue> {
+    let (cues, start): (Vec<Cue>, u64) = ([], 0)
+    for step in act.steps {
+        if step.cue != "" { cues.push(Cue { sound: step.cue, at: start }) }
+        start += step.lasts
+    }
+    cues
+}
+
+pub fn heard(cues: [Cue], from: u64, to: u64) -> Vec<str> { [cue.sound.clone() for cue in cues if from <= cue.at && cue.at < to] }
+
+fn spread_cues(sound: str, from: u64, every: u64, to: u64) -> Vec<Cue> {
+    [Cue { sound: sound.clone(), at: from + i * every } for i in 0..(to - from + every - 1) / every]
+}
+
+fn arm(side: f64, up: f64, ahead: f64, palm: (f64, f64, f64), fold: f64, elbow_out: f64 = 0.35) -> Option<people.ArmPose> {
+    .Some(people.ArmPose { at: people.v3(side, up, ahead), elbow_out, palm: .Faces(people.v3(palm.0, palm.1, palm.2)), fold })
+}
+
+fn both(wide: f64, up: f64, ahead: f64, fold: f64 = 0.3) -> Hands {
+    Hands { right: arm(wide, up, ahead, (-1.0, 0.0, 0.0), fold), left: arm(-wide, up, ahead, (1.0, 0.0, 0.0), fold) }
+}
+
+fn pouring(now: f64) -> Hands {
+    let tipped = eased(within(now * 2.0))
+    Hands { right: arm(0.12, 1.16 + 0.06 * tipped, 0.42, (-0.9, -0.4 * tipped, 0.0), 0.7), left: arm(-0.14, 1.02, 0.36, (0.6, 0.8, 0.0), 0.3) }
+}
+
+fn turning_round(now: f64, pace: f64, radius: f64, up: f64) -> Hands {
+    let turn = now * pace
+    Hands { right: arm(0.06 + turn.cos() * radius, up, 0.4 + turn.sin() * radius, (0.0, -1.0, 0.0), 0.85), left: arm(-0.16, up - 0.08, 0.38, (0.8, 0.2, 0.0), 0.4) }
+}
+
+fn lifting(now: f64) -> Hands { both(0.17, 0.72 + 0.5 * eased(within(now * 1.4)), 0.36) }
+
+fn putting_down(now: f64) -> Hands { both(0.17, 1.22 - 0.24 * eased(within(now * 1.4)), 0.36 + 0.08 * within(now)) }
+
+fn drinking(now: f64) -> Hands {
+    let up = eased(within(now * 2.0)) * (1.0 - eased(within(now * 2.0 - 2.4)))
+    Hands { right: arm(0.08, 1.02 + 0.5 * up, 0.32 - 0.14 * up, (-0.8, 0.0, -0.4), 0.75) }
+}

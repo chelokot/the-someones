@@ -1,0 +1,149 @@
+namespace crafts.pets
+
+pub struct Life { waterway: Track, lap: Track, entry: Track, line: Track }
+
+@derive(Copy, Eq, Show) pub enum Flight { Home, Loose, Dash }
+
+@derive(Copy, Eq, Show) pub struct Escape { pub flight: Flight = .Home, pub at: u64 = 0, pub times: u64 = 0, pub dashes: u64 = 0, pub lair: u64 = 0 }
+
+@derive(Copy, Eq, Show) pub struct Trust { pub level: u64 = 0, pub day: u64 = 0 }
+
+@derive(Copy, Eq, Show) pub struct Whistled { pub pitch: u64, pub beat: u64 }
+
+@derive(Eq, Show) pub struct Song { pub notes: Vec<Whistled>, pub at: u64 }
+
+pub struct Care {
+    pub flakes: Option<Deed> = .None
+    pub tap: Option<Deed> = .None
+    pub gate: Option<Deed> = .None
+    pub lettuce: Option<Deed> = .None
+    pub brushed: Option<Deed> = .None
+    pub pigs_scared: Option<Deed> = .None
+    pub course: Option<Deed> = .None
+    pub rabbits_scared: Option<Deed> = .None
+    pub express: Option<Deed> = .None
+    pub escape: Escape = Escape {}
+    pub song: Song = first_song()
+    pub trust: Trust = Trust {}
+    pub lamp: Option<Deed> = .None
+    pub leaf: Option<Deed> = .None
+    pub touch: Option<Deed> = .None
+    pub gift_day: u64 = 0
+    pub pebbles: u64 = 0
+}
+
+pub struct Company {
+    pub feet: Vec<(f64, f64, f64)> = []
+    pub admirer: Option<Visit> = .None
+    pub friend: Option<Visit> = .None
+    pub rush: Option<Visit> = .None
+    pub laps: [Option<Visit>; 2] = [.None; 2]
+    pub hamster_palm: Option<Visit> = .None
+    pub in_the_den: Option<Visit> = .None
+    pub at_the_curtain: Option<Visit> = .None
+    pub came_in: Option<Deed> = .None
+    pub is_lettuce_held: bool = false
+}
+
+@derive(Eq, Show) pub struct Sound { pub name: str, pub at: u64 }
+
+const LEAF: i64 = 1
+const LAMP_OFF: i64 = 1
+const SONG_GAP_MS: u64 = 120
+const LONGEST_GAP: u64 = 15
+const LONGEST_SONG: u64 = 24
+const LISTENS_MS: u64 = 2000
+const SINGS_AGAIN_MS: u64 = 300000
+
+pub fn life() -> Life { Life { waterway: waterway(), lap: lap(), entry: entry(), line: line() } }
+
+pub fn care() -> Care { Care {} }
+
+pub fn Life.moving(life: Life, care: Care, company: Company, now: u64, hour: f64, today: u64) -> Vec<crafts.Piece> {
+    let (pieces, clock): (Vec<crafts.Piece>, f64) = ([], crafts.seconds(now))
+    in_the_water(mut pieces, life.waterway, clock, care.flakes, care.tap, company.admirer)
+    life.in_the_meadow(mut pieces, care, company.feet, clock)
+    in_the_run(mut pieces, care, company.laps, clock)
+    life.on_the_line(mut pieces, care.express, clock)
+    on_the_wing(mut pieces, company, clock, hour)
+    on_the_stand(mut pieces, care, company, now)
+    on_the_run(mut pieces, care.escape, company.hamster_palm, now, hour)
+    in_the_den(mut pieces, care, company, clock, hour, today)
+    in_the_jar(mut pieces, care.pebbles)
+    pieces
+}
+
+pub fn Life.sounds(life: Life, care: Care, company: Company, from: u64, to: u64, hour: f64) -> Vec<Sound> {
+    let sounds: Vec<Sound> = []
+    let stroke = if care.brushed is .Some(done) && done.much == STROKES { "chime" } else { "brushing" }
+    let deeds: [(Option<Deed>, str); 11] = [
+        (care.flakes, "flakes drop in the water"), (care.tap, "tap on glass"), (care.gate, "gate latch"), (care.lettuce, "munching"), (care.brushed, stroke), (care.course, "bell"), (care.rabbits_scared, "rabbit thumps"),
+        (care.express, if care.express is .Some(done) && done.much == LEAF { "munching" } else { "tortoise hums" }), (care.lamp, "lamp cord clicks"), (care.leaf, "munching"), (care.touch, "moss hums"),
+    ]
+    for (deed, name) in deeds { if deed is .Some(done) { sounds.push(Sound { name: name.clone(), at: done.at }) } }
+    if care.escape.at > 0 { sounds.push(Sound { name: if care.escape.flight == .Home { "chime" } else { "hamster squeaks" }, at: care.escape.at }) }
+    if care.course is .Some(race) {
+        sounds.push(Sound { name: "chime", at: race.at + COURSE_MS })
+        for hurdle in 0..HURDLES.len() { if first_knock(hurdle, race.at) is .Some(at) { sounds.push(Sound { name: "bar falls", at: race.at + (at * 1000.0).to_u64() }) } }
+    }
+    if !is_bedtime(hour) { every(mut sounds, "budgies chirp", from, to, 13000) }
+    if company.is_lettuce_held { every(mut sounds, "guinea pig wheeks", from, to, 4000) }
+    let escapade = care.escape.at_time(to)
+    if company.hamster_palm.is_none() && (escapade.lair.is_some() || escapade.is_at_the_latch) { every(mut sounds, if escapade.is_at_the_latch { "cage latch" } else { "rustle" }, from, to, 6000) }
+    for (sung, at) in care.song.sung(from, to, company.came_in) { sounds.push(Sound { name: "parrot sings $sung", at }) }
+    [Sound { name: sound.name.clone(), at: sound.at } for sound in sounds if from <= sound.at && sound.at < to]
+}
+
+fn every(mut sounds: Vec<Sound>, name: str, from: u64, to: u64, pace: u64) { for i in (from + pace - 1) / pace..(to + pace - 1) / pace { sounds.push(Sound { name: name.clone(), at: i * pace }) } }
+
+pub fn Care.feed_fish(mut care: Care, now: u64, at: (f64, f64, f64)) { care.flakes = .Some(Deed { at: now, much: way_round_the_tank(at) }) }
+
+pub fn Care.tap_glass(mut care: Care, now: u64, at: (f64, f64, f64)) { care.tap = .Some(Deed { at: now, much: way_round_the_tank(at) }) }
+
+pub fn Care.feed_pigs(mut care: Care, now: u64, z: f64) { care.lettuce = .Some(Deed { at: now, much: carving.rounded(z.max(MEADOW.z0 + 0.35).min(MEADOW.z1 - 0.35) * 100.0).to_i64() }) }
+
+pub fn Care.open_gate(mut care: Care, now: u64) { care.gate = .Some(Deed { at: now }) }
+
+pub fn Care.strokes(care: Care, now: u64) -> i64 { if care.brushed is .Some(done) && now < done.at + STAYS_NEAT_MS { done.much } else { 0 } }
+
+pub fn Care.brush_duchess(mut care: Care, now: u64) { care.brushed = .Some(Deed { at: now, much: std.num.min(care.strokes(now) + 1, STROKES) }) }
+
+pub fn Care.ring_for_jumping(mut care: Care, now: u64) { care.course = .Some(Deed { at: now }) }
+
+pub fn Care.pat_express(mut care: Care, now: u64) { care.express = .Some(Deed { at: now }) }
+
+pub fn Care.share_leaf(mut care: Care, now: u64) { care.express = .Some(Deed { at: now, much: LEAF }) }
+
+pub fn Care.pull_cord(mut care: Care, now: u64) { care.lamp = .Some(Deed { at: now, much: if care.is_dark() { 0 } else { LAMP_OFF } }) }
+
+pub fn Care.is_dark(care: Care) -> bool { if care.lamp is .Some(done) { done.much == LAMP_OFF } else { false } }
+
+pub fn Care.leave_leaf(mut care: Care, now: u64) { care.leaf = .Some(Deed { at: now }) }
+
+pub fn Care.hold_out_hand(mut care: Care, now: u64) { if care.trust.level == TRUSTS { care.touch = .Some(Deed { at: now }) } }
+
+pub fn Care.sit_with_moss(mut care: Care, today: u64, still_ms: u64) { if care.is_dark() && today > care.trust.day && care.trust.level < TRUSTS && still_ms > MOSS_TRUSTS_MS { care.trust = Trust { level: care.trust.level + 1, day: today } } }
+
+pub fn Care.has_gift(care: Care, today: u64) -> bool { care.trust.level >= GIFTS_FROM && care.gift_day != today }
+
+pub fn Care.take_gift(mut care: Care, today: u64) { care.gift_day = today }
+
+pub fn Care.drop_pebble(mut care: Care) { care.pebbles += 1 }
+
+pub fn Care.hold_latch(mut care: Care, now: u64) { care.escape = Escape { at: now, times: care.escape.times } }
+
+pub fn Care.startle_houdini(mut care: Care, now: u64) {
+    if care.escape.at_time(now).lair is .Some(lair) && !care.escape.is_tired() { care.escape = Escape { flight: .Dash, at: now, times: care.escape.times, dashes: care.escape.dashes + 1, lair } }
+}
+
+pub fn Care.catch_houdini(mut care: Care, now: u64) { if care.escape.at_time(now).lair.is_some() { care.escape = Escape { flight: .Loose, at: now, times: care.escape.times } } }
+
+pub fn Care.put_houdini_back(mut care: Care, now: u64) { care.escape = Escape { at: now, times: care.escape.times + 1 } }
+
+pub fn Care.whistle(mut care: Care, now: u64, pitch: u64) {
+    let gone = now - care.song.at
+    if gone >= LISTENS_MS || care.song.notes.len() == LONGEST_SONG { care.song.notes = [Whistled { pitch, beat: 0 }] } else {
+        care.song.notes.push(Whistled { pitch, beat: care.song.notes[care.song.notes.len() - 1].beat + std.num.max(1, std.num.min(LONGEST_GAP, (gone + SONG_GAP_MS / 2) / SONG_GAP_MS)) })
+    }
+    care.song.at = now
+}

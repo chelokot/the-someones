@@ -1,0 +1,223 @@
+namespace crafts.pets
+
+const NOON: u64 = 1728043200000
+const DAY_MS: u64 = 86400000
+
+fn times(from: u64, seconds: f64, step: f64) -> Vec<f64> { [crafts.seconds(from) + i.to_f64() * step for i in 0..(seconds / step).to_u64()] }
+
+fn is_near(one: (f64, f64, f64), other: (f64, f64, f64), far: f64 = 0.00001) -> bool { apart(one, other) < far }
+
+fn is_in_water(at: (f64, f64, f64), body: f64) -> bool {
+    let (angle, out, up, clear) = (at.0.atan2(at.2 - RING.z).abs(), at.0.hypot(at.2 - RING.z), at.1, body / MIDSTREAM)
+    if out < RING.inner + body || out > RING.outer - body { return false }
+    if angle < RING.gap + clear { return up > RING.arch.0 + body && up < RING.arch.1 - body }
+    up > RING.bed + body && up < if angle < TOWER_ENDS - clear { RING.arch.1 } else { RING.surface } - body
+}
+
+fn is_in_the_meadow(at: (f64, f64, f64)) -> bool { at.1 == MEADOW_FLOOR && at.0 > MEADOW.x0 && at.0 < MEADOW.x1 && at.2 > MEADOW.z0 && at.2 < MEADOW.z1 }
+
+fn shows(live: Life, care: Care, now: u64, model: str) -> bool {
+    for piece in live.moving(care, Company {}, now, 12.0, 1) { if piece.model == model { return true } }
+    false
+}
+
+fn deed(at: u64, much: i64 = 0) -> Option<Deed> { .Some(Deed { at, much }) }
+
+test "creatures are where the original has them at the same second" {
+    let (live, quiet, clock) = (life(), care(), 1766700153.51f64)
+    let escape = Escape { flight: .Dash, at: 1766699160000, times: 3, dashes: 2, lair: 4 }
+    assert is_near(NEONS.spot(live.waterway, 0, clock, []), (0.025214, 2.528455, -3.281235))
+    assert is_near(bird_at(0, clock, false).at, (1.770874, 1.8, -4.511520))
+    assert is_near(live.pig_at(0, clock, quiet).at, (-4.241600, 0.55, -5.860417))
+    assert is_near(rabbit_at(0, clock, quiet).stride.at, (-2.567606, 0.0, -9.320785))
+    assert is_near(live.express_at(clock + 1260.0).at, (2.988467, 0.0, -7.330734))
+    assert escape.at_time(1766700153510).lair == .Some(5)
+}
+
+test "fish never leave the water, come up to food and flee from a knock on the glass" {
+    let (live, shoals) = (life(), [(NEONS, 0.0175f64), (COMETS, 0.045)])
+    let spot = live.waterway.length * 0.4
+    let (food, fright) = (Stir { way: spot, share: 1.0, pull: 0.8, rises: 1.0 }, Stir { way: spot, share: 1.0, pull: -1.0, rises: 1.0 })
+    let (calm, fed, scared, near, is_seen_overhead) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, false)
+    for clock in times(NOON, 140.0, 0.7) {
+        for (shoal, body) in shoals {
+            for i in 0..shoal.count {
+                let (alone, eating, fleeing) = (shoal.spot(live.waterway, i, clock, []), shoal.spot(live.waterway, i, clock, [food]), shoal.spot(live.waterway, i, clock, [fright]))
+                assert is_in_water(alone, body) && is_in_water(eating, body) && is_in_water(fleeing, body)
+                is_seen_overhead = is_seen_overhead || alone.1 > RING.arch.0 && alone.0.abs() < 0.4
+                if apart(alone, live.waterway.at(spot)) < 1.4 {
+                    near += 1.0
+                    calm += apart(alone, live.waterway.at(spot))
+                    fed += apart(eating, live.waterway.at(spot))
+                    scared += apart(fleeing, live.waterway.at(spot))
+                }
+            }
+        }
+    }
+    assert is_seen_overhead && near > 0.0
+    assert fed < calm * 0.75 && scared > calm * 1.4
+}
+
+test "guinea pigs run round the tank and come home, also when they are called" {
+    let (live, left_out, noon) = (life(), care(), crafts.seconds(NOON))
+    left_out.open_gate(NOON)
+    for i in 0..PIG_COUNT {
+        let (last, has_left) = (live.pig_at(i, noon - 1.0, left_out).at, false)
+        for clock in times(NOON - 1000, 180.0, 0.1) {
+            let at = live.pig_at(i, clock, left_out).at
+            assert is_near(at, last, 0.4) && level_apart(at, (0.0, 0.0, RING.z)) > RING.outer + 0.2
+            has_left = has_left || at.1 == 0.0
+            last = at
+        }
+        assert has_left && is_in_the_meadow(last)
+    }
+    assert !live.are_pigs_out(left_out, NOON + 600000)
+    for i in 0..12u64 {
+        let (now, called) = (NOON + 14000 + i * 5000, care())
+        called.open_gate(NOON)
+        live.call_pigs_home(mut called, now)
+        for pig in 0..PIG_COUNT {
+            assert is_near(live.pig_at(pig, crafts.seconds(now), left_out).at, live.pig_at(pig, crafts.seconds(now), called).at, 0.1)
+            assert is_in_the_meadow(live.pig_at(pig, crafts.seconds(now) + 32.0, called).at)
+        }
+    }
+}
+
+test "guinea pigs hide together, and line up for a lettuce" {
+    let (live, scared, fed, clock) = (life(), care(), care(), crafts.seconds(NOON) + 4.0)
+    scared.pigs_scared = deed(NOON)
+    fed.feed_pigs(NOON, -5.0)
+    for i in 1..PIG_COUNT { assert is_near(live.pig_at(0, clock, scared).at, live.pig_at(i, clock, scared).at, 0.55) && is_near(live.pig_at(0, clock, fed).at, live.pig_at(i, clock, fed).at, 0.55) }
+    assert !is_near(live.pig_at(0, clock, scared).at, live.pig_at(0, clock, fed).at, 1.0)
+}
+
+test "rabbits stay in their run, and clear every bar but those that fall" {
+    let (care, fallen) = (care(), 0u64)
+    care.ring_for_jumping(NOON + 100000)
+    care.rabbits_scared = deed(NOON + 220000)
+    for i in 0..RABBIT_COUNT {
+        let last = rabbit_at(i, crafts.seconds(NOON), care).stride.at
+        for clock in times(NOON, 400.0, 0.1) {
+            let at = rabbit_at(i, clock, care).stride.at
+            assert is_near(at, last, 0.4) && at.0 > RUN.x0 && at.0 < RUN.x1 && at.2 > RUN.z0 && at.2 < RUN.z1
+            last = at
+        }
+    }
+    for race in 0..30u64 {
+        let course = deed(NOON + race * 100000)
+        for i in 0..RABBIT_COUNT {
+            for hurdle in 0..HURDLES.len() {
+                let rang = NOON + race * 100000
+                let over = racing(i, course, crafts.seconds(rang) + reaches(i, HURDLES[hurdle].0), rabbit_at(i, 0.0, care).stride)
+                assert over is .Some(jump) && jump.mood == .Leap && (jump.lift > HURDLES[hurdle].1) != is_knocked(rang, i, hurdle)
+                if is_knocked(rang, i, hurdle) { fallen += 1 }
+            }
+        }
+    }
+    assert fallen > 5
+}
+
+test "budgies never sit on each other, keep under the ceiling and sleep in their tree" {
+    for clock in times(NOON, 600.0, 1.7) {
+        let birds = [bird_at(i, clock, false) for i in 0..BUDGIES.len()]
+        for i in 0..birds.len() {
+            assert birds[i].at.1 < SHOP.height - 0.1
+            for j in 0..i { assert birds[i].flap + birds[j].flap > 0.0 || !is_near(birds[i].at, birds[j].at, 0.2) }
+        }
+    }
+    for i in 0..BUDGIES.len() { assert is_near(bird_at(i, crafts.seconds(NOON), true).at, bird_at(i, crafts.seconds(NOON) + 5000.0, true).at) }
+}
+
+test "Houdini gets out some minutes after he was put back, moves on, and runs when startled" {
+    let (caged, seen) = (care(), [false; 7])
+    caged.put_houdini_back(NOON)
+    assert caged.escape.at_time(NOON + 60000).lair.is_none()
+    for i in 0..40u64 { if caged.escape.at_time(NOON + 800000 + i * 40000).lair is .Some(lair) { seen[lair] = true } }
+    assert seen == [true; 7]
+    for i in 0..17u64 {
+        let (now, startled) = (NOON + i * 170000, care())
+        let before = startled.escape.at_time(now).lair
+        startled.startle_houdini(now)
+        assert before is .Some(lair) && is_near(startled.escape.at_time(now).place.at, LAIRS[lair].0, 0.01)
+        assert startled.escape.at_time(now + 5000).lair != before && startled.escape.dashes == 1
+    }
+}
+
+test "a caught Houdini is marked on the board only when he is back in his cage" {
+    let (live, care) = (life(), care())
+    care.catch_houdini(NOON)
+    assert !shows(live, care, NOON, "pets/tally") && shows(live, care, NOON, "pets/crumbs")
+    care.put_houdini_back(NOON + 5000)
+    assert shows(live, care, NOON + 6000, "pets/tally") && !shows(live, care, NOON + 6000, "pets/crumbs")
+}
+
+test "the tortoise is at an end of his line every half hour and never hurries" {
+    let (live, hour) = (life(), crafts.seconds(NOON))
+    assert is_near(live.express_at(hour).at, live.line.at(0.0), 0.01) && is_near(live.express_at(hour + 1799.0).at, live.line.at(live.line.length), 0.01) && is_near(live.express_at(hour + 1801.0).at, live.line.at(live.line.length), 0.02)
+    let last = live.express_at(hour).at
+    for clock in times(NOON, 3600.0, 1.0) {
+        assert is_near(live.express_at(clock).at, last, 0.02)
+        last = live.express_at(clock).at
+    }
+}
+
+test "the parrot learns a tune with its rhythm, sings it back, and learns a new one after a pause" {
+    let care = care()
+    for (late, pitch) in [(0u64, 0u64), (240, 3), (960, 1), (1200, 2)] { care.whistle(NOON + late, pitch) }
+    assert care.song.notes == [Whistled { pitch, beat } for (pitch, beat) in [(0u64, 0u64), (3, 2), (1, 8), (2, 10)]]
+    assert [at - NOON - 3200 for (_, at) in care.song.sung(NOON + 3000, NOON + 6000, .None)] == [0, 240, 960, 1200]
+    care.whistle(NOON + 30000, 1)
+    assert care.song.notes.len() == 1
+}
+
+test "Moss trusts a little more once a day, only in the dark, and leaves pebbles from the third day" {
+    let care = care()
+    care.sit_with_moss(1, 20000)
+    assert care.trust.level == 0
+    care.pull_cord(NOON)
+    care.sit_with_moss(1, 3000)
+    assert care.trust.level == 0
+    for day in 1..10u64 {
+        care.sit_with_moss(day, 20000)
+        care.sit_with_moss(day, 20000)
+        assert care.trust.level == std.num.min(day, TRUSTS) && care.has_gift(day) == (day >= GIFTS_FROM)
+        care.take_gift(day)
+        assert !care.has_gift(day)
+    }
+}
+
+test "Duchess is neat after six strokes and scruffy again the day after" {
+    let (live, care) = (life(), care())
+    for i in 0..7u64 { care.brush_duchess(NOON + i * 1000) }
+    assert shows(live, care, NOON + 8000, "pets/pig_groomed") && shows(live, care, NOON + 8000, "pets/pig_bow") && shows(live, care, NOON + DAY_MS, "pets/pig_scruffy")
+}
+
+test "a guest who keeps still gets a rabbit, birds and Moss, and everything shown can be carved" {
+    let (live, care, now, known) = (life(), care(), NOON + 60000, crafts.names())
+    care.trust = Trust { level: TRUSTS, day: 1 }
+    care.pull_cord(NOON)
+    let guest = Visit { at: (3.4, 0.0, -10.0), since: NOON }
+    let company = Company { friend: .Some(guest), in_the_den: .Some(guest), laps: [.Some(Visit { at: CUSHIONS[0], facing: carving.PI, since: NOON }), .None], is_lettuce_held: true }
+    let (rabbit, moss, birds) = (99.0f64, 99.0f64, 0u64)
+    for piece in live.moving(care, company, now, 12.0, 1) {
+        assert known.contains(piece.model)
+        if piece.model == "pets/rabbit_thistle" { rabbit = level_apart(piece.at, CUSHIONS[0]) }
+        if piece.model == "pets/moss" { moss = level_apart(piece.at, guest.at) }
+        if piece.model == "pets/budgie" && level_apart(piece.at, guest.at) < 0.6 { birds += 1 }
+    }
+    assert rabbit < 0.6 && moss < 0.7 && birds == COMES_TO_HAND
+}
+
+test "what is heard does not depend on how time is cut" {
+    let (live, care, company, from, to) = (life(), care(), Company { is_lettuce_held: true }, NOON - 5000, NOON + 90000)
+    care.ring_for_jumping(NOON)
+    care.feed_fish(NOON + 1000, (0.0, 0.0, -8.0))
+    care.whistle(NOON + 2000, 1)
+    let (whole, parts, at) = (live.sounds(care, company, from, to, 12.0).len(), 0u64, from)
+    while at < to {
+        let next = std.num.min(to, at + 1 + at % 977)
+        parts += live.sounds(care, company, at, next, 12.0).len()
+        at = next
+    }
+    assert whole == parts && whole > 30
+}

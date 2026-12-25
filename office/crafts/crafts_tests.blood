@@ -1,0 +1,195 @@
+namespace crafts
+
+const MOST_VERTICES: u64 = 16000
+const BODY: f64 = 0.2
+const CELL: f64 = 0.04
+const CLEAR: f64 = 0.06
+const CLIMBS: f64 = 1.6
+const STEP_OVER: f64 = 0.3
+const HEAD: f64 = 1.6
+const NOWHERE: (f64, f64) = (99.0, -99.0)
+
+struct Solid { model: str, at: (f64, f64, f64), left: f64, near: f64, wide: u64, deep: u64, spans: Vec<(f64, f64)> }
+
+fn cell_of(along: f64) -> f64 { (along / CELL).floor() }
+
+fn Solid.span(solid: Solid, column: f64, row: f64) -> (f64, f64) {
+    let (i, j) = (column - solid.left, row - solid.near)
+    if i < 0.0 || j < 0.0 || i >= solid.wide.to_f64() || j >= solid.deep.to_f64() { return NOWHERE }
+    solid.spans[j.to_u64() * solid.wide + i.to_u64()]
+}
+
+fn Solid.mark(mut solid: Solid, spot: (f64, f64, f64)) {
+    let cell = (cell_of(spot.2) - solid.near).to_u64() * solid.wide + (cell_of(spot.0) - solid.left).to_u64()
+    let (low, high) = solid.spans[cell]
+    solid.spans[cell] = (low.min(spot.1), high.max(spot.1))
+}
+
+fn solid(piece: Piece, model: carving.Model) -> Solid {
+    let (sin, cos) = (piece.turn.sin(), piece.turn.cos())
+    let spots = [{
+        let (x, y, z) = model.spot(i)
+        let (across, along) = (x * piece.size.0, z * piece.size.2)
+        (piece.at.0 + across * cos + along * sin, piece.at.1 + y * piece.size.1, piece.at.2 - across * sin + along * cos)
+    } for i in 0..model.position.len() / 4]
+    let (left, near, right, far) = (999.0f64, 999.0f64, -999.0f64, -999.0f64)
+    for (x, _, z) in spots {
+        left = left.min(cell_of(x))
+        near = near.min(cell_of(z))
+        right = right.max(cell_of(x))
+        far = far.max(cell_of(z))
+    }
+    let (wide, deep) = ((right - left).to_u64() + 1, (far - near).to_u64() + 1)
+    let solid = Solid { model: piece.model.clone(), at: piece.at, left, near, wide, deep, spans: [NOWHERE for _ in 0..wide * deep] }
+    for i in 0..model.index.len() / 3 {
+        let (a, b, c) = (spots[model.index[i * 3].to_u64()], spots[model.index[i * 3 + 1].to_u64()], spots[model.index[i * 3 + 2].to_u64()])
+        let ways = 1 + (((b.0 - a.0).hypot(b.2 - a.2)).max((c.0 - a.0).hypot(c.2 - a.2)).max((c.0 - b.0).hypot(c.2 - b.2)) / (CELL * 0.7)).to_u64()
+        for j in 0..=ways {
+            for k in 0..=ways - j {
+                let (one, two) = (j.to_f64() / ways.to_f64(), k.to_f64() / ways.to_f64())
+                solid.mark((a.0 + (b.0 - a.0) * one + (c.0 - a.0) * two, a.1 + (b.1 - a.1) * one + (c.1 - a.1) * two, a.2 + (b.2 - a.2) * one + (c.2 - a.2) * two))
+            }
+        }
+    }
+    solid
+}
+
+fn standing(layout: Layout) -> Vec<Solid> {
+    let (solids, known): (Vec<Solid>, Vec<(str, carving.Model)>) = ([], [])
+    for piece in layout.pieces {
+        if piece.at.1 > 1.0 || piece.pitch != 0.0 || piece.roll != 0.0 { continue }
+        let place = known.len()
+        for i in 0..known.len() { if known[i].0 == piece.model { place = i } }
+        if place == known.len() {
+            let unshaded: Option<carving.Model> = if recipe(piece.model) is .Some(found) { .Some(carving.carved(found.seed, 0.0, found.draw)) } else { carving.model(piece.model) }
+            if unshaded is .Some(m) { known.push((piece.model.clone(), m)) } else { continue }
+        }
+        if piece.at.1 + known[place].1.high.1 * piece.size.1 > STEP_OVER { solids.push(solid(piece, known[place].1)) }
+    }
+    solids
+}
+
+fn Solid.meets(one: Solid, other: Solid, column: f64, row: f64) -> bool {
+    let (mine, its) = (one.span(column, row), other.span(column, row))
+    mine.1.min(its.1) - mine.0.max(its.0) > CLEAR
+}
+
+fn is_stuck_in(one: Solid, other: Solid) -> bool {
+    for i in 0..one.spans.len() {
+        let (column, row, is_deep) = (one.left + (i % one.wide).to_f64(), one.near + (i / one.wide).to_f64(), one.spans[i].0 < 90.0)
+        for j in 0..9u64 { is_deep = is_deep && one.meets(other, column + (j % 3).to_f64(), row + (j / 3).to_f64()) }
+        if is_deep { return true }
+    }
+    false
+}
+
+fn is_inside(outline: [(f64, f64)], spot: (f64, f64)) -> bool {
+    let inside = false
+    for i in 0..outline.len() {
+        let ((ax, az), (bx, bz)) = (outline[i], outline[(i + 1) % outline.len()])
+        if (az > spot.1) != (bz > spot.1) && spot.0 < (bx - ax) * (spot.1 - az) / (bz - az) + ax { inside = !inside }
+    }
+    inside
+}
+
+fn reached(layout: Layout, solids: [Solid]) -> Vec<(f64, f64)> {
+    let (left, near, right, far) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for (x, z) in layout.outline {
+        left = left.min(cell_of(x))
+        near = near.min(cell_of(z))
+        right = right.max(cell_of(x))
+        far = far.max(cell_of(z))
+    }
+    let (columns, rows) = ((right - left).to_u64() + 1, (far - near).to_u64() + 1)
+    let around = [(x - 5.0, z - 5.0) for (x, z) in [((i % 11).to_f64(), (i / 11).to_f64()) for i in 0..121u64] if (x - 5.0).hypot(z - 5.0) * CELL <= BODY]
+    let is_free = [is_inside(layout.outline, ((left + (i % columns).to_f64() + 0.5) * CELL, (near + (i / columns).to_f64() + 0.5) * CELL)) for i in 0..columns * rows]
+    for solid in solids {
+        for i in 0..solid.spans.len() {
+            if solid.spans[i].1 < STEP_OVER || solid.spans[i].0 > HEAD { continue }
+            let (column, row) = (solid.left - left + (i % solid.wide).to_f64(), solid.near - near + (i / solid.wide).to_f64())
+            for (x, z) in around {
+                let (at, into) = (column + x, row + z)
+                if at >= 0.0 && into >= 0.0 && at < columns.to_f64() && into < rows.to_f64() { is_free[into.to_u64() * columns + at.to_u64()] = false }
+            }
+        }
+    }
+    let open: Vec<u64> = []
+    for opening in layout.openings {
+        if opening.is_door { open.push((cell_of(opening.at.2 - opening.turn.cos() * 0.3) - near).to_u64() * columns + (cell_of(opening.at.0 - opening.turn.sin() * 0.3) - left).to_u64()) }
+    }
+    let spots: Vec<(f64, f64)> = []
+    while !open.is_empty() {
+        let cell = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        if !is_free[cell] { continue }
+        is_free[cell] = false
+        spots.push(((left + (cell % columns).to_f64() + 0.5) * CELL, (near + (cell / columns).to_f64() + 0.5) * CELL))
+        if cell % columns > 0 { open.push(cell - 1) }
+        if cell % columns + 1 < columns { open.push(cell + 1) }
+        if cell >= columns { open.push(cell - columns) }
+        if cell + columns < columns * rows { open.push(cell + columns) }
+    }
+    spots
+}
+
+fn said(complaints: Vec<str>) -> str { std.text.join(complaints, "\n") }
+
+test "every model is carved once, is sound and stays within its budget" {
+    let (seen, wrong): (Vec<str>, Vec<str>) = ([], [])
+    for name in names() {
+        if seen.contains(name) { wrong.push("$name is carved twice") }
+        seen.push(name.clone())
+        if model(name) is .Some(m) {
+            if !m.is_sound() { wrong.push("$name is broken") }
+            if m.position.len() / 4 > MOST_VERTICES { wrong.push("$name has ${m.position.len() / 4} vertices") }
+        }
+    }
+    assert said(wrong) == ""
+}
+
+test "every piece of a layout can be carved" {
+    let (known, missing): (Vec<str>, Vec<str>) = (names(), [])
+    for name in carving.names() { known.push(name.clone()) }
+    for layout in layouts() {
+        for piece in layout.pieces { if !known.contains(piece.model) { missing.push("${layout.name} needs ${piece.model}") } }
+    }
+    assert said(missing) == ""
+}
+
+test "nothing in a layout stands in anything else, and from the door a person can walk to every spot" {
+    let wrong: Vec<str> = []
+    for layout in layouts() {
+        if layout.openings.is_empty() { continue }
+        let solids = standing(layout)
+        for i in 0..solids.len() {
+            for j in 0..i {
+                let (one, other) = (solids[i].at, solids[j].at)
+                if one.1.max(other.1) < CLEAR && one != other && solids[i].model != solids[j].model && is_stuck_in(solids[i], solids[j]) { wrong.push("${layout.name}: ${solids[i].model} stands in ${solids[j].model}") }
+            }
+        }
+        let ways = reached(layout, solids)
+        for spot in layout.spots {
+            if spot.name == "keeper" { continue }
+            let nearest = 99.0f64
+            for (x, z) in ways { nearest = nearest.min((x - spot.at.0).hypot(z - spot.at.2)) }
+            if nearest > if spot.posture == .Standing { 0.16 } else { CLIMBS } { wrong.push("${layout.name}: ${spot.name} is ${(nearest * 100.0).to_u64()} cm from where one can walk") }
+        }
+    }
+    assert said(wrong) == ""
+}
+
+test "every act ends, and sounds do not depend on how time is cut" {
+    for shop in shops() {
+        for act in acts(shop.name) {
+            let lasts = act.lasts()
+            assert act.at(lasts).is_over && !act.at(lasts - 1).is_over
+            let (whole, parts, at): (Vec<str>, Vec<str>, u64) = (heard(act.cues(), 0, lasts), [], 0)
+            while at < lasts {
+                let next = std.num.min(at + 1 + at * 7 % 90, lasts)
+                for sound in heard(act.cues(), at, next) { parts.push(sound.clone()) }
+                at = next
+            }
+            assert whole == parts
+        }
+    }
+}

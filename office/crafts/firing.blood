@@ -1,0 +1,110 @@
+namespace crafts.pottery
+
+const DRIES_MS: u64 = 20000
+const FIRING_MS: u64 = 24000
+const SHUTS_MS: u64 = 1600
+const OPENS_MS: u64 = 2400
+const DOOR_OPEN: f64 = -2.0
+const DIP_LINES: [(u64, u64); 3] = [(8, 100), (55, 100), (80, 100)]
+const FULL_SPEED: f64 = 13.0
+
+pub struct Ware { pub shape: [u64; 17], pub seed: u64, pub thrown: u64, pub dips: Vec<Dip> = [], pub fired: Option<u64> = .None }
+
+pub fn Wheel.cut_off(wheel: Wheel, now: u64) -> Option<Ware> {
+    if wheel.clay.is_open() { .Some(Ware { shape: wheel.clay.written(), seed: now / 100 % 1296, thrown: now }) } else { .None }
+}
+
+pub fn Ware.is_raw(ware: Ware) -> bool { ware.fired.is_none() }
+
+pub fn Ware.stage(ware: Ware, now: u64) -> Stage {
+    if ware.fired is .Some(at) && now >= at + FIRING_MS { return .Fired(ware.seed) }
+    if ware.is_raw() && ware.dips.is_empty() && now < ware.thrown + DRIES_MS { .Wet } else { .Dry }
+}
+
+pub fn Ware.pot(ware: Ware, now: u64) -> Pot { Pot { clay: clay_from(ware.shape), dips: ware.dips.clone(), stage: ware.stage(now), heat: ware.heat(now) } }
+
+fn Ware.heat(ware: Ware, now: u64) -> f64 { if ware.fired is .Some(at) { fire_at(now - at) * 0.8 } else { 0.0 } }
+
+pub fn Ware.dipped(ware: Ware, glaze: u64) -> Option<Ware> {
+    if !ware.is_raw() || ware.dips.len() == DIP_LINES.len() { return .None }
+    let (from, to) = DIP_LINES[ware.dips.len()]
+    .Some(Ware { shape: ware.shape, seed: ware.seed, thrown: ware.thrown, dips: carving.joined(ware.dips, [Dip { glaze, from, to }]) })
+}
+
+pub fn Ware.fire(ware: Ware, now: u64) -> Ware { Ware { shape: ware.shape, seed: ware.seed, thrown: ware.thrown, dips: ware.dips.clone(), fired: if ware.is_raw() { .Some(now) } else { ware.fired } } }
+
+pub fn Ware.place_in_the_kiln(ware: Ware, taken: [u64]) -> Option<u64> {
+    let is_tall = clay_from(ware.shape).height() > KILN_SHELVES[1] - KILN_SHELVES[0] - BOARD
+    for place in 0..9u64 {
+        if (!is_tall || place % 3 == 2) && ![i for i in taken].contains(place) { return .Some(place) }
+    }
+    .None
+}
+
+fn share_of(since: u64, from: u64, lasts: u64) -> f64 { crafts.eased(crafts.within((since.to_f64() - from.to_f64()) / lasts.to_f64())) }
+
+pub fn door_at(since: u64) -> f64 { DOOR_OPEN * (1.0 - share_of(since, 0, SHUTS_MS) * (1.0 - share_of(since, FIRING_MS, OPENS_MS))) }
+
+pub fn fire_at(since: u64) -> f64 { share_of(since, SHUTS_MS, 3000) * (1.0 - share_of(since, FIRING_MS, 20000)) }
+
+pub fn flicker(now: u64) -> f64 {
+    let second = crafts.seconds(now)
+    0.87 + (second * 7.3).sin() * 0.06 + (second * 12.7).sin() * 0.04 + (second * 23.1).sin() * 0.03
+}
+
+pub fn firing_cues() -> Vec<crafts.Cue> {
+    carving.joined([crafts.Cue { sound: "kiln door shuts", at: SHUTS_MS }, crafts.Cue { sound: "kiln door opens", at: FIRING_MS }], crafts.spread_cues("fire crackles", SHUTS_MS, 310, FIRING_MS))
+}
+
+pub fn kiln_pieces(lit: Option<u64>, now: u64) -> Vec<crafts.Piece> {
+    let (x, _, z) = KILN_AT
+    let (door, fire) = if lit is .Some(at) { (door_at(now - at), fire_at(now - at)) } else { (DOOR_OPEN, 0.0f64) }
+    let pieces: Vec<crafts.Piece> = [put("kiln_door", (x - MOUTH_HALF, KILN_SILL, z + KILN_RADIUS - 0.08), door), put("kiln_floor", (x, KILN_FLOOR, z))]
+    if fire > 0.0 { pieces.push(put("kiln_fire", KILN_AT)) }
+    pieces
+}
+
+pub fn wheel_speed(speed: f64, is_worked: bool, dt: f64) -> f64 { carving.mix(if is_worked { FULL_SPEED } else { 0.0 }, speed, (-1.6 * dt).exp()) }
+
+pub fn wheel_pieces(turned: [f64; 2]) -> Vec<crafts.Piece> { [put("wheel_head", WHEELS[i], turned[i]) for i in 0..2u64] }
+
+pub fn Wheel.clay_at(wheel: Wheel, nth: u64, speed: f64) -> (f64, f64, f64) {
+    let (x, up, z) = WHEELS[nth]
+    (x + carving.mix(0.0008, 0.0035, wheel.pressure) * speed / FULL_SPEED, up + WHEEL_HEAD, z)
+}
+
+pub fn Wheel.hands(wheel: Wheel) -> crafts.Hands {
+    let (reach, up, ahead) = (wheel.clay.radius(wheel.level) + 0.03, WHEEL_HEAD + (wheel.level * wheel.clay.height()).max(0.03), 0.65f64)
+    crafts.Hands {
+        right: crafts.arm(reach * 0.98, up, ahead - reach * 0.2, (-1.0, 0.0, 0.0), 0.35, 0.6), left: crafts.arm(-reach * 0.98, up, ahead - reach * 0.2, (1.0, 0.0, 0.0), 0.35, 0.6),
+    }
+}
+
+fn throwing(now: f64) -> crafts.Hands { thrown_by_the_master((now * 1000.0).to_u64(), 0).hands() }
+
+fn dipping(now: f64) -> crafts.Hands { crafts.both(0.1, 0.9 - 0.2 * (crafts.within(now / 1.6) * carving.PI).sin(), 0.46, 0.5) }
+
+fn wedging(now: f64) -> crafts.Hands { crafts.both(0.1, 1.0 - 0.07 * (now * 5.0).sin().abs(), 0.42, 0.2) }
+
+pub fn acts() -> Vec<crafts.Act> {
+    [
+        crafts.Act { name: "wedge the clay", spot: "wedging table", gives: ["clay"], steps: [crafts.Step { name: "wedge", lasts: 4000, hands: wedging, cue: "clay thumps" }] },
+        crafts.Act {
+            name: "throw a pot", spot: "wheel", needs: ["clay"], gives: ["wet pot"],
+            steps: [
+                crafts.Step { name: "centre", lasts: CENTRING_MS, hands: throwing, cue: "clay swishes" }, crafts.Step { name: "shape", lasts: THROWING_MS, hands: throwing, cue: "clay swishes" },
+                crafts.Step { name: "cut it off", lasts: 900, hands: crafts.lifting, cue: "wire cuts" },
+            ],
+        },
+        crafts.Act { name: "dip in glaze", spot: "tub", needs: ["raw pot"], gives: ["glazed pot"], steps: [crafts.Step { name: "dip", lasts: 1600, hands: dipping, cue: "glaze drips" }] },
+        crafts.Act { name: "put in the kiln", spot: "kiln", needs: ["raw pot"], gives: ["loaded kiln"], steps: [crafts.Step { name: "put", lasts: 900, hands: crafts.putting_down, cue: "pot is put down" }] },
+        crafts.Act {
+            name: "fire the kiln", spot: "firebox", needs: ["loaded kiln"], gives: ["fired pot"],
+            steps: [
+                crafts.Step { name: "shut", lasts: SHUTS_MS, hands: crafts.lifting }, crafts.Step { name: "burn", lasts: FIRING_MS - SHUTS_MS, cue: "kiln door shuts" },
+                crafts.Step { name: "open", lasts: OPENS_MS, cue: "kiln door opens" },
+            ],
+        },
+        crafts.Act { name: "hold a finger on it", spot: "wheel", needs: ["wet pot"], steps: [crafts.Step { name: "listen", lasts: PHRASE_MS, hands: dipping, cue: "pot sings" }] },
+    ]
+}

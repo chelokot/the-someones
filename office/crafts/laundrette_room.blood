@@ -1,0 +1,122 @@
+namespace crafts.laundrette
+
+const ROOM: crafts.Room = crafts.Room { half_width: INSIDE_SIDE, back: -INSIDE_BACK, front: -ROOM_FRONT, height: ROOM_HEIGHT, door: -0.2 }
+const CUSHIONS: [(f64, f64, u32); 7] = [(0.0, -1.0, CORAL), (0.0, 1.0, SAGE), (1.0, 0.0, 0xf1d9a8), (1.0, -1.0, CORAL), (2.0, 1.0, SAGE), (2.0, 0.0, 0xf1d9a8), (2.0, -1.0, SAGE)]
+const SOCKS: [u64; 7] = [1, 6, 7, 5, 3, 8, 4]
+const TOWELS: [[u64; 3]; 2] = [[5, 0, 3], [1, 8, 0]]
+const AT_THE_WINDOW: [f64; 5] = [2.1, -2.1, 0.0, 4.5, -4.5]
+const TABLE: (f64, f64) = (3.0, 1.12)
+const TROLLEY: (f64, f64, f64) = (1.55, 8.25, 0.5)
+const REST: (f64, f64) = (-0.9, 5.1)
+
+fn put(model: str, x: f64, into: f64, up: f64 = 0.0, turn: f64 = 0.0) -> crafts.Piece { crafts.piece("laundrette/$model", (x, up, -into), turn) }
+
+fn dyed(model: str, x: f64, into: f64, up: f64, turn: f64, dye: u64) -> crafts.Piece { put(model, x, into, up, turn).painted(DYES[dye]) }
+
+fn rags(i: u64) -> str { if i == 1 { "wash_twist" } else { "wash_lump" } }
+
+fn table_at(door: f64) -> f64 { if door > 0.0 { -TABLE.0 } else { TABLE.0 } }
+
+fn free_at_the_window(door: f64) -> Vec<f64> { [x for x in AT_THE_WINDOW if (x - door).abs() > 1.5 && (x - table_at(door)).abs() > 2.0] }
+
+pub fn piles(door: f64) -> [(f64, f64); 3] { [(free_at_the_window(door)[0], 1.1), (TROLLEY.0, TROLLEY.1), (REST.0 + 0.95, REST.1 - 1.1)] }
+
+fn washers() -> Vec<crafts.Piece> {
+    let (front, middle) = (-INSIDE_SIDE + WASHERS_DEPTH, WASHERS_FROM + WASHERS_COLUMNS.to_f64() * WASHERS_W / 2.0)
+    let pieces: Vec<crafts.Piece> = [put("washer_wall", front, middle, 0.0, carving.UP), put("floor_drain", front + 0.2, middle, 0.0, carving.UP)]
+    for i in 0..WASHERS_COLUMNS { pieces.push(put("wet_mosaic", front + WET_D / 2.0, WASHERS_FROM + (i.to_f64() + 0.5) * WASHERS_W, 0.0, carving.UP)) }
+    for k in 0..WASHERS_COLUMNS * WASHERS_ROWS {
+        let (x, up, z) = porthole(k)
+        pieces.push(put("washer_front", x, -z, up - PORTHOLE_UP, carving.UP))
+        pieces.append_move(Drum.empty().pieces(k, 0))
+    }
+    pieces
+}
+
+fn grandstand_at() -> (f64, f64) { (INSIDE_SIDE - STAND_TIERS * STAND_TREAD, STAND_FROM + STAND_LENGTH / 2.0) }
+
+fn at_the_bar(bar: f64) -> Vec<crafts.Piece> {
+    let pieces: Vec<crafts.Piece> = [
+        put("soap_bar", BAR_X, bar), put("soap_silos", BAR_X, INSIDE_BACK - 0.22), put("desk_bell", BAR_X - 1.1, bar - 0.1, 1.0), put("soap_scale", BAR_X + 1.05, bar, 1.0),
+    ]
+    for i in 0..3u64 {
+        let n = i.to_f64()
+        pieces.push(put("soap_box", BAR_X + 0.1 + n * 0.24, bar + 0.12, 1.0, 0.12 - n * 0.14))
+        pieces.push(put("rubber_duck", BAR_X - 0.65 + n * 0.17, bar - 0.12 + (i % 2).to_f64() * 0.09, 1.0, n * 0.9 - 0.4))
+    }
+    pieces
+}
+
+fn at_the_window(door: f64) -> Vec<crafts.Piece> {
+    let (free, (x, into)) = (free_at_the_window(door), (table_at(door), TABLE.1))
+    let pieces: Vec<crafts.Piece> = [
+        put("folding_table", x, into), put("flat_iron", x - 0.75, into, 0.92, 0.6), put("laundry_basket", free[0], 1.1, 0.0, 0.3), put("wash_fern", free[1], 0.98),
+    ]
+    for (i, dye) in carving.numbered([5u64, 0, 1, 3]) { pieces.push(dyed("towel", x + 1.15 + (i % 2).to_f64() * 0.01, into, 0.908 + i.to_f64() * 0.066, i.to_f64() * 0.04, dye)) }
+    for (i, dye) in carving.numbered([6u64, 1, 5]) { pieces.push(dyed("magazine", x + 0.55, into, 0.908 + i.to_f64() * 0.013, 0.3 - i.to_f64() * 0.35, dye)) }
+    for (i, dye) in carving.numbered([0u64, 1, 6]) { pieces.push(dyed(rags(i), free[0] + (i.to_f64() - 1.0) * 0.11, 1.1 + (i % 2).to_f64() * 0.05, 0.23 + (i % 2).to_f64() * 0.05, i.to_f64() * 1.4, dye)) }
+    pieces
+}
+
+fn in_the_middle() -> Vec<crafts.Piece> {
+    let ((x, into, turn), (bench, deep)) = (TROLLEY, REST)
+    let pieces: Vec<crafts.Piece> = [
+        put("laundry_trolley", x, into, 0.0, turn), put("wash_bench", bench, deep, 0.0, carving.UP), put("laundry_basket", bench + 0.95, deep - 1.1, 0.0, 1.1),
+        put("soap_box", bench, deep + 0.95, 0.465, carving.UP + 0.3), dyed("magazine", bench + 0.03, deep - 0.85, 0.465, carving.UP - 0.4, 7), put("wash_fern", bench, deep + 1.75, 0.0, 1.0),
+    ]
+    for (i, dye) in carving.numbered([0u64, 3, 0, 8]) { pieces.push(dyed("wash_lump", x + (i % 2).to_f64() * 0.28 - 0.14, into + (i / 2).to_f64() * 0.16 - 0.08, 0.24 + i.to_f64() * 0.06, i.to_f64() * 1.9, dye)) }
+    for (i, dye) in carving.numbered([4u64, 8, 6]) {
+        let along = i.to_f64() * 0.26 - 0.24
+        pieces.push(dyed(if i == 1 { "hung_dress" } else { "hung_tee" }, x + along * turn.cos(), into + along * turn.sin(), 1.56, turn + carving.UP - 0.25 + i.to_f64() * 0.2, dye))
+    }
+    for (i, dye) in carving.numbered([8u64, 0, 3]) { pieces.push(dyed(rags(i), bench + 0.95 + (i % 2).to_f64() * 0.06, deep - 1.1 + (i.to_f64() - 1.0) * 0.11, 0.23 + (i % 2).to_f64() * 0.05, i.to_f64() * 1.4, dye)) }
+    pieces
+}
+
+fn on_the_walls() -> Vec<crafts.Piece> {
+    let (middle, right) = ((ROOM_FRONT + INSIDE_BACK) / 2.0, -carving.UP)
+    let pieces: Vec<crafts.Piece> = [
+        put("tiles_back", 0.0, INSIDE_BACK), put("tiles_side", -INSIDE_SIDE, middle, 0.0, carving.UP), put("tiles_side", INSIDE_SIDE, middle, 0.0, right),
+        put("care_signs", INSIDE_SIDE, grandstand_at().1, 2.4, right), put("sock_board", INSIDE_SIDE, 1.45, 1.75, right),
+        put("drying_lines", 0.0, LINES_INTO[1]), put("rail_track", RAIL_X, (RAIL_FROM + RAIL_TO) / 2.0, RAIL_UP), put("dryer_house", WHEEL_X, INSIDE_BACK - WHEEL_HOUSE), wheel(0.0),
+    ]
+    for (i, dye) in carving.numbered(SOCKS) { pieces.push(dyed("odd_sock", INSIDE_SIDE - 0.075, 1.45 + ((i % 4).to_f64() - 1.5) * 0.33, 1.915 - (i / 4).to_f64() * 0.36, right, dye)) }
+    for row in 0..2u64 {
+        let up = 1.3 + row.to_f64() * 0.44
+        pieces.push(put("towel_board", -INSIDE_SIDE, 9.35, up, carving.UP))
+        for i in 0..6u64 { pieces.push(dyed("towel", -INSIDE_SIDE + 0.17, 8.9 + (i % 3).to_f64() * 0.45, up + 0.02 + (i / 3).to_f64() * 0.066, carving.UP, TOWELS[row][(i + row) % 3])) }
+    }
+    pieces
+}
+
+pub fn layout() -> crafts.Layout {
+    let (door, bar, (stand, along)) = (ROOM.door, INSIDE_BACK - BAR_OUT, grandstand_at())
+    let pieces = crafts.chained([on_the_walls(), washers(), at_the_bar(bar), at_the_window(door), in_the_middle(), on_the_rail([], 0.0), sheets([], 0.0)])
+    pieces.push(put("grandstand", stand, along, 0.0, -carving.UP))
+    for (i, (tier, side, tint)) in carving.numbered(CUSHIONS) {
+        pieces.push(put("cushion", stand + STAND_TREAD * (tier + 0.5) + 0.06, along + side * STAND_LENGTH / 4.0, STAND_RISE * (tier + 1.0), (i * 7 % 5).to_f64() * 0.09 - 0.18 - carving.UP).painted(tint))
+    }
+    for (x, into) in [(table_at(door) - 0.95, TABLE.1), (table_at(door) + 0.95, TABLE.1), (BAR_X - 0.9, bar), (BAR_X + 0.9, bar)] { pieces.push(put("wash_lamp", x, into, ROOM_HEIGHT)) }
+    let spots: Vec<crafts.Spot> = [
+        crafts.Spot { name: "keeper", at: (BAR_X, 0.0, -(INSIDE_BACK - BAR_OUT / 2.0)) },
+        crafts.Spot { name: "bar", at: (BAR_X, 0.0, -(bar - 0.75)), turn: carving.PI },
+        crafts.Spot { name: "washers", at: (-INSIDE_SIDE + WASHERS_DEPTH + 0.6, 0.0, -(WASHERS_FROM + 2.5 * WASHERS_W)), turn: -carving.UP },
+        crafts.Spot { name: "rail", at: (RAIL_X, 0.0, -6.4) },
+        crafts.Spot { name: "folding table", at: (table_at(door), 0.0, -TABLE.1 - 0.7) },
+        crafts.Spot { name: "wheel", at: (WHEEL_X, 0.12, -(INSIDE_BACK - WHEEL_HOUSE / 2.0)), turn: carving.UP, posture: .Reclined },
+        crafts.Spot { name: "bench 1", at: (REST.0, BENCH_TOP, -REST.1 + 0.35), turn: carving.UP, posture: .Upright },
+        crafts.Spot { name: "bench 2", at: (REST.0, BENCH_TOP, -REST.1 - 0.4), turn: carving.UP, posture: .Upright },
+    ]
+    for (i, (x, into)) in carving.numbered(piles(door)) { spots.push(crafts.Spot { name: "pile ${i + 1}", at: (x, 0.0, -into - 0.6), posture: .Upright }) }
+    for tier in 0..3u64 {
+        for i in 0..4u64 {
+            if tier == 2 && (i == 1 || i == 2) { continue }
+            spots.push(crafts.Spot { name: "tier ${tier + 1} seat ${i + 1}", at: (stand + STAND_TREAD * tier.to_f64() + 0.16, STAND_RISE * (tier + 1).to_f64(), -(along + (i.to_f64() - 1.5) * STAND_LENGTH / 4.0)), turn: -carving.UP, posture: .Upright })
+        }
+    }
+    let lights: Vec<crafts.Light> = [
+        crafts.Light { at: (0.2, 2.3, -3.4), reach: 10.0, color: 0xffd9a8, strength: 3.2 }, crafts.Light { at: (0.4, 2.3, -8.4), reach: 10.0, color: 0xffcf94, strength: 3.0 },
+        crafts.Light { at: (WHEEL_X, 1.4, -9.6), reach: 4.5, color: 0xff9a45, strength: 0.7 },
+    ]
+    ROOM.furnished("laundrette", pieces, spots, lights)
+}

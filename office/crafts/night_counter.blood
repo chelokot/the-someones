@@ -1,0 +1,446 @@
+namespace crafts.night_counter
+
+const CHALK: u32 = 0x7d86a0
+const MOONLIT: u32 = 0xa9c4ff
+const WAX: u32 = 0xf2e6cf
+const TICKING: u32 = 0xe9dcc0
+const HIDE: u32 = 0x3b3222
+const BELLY: u32 = 0x8a7a4a
+const MAPLE: u32 = 0xd9b77e
+const CLOTH: u32 = 0xa8443c
+const COPPER: u32 = crafts.pharmacy.COPPER
+const WOOL: u32 = 0xe9e4d6
+const LATHER: u32 = 0xf2fbff
+const SUDS_FOOT: u32 = 0xb5d3e6
+const PALE_WOOD: u32 = 0xc98a52
+const HONEY: u32 = 0xf6d27a
+const PATCHES: [u32; 5] = [0x5d6f9a, 0xc9a45c, 0x7f9a78, CLOTH, 0xe2d3b0]
+const COLUMNS: u64 = 48
+const QUARTER: u64 = COLUMNS / 4
+const SKIN: f64 = 0.18
+const FLOOR: f64 = HOME_UP - HOME_KETTLE
+const LAMP: f64 = FLOOR + 4.1
+const BANDS: [(f64, f64); 10] = [(1.2, 0.0), (4.16, 1.0), (4.62, FLOOR), (4.95, 2.8), (5.12, 4.5), (4.98, 5.4), (4.78, 6.4), (2.4, 8.4), (1.4, 9.4), (1.4, 15.6)]
+const THIMBLE_WALL: [(f64, f64); 5] = [(0.64, 0.24), (0.605, 0.5), (0.565, 0.85), (0.52, 1.1), (0.45, 1.25)]
+const ROOFS: [(f64, f64, f64); 7] = [(-2.6, 0.7, 0.75), (-1.75, 0.9, 1.05), (-0.85, 0.8, 0.8), (0.0, 0.85, 0.95), (0.9, 0.85, 0.7), (1.8, 0.9, 0.9), (2.65, 0.7, 0.65)]
+
+fn recipes() -> Vec<carving.Recipe> {
+    [
+        carving.Recipe { name: "glass_coil", seed: 9103, reach: 0.0, draw: { mut a => crafts.pharmacy.slide(mut a, 76, 16.0) } },
+        carving.Recipe { name: "copper_home", seed: 9150, reach: 0.6, draw: copper_home },
+        carving.Recipe { name: "home_inside", seed: 9150, reach: 0.6, draw: home_inside },
+        carving.Recipe { name: "matchbox_bed",seed: 9151, reach: 0.4, draw: matchbox_bed },
+        carving.Recipe { name: "spool_table", seed: 9152, reach: 0.4, draw: spool_table },
+        carving.Recipe { name: "coat_pin", seed: 9153, reach: 0.4, draw: coat_pin },
+        carving.Recipe { name: "candle_end", seed: 9165, reach: 0.2, draw: candle_end },
+        carving.Recipe { name: "thimble", seed: 9154, reach: 0.3, draw: thimble },
+        carving.Recipe { name: "foam", seed: 9155, reach: 0.1, draw: foam },
+        carving.Recipe { name: "great_bubble", seed: 9156, reach: 0.0, draw: great_bubble },
+        carving.Recipe { name: "cricket", seed: 9157, reach: 0.2, draw: cricket },
+        carving.Recipe { name: "ruler_ramp", seed: 9158, reach: 0.3, draw: ruler_ramp },
+        carving.Recipe { name: "match_ramp", seed: 9159, reach: 0.3, draw: match_ramp },
+        carving.Recipe { name: "pepper_bed", seed: 9160, reach: 0.4, draw: pepper_bed },
+        carving.Recipe { name: "ember_bed", seed: 9161, reach: 0.0, draw: { mut a => crafts.disc(mut a, BOWL_RADIUS + 0.1, 0.02, carving.FLAT, 0xff7a3a, 28, look: .Paint) } },
+        carving.Recipe { name: "clamp", seed: 9162, reach: 0.3, draw: clamp },
+        carving.Recipe { name: "night_shop", seed: 9164, reach: 0.6, draw: night_shop },
+        carving.Recipe { name: "chalk_back", seed: 9180, reach: 0.0, draw: { mut a => chalk(mut a, ["WELCOME BACK"]) } },
+        carving.Recipe { name: "chalk_still", seed: 9180, reach: 0.0, draw: { mut a => chalk(mut a, ["BE STILL"]) } },
+        carving.Recipe { name: "chalk_round", seed: 9180, reach: 0.0, draw: { mut a => chalk(mut a, ["ROUND", "AND ROUND"]) } },
+    ]
+}
+
+fn turn_of(i: u64, count: u64) -> f64 { i.to_f64() / count.to_f64() * carving.TAU }
+
+fn around(count: u64, radius: f64, up: f64) -> Vec<(f64, f64, f64)> { [(turn_of(i, COLUMNS).cos() * radius, turn_of(i, COLUMNS).sin() * radius, up) for i in 0..count] }
+
+fn on_wall(angle: f64, away: f64, up: f64) -> (f64, f64, f64) {
+    let reach = carving.radius_at(BANDS, up) - SKIN - away
+    (angle.sin() * reach, -angle.cos() * reach, up)
+}
+
+fn dot(mut a: carving.Carver, radius: f64, color: u32, behind: (f64, f64, f64), of: (f64, f64) -> (f64, f64, f64)) {
+    let rows = [[of(across * radius, side * (1.0 - across * across).sqrt() * radius) for across in [-1.0f64, -0.5, 0.5, 1.0]] for side in carving.SIDES]
+    a.sheet(rows, behind, 60.0) { _, _ => carving.Skin { color, look: .Chrome } }
+}
+
+fn is_hole(row: u64, column: u64) -> bool { column % QUARTER < QUARTER / 3 && row >= (if column < QUARTER { 2 } else { 3 }) && row <= 3 }
+
+fn shell(mut a: carving.Carver) {
+    let last = BANDS.len() - 1
+    let wall = [if i <= last { (BANDS[i].0, BANDS[i].1, i) } else if i <= last * 2 + 1 { (BANDS[last * 2 + 1 - i].0 - SKIN, BANDS[last * 2 + 1 - i].1, last * 2 + 1 - i) } else { (BANDS[0].0, BANDS[0].1, 0u64) } for i in 0..last * 2 + 3]
+    let rows = [[(turn_of(i, COLUMNS).sin() * radius, -turn_of(i, COLUMNS).cos() * radius, z) for i in 0..COLUMNS + 1] for (radius, z, _) in wall]
+    let inner = carving.blend(COPPER, 0xffc890, 0.25)
+    crafts.pierced(mut a, rows, .Some((0.0, 0.0, 5.0)), 50.0) { row, column =>
+        if row != last && row <= last * 2 && is_hole(std.num.min(wall[row].2, wall[row + 1].2), column) { .None } else {
+            let beaten = ((column / 3 * 7 + row * 5) % 6).to_f64() / 6.0
+            .Some(carving.Skin { color: carving.blend(if row > last { inner } else { COPPER }, crafts.pharmacy.SOOT, beaten * 0.2), look: .Gloss })
+        }
+    }
+}
+
+fn rail(from: f64, to: f64, up: f64, away: f64) -> Vec<(f64, f64, f64)> { [on_wall(from + share * (to - from), away, up) for share in crafts.shares(36)] }
+
+fn curtains(mut a: carving.Carver, middle: f64) {
+    a.at(on_wall(middle, 0.16, 2.72), (0.0, 0.0, middle)) { mut a => a.box((2.9, 0.34, 0.09), carving.FLAT, carving.WALNUT, bevel: 0.03, look: .Gloss) }
+    a.tube([on_wall(middle + side, 0.2, 4.78) for side in [-0.31f64, -0.16, 0.0, 0.16, 0.31]], 0.035, carving.BRASS, 8, look: .Chrome)
+    for side in carving.SIDES {
+        let rows = [[{
+            let share = i.to_f64() / 12.0
+            on_wall(middle + side * (0.29 - share * 0.12) * (1.0 - row.to_f64() * 0.012 * share), (0.2 + (i % 2).to_f64() * 0.07) * (1.0 + row.to_f64() * 0.08), up)
+        } for i in 0..13u64] for (row, up) in carving.numbered([4.8f64, 4.2, 3.4, 2.9, 2.55])]
+        a.sheet(rows, on_wall(middle, -30.0, 3.6), 80.0) { row, _ => carving.Skin { color: if row == 3 { carving.LABEL } else { CLOTH } } }
+    }
+}
+
+fn picture_disc(mut a: carving.Carver, radius: f64, at: (f64, f64, f64), color: u32) {
+    a.at(at, (carving.UP, 0.0, 0.0)) { mut a => crafts.disc(mut a, radius, 0.002, carving.FLAT, color, 24) }
+}
+
+fn draw_line(mut a: carving.Carver, line: [(f64, f64)], thick: f64, color: u32) { a.stroke(line, thick, color, carving.Sheet.Flat { at: (0.0, -0.015, 0.0) }) }
+
+fn stamp(mut a: carving.Carver, kind: u64) {
+    let corners: [(f64, f64); 4] = [(0.5, 0.62), (0.5, -0.62), (-0.5, -0.62), (-0.5, 0.62)]
+    let outline = crafts.chained([{
+        let ((x, y), (to_x, to_y)) = (corners[corner], corners[(corner + 1) % 4])
+        let teeth: u64 = if corner % 2 == 1 { 14 } else { 18 }
+        [{
+            let (share, bitten) = (k.to_f64() / teeth.to_f64(), if k % 2 == 1 { 0.94f64 } else { 1.0 })
+            ((x + (to_x - x) * share) * bitten, (y + (to_y - y) * share) * bitten)
+        } for k in 0..teeth]
+    } for corner in 0..4u64])
+    a.plate(outline, 0.03, (0.0, 0.02, 0.0), carving.LABEL, turn: (carving.UP, 0.0, 0.0))
+    a.quad(0.78, 0.98, (0.0, -0.0125, 0.03), [0x3f6f8cu32, CLOTH, 0xe2c98c][kind])
+    if kind == 0 {
+        picture_disc(mut a, 0.15, (0.16, -0.0135, 0.24), HONEY)
+        draw_line(mut a, [(-0.39, -0.12), (-0.2, 0.02), (0.0, -0.08), (0.2, 0.04), (0.39, -0.06)], 0.09, 0x2f5a50)
+        a.stroke([(-0.39, -0.24), (-0.1, -0.16), (0.2, -0.26), (0.39, -0.18)], 0.13, 0x3f7a5c, carving.Sheet.Flat { at: (0.0, -0.0175, 0.0) })
+    } else if kind == 1 {
+        picture_disc(mut a, 0.2, (0.0, -0.0135, 0.06), COPPER)
+        draw_line(mut a, [(0.0, 0.2), (0.02, 0.3), (0.14, 0.33), (0.24, 0.24)], 0.05, COPPER)
+    } else {
+        for i in 0..5 { picture_disc(mut a, 0.075, (turn_of(i, 5).sin() * 0.11, -0.0135, 0.12 + turn_of(i, 5).cos() * 0.11), 0xb0607e) }
+        picture_disc(mut a, 0.055, (0.0, -0.0165, 0.12), HONEY)
+        draw_line(mut a, [(0.0, 0.0), (0.03, -0.12), (0.0, -0.22)], 0.026, 0x4d8040)
+    }
+    a.print_on(carving.Sheet.Flat { at: (0.0, -0.02, -0.35) }, ["1 SIP", "3 SIPS", "7 DROPS"][kind], 0.1, 0.0, if kind == 2 { carving.INK } else { carving.LABEL })
+}
+
+fn dress_walls(mut a: carving.Carver) {
+    let door = carving.TAU / 12.0
+    a.tube(rail(door + 0.05, carving.TAU - 0.05, FLOOR + 0.13, 0.05), 0.1, carving.WALNUT, 6, look: .Gloss)
+    a.tube(rail(0.0, carving.TAU, 5.05, 0.03), 0.055, carving.WALNUT, 6, look: .Gloss)
+    for i in 0..8 {
+        let angle = door + (i.to_f64() + 0.5) / 8.0 * (carving.TAU - door)
+        if (angle / carving.TAU * COLUMNS.to_f64()).to_u64() % QUARTER <= QUARTER / 3 { continue }
+        let seam = [FLOOR + 0.4 + k.to_f64() * 0.52 for k in 0..6]
+        let sides = [[on_wall(angle + side * 0.0035, 0.006, up) for up in seam] for side in carving.SIDES]
+        a.sheet(sides, on_wall(angle, -30.0, 4.0), 60.0) { _, _ => carving.Skin { color: 0x8a4a30 } }
+        for up in seam {
+            for side in carving.SIDES { dot(mut a, 0.034, carving.GILT, on_wall(angle, -30.0, up)) { across, over => on_wall(angle + (side * 0.1 + across) / carving.radius_at(BANDS, up), 0.012, up + over) } }
+        }
+    }
+    for quarter in 1..4 {
+        curtains(mut a, (quarter.to_f64() + 1.0 / 6.0) / 4.0 * carving.TAU)
+        let angle = (quarter.to_f64() + 0.66) / 4.0 * carving.TAU
+        a.at(on_wall(angle, 0.05, 3.75), (0.0, 0.0, angle + carving.PI)) { mut a => stamp(mut a, quarter - 1) }
+    }
+}
+
+fn on_frame(quarter: u64, band: (f64, f64), share: f64, out: f64 = 0.0) -> (f64, f64, f64) {
+    let angle = (quarter.to_f64() + share / 3.0) / 4.0 * carving.TAU
+    let reach = band.0 - SKIN / 2.0 + out
+    (angle.sin() * reach, -angle.cos() * reach, band.1)
+}
+
+fn frame(quarter: u64, first: u64, out: f64) -> Vec<(f64, f64, f64)> {
+    let between: Vec<u64> = [band for band in first + 1..4u64]
+    crafts.chained([
+        [on_frame(quarter, BANDS[first], share, out) for share in crafts.shares(4)],
+        [on_frame(quarter, BANDS[band], 1.0, out) for band in between],
+        [on_frame(quarter, BANDS[4], 1.0 - share, out) for share in crafts.shares(4)],
+        [on_frame(quarter, BANDS[band], 0.0, out) for band in crafts.reversed(between)],
+    ])
+}
+
+fn copper_home(mut a: carving.Carver) {
+    shell(mut a)
+    for quarter in 0..4u64 {
+        let first: u64 = if quarter == 0 { 2 } else { 3 }
+        a.tube(frame(quarter, first, 0.0), 0.13, carving.WALNUT, 8, look: .Gloss, closed: true)
+        for out in [-0.13f64, 0.13] { a.tube(frame(quarter, first, out), 0.035, carving.BRASS, 5, look: .Chrome, closed: true) }
+        if quarter == 0 { continue }
+        let (low, high) = (BANDS[3], BANDS[4])
+        let sill = ((low.0 + high.0) / 2.0, (low.1 + high.1) / 2.0)
+        a.tube([on_frame(quarter, low, 0.5), on_frame(quarter, high, 0.5)], 0.045, carving.WALNUT, 8, look: .Gloss)
+        a.tube([on_frame(quarter, sill, share) for share in crafts.shares(4)], 0.045, carving.WALNUT, 8, look: .Gloss)
+        a.ball(0.075, on_frame(quarter, sill, 0.5), carving.BRASS, 2, look: .Chrome)
+    }
+    for (radius, z) in [(4.24f64, 1.0f64), (4.84, 6.4), (1.5, 9.4)] { a.tube(around(COLUMNS, radius, z), 0.13, carving.BRASS, 6, look: .Chrome, closed: true) }
+    for i in 0..12 { a.ball(0.12, ((turn_of(i, 12) + 0.26).sin() * 4.72, -(turn_of(i, 12) + 0.26).cos() * 4.72, 1.55), carving.GILT, 2, look: .Chrome) }
+}
+
+fn home_inside(mut a: carving.Carver) {
+    dress_walls(mut a)
+    crafts.disc(mut a, HOME_RADIUS + 0.4, 0.1, (0.0, 0.0, FLOOR - 0.112), carving.blend(carving.WALNUT, PALE_WOOD, 0.3), 48)
+    for i in 0..11u64 {
+        let x = (i.to_f64() - 5.0) * 0.78
+        let half = (4.42f64.pow(2.0) - (x.abs() + 0.38).pow(2.0)).sqrt()
+        let wood = carving.blend(carving.WALNUT, if (i + 1) % 3 != 0 { carving.WHITE } else { PALE_WOOD }, 0.05 + ((i * 5 + 5) % 4).to_f64() * 0.045)
+        a.box((0.765, half * 2.0, 0.05), (x, 0.0, FLOOR - 0.025), wood, bevel: 0.012, look: .Gloss)
+        a.at((x, 0.0, FLOOR), (0.0, 0.0, carving.UP)) { mut a => a.grain_on((half * 1.9, 0.62), carving.FLAT, wood, 4) }
+        for end in carving.SIDES {
+            for side in carving.SIDES { dot(mut a, 0.028, carving.IRON, carving.FLAT) { across, over => (x + side * 0.27 + across, end * (half - 0.14) + over, FLOOR + 0.003) } }
+        }
+    }
+    a.sheet([around(COLUMNS + 1, radius, FLOOR + 0.014) for radius in [2.32f64, 2.18, 2.04, 1.9, 1.76, 0.001]], carving.FLAT, carving.CREASE) { ring, _ => carving.Skin { color: [CLOTH, 0xe2d3b0, 0x5d6f9a, 0xe2d3b0, 0xc9a45c][ring] } }
+    for i in 0..72 { a.at(carving.FLAT, (0.0, 0.0, turn_of(i, 72))) { mut a => a.stroke([(2.3, 0.0), (2.44, 0.0)], 0.04, 0xe2d3b0, carving.Sheet.Lying { at: (0.0, 0.0, FLOOR + 0.012) }) } }
+    a.tube([(0.0, 0.0, LAMP + 0.42), (0.04, 0.0, LAMP + 1.6), (0.0, 0.0, 9.2)], 0.022, carving.IRON, 6)
+    a.tube([(-1.3, 0.0, 9.2), (1.3, 0.0, 9.2)], 0.06, carving.WALNUT, 8, look: .Gloss)
+    a.turned([(0.62, -0.16), (0.64, -0.13), (0.58, 0.05), (0.42, 0.24), (0.2, 0.36), (0.07, 0.42), (0.05, 0.5)], (0.0, 0.0, LAMP), 0x3f6f62, 32, look: .Gloss)
+    a.turned([(0.61, -0.15), (0.55, 0.04), (0.39, 0.22), (0.18, 0.33), (0.0, 0.36)], (0.0, 0.0, LAMP), 0xffe2a8, 32, look: .Glow)
+    a.ball(0.15, (0.0, 0.0, LAMP - 0.02), 0xfff0c8, 3, look: .Glow)
+}
+
+fn chalk(mut a: carving.Carver, lines: [str]) {
+    crafts.glowing(mut a) { mut a =>
+        for i in 0..lines.len() { a.write(lines[i], 0.62, (0.0, -i.to_f64() * 1.05, 0.02), CHALK, (-carving.UP, 0.0, 0.0), 0.05) }
+    }
+}
+
+fn flame(mut a: carving.Carver, at: (f64, f64, f64), size: f64) {
+    a.lathe([(r * size, z * size) for (r, z) in [(0.0f64, 0.0f64), (0.7, 0.35), (1.0, 0.95), (0.86, 1.6), (0.42, 2.5), (0.0, 3.2)]], at, 0xffb040, 16, look: .Glow, foot: .Some(0xfff0b0), smooth: .Some(80.0))
+}
+
+fn matchbox_bed(mut a: carving.Carver) {
+    let shade = carving.blend(carving.LABEL, carving.INK, 0.3)
+    for x in carving.SIDES {
+        for y in carving.SIDES {
+            a.box((0.09, 0.09, 0.3), (x * 0.46, y * 0.94, 0.17), carving.blend(MAPLE, carving.WHITE, 0.2), bevel: 0.012, foot: .Some(MAPLE))
+            a.ball(0.075, (x * 0.46, y * 0.94, 0.05), CLOTH, 2, stretch: (1.0, 1.0, 0.8))
+        }
+        a.box((0.03, 2.1, 0.36), (x * 0.555, 0.0, 0.42), 0x3f6f8c, bevel: 0.006)
+        a.box((0.006, 1.98, 0.17), (x * 0.572, 0.0, 0.42), 0x5a3a34)
+        for i in 0..34 { a.quad(0.02, 0.02, (x * 0.5775, -0.95 + (i.to_f64() * 0.618) % 1.0 * 1.9, 0.35 + (i.to_f64() * 0.37) % 1.0 * 0.14), 0x8a6a5c, turn: (0.0, 0.0, x * carving.UP)) }
+        a.box((1.08, 0.028, 0.42), (0.0, x * 1.035, 0.45), TICKING, bevel: 0.006)
+        for row in 0..6u64 { a.box((0.05, 0.236, 0.24), (x * 0.55, -0.9 + row.to_f64() * 0.232, 0.54), PATCHES[(row * 2 + (if x > 0.0 { 4 } else { 1 })) % PATCHES.len()], bevel: 0.02) }
+    }
+    a.box((1.14, 2.1, 0.03), (0.0, 0.0, 0.24), TICKING, bevel: 0.006)
+    a.paper(0.86, 0.3, carving.Sheet.Flat { at: (0.0, -1.0505, 0.45) }, 0.0, 0.02, CLOTH)
+    a.print_on(carving.Sheet.Flat { at: (0.0, -1.0515, 0.49) }, "GOOD NIGHT", 0.1, 0.0, CLOTH)
+    a.print_on(carving.Sheet.Flat { at: (0.0, -1.0515, 0.38) }, "40 MATCHES", 0.055, 0.0, carving.DARK_INK)
+    a.box((1.02, 2.0, 0.24), (0.0, 0.0, 0.5), carving.LABEL, bevel: 0.09, foot: .Some(shade))
+    for row in 0..6u64 {
+        for column in 0..4u64 {
+            let across = column.to_f64() - 1.5
+            a.box((0.272, 0.236, 0.075), (across * 0.268, -0.9 + row.to_f64() * 0.232, 0.635 - across.abs() * 0.012), PATCHES[(row * 2 + column * 3) % PATCHES.len()], bevel: 0.03)
+        }
+    }
+    a.box((1.1, 0.24, 0.085), (0.0, 0.4, 0.65), carving.LABEL, bevel: 0.036)
+    a.at((0.03, 0.75, 0.66), (0.18, 0.0, 0.05)) { mut a =>
+        a.ball(0.36, carving.FLAT, carving.WHITE, 3, stretch: (1.15, 0.6, 0.34), foot: .Some(carving.blend(carving.LABEL, carving.INK, 0.25)))
+        a.stroke([(-0.17, 0.02), (-0.05, -0.015), (0.09, 0.02), (0.18, -0.01)], 0.012, shade, carving.Sheet.Lying { at: (0.0, 0.0, 0.1235) })
+    }
+}
+
+fn spool_table(mut a: carving.Carver) {
+    for z in [0.0f64, 0.7] { a.turned([(0.0, 0.0), (0.56, 0.0), (0.62, 0.02), (0.635, 0.05), (0.62, 0.08), (0.56, 0.1), (0.0, 0.1)], (0.0, 0.0, z), MAPLE, 36, look: .Gloss) }
+    a.turned([(0.425 + (share * carving.PI * 10.0).sin().abs() * 0.032, 0.1 + share * 0.6) for share in crafts.shares(30)], carving.FLAT, CLOTH, 24, smooth: .Some(80.0))
+    a.tube(carving.path(13) { i =>
+        let (turn, reach) = (i.to_f64() * 0.26, 0.46 + i.to_f64() * 0.022)
+        (turn.cos() * reach, turn.sin() * reach, 0.025f64.max(0.4 - i.to_f64() * 0.04))
+    }, 0.018, CLOTH, 6)
+    a.grain_on((1.0, 0.8), (0.0, 0.0, 0.8), MAPLE, 7)
+    a.at((0.16, -0.16, 0.8), (0.0, 0.0, 0.3)) { mut a =>
+        for side in carving.SIDES {
+            a.box((0.22, 0.3, 0.035), (side * 0.115, 0.0, 0.03), carving.LABEL, bevel: 0.008, turn: (0.0, side * 0.12, 0.0))
+            for i in 0..6u64 {
+                let up = 0.1 - i.to_f64() * 0.036
+                a.stroke([(side * 0.04, up), (side * (0.13 + (i * 7 % 4).to_f64() * 0.02), up)], 0.007, carving.INK, carving.Sheet.Lying { at: (0.0, 0.0, 0.0495) })
+            }
+        }
+        a.box((0.47, 0.33, 0.014), (0.0, 0.0, 0.007), CLOTH, bevel: 0.004)
+        a.box((0.022, 0.42, 0.004), (0.02, -0.04, 0.052), 0xc9a45c)
+    }
+    a.turned([(0.0, 0.0), (0.13, 0.0), (0.15, 0.012), (0.145, 0.03), (0.12, 0.022), (0.05, 0.03), (0.034, 0.05), (0.046, 0.075), (0.034, 0.1), (0.05, 0.125), (0.066, 0.15), (0.05, 0.155)], (-0.28, 0.16, 0.8), carving.BRASS, 24, look: .Chrome)
+    a.ring(0.045, 0.012, (-0.42, 0.22, 0.83), carving.BRASS, 16, 6, carving.FLAT)
+    a.cylinder(0.045, 0.14, (-0.28, 0.16, 0.945), WAX, 16, bevel: 0.012)
+    flame(mut a, (-0.28, 0.16, 1.085), 0.04)
+}
+
+fn coat_pin(mut a: carving.Carver) {
+    a.cylinder(0.03, 1.9, carving.FLAT, 0xc3c8cd, 14, look: .Chrome)
+    a.ball(0.13, (0.0, 0.0, 1.97), 0x2fa38c, 3, look: .Gloss)
+    a.turned([(0.0, 0.0), (0.33, 0.0), (0.35, 0.02), (0.34, 0.09), (0.32, 0.11), (0.0, 0.115)], carving.FLAT, 0xb98a5a, 32)
+    for i in 0..16u64 {
+        let (turn, reach) = (i.to_f64() * 2.4, 0.06 + i.to_f64() * 0.016)
+        a.ball(0.014 + (i % 3).to_f64() * 0.004, (turn.cos() * reach, turn.sin() * reach, 0.112), 0x8a6238, 1, stretch: (1.0, 1.0, 0.3))
+    }
+    let (shade, pale) = (carving.blend(WOOL, carving.INK, 0.12), carving.blend(WOOL, carving.WHITE, 0.4))
+    let skirt = [[{
+        let angle = turn_of(i, 32) - carving.UP + 0.09
+        let reach = r * (1.0 + (i.to_f64() * 1.55).sin() * 0.05 * 0.0f64.max(1.0 - row.to_f64() / 3.0))
+        (angle.cos() * reach, angle.sin() * reach * 0.58, z)
+    } for i in 0..33] for (row, (z, r)) in carving.numbered([(0.62f64, 0.37f64), (0.8, 0.345), (1.05, 0.3), (1.28, 0.27), (1.45, 0.265), (1.56, 0.2), (1.62, 0.1)])]
+    a.sheet(skirt, (0.0, 0.0, 1.1), 70.0) { row, _ => carving.Skin { color: if row == 0 { shade } else { WOOL } } }
+    for side in carving.SIDES {
+        a.tube([(side * 0.2, 0.0, 1.52), (side * 0.29, -0.01, 1.42), (side * 0.345, -0.03, 1.18), (side * 0.35, -0.06, 0.94)], 0.072, WOOL, 14)
+        a.ring(0.074, 0.014, (side * 0.35, -0.058, 0.95), shade, 14, 6, (0.1, 0.0, 0.0))
+        a.box((0.075, 0.014, 0.24), (side * 0.075, -0.172, 1.43), pale, bevel: 0.005, turn: (0.16, side * 0.42, 0.0))
+        a.box((0.13, 0.012, 0.022), (side * 0.16, -0.188, 0.93), shade, bevel: 0.004, turn: (0.0, 0.0, side * 0.45))
+    }
+    a.ring(0.115, 0.03, (0.0, 0.0, 1.6), pale, 20, 8, carving.FLAT)
+    for z in [0.82f64, 0.99, 1.16, 1.31] {
+        a.turned([(0.026, 0.0), (0.027, 0.006), (0.021, 0.009), (0.0, 0.006)], (0.03, -0.206 + (z - 0.82) * 0.09, z), 0x6b4a34, 14, look: .Gloss, turn: (carving.UP, 0.0, 0.0))
+    }
+    a.tube([(-0.12, 0.02, 1.62), (0.0, -0.13, 1.6), (0.13, -0.02, 1.62), (0.02, 0.12, 1.63)], 0.045, CLOTH, 8, closed: true)
+    let scarf = [[(0.09 + x + sway, -0.215 + x.abs() * 0.3 - 0.018, z) for x in [-0.06f64, 0.0, 0.06]] for (sway, z) in [(0.0f64, 1.6f64), (0.02, 1.35), (-0.01, 1.1), (0.01, 0.98)]]
+    a.sheet(scarf, (0.09, 1.0, 1.3), 60.0) { row, _ => carving.Skin { color: if row == 2 { carving.LABEL } else { CLOTH } } }
+}
+
+fn candle_end(mut a: carving.Carver) {
+    a.turned([(0.0, 0.0), (0.36, 0.0), (0.42, 0.012), (0.4, 0.035), (0.3, 0.05), (0.25, 0.09), (0.24, 0.16), (0.24, 1.2), (0.232, 1.27), (0.21, 1.295), (0.18, 1.285), (0.12, 1.25), (0.0, 1.24)], carving.FLAT, WAX, 32, look: .Gloss, foot: .Some(carving.blend(WAX, carving.INK, 0.12)))
+    a.tube([((share * carving.TAU * 2.5).cos() * 0.236, (share * carving.TAU * 2.5).sin() * 0.236, 0.1 + share * 1.1) for share in crafts.shares(40)], 0.026, 0xd9536a, 7, look: .Gloss)
+    for (turn, to) in [(0.4f64, 0.72f64), (2.2, 0.42), (4.1, 0.8), (5.3, 0.6)] {
+        a.tube([(turn.cos() * reach, turn.sin() * reach, up) for (reach, up) in [(0.215f64, 1.28f64), (0.25, 1.23), (0.252, to)]], 0.026, WAX, 7, look: .Gloss)
+        a.ball(0.037, (turn.cos() * 0.253, turn.sin() * 0.253, to), WAX, 2, look: .Gloss, stretch: (1.0, 1.0, 1.4))
+    }
+    a.tube([(0.0, 0.0, 1.23), (0.0, 0.0, 1.36), (0.012, 0.0, 1.42), (0.035, 0.0, 1.45)], 0.014, carving.INK, 6)
+    flame(mut a, (0.0, 0.0, 1.37), 0.085)
+}
+
+fn thimble(mut a: carving.Carver) {
+    a.turned([(0.6, 0.015), (0.63, 0.0), (0.7, 0.01), (0.715, 0.05), (0.7, 0.1), (0.655, 0.13), (0.645, 0.2), (0.655, 0.22), (0.64, 0.24), (0.605, 0.5), (0.565, 0.85), (0.52, 1.1), (0.45, 1.25), (0.33, 1.34), (0.18, 1.385), (0.0, 1.4)], carving.FLAT, carving.BRASS, 44, look: .Chrome)
+    a.turned([(0.6, 0.015), (0.59, 0.3), (0.54, 0.85), (0.42, 1.2), (0.0, 1.34)], carving.FLAT, 0x6e5324, 32)
+    for row in 0..8u64 {
+        let up = 0.32 + row.to_f64() * 0.108
+        for i in 0..22 {
+            a.at(carving.FLAT, (0.0, 0.0, (i.to_f64() + (row % 2).to_f64() / 2.0) / 22.0 * carving.TAU)) { mut a =>
+                dot(mut a, 0.038, 0x7d5c24, (0.0, 0.0, up)) { across, over => (carving.radius_at(THIMBLE_WALL, up + over) + 0.004, across, up + over) }
+            }
+        }
+    }
+}
+
+fn foam(mut a: carving.Carver) {
+    for i in 0..21u64 {
+        let share = i.to_f64() / 21.0
+        let (turn, away, size) = (i.to_f64() * 2.4, share.sqrt() * 0.95, 0.33 - share * 0.2 + (i % 4).to_f64() * 0.025)
+        a.ball(size, (turn.cos() * away, turn.sin() * away, size * 0.45), [LATHER, 0xdff0fa, 0xeef0ff][i % 3], if size > 0.24 { 3 } else { 2 }, look: .Gloss, foot: .Some(SUDS_FOOT))
+    }
+}
+
+fn great_bubble(mut a: carving.Carver) {
+    for (turn, from, to, thick, color) in [(-1.1f64, 0.35f64, 1.05f64, 0.036f64, 0xffffffu32), (-1.1, 0.18, 0.22, 0.055, 0xffffff), (-0.95, 0.5, 0.95, 0.018, 0xffd3ec), (2.1, -0.5, 0.1, 0.022, 0xc9fff0), (2.25, -0.4, 0.2, 0.016, 0xffe9b8), (0.4, -0.35, -0.05, 0.02, 0xd3d8ff)] {
+        a.tube([{
+            let lift = from + share * (to - from)
+            (turn.cos() * lift.cos() * 1.31, turn.sin() * lift.cos() * 1.31, 1.2 + lift.sin() * 1.31)
+        } for share in crafts.shares(10)], thick, color, 6, look: .Glow)
+    }
+    for i in 0..24u64 {
+        a.ball(0.1 + (i % 4).to_f64() * 0.022, (turn_of(i, 24).cos() * 0.98, turn_of(i, 24).sin() * 0.98, 0.29 - (i % 2).to_f64() * 0.03), if i % 3 != 0 { LATHER } else { 0xdfe8ff }, 2, look: .Gloss, foot: .Some(SUDS_FOOT))
+    }
+    a.turned([(1.0, 0.27), (0.98, 0.31), (0.6, 0.322), (0.0, 0.325)], carving.FLAT, 0xd3eef8, 36, look: .Gloss, foot: .Some(0xa9d2e6))
+}
+
+fn cricket(mut a: carving.Carver) {
+    a.lathe([(0.0, -0.44), (0.07, -0.42), (0.13, -0.32), (0.165, -0.18), (0.185, -0.02), (0.2, 0.14), (0.19, 0.26), (0.0, 0.28)], (0.0, 0.1, 0.34), HIDE, 18, look: .Gloss, smooth: .Some(60.0), turn: (carving.UP, 0.0, 0.0))
+    for i in 0..5 { a.ring(0.198 - i.to_f64() * 0.012 - 0.0f64.max(i.to_f64() - 2.0) * 0.022, 0.011, (0.0, 0.06 + i.to_f64() * 0.1, 0.34), BELLY, 14, 4, (carving.UP, 0.0, 0.0)) }
+    a.ball(0.2, (0.0, -0.17, 0.39), carving.blend(HIDE, BELLY, 0.3), 3, look: .Gloss, stretch: (1.02, 0.75, 1.0))
+    a.ball(0.19, (0.0, -0.38, 0.4), BELLY, 3, look: .Gloss, stretch: (1.0, 0.85, 1.05))
+    a.tube([(-0.1, -0.53, 0.33), (0.0, -0.555, 0.305), (0.1, -0.53, 0.33)], 0.012, HIDE, 5)
+    for side in carving.SIDES {
+        a.ball(0.066, (side * 0.128, -0.49, 0.47), 0x1a1714, 3, look: .Gloss)
+        a.ball(0.017, (side * 0.138, -0.548, 0.497), carving.WHITE, 1, look: .Glow)
+        a.ball(0.2, (side * 0.09, 0.16, 0.45), carving.blend(HIDE, BELLY, 0.4), 3, look: .Gloss, stretch: (0.5, 1.9, 0.42), turn: (-0.08, 0.0, 0.0))
+        for vein in [-0.03f64, 0.03] { a.tube([(side * 0.12 + vein, -0.12, 0.525), (side * 0.13 + vein, 0.16, 0.538), (side * 0.11 + vein * 0.4, 0.42, 0.51)], 0.006, HIDE, 4) }
+        a.tube([(side * 0.07, -0.5, 0.56), (side * 0.14, -0.7, 0.78), (side * 0.24, -0.93, 0.86), (side * 0.36, -1.12, 0.76)], 0.009, HIDE, 5)
+        a.tube([(side * 0.17, 0.08, 0.32), (side * 0.26, 0.25, 0.56), (side * 0.36, 0.5, 0.8)], 0.05, BELLY, 8, look: .Gloss)
+        a.ball(0.042, (side * 0.363, 0.505, 0.802), HIDE, 2, look: .Gloss)
+        a.tube([(side * 0.363, 0.505, 0.8), (side * 0.385, 0.66, 0.38), (side * 0.4, 0.78, 0.03), (side * 0.42, 0.92, 0.015)], 0.02, carving.blend(BELLY, HIDE, 0.4), 6, look: .Gloss)
+        for i in 0..4 { a.box((0.008, 0.05, 0.008), (side * (0.372 + i.to_f64() * 0.006), 0.6 + i.to_f64() * 0.043, 0.6 - i.to_f64() * 0.115), HIDE, turn: (0.5, 0.0, 0.0)) }
+        for y in [-0.32f64, -0.08] {
+            a.tube([(side * 0.15, y, 0.3), (side * 0.29, y - 0.03, 0.42), (side * 0.38, y - 0.06, 0.34)], 0.024, BELLY, 6, look: .Gloss)
+            a.tube([(side * 0.38, y - 0.06, 0.34), (side * 0.45, y - 0.09, 0.03), (side * 0.5, y - 0.15, 0.015)], 0.014, HIDE, 5)
+        }
+    }
+}
+
+fn ruler_ramp(mut a: carving.Carver) {
+    let length = straight(RAMP_WAY[0], RAMP_WAY[1]) + 0.3
+    a.box((RULER_HALF * 2.0, length, RULER_THICK), (0.0, 0.0, -RULER_THICK / 2.0), MAPLE, bevel: 0.03, look: .Gloss)
+    a.at(carving.FLAT, (0.0, 0.0, carving.UP)) { mut a => a.grain_on((length, RULER_HALF * 1.7), carving.FLAT, MAPLE, 9) }
+    for i in 1..=(length / 0.4).to_u64() {
+        let (y, is_long) = (-length / 2.0 + i.to_f64() * 0.4, i % 5 == 0)
+        let wide: f64 = if is_long { 0.62 } else { 0.3 }
+        a.box((wide, 0.03, 0.006), (RULER_HALF - wide / 2.0, y, 0.0), carving.IRON)
+        if is_long { a.print_on(carving.Sheet.Lying { at: (-0.15, y, 0.004) }, "${i / 5}", 0.34, 0.0, carving.IRON) }
+    }
+    a.box((0.05, length, 0.05), (RULER_HALF - 0.02, 0.0, -0.022), carving.BRASS, bevel: 0.008, look: .Chrome)
+    crafts.disc(mut a, 0.13, 0.004, (-0.42, length / 2.0 - 0.42, 0.002), carving.INK, 24)
+    a.ring(0.135, 0.022, (-0.42, length / 2.0 - 0.42, 0.006), carving.BRASS, 24, 6, carving.FLAT)
+}
+
+fn match_ramp(mut a: carving.Carver) {
+    let length = straight(RAMP_WAY[1], RAMP_WAY[2]) + 0.2
+    for i in 0..5u64 {
+        let (x, is_burnt) = ((i.to_f64() - 2.0) * 0.31, i == 3)
+        let wood = carving.blend(MAPLE, carving.WHITE, 0.2 + (i % 2).to_f64() * 0.12)
+        a.box((0.28, length, 0.2), (x, 0.0, -0.1), wood, bevel: 0.03)
+        a.at((x, 0.0, 0.0), (0.0, 0.0, carving.UP)) { mut a => a.grain_on((length * 0.94, 0.22), carving.FLAT, wood, 4) }
+        if is_burnt { a.box((0.286, 0.42, 0.206), (x, 0.21 - length / 2.0, -0.1), 0x3a2c26, bevel: 0.03) }
+        a.ball(0.2, (x, -length / 2.0 - 0.06, -0.09), if is_burnt { 0x2b2523 } else { 0xb8392c }, 3, stretch: (0.95, 1.4, 0.9), rough: .Some(if is_burnt { 0.16 } else { 0.04 }))
+    }
+}
+
+fn pepper_bed(mut a: carving.Carver) {
+    crafts.disc(mut a, BOWL_RADIUS + 0.16, 0.5, (0.0, 0.0, BOWL_FLOOR - 0.52), 0x7e2a1e, 28)
+    for i in 0..38u64 {
+        let (turn, away) = (i.to_f64() * 2.4, ((i.to_f64() + 0.5) / 38.0).sqrt() * 2.9)
+        a.ball(0.23 + (i % 3).to_f64() * 0.05, (turn.cos() * away, turn.sin() * away, BOWL_FLOOR - 0.09), [0x9c3a26u32, 0x5f2018, 0xb8543a][i % 3], 2, stretch: (1.2, 0.9, 0.5), turn: (0.0, 0.0, i.to_f64()), rough: .Some(0.14), foot: .Some(0x3f1710))
+    }
+}
+
+fn clamp(mut a: carving.Carver) {
+    let length = straight(LANDING[0], LANDING[1])
+    a.box((1.7, length + 0.5, 0.22), (0.0, 0.0, -0.11), carving.WALNUT, bevel: 0.04, look: .Gloss)
+    a.at(carving.FLAT, (0.0, 0.0, carving.UP)) { mut a => a.grain_on((length + 0.3, 1.5), carving.FLAT, carving.WALNUT, 11) }
+    for side in carving.SIDES {
+        a.box((0.14, length + 0.5, 0.18), (side * 0.86, 0.0, 0.05), carving.BRASS, bevel: 0.03, look: .Chrome)
+        a.tube([(side * 0.86, length / 2.0 + 0.1, 0.0), (side * 1.5, length / 2.0 + 0.4, 0.5), (side * 1.32, length / 2.0 + 0.7, 1.4)], 0.1, carving.BRASS, 12, look: .Chrome)
+    }
+}
+
+fn night_shop(mut a: carving.Carver) {
+    let crafts.Room { half_width, back, front, height, .. } = SHOP
+    let (wide, deep, middle) = (half_width * 2.0, front - back, -(front + back) / 2.0)
+    let plaster = 0x6f8c86u32
+    for i in 0..12u64 {
+        for k in 0..13u64 { a.quad(0.48, 0.46, (-half_width + (i.to_f64() + 0.5) * 0.5, -front + (k.to_f64() + 0.5) * 0.48, 0.0), if (i + k) % 2 == 1 { 0x3f5f57 } else { 0x9db0a6 }, turn: (-carving.UP, 0.0, 0.0)) }
+    }
+    a.box((wide, deep, 0.06), (0.0, middle, height + 0.03), 0x4c5a62)
+    for i in 0..5 { a.box((0.14, deep, 0.12), ((i.to_f64() - 2.0) * 1.25, middle, height - 0.06), carving.WALNUT, bevel: 0.01) }
+    a.box((wide, 0.08, height), (0.0, -back + 0.04, height / 2.0), plaster)
+    a.box((wide, 0.08, 0.5), (0.0, -front - 0.04, 0.25), carving.PINE)
+    a.box((wide, 0.08, 0.42), (0.0, -front - 0.04, height - 0.21), carving.PINE)
+    a.quad(wide, 1.9, (0.0, -front - 0.03, 1.45), MOONLIT, look: .Glow, turn: (0.0, 0.0, carving.PI))
+    crafts.disc(mut a, 0.17, 0.002, (1.35, -front - 0.026, 2.05), 0xf4f8ff, 32, look: .Glow, turn: (-carving.UP, 0.0, 0.0))
+    for (x, w, h) in ROOFS {
+        a.box((w, 0.006, h), (x, -front - 0.022, 0.5 + h / 2.0), 0x6f8fd0, look: .Glow)
+        a.plate([(-w / 2.0, 0.0), (w / 2.0, 0.0), (0.0, 0.34)], 0.006, (x, -front - 0.019, 0.5 + h), 0x6484c6, look: .Glow, turn: (carving.UP, 0.0, 0.0))
+        for side in carving.SIDES {
+            for up in [0.24f64, 0.52] {
+                let is_lit = (carving.rounded(x * 20.0) + side) % 4.0 == 0.0
+                if (carving.rounded(x * 10.0) + up * 100.0 + side) % 3.0 != 0.0 { a.box((0.12, 0.006, 0.16), (x + side * w * 0.22, -front - 0.017, 0.5 + up), if is_lit { 0xffdf9a } else { 0x8fabe6 }, look: .Glow) }
+            }
+        }
+    }
+    for i in 0..7 { a.box((0.07, 0.1, 1.9), ((i.to_f64() - 3.0) * (wide / 6.0), -front, 1.45), carving.PINE, bevel: 0.012, look: .Gloss) }
+    a.box((wide, 0.1, 0.06), (0.0, -front, 1.7), carving.PINE, bevel: 0.012, look: .Gloss)
+    a.box((wide, 0.22, 0.05), (0.0, -front + 0.06, 0.52), carving.WALNUT, bevel: 0.012, look: .Gloss)
+    for side in carving.SIDES {
+        a.box((0.08, deep, height), (side * (half_width + 0.04), middle, height / 2.0), plaster)
+        a.box((0.04, deep, 0.14), (side * (half_width - 0.02), middle, 0.07), carving.PINE, bevel: 0.01, look: .Gloss)
+        a.box((0.05, deep, 0.06), (side * (half_width - 0.02), middle, 0.98), carving.PINE, bevel: 0.012, look: .Gloss)
+        a.box((0.09, deep, 0.09), (side * (half_width - 0.03), middle, height - 0.05), carving.blend(carving.PINE, carving.WHITE, 0.2), bevel: 0.02)
+    }
+}

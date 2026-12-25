@@ -1,0 +1,65 @@
+namespace crafts.pharmacy
+
+const ROOM: crafts.Room = crafts.Room { half_width: 3.84, back: -7.84, front: -0.3, height: 2.81, door: -2.0 }
+const PAINT: u32 = 0x2f5a50
+const SHELF_TONES: [u32; 6] = [0xd7e4dc, 0xb8d4cc, 0xe6cf94, 0xd59a86, 0x9db7c9, 0xc7b3d9]
+const BY_THE_COUNTER: f64 = 1.62
+
+fn filled_shelf(at: (f64, f64, f64), turn: f64, seed: u64, tones: [u32; 6] = SHELF_TONES) -> Vec<crafts.Piece> {
+    let pieces = [crafts.piece("jar_shelf", at, turn)]
+    for (row, up) in carving.numbered(SHELF_ROWS) {
+        for i in 0..SHELF_JARS.to_u64() {
+            let along = ((i.to_f64() + 0.5) / SHELF_JARS - 0.5) * (SHELF_W - 0.12)
+            let twist = ((i * 7 + row * 3 + seed) % 5).to_f64() - 2.0
+            pieces.push(crafts.piece(if (i + row + seed) % 3 == 0 { "shelf_bottle" } else { "shelf_jar" }, (at.0 + turn.cos() * along, up, at.2 - turn.sin() * along), turn + twist * 0.08).painted(tones[(i * 2 + row * 3 + seed) % tones.len()]))
+        }
+    }
+    pieces
+}
+
+fn globe_at(i: u64, table: (f64, f64, f64)) -> (f64, f64, f64) { (table.0 + (i.to_f64() - 1.0) * 0.42, if i == 1 { 0.8 } else { 0.64 }, table.2) }
+
+pub fn phial_at(mixture: u64, room: crafts.Room) -> (f64, f64, f64) {
+    if mixture == SECRET { return (CORNICE_ACROSS, CORNICE_UP, room.back + WALL_OUT) }
+    let (column, row) = (mixture % WALL_COLUMNS, mixture / WALL_COLUMNS)
+    ((column.to_f64() - (WALL_COLUMNS - 1).to_f64() / 2.0) * WALL_PITCH, WALL_UP + (WALL_ROWS - 1 - row).to_f64() * WALL_PITCH, room.back + WALL_OUT)
+}
+
+pub fn phial_of(mixture: u64, room: crafts.Room, size: f64) -> crafts.Piece {
+    crafts.piece("pharmacy/phial", phial_at(mixture, room)).sized(size).painted(if mixture == SECRET { MIDNIGHT } else { color_of(jars_of(mixture)) })
+}
+
+pub fn layout() -> crafts.Layout { furnished(ROOM) }
+
+pub fn furnished(room: crafts.Room) -> crafts.Layout {
+    let crafts.Room { half_width, back, front, height, .. } = room
+    let side = room.beside_the_door()
+    let table: (f64, f64, f64) = (side * (half_width - 0.73), 0.0, front - 0.34)
+    let lamps: [(f64, f64, f64); 2] = [(0.0, height, -1.95), (0.0, height, back + 1.15)]
+    let beside = ((half_width - WALL_W / 2.0 - 0.08) / (SHELF_W + 0.04)).to_u64()
+    let pieces = [crafts.piece("pharmacy/counter_segment", (0.0, 0.0, RING_OUT), i.to_f64() / RING_SEGMENTS.to_f64() * carving.TAU).painted(PAINT) for i in 0..RING_SEGMENTS]
+    pieces.append_move([
+        crafts.piece("pharmacy/still_kettle", (0.0, KETTLE_UP, RING_OUT)),
+        crafts.piece("pharmacy/glass_coil", (0.0, 0.0, RING_OUT)),
+        crafts.piece("marble_mortar", on_counter(MORTAR_ANGLE)),
+        crafts.piece("pharmacy/flask_stand", on_counter(FLASK_ANGLE), FLASK_ANGLE),
+        crafts.piece("pharmacy/phial_wall", (0.0, 0.0, back + WALL_OUT)).painted(PAINT),
+        crafts.piece("brass_balance", (0.42, CHEST_H, back + 0.29), -0.15),
+        crafts.piece("pharmacy/window_table", table).painted(PAINT),
+        crafts.piece("waiting_bench", (side * (half_width - 0.26), 0.0, front - 1.5), -side * carving.UP),
+        crafts.piece("green_cross", (side * (half_width - 0.03), 1.75, front - 1.5), -side * carving.UP),
+    ])
+    for end in carving.SIDES {
+        pieces.push(crafts.piece("drawer_chest", (end * CHEST_W / 2.0, 0.0, back + CHEST_D / 2.0 + 0.01)).painted(PAINT))
+        for i in 0..beside { pieces.append_move(filled_shelf((end * (WALL_W / 2.0 + 0.1 + (i.to_f64() + 0.5) * (SHELF_W + 0.04)), 0.0, back + SHELF_D / 2.0 + 0.02), 0.0, if end > 0.0 { i + 2 } else { i })) }
+        for i in 0..3u64 { pieces.append_move(filled_shelf((end * (half_width - SHELF_D / 2.0 - 0.02), 0.0, back + 1.05 + i.to_f64() * (SHELF_W + 0.04)), -end * carving.UP, if end > 0.0 { i * 2 + 2 } else { i * 2 })) }
+        for i in 0..4u64 { pieces.push(crafts.piece("herb_bunch", (end * (half_width - 0.24 - (i % 2).to_f64() * 0.1), height, back + 1.3 + i.to_f64() * 0.62), i.to_f64() * 1.3 + end)) }
+    }
+    for (i, (_, tint)) in carving.numbered(GLOBE_JARS) { pieces.push(crafts.piece("pharmacy/show_globe", globe_at(i, table)).painted(tint)) }
+    for at in lamps { pieces.push(crafts.piece("globe_lamp", at)) }
+    pieces.append_move(Mortar.empty(0).pieces(0))
+    let spots = [crafts.Spot { name: "bench ${i + 1}", at: (side * (half_width - 0.28), BENCH_UP + 0.045, front - 1.5 + (i.to_f64() - 0.5) * 0.6), turn: -side * carving.UP, posture: .Upright } for i in 0..2]
+    spots.push(crafts.Spot { name: "counter", at: on_counter(0.0, 0.0, BY_THE_COUNTER), turn: carving.PI })
+    spots.push(crafts.Spot { name: "keeper", at: (0.0, 0.0, RING_OUT) })
+    room.furnished("pharmacy", pieces, spots, crafts.lights(lamps, 0.55, 0xffd9a0, 3.0, 8.0))
+}

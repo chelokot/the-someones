@@ -1,0 +1,340 @@
+namespace crafts.old_kiln
+
+const LIFT_HALF: f64 = 0.66
+const LIFT_SHAFT: f64 = 0.97
+const LIFT_SINKS: f64 = 3.2
+const LIFT_MS: u64 = 7000
+const CRAWLWAY_HALF: f64 = 0.55
+const CRAWLWAY_LENGTH: f64 = 1.3
+const STEPS: u64 = 3
+const RISER: f64 = 0.2
+const TREAD: f64 = 0.27
+const STAIRS: f64 = STEPS.to_f64() * TREAD
+const NICHE_UP: f64 = 1.04
+const NICHE_TALL: f64 = 0.5
+const NICHE_DEEP: f64 = 0.4
+const ROOF: f64 = 0.86
+const OVERLAP: f64 = 1.04
+const BOTTOM: f64 = crafts.pottery.KILN_FLOOR - LIFT_SINKS
+const MIDDLE: f64 = crafts.pottery.KILN_AT.0
+const COURSES: u64 = 22
+const RIBS: u64 = 6
+const DRIPS_ACROSS: u64 = 10
+const DOORWAY: Vault = Vault { half_width: 0.6, height: 1.98 }
+const FRESH: u32 = 0x9c5a42
+const ANCIENT: u32 = 0x54423b
+const HONEY: u32 = 0x8a6a35
+const ASH: u32 = 0xa99f88
+const GLASS: u32 = 0x5d7350
+const THICK_GLASS: u32 = 0x38503f
+const SOOT: u32 = 0x1d1715
+const SAND: u32 = 0x85745e
+const STONE: u32 = 0x8a7966
+const EMBER: u32 = 0xa82a04
+const PALE: u32 = 0xa9805f
+const TONES: [u32; 4] = [SOOT, ASH, 0xb0603f, 0x6d3b30]
+const FIRELIGHT: [u32; 7] = [0xffb060, 0xff8a4a, 0xffc070, 0xff6a3a, 0xf0a050, 0xff7a5a, 0xff5a2a]
+const PHRASE: u64 = crafts.pottery.PHRASE_MS
+
+@derive(Copy) struct Vault { half_width: f64, height: f64 }
+
+@derive(Copy) pub struct Chamber { back: f64, front: f64, pub floor: f64, vault: Vault, side: f64, pub niche: (f64, f64, f64) }
+
+@derive(Copy) struct Drip { at: f64, wide: f64, long: f64 }
+
+fn chambers() -> Vec<Chamber> {
+    let (front, floor) = (crafts.pottery.KILN_AT.2 - LIFT_HALF - CRAWLWAY_LENGTH, BOTTOM)
+    [{
+        if i > 0 {
+            front -= STAIRS
+            floor -= STEPS.to_f64() * RISER
+        }
+        let n = i.to_f64()
+        let (vault, back, side) = (Vault { half_width: 1.45 + n * 0.17, height: 2.3 + n * 0.26 }, front - 2.6 - n * 0.28, if i % 2 == 0 { 1.0f64 } else { -1.0 })
+        let niche = (MIDDLE + side * (vault.wall_at(NICHE_UP + NICHE_TALL) - NICHE_DEEP / 2.0), floor + NICHE_UP, (back + front) / 2.0)
+        let chamber = Chamber { back, front, floor, vault, side, niche }
+        front = back
+        chamber
+    } for i in 0..7u64]
+}
+
+fn Vault.arch_at(vault: Vault, share: f64) -> (f64, f64) {
+    let (cos, sin) = ((carving.PI * (1.0 - share)).cos(), (carving.PI * share).sin())
+    (vault.half_width * cos.signum() * cos.abs().pow(ROOF), vault.height * sin.max(0.0).pow(ROOF))
+}
+
+fn Vault.wall_at(vault: Vault, z: f64) -> f64 { vault.half_width * (1.0 - (z / vault.height).pow(1.0 / ROOF).pow(2.0)).sqrt().pow(ROOF) }
+
+fn bricked(mut a: carving.Carver, rows: [Vec<(f64, f64, f64)>], inside: (f64, f64, f64), age: f64, brick_at: (u64, u64) -> Option<(u64, f64)>) {
+    let (fired, across) = (carving.blend(FRESH, ANCIENT, age * 0.8), rows[0].len() - 1)
+    let picked: Vec<Option<u32>> = [.None for _ in 0..rows.len() * (across + 1)]
+    let skins: Vec<Option<carving.Skin>> = []
+    for row in 0..rows.len() - 1 {
+        for column in 0..across {
+            if brick_at(row, column) is .Some((brick, height)) {
+                if picked[brick].is_none() { picked[brick] = .Some(if a.random() < 0.2 { carving.blend(fired, a.any(TONES), 0.2) } else { fired }) }
+                let smoked = carving.rounded(height * 8.0) / 8.0
+                skins.push(.Some(carving.Skin { color: carving.blend(carving.blend(picked[brick] ?? fired, SOOT, smoked.pow(3.0) * 0.6), ASH, (1.0 - smoked).pow(5.0) * 0.4) }))
+            } else { skins.push(.None) }
+        }
+    }
+    crafts.pierced(mut a, rows, .Some(inside), 14.0) { row, column => skins[row * across + column] }
+}
+
+fn line_tunnel(mut a: carving.Carver, vault: Vault, length: f64, floor: f64, age: f64) {
+    let bays = carving.rounded(length / 0.44 * 2.0).max(2.0).to_u64()
+    let rows = [carving.path(COURSES + 1) { course =>
+        let ((x, z), worn) = (vault.arch_at(course.to_f64() / COURSES.to_f64()), if course % 2 == 1 { 1.004f64 } else { 0.996 })
+        (x * worn, (share - 0.5) * length * 1.004, floor - 0.02 + z * worn)
+    } for share in crafts.shares(bays)]
+    bricked(mut a, rows, (0.0, 0.0, floor + vault.height * 3.0), age) { bay, course => .Some(((bay + course % 2) / 2 * COURSES + course, (carving.PI * (course.to_f64() + 0.5) / COURSES.to_f64()).sin())) }
+}
+
+fn close_end(mut a: carving.Carver, vault: Vault, y: f64, age: f64, is_open: bool) {
+    let inner = if is_open { DOORWAY } else { Vault { half_width: 0.001, height: 0.001 } }
+    let (outer, foot) = (Vault { half_width: vault.half_width * OVERLAP, height: vault.height * OVERLAP }, if is_open { DOORWAY.height * 0.8 } else { 0.0 })
+    let rows = [carving.path(COURSES + 1) { course =>
+        let ((x0, z0), (x1, z1)) = (inner.arch_at(course.to_f64() / COURSES.to_f64()), outer.arch_at(course.to_f64() / COURSES.to_f64()))
+        (carving.mix(x0, x1, share), y, carving.mix(z0, z1, share) - 0.02)
+    } for share in crafts.shares(RIBS)]
+    bricked(mut a, rows, (0.0, y * 3.0, 1.0), age) { rib, course =>
+        let high = carving.mix(foot, outer.arch_at((course.to_f64() + 0.5) / COURSES.to_f64()).1, (rib.to_f64() + 0.5) / RIBS.to_f64())
+        .Some((rib * COURSES + (course + rib % 2) / 2, (high / vault.height).min(1.0) * 0.95))
+    }
+}
+
+fn edge_at(along: f64, drips: [Drip], age: f64) -> f64 {
+    let longest: f64 = 0.0
+    for Drip { at, wide, long } in drips { longest = longest.max((0.04 + long) * (1.0 - ((along - at) / wide).pow(2.0)).max(0.0).sqrt()) }
+    0.97 - age * 0.38 + 0.02 * (along * 1.9 + drips[0].at).sin() - longest
+}
+
+fn share_at(height: f64) -> f64 { height.min(1.0).asin() / carving.PI }
+
+fn pour_glaze(mut a: carving.Carver, vault: Vault, length: f64, age: f64) {
+    let runs = [[Drip { at: a.random() * length, wide: 0.13 * (0.8 + a.random() * 0.7), long: a.random().pow(2.0) * (0.1 + age * 0.34) } for _ in 0..carving.rounded(length / 0.42).to_u64()] for _ in 0..2u64]
+    let rows = [{
+        let (from, to) = (share_at(edge_at(share * length, runs[0], age)), 1.0 - share_at(edge_at(share * length, runs[1], age)))
+        carving.path(DRIPS_ACROSS + 1) { i =>
+            let is_edge = i == 0 || i == DRIPS_ACROSS
+            let (x, z) = vault.arch_at(if i == 0 { from } else if is_edge { to } else { carving.mix(from, to, (i.to_f64() - 1.0) / (DRIPS_ACROSS - 2).to_f64()) })
+            let swells = if is_edge { 1.004 } else { 1.0 - 0.022 * if i == 1 || i == DRIPS_ACROSS - 1 { 1.5 } else { 1.0 } }
+            (x * swells, share * length - length / 2.0, z * swells - if is_edge { 0.03 } else { 0.0 })
+        }
+    } for share in crafts.shares(carving.rounded(length / 0.085).to_u64())]
+    let (thin, thick) = (carving.blend(HONEY, GLASS, 0.3 + age * 0.7), carving.blend(GLASS, THICK_GLASS, 0.3 + age * 0.7))
+    a.sheet(rows, (0.0, 0.0, vault.height * 3.0), 70.0) { _, i => carving.Skin { color: if i < 2 || i > DRIPS_ACROSS - 3 { thick } else { thin }, look: .Gloss } }
+}
+
+fn pave_floor(mut a: carving.Carver, half_width: f64, length: f64, age: f64) {
+    let (across, along) = (carving.rounded(half_width * 2.0 / 0.42).max(2.0).to_u64(), carving.rounded(length / 0.3).max(1.0).to_u64())
+    let tones = [carving.blend(carving.blend(SAND, ANCIENT, age * 0.5), ASH, a.random() * 0.45) for _ in 0..across * along]
+    a.sheet([[((x - 0.5) * half_width * 2.0 * OVERLAP, (y - 0.5) * length * 1.01, 0.0) for x in crafts.shares(across)] for y in crafts.shares(along)], (0.0, 0.0, -1.0), carving.CREASE) { row, column => carving.Skin { color: tones[row * across + column] } }
+}
+
+fn settled(mut a: carving.Carver, age: f64) -> (f64, f64, f64) { ((a.random() - 0.5) * 0.09 * age, 0.0, (a.random() - 0.5) * 0.09 * age) }
+
+fn set_niche(mut a: carving.Carver, chamber: Chamber, age: f64, is_empty: bool) {
+    let (up, side, x, stone) = (NICHE_UP, chamber.side, chamber.niche.0 - MIDDLE, carving.blend(STONE, ANCIENT, age * 0.45))
+    let back = x + side * NICHE_DEEP / 2.0
+    a.box((NICHE_DEEP + 0.1, 0.72, 0.08), (x + side * 0.03, 0.0, up - 0.04), stone, bevel: 0.016)
+    a.box((NICHE_DEEP - 0.06, 0.4, up - 0.08), (x + side * 0.08, 0.0, (up - 0.08) / 2.0), carving.blend(stone, SOOT, 0.25), bevel: 0.03, taper: 0.82)
+    for y in carving.SIDES {
+        let color = carving.blend(stone, ASH, a.random() * 0.3)
+        let turn = settled(mut a, age)
+        a.box((NICHE_DEEP - 0.04, 0.07 + age * 0.03, NICHE_TALL), (x + side * 0.03, y * 0.31, up + NICHE_TALL / 2.0), color, bevel: 0.012, turn: turn)
+    }
+    let turn = settled(mut a, age)
+    a.box((NICHE_DEEP + 0.12, 0.78, 0.09 + age * 0.05), (x + side * 0.02, 0.0, up + NICHE_TALL + 0.045), stone, bevel: 0.02, turn: turn)
+    if age < 0.6 { a.box((NICHE_DEEP - 0.02, 0.5, 0.07), (x + side * 0.03, 0.0, up + NICHE_TALL + 0.12), carving.blend(stone, ASH, 0.3), bevel: 0.02) }
+    a.box((0.03, 0.56, NICHE_TALL), (back - side * 0.015, 0.0, up + NICHE_TALL / 2.0), if is_empty { SOOT } else { carving.blend(stone, SOOT, 0.55) })
+    if is_empty { leave_outline(mut a, back - side * 0.034, side) }
+}
+
+fn leave_outline(mut a: carving.Carver, x: f64, side: f64) {
+    let pot = crafts.pottery.old_pots()[crafts.pottery.MISSING]
+    for (wider, further, dark) in [(0.014f64, 0.0f64, 0.72f64), (0.0, 0.002, 0.3)] {
+        let (rows, color) = ([[(x - side * further, y * (pot.radius(level) + wider), NICHE_UP + level * (pot.height() + wider)) for y in carving.SIDES] for level in crafts.shares(24)], carving.blend(PALE, SOOT, dark))
+        a.sheet(rows, (x + side, 0.0, NICHE_UP), carving.CREASE) { _, _ => carving.Skin { color } }
+    }
+}
+
+fn lay_fire_channel(mut a: carving.Carver, x: f64, length: f64) {
+    a.box((0.2, length, 0.012), (x, 0.0, 0.008), carving.IRON, bevel: 0.003)
+    a.box((0.12, length - 0.1, 0.006), (x, 0.0, 0.017), EMBER, look: .Glow)
+    let bars = carving.rounded(length / 0.16)
+    for bar in 1..bars.to_u64() { a.box((0.15, 0.045, 0.014), (x, (bar.to_f64() / bars - 0.5) * length, 0.022), carving.IRON, bevel: 0.003) }
+}
+
+fn carve_chamber(mut a: carving.Carver, i: u64) {
+    let chamber = chambers()[i]
+    let (age, length, vault) = (i.to_f64() / 6.0, chamber.front - chamber.back, chamber.vault)
+    line_tunnel(mut a, vault, length, 0.0, age)
+    pour_glaze(mut a, vault, length, age)
+    close_end(mut a, vault, -length / 2.0, age, true)
+    close_end(mut a, vault, length / 2.0, age, i < 6)
+    pave_floor(mut a, vault.half_width, length, age)
+    set_niche(mut a, chamber, age, i == crafts.pottery.MISSING)
+    lay_fire_channel(mut a, -chamber.side * (vault.half_width - 0.34), length)
+}
+
+fn fired_wall(mut a: carving.Carver, clay: crafts.pottery.Clay, rows: u64, proud: f64, skin: carving.Skin, edges: f64 -> (f64, f64)) {
+    let tall = clay.height()
+    let wall = [[{
+        let (from, to) = edges(turn)
+        let level = carving.mix(from, to, row.to_f64() / rows.to_f64())
+        let radius = clay.radius(level) + if row > 0 { proud } else { 0.0 }
+        (turn.cos() * radius, turn.sin() * radius, level * tall)
+    } for turn in [share * carving.TAU for share in crafts.shares(24)]] for row in 0..=rows]
+    a.sheet(wall, (0.0, 0.0, tall / 2.0), 60.0) { _, _ => skin }
+}
+
+fn age_in_fire(mut a: carving.Carver, nth: u64) {
+    let clay = crafts.pottery.old_pots()[nth]
+    let (tall, phase, glaze) = (clay.height(), a.random() * 9.0, carving.Skin { color: carving.blend(GLASS, HONEY, nth.to_f64() / 7.0), look: .Gloss })
+    fired_wall(mut a, clay, 6, 0.0, carving.Skin { color: carving.blend(FRESH, SOOT, 0.35) }) { turn => (0.0, dripping(turn, phase)) }
+    fired_wall(mut a, clay, 9, 0.0025, glaze) { turn => (dripping(turn, phase), 1.0) }
+    let lip = crafts.pottery.inner_radius(clay.radius(1.0), clay.raised)
+    a.sheet([hoop(clay.radius(1.0), tall), hoop(lip, tall + 0.002)], carving.FLAT, 60.0) { _, _ => glaze }
+    a.sheet([hoop(if level == 0.6 { 0.001 } else { crafts.pottery.inner_radius(clay.radius(level), clay.raised) }, level * tall) for level in [1.0f64, 0.85, 0.6]], (0.0, 0.0, tall * 3.0), 60.0) { _, _ => carving.Skin { color: SOOT } }
+}
+
+fn dripping(turn: f64, phase: f64) -> f64 { 0.42 + 0.13 * (turn * 3.0 + phase).sin() + 0.06 * (turn * 5.0 - phase).sin() }
+
+fn hoop(radius: f64, up: f64) -> Vec<(f64, f64, f64)> { [((share * carving.TAU).cos() * radius, (share * carving.TAU).sin() * radius, up) for share in crafts.shares(24)] }
+
+fn passage(mut a: carving.Carver) {
+    let (length, deep) = (STAIRS, STEPS.to_f64() * RISER)
+    line_tunnel(mut a, Vault { half_width: DOORWAY.half_width * OVERLAP, height: DOORWAY.height * 1.01 + deep }, length, -deep, 0.5)
+    a.box((DOORWAY.half_width * 2.1, 0.04, 0.34), (0.0, -length / 2.0 - 0.01, -0.175), carving.blend(SAND, ASH, 0.2))
+    for i in 0..STEPS {
+        a.box((DOORWAY.half_width * 2.0, TREAD, 0.3), (0.0, -length / 2.0 + (i.to_f64() + 0.5) * TREAD, -(i + 1).to_f64() * RISER - 0.15), carving.blend(SAND, ASH, a.random() * 0.4), bevel: 0.012)
+    }
+}
+
+fn crawlway(mut a: carving.Carver) {
+    line_tunnel(mut a, Vault { half_width: CRAWLWAY_HALF, height: DOORWAY.height }, CRAWLWAY_LENGTH, 0.0, 0.0)
+    pave_floor(mut a, CRAWLWAY_HALF, CRAWLWAY_LENGTH, 0.0)
+}
+
+fn shaft(mut a: carving.Carver) {
+    let rows = [[((turn * carving.TAU).sin() * LIFT_SHAFT, (turn * carving.TAU).cos() * LIFT_SHAFT, share * (LIFT_SINKS - 0.04)) for turn in crafts.shares(28)] for share in crafts.shares(16)]
+    bricked(mut a, rows, (0.0, 0.0, 1.6), 0.1) { course, side =>
+        let turn = (side.to_f64() + 0.5) / 28.0 * carving.TAU
+        let is_way_out = turn.cos() > 0.0 && turn.sin().abs() * LIFT_SHAFT < CRAWLWAY_HALF && (course.to_f64() + 0.5) / 16.0 * LIFT_SINKS < DOORWAY.height
+        if is_way_out { .None } else { .Some((course * 28 + (side + course % 2) / 2, course.to_f64() / 16.0 * 0.6)) }
+    }
+}
+
+fn chain(mut a: carving.Carver) {
+    let (low, high) = (BOTTOM + 0.5, crafts.pottery.KILN_SHELVES[2] + 0.9)
+    for i in 0..((high - low) / 0.075).to_u64() + 1 { a.ring(0.026, 0.008, (0.0, 0.0, low + i.to_f64() * 0.075), carving.IRON, 6, 3, (carving.UP, 0.0, (i % 2).to_f64() * carving.UP)) }
+    a.ring(0.075, 0.014, (0.0, 0.0, low - 0.08), carving.IRON, 14, 6, carving.FACING)
+}
+
+fn first_fire(mut a: carving.Carver) {
+    let (mouth, stones) = (Vault { half_width: 0.72, height: 1.3 }, Vault { half_width: 1.0, height: 1.58 })
+    a.sheet([[(x, 0.0, 0.02 + z * rise) for (x, z) in [mouth.arch_at(share) for share in crafts.shares(12)]] for rise in crafts.shares(10)], (0.0, 3.0, 0.5), carving.CREASE) { row, _ =>
+        carving.Skin { color: carving.blend(carving.blend(0xf08a1c, EMBER, (row.to_f64() / 5.0).min(1.0)), 0x4a0d03, (row.to_f64() - 4.0).max(0.0) / 5.0), look: .Glow }
+    }
+    let tones = [carving.blend(ANCIENT, SOOT, a.random() * 0.45) for _ in 0..11u64]
+    a.sheet([[(x, y, z) for (x, z) in [vault.arch_at(share) for share in crafts.shares(22)]] for (vault, y) in [(mouth, 0.0f64), (mouth, -0.2), (stones, -0.2), (stones, 0.0)]], (0.0, 3.0, 0.7), 20.0) { _, i => carving.Skin { color: tones[i / 2] } }
+    for bar in [-2.0f64, -1.0, 0.0, 1.0, 2.0] {
+        let tall = mouth.arch_at(0.5 + bar * 0.13).1
+        a.box((0.04, 0.04, tall), (bar * 0.25, -0.06, tall / 2.0), carving.IRON, bevel: 0.006)
+    }
+    a.box((1.3, 0.04, 0.05), (0.0, -0.07, 0.55), carving.IRON, bevel: 0.006)
+    for i in 0..9u64 {
+        let (radius, deep) = (0.07 + a.random() * 0.05, a.random() * 0.12)
+        a.ball(radius, ((i.to_f64() / 8.0 - 0.5) * 1.15, -0.14 - deep, 0.05), if i % 3 == 0 { EMBER } else { SOOT }, 1, if i % 3 == 0 { carving.Finish { look: .Glow } } else { carving.Finish { rough: .Some(0.2) } })
+    }
+}
+
+fn recipes() -> Vec<carving.Recipe> {
+    let chamber_draws: Vec<fn(mut carving.Carver)> = [
+        { mut a => carve_chamber(mut a, 0) }, { mut a => carve_chamber(mut a, 1) }, { mut a => carve_chamber(mut a, 2) }, { mut a => carve_chamber(mut a, 3) },
+        { mut a => carve_chamber(mut a, 4) }, { mut a => carve_chamber(mut a, 5) }, { mut a => carve_chamber(mut a, 6) },
+    ]
+    let pot_draws: Vec<fn(mut carving.Carver)> = [
+        { mut a => age_in_fire(mut a, 0) }, { mut a => age_in_fire(mut a, 1) }, { mut a => age_in_fire(mut a, 2) }, { mut a => age_in_fire(mut a, 3) },
+        { mut a => age_in_fire(mut a, 4) }, { mut a => age_in_fire(mut a, 5) }, { mut a => age_in_fire(mut a, 6) },
+    ]
+    crafts.chained([
+        [
+            carving.Recipe { name: "passage", seed: 4310, reach: 0.35, draw: passage }, carving.Recipe { name: "crawlway", seed: 4311, reach: 0.35, draw: crawlway },
+            carving.Recipe { name: "shaft", seed: 4312, reach: 0.35, draw: shaft }, carving.Recipe { name: "chain", seed: 4315, reach: 0.0, draw: chain },
+            carving.Recipe { name: "first_fire", seed: 4314, reach: 0.0, draw: first_fire },
+        ],
+        [carving.Recipe { name: "chamber${i + 1}", seed: 4300 + i, reach: 0.45, draw } for (i, draw) in carving.numbered(chamber_draws)],
+        [carving.Recipe { name: "old_pot${i + 1}", seed: 4320 + i, reach: 0.2, draw } for (i, draw) in carving.numbered(pot_draws)],
+    ])
+}
+
+pub fn sunk_at(since: u64, is_going_down: bool) -> f64 {
+    let gone = crafts.eased((since.to_f64() / LIFT_MS.to_f64()).min(1.0))
+    LIFT_SINKS * if is_going_down { gone } else { 1.0 - gone }
+}
+
+pub fn is_the_missing_pot(clay: crafts.pottery.Clay) -> bool { clay.sings_like(crafts.pottery.old_pots()[crafts.pottery.MISSING]) }
+
+pub fn singing(nth: u64, blown: Option<u64>, whole: Option<u64>, now: u64) -> Option<u64> {
+    if whole is .Some(at) {
+        for start in [at + 7 * PHRASE, at + nth * PHRASE] { if now >= start && now < start + PHRASE { return .Some(now - start) } }
+    }
+    if blown is .Some(at) && now < at + PHRASE { .Some(now - at) } else { .None }
+}
+
+fn waking(start: u64, now: u64, stays: f64) -> f64 {
+    if now < start { return 0.3 }
+    let (second, after) = (crafts.seconds(now - start), crafts.seconds(now - start) - crafts.seconds(PHRASE))
+    0.3 + 0.7 * (second / 0.4).min(1.0) - (1.0 - stays) * crafts.within(after / 2.5)
+}
+
+pub fn light_in(nth: u64, blown: Option<u64>, whole: Option<u64>, now: u64) -> f64 {
+    let (alone, together) = (if blown is .Some(at) { waking(at, now, 0.3) } else { 0.3 }, if whole is .Some(at) { waking(at + nth * PHRASE, now, 0.8) } else { 0.3 })
+    alone.max(together)
+}
+
+fn put(model: str, at: (f64, f64, f64)) -> crafts.Piece { crafts.piece("old_kiln/$model", at) }
+
+pub fn layout() -> crafts.Layout {
+    let (shaft_out, chambers) = (crafts.pottery.KILN_AT.2, chambers())
+    let pieces: Vec<crafts.Piece> = [
+        put("shaft", (MIDDLE, BOTTOM, shaft_out)), put("chain", (MIDDLE + LIFT_HALF * 0.72, 0.0, shaft_out - LIFT_HALF * 0.5)),
+        put("crawlway", (MIDDLE, BOTTOM, shaft_out - LIFT_HALF - CRAWLWAY_LENGTH / 2.0)), put("first_fire", (MIDDLE, chambers[6].floor, chambers[6].back + 0.03)),
+    ]
+    let (spots, lights): (Vec<crafts.Spot>, Vec<crafts.Light>) = ([crafts.Spot { name: "lift", at: (MIDDLE, BOTTOM, shaft_out), turn: carving.PI }], [crafts.Light { at: (MIDDLE, chambers[6].floor + 0.7, chambers[6].back + 0.8), reach: 6.0, color: 0xff6a2a, strength: 2.6 }])
+    let half = LIFT_HALF
+    let (right, left): (Vec<(f64, f64)>, Vec<(f64, f64)>) = ([(half, shaft_out + half), (half, shaft_out - half), (CRAWLWAY_HALF, shaft_out - half), (CRAWLWAY_HALF, chambers[0].front)], [])
+    for (i, chamber) in carving.numbered(chambers) {
+        let Chamber { back, front, floor, vault, side, niche } = chamber
+        pieces.push(put("chamber${i + 1}", (MIDDLE, floor, (back + front) / 2.0)))
+        if i > 0 { pieces.push(put("passage", (MIDDLE, chambers[i - 1].floor, front + STAIRS / 2.0))) }
+        if i != crafts.pottery.MISSING { pieces.push(put("old_pot${i + 1}", niche)) }
+        spots.push(crafts.Spot { name: "niche ${i + 1}", at: (niche.0 - side * 0.62, floor, niche.2), turn: side * carving.UP })
+        lights.push(crafts.Light { at: (MIDDLE + (niche.0 - MIDDLE) * 0.55, floor + vault.height * 0.6, niche.2), reach: 4.6, color: FIRELIGHT[i], strength: 3.4 * 0.3 })
+        for (wide, into) in [(vault.half_width, front), (vault.half_width, back), (DOORWAY.half_width, back), (DOORWAY.half_width, back - STAIRS)] { right.push((wide, into)) }
+    }
+    right.truncate(right.len() - 2)
+    for i in 0..right.len() { left.push((MIDDLE - right[right.len() - 1 - i].0, right[right.len() - 1 - i].1)) }
+    crafts.Layout {
+        name: "old_kiln", room: crafts.Room { half_width: chambers[6].vault.half_width, back: chambers[6].back, front: shaft_out + half, height: chambers[6].vault.height, door: MIDDLE },
+        outline: carving.joined([(MIDDLE + x, z) for (x, z) in right], left), openings: [crafts.Opening { at: (MIDDLE, BOTTOM, shaft_out + half), wide: half * 2.0, high: LIFT_SINKS, is_door: true }],
+        pieces, spots, lights,
+    }
+}
+
+fn blowing(now: f64) -> crafts.Hands { crafts.both(0.12, 1.34 + 0.02 * (now * 9.0).sin(), 0.3, 0.6) }
+
+fn pulling(now: f64) -> crafts.Hands {
+    let pull = crafts.eased(crafts.within(now * 1.6)) * 0.4
+    crafts.Hands { right: crafts.arm(0.1, 1.5 - pull, 0.3, (0.0, 0.0, -1.0), 0.95), left: crafts.arm(0.02, 1.3 - pull, 0.3, (0.0, 0.0, -1.0), 0.95) }
+}
+
+pub fn acts() -> Vec<crafts.Act> {
+    [
+        crafts.Act { name: "pull the chain", spot: "lift", steps: [crafts.Step { name: "pull", lasts: 700, hands: pulling, cue: "chain rattles" }, crafts.Step { name: "ride", lasts: LIFT_MS, cue: "lift grinds" }] },
+        crafts.Act { name: "blow across a pot", spot: "niche", steps: [crafts.Step { name: "blow", lasts: PHRASE, hands: blowing, cue: "pot sings" }] },
+        crafts.Act { name: "stand a pot in the gap", spot: "niche 4", needs: ["fired pot"], steps: [crafts.Step { name: "stand it", lasts: 900, hands: crafts.putting_down, cue: "pot is put down" }] },
+    ]
+}

@@ -1,0 +1,112 @@
+namespace crafts.pets
+
+@derive(Copy) struct Shoal { count: u64, pace: f64, spread: f64, loose: f64, beat: f64, seed: i64 }
+
+@derive(Copy) struct Stir { way: f64, share: f64, pull: f64, rises: f64 = 0.0 }
+
+const NEONS: Shoal = Shoal { count: 16, pace: 0.3, spread: 1.7, loose: 0.22, beat: 5.2, seed: 100 }
+const COMETS: Shoal = Shoal { count: 5, pace: 0.13, spread: 0.0, loose: 0.17, beat: 2.1, seed: 500 }
+const COMET_COATS: [u32; 5] = [0xee7a24, 0xf2a534, 0xdc5426, 0xf3d2a4, 0xf0935a]
+const FEEDING: Swell = Swell { rise: 1.6, until: 11.0, gone: 16.0 }
+const FRIGHT: Swell = Swell { rise: 0.18, until: 0.9, gone: 4.5 }
+const BANK: f64 = RING.gap + RING.tower / 2.0
+const DEPTH: f64 = (RING.bed + 0.12 + RING.surface) / 2.0
+const OVERHEAD: f64 = (RING.arch.0 + RING.arch.1) / 2.0
+const FEELS: f64 = 2.6
+const BOLTS: f64 = 1.5
+const JUST_BELOW: f64 = 0.38
+const NOSE_TO_GLASS: f64 = 0.95
+const FLAKES: i64 = 14
+const BUBBLES: u64 = 9
+const NAP: f64 = 660.0
+const CRAWLS: f64 = 9.0
+const COMET_TAIL: f64 = 0.07
+
+fn on_ring(angle: f64, radius: f64, up: f64) -> (f64, f64, f64) { (angle.sin() * radius, up, RING.z + angle.cos() * radius) }
+
+fn waterway() -> Track {
+    let around = carving.path(61) { i => on_ring(BANK + i.to_f64() / 60.0 * (carving.TAU - BANK * 2.0), MIDSTREAM, DEPTH) }
+    let over = carving.path(7) { i => on_ring(i.to_f64() / 6.0 * BANK * 2.0 - BANK, MIDSTREAM, OVERHEAD) }
+    let half_way = (DEPTH + OVERHEAD) / 2.0
+    track(rounded_off(crafts.chained([around, [on_ring(-BANK, MIDSTREAM, half_way)], over, [on_ring(BANK, MIDSTREAM, half_way)]]), 2), true)
+}
+
+pub fn is_at_the_glass(at: (f64, f64, f64)) -> bool {
+    let out = at.0.hypot(at.2 - RING.z)
+    (out - RING.inner).abs().min((out - RING.outer).abs()) < NOSE_TO_GLASS
+}
+
+pub fn way_round_the_tank(at: (f64, f64, f64)) -> i64 {
+    let angle = at.0.atan2(at.2 - RING.z)
+    carving.rounded((BANK.max(if angle < 0.0 { angle + carving.TAU } else { angle }).min(carving.TAU - BANK) - BANK) * MIDSTREAM * 100.0).to_i64()
+}
+
+fn Shoal.spot(shoal: Shoal, waterway: Track, i: u64, clock: f64, stirs: [Stir]) -> (f64, f64, f64) {
+    let (seed, spread) = (shoal.seed + i.to_i64() * 7, if shoal.spread == 0.0 { waterway.length } else { shoal.spread })
+    let (way, risen) = (clock * shoal.pace + i.to_f64() / shoal.count.to_f64() * spread + wander(clock, seed, 23.0) * 0.3, 0.0f64)
+    for stir in stirs {
+        let away = waterway.way_round(way, stir.way)
+        let felt = stir.share * (-(away / FEELS).pow(2.0)).exp()
+        way += felt * stir.pull * if stir.pull > 0.0 { away } else { away.signum() * BOLTS }
+        risen = risen.max(felt * stir.rises)
+    }
+    let (x, up, z) = waterway.at(way)
+    let (radial, room) = (x.atan2(z - RING.z), if up > RING.surface - 0.15 { 0.36f64 } else { 1.0 })
+    let aside = wander(clock, seed + 1, 17.0) * shoal.loose * room
+    (x + radial.sin() * aside, up + carving.mix(wander(clock, seed + 2, 13.0) * shoal.loose * 1.5, JUST_BELOW, risen) * room, z + radial.cos() * aside)
+}
+
+fn swim(mut pieces: Vec<crafts.Piece>, shoal: Shoal, waterway: Track, clock: f64, stirs: [Stir], is_comet: bool) {
+    for i in 0..shoal.count {
+        let (at, next, beat) = (shoal.spot(waterway, i, clock, stirs), shoal.spot(waterway, i, clock + 0.12, stirs), clock * shoal.beat + i.to_f64() * 1.9)
+        let (heading, climb) = (heading_to(at, next), (next.1 - at.1).atan2(level_apart(at, next) + 0.004).max(-1.1).min(1.1))
+        if !is_comet {
+            pieces.push(standing(at, heading + beat.sin() * 0.16, pitch: -climb).shown("neon"))
+            continue
+        }
+        let (root, swing, coat) = (standing(at, heading + beat.sin() * 0.1, pitch: -climb), -beat.sin() * 0.45, COMET_COATS[i])
+        pieces.push(root.holding(carving.FLAT, breath(clock, i.to_f64(), 0.02)).shown("comet").painted(coat))
+        pieces.push(root.holding((0.0, 0.0, -0.062), turn: (0.0, swing, 0.0)).shown("comet_tail").painted(coat))
+        pieces.push(root.holding((0.0, 0.0, -0.132), turn: (0.0, -(beat - 0.9).sin() * 0.8, 0.0), shift: (-swing.sin() * COMET_TAIL, 0.0, (1.0 - swing.cos()) * COMET_TAIL)).shown("comet_veil").painted(coat))
+    }
+}
+
+fn plec_angle(nap: i64) -> f64 { RING.gap + 0.6 + chance([nap, 91]) * (carving.TAU - RING.gap * 2.0 - 1.2) }
+
+fn plec_at(clock: f64) -> crafts.Piece {
+    let nap = round_at(clock, NAP)
+    let (from, to, share) = (plec_angle(nap.count - 1), plec_angle(nap.count), 1.0f64.min(nap.since / CRAWLS))
+    let angle = carving.mix(from, to, crafts.eased(share))
+    let up = RING.bed + 0.35 + carving.mix(chance([nap.count - 1, 92]), chance([nap.count, 92]), share) * 0.5
+    let turn = people.Turn.yxz(0.0, angle, -(to - from).signum() * 1.2).times(people.Turn.yxz(-carving.UP, 0.0, 0.0))
+    Frame { at: on_ring(angle, RING.outer - 0.05, up), turn, size: carving.UNSTRETCHED }.shown("plec")
+}
+
+fn scatter_flakes(mut pieces: Vec<crafts.Piece>, way: f64, since: f64) {
+    for i in 0..FLAKES {
+        let (k, sunk) = (i.to_f64(), (since - chance([i, 41]) * 2.0) * (0.05 + chance([i, 42]) * 0.05))
+        if sunk > 0.0 && since < 5.0 + chance([i, 43]) * 8.0 {
+            let at = on_ring(BANK + way / MIDSTREAM + (chance([i, 44]) - 0.5) * 0.36, MIDSTREAM + (chance([i, 45]) - 0.5) * 0.5, RING.surface - 0.04 - sunk)
+            pieces.push(standing(at, k, pitch: since * 1.3 + k, roll: since + k).shown("flake"))
+        }
+    }
+}
+
+fn bubble_up(mut pieces: Vec<crafts.Piece>, clock: f64) {
+    for i in 0..BUBBLES {
+        let (k, rise) = (i.to_f64(), round_at(clock * 0.32 + i.to_f64() / BUBBLES.to_f64(), 1.0).since)
+        let at = on_ring(carving.PI + 0.1 + (clock * 2.0 + k * 2.0).sin() * 0.012, MIDSTREAM + (clock * 2.6 + k).cos() * 0.02, RING.bed + 0.3 + rise * (RING.surface - RING.bed - 0.34))
+        pieces.push(standing(at, 0.0, size: 0.45 + rise * 0.8).shown("bubble"))
+    }
+}
+
+fn in_the_water(mut pieces: Vec<crafts.Piece>, waterway: Track, clock: f64, flakes: Option<Deed>, tap: Option<Deed>, admirer: Option<Visit>) {
+    let food = Stir { way: metres(flakes), share: FEEDING.at(since(flakes, clock)), pull: 0.8, rises: 1.0 }
+    let (fright, scared) = (metres(tap), FRIGHT.at(since(tap, clock)))
+    let looked_at = if admirer is .Some(visit) { way_round_the_tank(visit.at).to_f64() / 100.0 } else { 0.0 }
+    swim(mut pieces, NEONS, waterway, clock, [food, Stir { way: fright, share: scared, pull: -1.0 }], false)
+    swim(mut pieces, COMETS, waterway, clock, [food, Stir { way: looked_at, share: warmth(admirer, clock, 0.0, 1.2, 1.2) * 0.75, pull: 0.8, rises: 0.3 }, Stir { way: fright, share: scared, pull: -0.35 }], true)
+    pieces.push(plec_at(clock))
+    scatter_flakes(mut pieces, food.way, since(flakes, clock))
+    bubble_up(mut pieces, clock)
+}

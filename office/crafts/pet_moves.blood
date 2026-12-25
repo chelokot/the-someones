@@ -1,0 +1,166 @@
+namespace crafts.pets
+
+@derive(Copy, Eq, Show) pub struct Deed { pub at: u64, pub much: i64 = 0 }
+
+@derive(Copy) pub struct Visit { pub at: (f64, f64, f64), pub facing: f64 = 0.0, pub since: u64, pub until: Option<u64> = .None }
+
+@derive(Copy) struct Stride { at: (f64, f64, f64), look: f64, way: f64 = 0.0 }
+
+@derive(Copy) struct Gait { at: (f64, f64, f64), heading: f64, speed: f64, way: f64 }
+
+@derive(Copy) struct Round { count: i64, since: f64 }
+
+@derive(Copy) struct Swell { rise: f64, until: f64, gone: f64 }
+
+@derive(Copy) struct Frame { at: (f64, f64, f64), turn: people.Turn, size: (f64, f64, f64) }
+
+@derive(Copy) struct Bend { turn: (f64, f64, f64) = carving.FLAT, shift: (f64, f64, f64) = carving.FLAT, size: (f64, f64, f64) = carving.UNSTRETCHED }
+
+@derive(Copy) struct Lean { pitch: f64 = 0.0, roll: f64 = 0.0, size: f64 = 1.0 }
+
+struct Track { points: Vec<(f64, f64, f64)>, starts: Vec<f64>, length: f64, is_loop: bool }
+
+const NEVER: f64 = 1000000000000.0
+const TURNS_PACE: f64 = 9.0
+const GLANCES: u64 = 9
+const GLANCE: f64 = 0.05
+const CREEPS: f64 = 0.001
+const LEAPS: f64 = 0.6
+const LOOKS_AHEAD: f64 = 0.06
+
+@overflow(wrap)
+fn hash(numbers: [i64]) -> u32 {
+    let mixed: u32 = 2166136261
+    for number in numbers {
+        mixed = (mixed ^ (number & 0xffffffff).to_u32()) * 16777619
+        mixed = (mixed ^ (mixed >> 15)) * 2246822519
+    }
+    mixed ^ (mixed >> 13)
+}
+
+fn chance(numbers: [i64]) -> f64 { hash(numbers).to_f64() / 4294967296.0 }
+
+fn pick(count: u64, numbers: [i64]) -> u64 { (hash(numbers).to_u64() * count) >> 32 }
+
+fn wander(clock: f64, seed: i64, seconds: f64) -> f64 {
+    let turns = clock / seconds * carving.TAU
+    0.62 * (turns + chance([seed, 1]) * 20.0).sin() + 0.38 * (turns * (1.7 + chance([seed, 2]) * 0.6) + chance([seed, 2]) * 20.0).sin()
+}
+
+fn round_at(clock: f64, seconds: f64, offset: f64 = 0.0) -> Round {
+    let rounds = clock / seconds + offset
+    Round { count: rounds.floor().to_i64(), since: (rounds - rounds.floor()) * seconds }
+}
+
+fn since(deed: Option<Deed>, clock: f64) -> f64 { if deed is .Some(done) { clock - crafts.seconds(done.at) } else { NEVER } }
+
+fn Swell.at(swell: Swell, since: f64) -> f64 { crafts.eased(crafts.within(since / swell.rise)) * (1.0 - crafts.eased(crafts.within((since - swell.until) / (swell.gone - swell.until)))) }
+
+fn Visit.stay(visit: Visit, clock: f64, patience: f64) -> (f64, f64) {
+    let end = if visit.until is .Some(left) { crafts.seconds(left) } else { clock }
+    (0.0f64.max(end.min(clock) - crafts.seconds(visit.since) - patience), 0.0f64.max(clock - end))
+}
+
+fn warmth(visit: Option<Visit>, clock: f64, patience: f64, warms: f64, cools: f64) -> f64 {
+    if visit is .Some(known) {
+        let (stayed, gone) = known.stay(clock, patience)
+        (1.0 - (-warms * stayed).exp()) * (-cools * gone).exp()
+    } else { 0.0 }
+}
+
+fn apart(one: (f64, f64, f64), other: (f64, f64, f64)) -> f64 { carving.length(crafts.between(one, other)) }
+
+fn metres(deed: Option<Deed>) -> f64 { if deed is .Some(done) { done.much.to_f64() / 100.0 } else { 0.0 } }
+
+fn level_apart(one: (f64, f64, f64), other: (f64, f64, f64)) -> f64 { (one.0 - other.0).hypot(one.2 - other.2) }
+
+fn lerp(from: (f64, f64, f64), to: (f64, f64, f64), share: f64) -> (f64, f64, f64) { (carving.mix(from.0, to.0, share), carving.mix(from.1, to.1, share), carving.mix(from.2, to.2, share)) }
+
+fn heading_to(from: (f64, f64, f64), to: (f64, f64, f64)) -> f64 { (to.0 - from.0).atan2(to.2 - from.2) }
+
+fn rounded_off(points: Vec<(f64, f64, f64)>, times: u64) -> Vec<(f64, f64, f64)> {
+    if times == 0 { return points.clone() }
+    let softer: Vec<(f64, f64, f64)> = []
+    for i in 0..points.len() { for share in [0.25f64, 0.75] { softer.push(lerp(points[i], points[(i + 1) % points.len()], share)) } }
+    rounded_off(softer, times - 1)
+}
+
+fn track(points: Vec<(f64, f64, f64)>, is_loop: bool) -> Track {
+    let (whole, starts, length): (Vec<(f64, f64, f64)>, Vec<f64>, f64) = (points.clone(), [], 0.0)
+    if is_loop { whole.push(points[0]) }
+    for i in 1..whole.len() {
+        starts.push(length)
+        length += apart(whole[i - 1], whole[i])
+    }
+    Track { points: whole, starts, length, is_loop }
+}
+
+fn Track.at(track: Track, way: f64) -> (f64, f64, f64) {
+    let spot = if track.is_loop { way - (way / track.length).floor() * track.length } else { way.max(0.0).min(track.length) }
+    let (low, high): (u64, u64) = (0, track.starts.len() - 1)
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if track.starts[middle] <= spot { low = middle } else { high = middle - 1 }
+    }
+    let (from, to) = (track.points[low], track.points[low + 1])
+    lerp(from, to, (spot - track.starts[low]) / apart(from, to))
+}
+
+fn Track.heading(track: Track, way: f64) -> f64 { heading_to(track.at(way - LOOKS_AHEAD), track.at(way + LOOKS_AHEAD)) }
+
+fn Track.stride(track: Track, way: f64) -> Stride { Stride { at: track.at(way), look: track.heading(way), way } }
+
+fn Track.way_round(track: Track, from: f64, to: f64) -> f64 {
+    let ahead = to - from + track.length / 2.0
+    ahead - (ahead / track.length).floor() * track.length - track.length / 2.0
+}
+
+fn stroll(clock: f64, seconds: f64, offset: f64, pace: f64, spot: (i64) -> (f64, f64, f64)) -> (Stride, Round) {
+    let round = round_at(clock, seconds, offset)
+    let (from, to) = (spot(round.count - 1), spot(round.count))
+    let far = apart(from, to)
+    (Stride { at: lerp(from, to, 1.0f64.min(round.since * pace / far)), look: heading_to(from, to), way: far.min(round.since * pace) }, Round { count: round.count, since: round.since - far / pace })
+}
+
+fn Stride.toward(from: Stride, goal: Stride, share: f64) -> Stride { Stride { at: lerp(from.at, goal.at, share), look: if share > 0.5 { goal.look } else { from.look }, way: from.way + apart(from.at, goal.at) * share } }
+
+fn gait(clock: f64, place: (f64) -> Stride) -> Gait {
+    let steps: Vec<Stride> = []
+    for i in 0..=GLANCES { steps.push(place(clock - i.to_f64() * GLANCE)) }
+    let (across, along) = (0.0f64, 0.0f64)
+    for i in 0..GLANCES {
+        let far = level_apart(steps[i].at, steps[i + 1].at)
+        let look = if far > CREEPS && far < LEAPS { heading_to(steps[i + 1].at, steps[i].at) } else { steps[i].look }
+        let weight = (-TURNS_PACE * i.to_f64() * GLANCE).exp()
+        across += look.sin() * weight
+        along += look.cos() * weight
+    }
+    let far = level_apart(steps[0].at, steps[2].at)
+    Gait { at: steps[0].at, heading: across.atan2(along), speed: if far < LEAPS { far / (GLANCE * 2.0) } else { 0.0 }, way: steps[0].way }
+}
+
+fn standing(at: (f64, f64, f64), heading: f64, lean: Lean = Lean {}) -> Frame { Frame { at, turn: people.Turn.yxz(lean.pitch, heading, lean.roll), size: (lean.size, lean.size, lean.size) } }
+
+fn Frame.holding(frame: Frame, at: (f64, f64, f64), bend: Bend) -> Frame {
+    let part = frame.turn.apply(people.v3((at.0 + bend.shift.0) * frame.size.0, (at.1 + bend.shift.1) * frame.size.1, (at.2 + bend.shift.2) * frame.size.2))
+    Frame {
+        at: (frame.at.0 + part.x, frame.at.1 + part.y, frame.at.2 + part.z), turn: frame.turn.times(people.Turn.yxz(bend.turn.0, bend.turn.1, bend.turn.2)),
+        size: (frame.size.0 * bend.size.0, frame.size.1 * bend.size.1, frame.size.2 * bend.size.2),
+    }
+}
+
+fn Frame.shown(frame: Frame, model: str) -> crafts.Piece {
+    let (right, up, ahead) = (frame.turn.apply(people.v3(1.0, 0.0, 0.0)), frame.turn.apply(people.v3(0.0, 1.0, 0.0)), frame.turn.apply(people.v3(0.0, 0.0, 1.0)))
+    crafts.Piece { model: "pets/$model", at: frame.at, turn: ahead.x.atan2(ahead.z), pitch: -ahead.y.max(-1.0).min(1.0).asin(), roll: right.y.atan2(up.y), size: frame.size }
+}
+
+fn breath(clock: f64, i: f64, deep: f64 = 0.016) -> Bend {
+    let swell = (clock * 2.6 + i * 1.9).sin() * deep
+    Bend { size: (1.0 + swell, 1.0 + swell * 0.7, 1.0) }
+}
+
+fn flick(clock: f64, i: f64) -> f64 { 0.0f64.max((clock * 0.83 + i * 2.7).sin() - 0.93) * 7.0 * (clock * 24.0).sin() }
+
+fn blink(clock: f64, i: f64) -> Bend {
+    Bend { size: (1.0, if round_at(clock + i * 1.7, 4.3).since < 0.13 { 0.12 } else { 1.0 }, 1.0) }
+}

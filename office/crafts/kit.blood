@@ -1,0 +1,137 @@
+namespace crafts
+
+const PILLOW_ROWS: u64 = 8
+const PINCH: f64 = 0.07
+const PAPER_THICK: f64 = 0.0025
+
+struct Patch { corners: Vec<u64>, skin: carving.Skin }
+
+fn reversed<T: Clone>(list: [T]) -> Vec<T> { [list[list.len() - 1 - i].clone() for i in 0..list.len()] }
+
+fn chained<T: Clone>(lists: [Vec<T>]) -> Vec<T> {
+    let all: Vec<T> = []
+    for list in lists {
+        for item in list { all.push(item.clone()) }
+    }
+    all
+}
+
+fn shares(count: u64) -> Vec<f64> { [i.to_f64() / count.to_f64() for i in 0..count + 1] }
+
+fn eased(share: f64) -> f64 { share * share * (3.0 - 2.0 * share) }
+
+fn within(share: f64) -> f64 { share.max(0.0).min(1.0) }
+
+fn stretched(mut a: carving.Carver, at: (f64, f64, f64), turn: (f64, f64, f64), size: (f64, f64, f64), draw: (mut carving.Carver) -> ()) {
+    a.stack.push(a.stack[a.stack.len() - 1].times(carving.Frame.new(at, turn, size)))
+    draw(mut a)
+    a.stack.truncate(a.stack.len() - 1)
+}
+
+fn scaled(mut a: carving.Carver, at: (f64, f64, f64), turn: (f64, f64, f64), size: f64, draw: (mut carving.Carver) -> ()) { stretched(mut a, at, turn, (size, size, size), draw) }
+
+fn glowing(mut a: carving.Carver, draw: (mut carving.Carver) -> ()) {
+    let first = a.body.codes.len()
+    draw(mut a)
+    for i in first..a.body.codes.len() { a.body.codes[i] = carving.GLOW_CODE }
+}
+
+fn patchwork(mut a: carving.Carver, points: [(f64, f64, f64)], patches: [Patch], inside: Option<(f64, f64, f64)>, smooth: f64) {
+    a.draft.clear()
+    for point in points { a.draft.points.push(point) }
+    for patch in patches {
+        let (first, count) = (a.draft.corners.len(), patch.corners.len())
+        for i in 0..count {
+            if !a.draft.is_same(patch.corners[i], patch.corners[(i + count - 1) % count]) { a.draft.corner(patch.corners[i]) }
+        }
+        if a.draft.corners.len() < first + 3 {
+            a.draft.corners.truncate(first)
+            continue
+        }
+        a.draft.close()
+        a.draft.skins.push((patch.skin.color, patch.skin.look.code(mut a.dice, false, 0)))
+    }
+    if inside is .Some(middle) { a.draft.face_outward(middle) }
+    a.lay(carving.STILL, 0, carving.PLAIN, smooth)
+}
+
+fn dyed(mut a: carving.Carver, points: [(f64, f64, f64)], patches: [Patch], inside: Option<(f64, f64, f64)>, smooth: f64, dyes: [u32]) {
+    patchwork(mut a, points, patches, inside, smooth)
+    for i in 0..a.draft.corners.len() { a.body.paint[a.weld.vertices[i]] = dyes[a.draft.corners[i]] }
+}
+
+fn pierced(mut a: carving.Carver, rows: [Vec<(f64, f64, f64)>], inside: Option<(f64, f64, f64)>, smooth: f64, skin_of: (u64, u64) -> Option<carving.Skin>) {
+    let across = rows[0].len()
+    let patches: Vec<Patch> = []
+    for row in 0..rows.len() - 1 {
+        for column in 0..across - 1 {
+            let low = row * across + column
+            if skin_of(row, column) is .Some(skin) { patches.push(Patch { corners: [low, low + 1, low + across + 1, low + across], skin }) }
+        }
+    }
+    patchwork(mut a, chained(rows), patches, inside, smooth)
+}
+
+fn between(from: (f64, f64, f64), to: (f64, f64, f64)) -> (f64, f64, f64) { (to.0 - from.0, to.1 - from.1, to.2 - from.2) }
+
+fn cross(d: (f64, f64, f64), e: (f64, f64, f64)) -> (f64, f64, f64) { (d.1 * e.2 - d.2 * e.1, d.2 * e.0 - d.0 * e.2, d.0 * e.1 - d.1 * e.0) }
+
+fn paper(mut a: carving.Carver, rows: [Vec<(f64, f64, f64)>], smooth: f64, skin_of: (u64, u64) -> carving.Skin) {
+    let (last, end) = (rows.len() - 1, rows[0].len() - 1)
+    let behind = [reversed([{
+        let along = between(rows[row][if column == 0 { 0 } else { column - 1 }], rows[row][std.num.min(end, column + 1)])
+        let up = between(rows[if row == 0 { 0 } else { row - 1 }][column], rows[std.num.min(last, row + 1)][column])
+        let (nx, ny, nz) = carving.unit_of(cross(along, up))
+        let (x, y, z) = rows[row][column]
+        (x - nx * PAPER_THICK, y - ny * PAPER_THICK, z - nz * PAPER_THICK)
+    } for column in 0..=end]) for row in 0..=last]
+    pierced(mut a, rows, .None, smooth) { row, column => .Some(skin_of(row, column)) }
+    pierced(mut a, behind, .None, smooth) { row, column => .Some(skin_of(row, end - 1 - column)) }
+}
+
+fn loft(mut a: carving.Carver, rings: [Vec<(f64, f64, f64)>], inside: (f64, f64, f64), smooth: f64, skin_of: (u64, u64) -> carving.Skin) {
+    let sides: u64 = 0
+    for ring in rings { sides = std.num.max(sides, ring.len()) }
+    let patches: Vec<Patch> = []
+    let below: u64 = 0
+    for row in 1..rings.len() {
+        let (low, high) = (rings[row - 1].len(), rings[row].len())
+        for side in 0..sides {
+            let corners: Vec<u64> = [below + side % low, below + (side + 1) % low, below + low + (side + 1) % high, below + low + side % high]
+            patches.push(Patch { corners, skin: skin_of(row - 1, side) })
+        }
+        below += low
+    }
+    patchwork(mut a, chained(rings), patches, .Some(inside), smooth)
+}
+
+fn pillow(mut a: carving.Carver, size: (f64, f64, f64), at: (f64, f64, f64), dent: f64, turn: (f64, f64, f64), skin_of: (u64, u64) -> carving.Skin) {
+    let steps = [((share * 2.0 - 1.0) * carving.UP).sin() for share in shares(PILLOW_ROWS)]
+    a.at(at, turn) { mut a =>
+        for side in carving.SIDES {
+            let rows = [[{
+                let plump = ((1.0 - u.pow(4.0)) * (1.0 - v.pow(4.0))).sqrt() - dent * (-(u * u + v * v) * 9.0).exp()
+                (pinched(u, v) * size.0 * 0.5, pinched(v, u) * size.1 * 0.5, side * plump * size.2 * 0.5)
+            } for u in steps] for v in steps]
+            a.sheet(rows, carving.FLAT, 80.0, skin_of)
+        }
+    }
+}
+
+fn pinched(u: f64, v: f64) -> f64 { u * (1.0 - PINCH * (1.0 - v * v) * u.abs()) }
+
+fn ribbon(mut a: carving.Carver, line: [(f64, f64, f64)], half: f64, color: u32) {
+    a.at((0.0, line[0].1, 0.0), carving.FLAT) { mut a => a.ribbon([(x, z) for (x, _, z) in line], half, color) }
+}
+
+fn disc(mut a: carving.Carver, radius: f64, height: f64, at: (f64, f64, f64), color: u32, sides: u64, finish: carving.Finish = carving.PLAIN) {
+    let bevel = finish.bevel
+    a.turned([(radius, 0.0), (radius, height - bevel), (radius - bevel, height), (0.0, height)], at, color, sides, finish)
+}
+
+fn hoop(mut a: carving.Carver, radius: f64, thick: f64, up: f64) {
+    a.tube(carving.path(28) { i =>
+        let angle = i.to_f64() / 28.0 * carving.TAU
+        (angle.cos() * radius, angle.sin() * radius, up)
+    }, thick, carving.BRASS, 5, look: .Chrome, closed: true)
+}

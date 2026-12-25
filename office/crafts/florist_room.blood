@@ -1,0 +1,77 @@
+namespace crafts.florist
+
+const EMPTY: u64 = 12
+const WET: u64 = 13
+const STANDS: [[u64; 12]; 5] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 9, 11], [7, 7, 4, 0, 2, 3, 1, 5, 11, 9, 8, 8], [6, 12, 13, 12, 5, 5, 12, 4, 10, 11, 12, 9], [5, 3, 0, 1, 1, 6, 0, 2, 9, 8, 11, 10], [3, 4, 1, 6, 0, 2, 7, 3, 11, 10, 8, 12],
+]
+const BUCKETS_APART: f64 = 0.31
+const FIRST_STEP: f64 = 0.2
+const SNIP_MS: u64 = 420
+const PRINT_UP: f64 = 1.95
+const ROOM: crafts.Room = crafts.Room { half_width: 3.1, back: -7.0, front: -0.3, height: 2.86, door: 1.6 }
+
+fn put(model: str, at: (f64, f64, f64), turn: f64 = 0.0) -> crafts.Piece { crafts.piece("florist/$model", at, turn) }
+
+fn stands() -> [crafts.Piece; 5] {
+    let (side, back) = (ROOM.half_width - 0.37, ROOM.back + 0.36)
+    [put("flower_steps", (1.0, 0.0, back)), put("flower_steps", (2.42, 0.0, back)), put("flower_steps", (-side, 0.0, -3.1), carving.UP), put("flower_steps", (-side, 0.0, -1.6), carving.UP), put("flower_steps", (side, 0.0, -2.2), -carving.UP)]
+}
+
+fn counter() -> crafts.Piece { put("florist_counter", (-1.4, 0.0, ROOM.back + 1.75)) }
+
+pub fn bucket_place(stand: u64, nth: u64) -> (f64, f64, f64) {
+    let step = nth / 4
+    stands()[stand].on((((nth % 4).to_f64() - 1.5) * BUCKETS_APART, STEPS[step], FIRST_STEP - step.to_f64() * STEP_BACK))
+}
+
+pub fn layout() -> crafts.Layout {
+    let (all, counter, stands) = (sorts(), counter(), stands())
+    let pieces: Vec<crafts.Piece> = [
+        put("florist_wall", (-1.4, 0.0, ROOM.back + 0.21)), counter.clone(), put("bouquet", counter.on((-0.13, TOP + 0.105, -0.02)), -0.42).leaning(0.0, -1.36), put("window_plants", (-1.0, 0.0, ROOM.front - 0.42)), put("window_plants", (ROOM.half_width - 0.25, 0.0, -4.4), -carving.UP),
+        put("botanical_print", (1.7, PRINT_UP, ROOM.back)), put("botanical_print", (-ROOM.half_width, PRINT_UP, -2.4), carving.UP), put("botanical_print", (ROOM.half_width, PRINT_UP, -4.4), -carving.UP),
+    ]
+    let spots: Vec<crafts.Spot> = [crafts.Spot { name: "keeper", at: counter.on((0.0, 0.0, -0.75)) }, crafts.Spot { name: "counter", at: counter.on((0.0, 0.0, 0.7)), turn: carving.PI }]
+    for stand in 0..STANDS.len() {
+        pieces.push(stands[stand].clone())
+        spots.push(crafts.Spot { name: "buckets ${stand + 1}", at: stands[stand].on((0.0, 0.0, 0.8)), turn: stands[stand].turn + carving.PI })
+        for nth in 0..STANDS[stand].len() {
+            let sort = STANDS[stand][nth]
+            if sort != EMPTY { pieces.push(put(if sort == WET { "wet_ring" } else { "bucket_${all[sort].name}" }, bucket_place(stand, nth), stands[stand].turn)) }
+        }
+    }
+    let lamps: [(f64, f64, f64); 4] = [(-1.4, ROOM.height, -4.6), (1.4, ROOM.height, -4.6), (0.0, ROOM.height, -2.6), (1.6, ROOM.height, -1.4)]
+    for at in lamps { pieces.push(crafts.piece("lamp_globe", at)) }
+    for at in [(-1.9f64, ROOM.height, -2.4f64), (0.2, ROOM.height, -5.4), (-1.0, ROOM.height, -0.95)] { pieces.push(put("hanging_fern", at)) }
+    ROOM.furnished("florist", pieces, spots, crafts.lights(lamps, 0.5, 0xfff0d4, 2.6, 6.0))
+}
+
+fn picking(now: f64) -> crafts.Hands {
+    let share = crafts.eased(crafts.within(now * 1.6))
+    crafts.Hands { right: crafts.arm(0.12, 0.8 + 0.4 * share, 0.6 - 0.24 * share, (-0.9, 0.0, 0.2), 0.8), left: crafts.arm(-0.12, 1.08, 0.3, (0.8, 0.2, 0.0), 0.75) }
+}
+
+fn trimming(now: f64) -> crafts.Hands {
+    let shut = (now * 1000.0 / SNIP_MS.to_f64() * carving.PI).cos()
+    crafts.Hands { right: crafts.arm(0.05, 1.03, 0.42, (-0.9, 0.2, 0.0), 0.7 + 0.15 * shut), left: crafts.arm(-0.08, 1.16, 0.36, (0.9, 0.1, 0.0), 0.75) }
+}
+
+fn turning(now: f64) -> crafts.Hands {
+    let sway = (now * 3.0).sin()
+    crafts.Hands { right: crafts.arm(0.08 + 0.04 * sway, 1.26 + 0.03 * sway, 0.4, (-0.8, -0.3, 0.0), 0.6), left: crafts.arm(-0.03, 1.1, 0.36, (0.9, 0.0, 0.0), 0.8) }
+}
+
+fn rolling(now: f64) -> crafts.Hands { crafts.both(0.2 - 0.12 * crafts.eased(crafts.within(now)), 1.1, 0.42, 0.55) }
+
+fn tying(now: f64) -> crafts.Hands { crafts.both(0.05 + 0.07 * (now * 4.0).sin().abs(), 1.1, 0.38, 0.85) }
+
+pub fn acts() -> Vec<crafts.Act> {
+    let all = [crafts.Act { name: "pick a stem ${nth + 1}", spot: "buckets ${nth + 1}", gives: ["stem"], steps: [crafts.Step { name: "pick", lasts: 800, hands: picking, cue: "stem out of water" }] } for nth in 0..STANDS.len()]
+    all.push(crafts.Act { name: "trim and arrange", spot: "counter", needs: ["stem"], gives: ["bunch"], steps: [
+        crafts.Step { name: "snip", lasts: SNIP_MS, hands: trimming, cue: "secateurs snip" }, crafts.Step { name: "snip", lasts: SNIP_MS, hands: trimming, cue: "secateurs snip" }, crafts.Step { name: "turn the bunch", lasts: 1400, hands: turning, cue: "leaves rustle" },
+    ] })
+    all.push(crafts.Act { name: "wrap", spot: "counter", needs: ["bunch"], gives: ["bouquet"], steps: [
+        crafts.Step { name: "tear the paper", lasts: 700, hands: rolling, cue: "paper tears" }, crafts.Step { name: "roll it round", lasts: 1200, hands: rolling, cue: "paper rustles" }, crafts.Step { name: "tie the twine", lasts: 1300, hands: tying, cue: "twine pulls tight" },
+    ] })
+    all
+}

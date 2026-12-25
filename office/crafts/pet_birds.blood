@@ -1,0 +1,127 @@
+namespace crafts.pets
+
+@derive(Copy) struct Flying { at: (f64, f64, f64), look: f64, flap: f64 }
+
+const BUDGIES: [u32; 5] = [0x6fb53c, 0x4a9fd4, 0xf0c838, 0xdfe8ec, 0x8f80d4]
+const HOPS_EVERY: f64 = 19.0
+const HOP_SPEED: f64 = 2.4
+const HOP_LEAST: f64 = 0.55
+const HOP_ARC: f64 = 0.24
+const CEILING: f64 = 3.95
+const TREE: (f64, f64) = (3.95, -5.6)
+const BED: (f64, f64) = (21.5, 6.5)
+const COMES_TO_HAND: u64 = 3
+const BIRD_TRUSTS: f64 = 2.5
+const FLIES_OVER: f64 = 0.8
+const SCATTERS: f64 = 2.0
+const SHOULDER_UP: f64 = 1.55
+const SHOULDER_OUT: f64 = 0.21
+const BUDGIE_SIZE: f64 = 1.3
+const TUCKED: (f64, f64, f64) = (0.001, 0.001, 0.001)
+const PARROT_PERCH: (f64, f64, f64) = (2.05, 1.29, -0.62)
+const RING_PERCHES: [f64; 5] = [1.2, 2.2, 3.3, 4.3, 5.2]
+const BEAM_PERCHES: [(f64, f64); 5] = [(-3.0, -2.6), (-1.2, -5.2), (1.3, -5.2), (3.0, -7.8), (-2.0, -7.8)]
+const LEDGE_PERCHES: [f64; 4] = [-1.6, 1.4, -3.3, 3.1]
+
+pub fn is_bedtime(hour: f64) -> bool { hour >= BED.0 || hour < BED.1 }
+
+fn perch_of(i: u64, count: i64, is_asleep: bool) -> (f64, f64, f64) {
+    let own = i.to_i64()
+    if is_asleep || pick(5, [own, count, 21]) < 2 {
+        let (x, up, z) = BRANCHES[i]
+        return (TREE.0 + x, up, TREE.1 + z)
+    }
+    let place = pick(3, [own, count, 22])
+    if place == 0 { return on_ring(RING_PERCHES[i], MIDSTREAM, RING.lid) }
+    if place == 1 { return (BEAM_PERCHES[i].0, BEAM_TOP, BEAM_PERCHES[i].1) }
+    if i < LEDGE_PERCHES.len() { (LEDGE_PERCHES[i], LEDGE, -0.14) } else { (DEN.x0 + 1.7, DEN_HIGH, DEN.z1 - 0.1) }
+}
+
+fn bird_at(i: u64, clock: f64, is_asleep: bool) -> Flying {
+    let round = round_at(clock, HOPS_EVERY, i.to_f64() * 0.21)
+    let (from, to) = (perch_of(i, round.count - 1, is_asleep), perch_of(i, round.count, is_asleep))
+    let far = apart(from, to)
+    let share = 1.0f64.min(round.since / HOP_LEAST.max(far / HOP_SPEED))
+    let (x, up, z) = lerp(from, to, crafts.eased(share))
+    Flying { at: (x, up + (share * carving.PI).sin() * (far * HOP_ARC).min(CEILING - from.1.max(to.1)), z), look: heading_to(from, to), flap: if far > 0.01 && share < 1.0 { 1.0 } else { 0.0 } }
+}
+
+fn crossing(friend: Option<Visit>, clock: f64) -> f64 {
+    if friend is .Some(known) {
+        let (stayed, gone) = known.stay(clock, BIRD_TRUSTS)
+        0.0f64.max(1.0f64.min(stayed / FLIES_OVER) - gone / FLIES_OVER)
+    } else { 0.0 }
+}
+
+fn perch_on(friend: Option<Visit>, nth: u64) -> (f64, f64, f64) {
+    if friend is .Some(known) {
+        let (x, up, z) = known.at
+        if nth == 0 { return (x + known.facing.sin() * PALM_AHEAD, up + PALM_UP + 0.13, z + known.facing.cos() * PALM_AHEAD) }
+        let side = if nth == 1 { SHOULDER_OUT } else { -SHOULDER_OUT }
+        (x + known.facing.cos() * side, up + SHOULDER_UP, z - known.facing.sin() * side)
+    } else { carving.FLAT }
+}
+
+fn on_the_wing(mut pieces: Vec<crafts.Piece>, company: Company, clock: f64, hour: f64) {
+    let is_asleep = is_bedtime(hour)
+    let friend: Option<Visit> = if is_asleep { .None } else { company.friend }
+    for i in 0..BUDGIES.len() {
+        let (own, wild, tamed) = (i.to_f64(), bird_at(i, clock, is_asleep), if i < COMES_TO_HAND { crossing(friend, clock) } else { 0.0 })
+        let is_near = company.rush is .Some(runner) && level_apart(runner.at, wild.at) < SCATTERS
+        let fright = if is_near && !is_asleep { warmth(company.rush, clock, 0.0, 6.0, 0.9) } else { 0.0 }
+        let (x, up, z) = lerp(wild.at, perch_on(friend, i), crafts.eased(tamed))
+        let flap = if tamed > 0.0 && tamed < 1.0 || fright > 0.06 { 1.0 } else { wild.flap }
+        let (round, wide) = (clock * 3.4 + own * 1.3, fright * 0.8)
+        let at = ((x + round.sin() * wide).min(SHOP.half_width - 0.2), (up + (tamed * carving.PI).sin() * 0.35 + fright * 0.9).min(CEILING), (z + round.cos() * wide).min(-0.25))
+        let look = if friend is .Some(known) && tamed > 0.5 { known.facing + carving.PI } else if fright > 0.2 { round + carving.UP } else { wild.look + ((clock * 0.7 + own).floor() * 2.4).sin() * 0.6 * (1.0 - flap) }
+        let (beat, still) = ((clock * 34.0 + own).sin() * 0.95 * flap, 1.0 - flap)
+        let nod: (f64, f64, f64) = if is_asleep { (0.2, 2.5, 0.0) } else { (0.0f64.max((clock * 1.7 + own * 2.1).sin() - 0.72) * 2.4 * still, ((clock * 1.6 + own * 0.7).floor() * 3.1).sin() * 0.7 * still, 0.0) }
+        let root = standing(at, look, pitch: flap * 0.5, size: BUDGIE_SIZE)
+        let head = root.holding((0.0, 0.12, 0.02), turn: nod)
+        pieces.push(root.holding((0.0, 0.062, 0.0), breath(clock * 1.7, own, 0.022)).shown("budgie").painted(BUDGIES[i]))
+        pieces.push(head.shown("budgie_head"))
+        pieces.push(head.holding((0.0, 0.0165, 0.0135), if is_asleep { Bend { size: (1.0, 0.12, 1.0) } } else { blink(clock, own + 9.0) }).shown("budgie_eyes"))
+        if flap > 0.0 { for (side, wing) in [(-1.0f64, "left"), (1.0, "right")] { pieces.push(root.holding((side * 0.026, 0.085, 0.012), turn: (0.0, 0.0, side * beat)).shown("budgie_$wing")) } } else { pieces.push(root.holding((0.0, 0.062, 0.0), Bend {}).shown("budgie_folded")) }
+    }
+}
+
+fn first_song() -> Song { Song { notes: [Whistled { pitch, beat } for (pitch, beat) in [(0u64, 0u64), (2, 2), (2, 3), (2, 8), (2, 10), (0, 11)]], at: 0 } }
+
+fn Song.lasts(song: Song) -> u64 { if song.notes.len() < 3 { 0 } else { song.notes[song.notes.len() - 1].beat * SONG_GAP_MS + 400 } }
+
+fn Song.starts(song: Song, from: u64, to: u64, came_in: Option<Deed>) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    if to > song.at + LISTENS_MS {
+        let first = song.at + LISTENS_MS
+        let nth = if from > first { (from - first) / SINGS_AGAIN_MS } else { 0 }
+        while first + nth * SINGS_AGAIN_MS < to {
+            starts.push(first + nth * SINGS_AGAIN_MS)
+            nth += 1
+        }
+    }
+    if came_in is .Some(guest) && guest.at > song.at { starts.push(guest.at + 1000) }
+    starts
+}
+
+fn Song.sung(song: Song, from: u64, to: u64, came_in: Option<Deed>) -> Vec<(u64, u64)> {
+    let sung: Vec<(u64, u64)> = []
+    if song.lasts() == 0 { return sung }
+    for start in song.starts(from, to, came_in) { for note in song.notes { sung.push((note.pitch + 1, start + note.beat * SONG_GAP_MS)) } }
+    sung
+}
+
+fn Song.is_sung_at(song: Song, now: u64, came_in: Option<Deed>) -> bool {
+    for start in song.starts(now, now + 1, came_in) { if start <= now && now < start + song.lasts() { return true } }
+    false
+}
+
+fn on_the_stand(mut pieces: Vec<crafts.Piece>, care: Care, company: Company, now: u64) {
+    let clock = crafts.seconds(now)
+    let (beat, is_singing, is_listening) = ((clock * 8.0).sin(), care.song.is_sung_at(now, company.came_in), care.song.at > 0 && now < care.song.at + LISTENS_MS)
+    let look: (f64, f64, f64) = if is_listening { (0.1, 0.0, 0.55) } else if is_singing { (-0.3 + beat * 0.2, beat * 0.25, 0.0) } else { ((clock * 0.9).sin() * 0.1, ((clock * 0.45).floor() * 2.3).sin() * 0.9, 0.0) }
+    let root = standing(PARROT_PERCH, carving.PI, roll: if is_singing { beat * 0.12 } else { (clock * 0.5).sin() * 0.02 })
+    let head = root.holding((0.0, 0.265, 0.03), turn: look)
+    pieces.push(root.holding((0.0, 0.15, 0.0), breath(clock, 5.0)).shown("parrot"))
+    pieces.push(head.shown("parrot_head"))
+    pieces.push(head.holding((0.0, 0.03, 0.026), blink(clock, 3.0)).shown("parrot_eyes"))
+}

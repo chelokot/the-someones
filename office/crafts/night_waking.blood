@@ -1,0 +1,161 @@
+namespace crafts.night_counter
+
+const LAPS: u64 = 4
+const PATIENCE_MS: u64 = 4000
+const TIPS_MS: u64 = 800
+const CHIRP_MS: u64 = 1700
+const HOP_MS: u64 = 5000
+const CRICKET_HEARS: f64 = 9.0
+const CRICKET_COMES: f64 = 5.0
+const STILL: f64 = 0.3
+const BOWL_REACH: f64 = 3.5
+const DROPS: u64 = 14
+const FOAM: u64 = 9
+const NOTES: u64 = 3
+const DROP_SIZE: f64 = 10.0
+const TIPPED: f64 = 1.75
+const COLD: u32 = 0x3a1712
+const HOT: u32 = 0xff6a2a
+const PESTLE_RESTS: f64 = 0.6
+
+@derive(Copy) pub struct Guest { pub at: (f64, f64, f64), pub speed: f64 }
+
+@derive(Copy, Eq, Show) pub struct Waking { pub laps: u64 = 0, pub song: Option<u64> = .None, pub heat: Option<u64> = .None, pub suds: Option<u64> = .None }
+
+@derive(Copy) pub struct Stirring { pub angle: f64, pub total: f64 = 0.0 }
+
+pub struct Hum { pub sound: str, pub loudness: f64 }
+
+pub fn Waking.asleep() -> Waking { Waking {} }
+
+pub fn Waking.awake(waking: Waking) -> Option<u64> {
+    if waking.song is .Some(song) && waking.heat is .Some(heat) && waking.suds is .Some(suds) { .Some(std.num.max(song, std.num.max(heat, suds))) } else { .None }
+}
+
+pub fn Waking.lap(waking: Waking, now: u64) -> Waking {
+    if waking.heat.is_some() { return waking }
+    Waking { laps: waking.laps + 1, heat: if waking.laps + 1 == LAPS { .Some(now) } else { .None }, ..waking }
+}
+
+pub fn Waking.listen(waking: Waking, still_since: u64, now: u64) -> Waking { if waking.song.is_none() && now - still_since > PATIENCE_MS { Waking { song: .Some(now), ..waking } } else { waking } }
+
+pub fn Waking.tip(waking: Waking, now: u64) -> Waking { if waking.suds.is_none() { Waking { suds: .Some(now), ..waking } } else { waking } }
+
+pub fn is_disturbed(guests: [Guest]) -> bool {
+    for guest in guests { if guest.speed > STILL && guest.at.1 < 1.0 && away(guest.at, CRICKET_HOME) < CRICKET_HEARS { return true } }
+    false
+}
+
+pub fn is_listening(at: (f64, f64, f64), guests: [Guest]) -> bool { at.1 < 1.0 && away(at, CRICKET_HOME) < CRICKET_COMES && !is_disturbed(guests) }
+
+pub fn is_in_the_bowl(at: (f64, f64, f64)) -> bool { away(at, MORTAR_FOOT) < BOWL_REACH && at.1 > BOWL_FLOOR - 0.6 && at.1 < BOWL_RIM + 1.0 }
+
+pub fn angle_in_the_bowl(at: (f64, f64, f64)) -> f64 { (at.0 - MORTAR_FOOT.0).atan2(at.2 - MORTAR_FOOT.2) }
+
+pub fn Stirring.on(stirring: Stirring, at: (f64, f64, f64)) -> (Stirring, bool) {
+    let angle = angle_in_the_bowl(at)
+    let total = stirring.total + (angle - stirring.angle).sin().atan2((angle - stirring.angle).cos())
+    let is_round = total.abs() >= carving.TAU
+    (Stirring { angle, total: if is_round { 0.0 } else { total } }, is_round)
+}
+
+fn Waking.warmth(waking: Waking) -> f64 { waking.laps.to_f64() / LAPS.to_f64() }
+
+pub fn Waking.embers(waking: Waking, now: u64) -> crafts.Light {
+    crafts.Light { at: raised(MORTAR_FOOT, BOWL_FLOOR + 1.6), reach: 9.0, color: 0xff7a3a, strength: waking.warmth() * (11.0 + (crafts.seconds(now) * 3.1).sin() * 1.6) }
+}
+
+fn since_of(moment: Option<u64>, now: u64) -> f64 { if moment is .Some(at) { crafts.seconds(now - at) } else { 0.0 } }
+
+fn dripping(clock: f64) -> Vec<crafts.Piece> {
+    [{
+        let share = (clock / 9.0 + i.to_f64() / DROPS.to_f64()) % 1.0
+        let (at, next) = (climb_at(share), climb_at((share + 0.0014).min(1.0)))
+        let (x, z): (f64, f64) = if share < 0.998 { heading(at, next) } else { (0.0, 0.0) }
+        let aside = if i % 2 == 1 { 0.55 } else { -0.55 }
+        let swollen = 1.0 + (clock * 7.0 + i.to_f64()).sin() * 0.08
+        crafts.Piece { size: (DROP_SIZE * swollen, DROP_SIZE / swollen, DROP_SIZE * swollen), ..crafts.piece("pharmacy/coil_drop", (at.0 + z * aside, at.1 + 0.4, at.2 - x * aside)).painted(crafts.pharmacy.MIDNIGHT) }
+    } for i in 0..DROPS]
+}
+
+fn singing(song: Option<u64>, is_disturbed: bool, now: u64) -> Vec<crafts.Piece> {
+    let (clock, is_song) = (crafts.seconds(now), song.is_some())
+    let is_quiet = !is_song && is_disturbed
+    let fiddling = if is_quiet { 0.0 } else { (clock * 38.0).sin() * 0.02 }
+    let hop = if is_song { crafts.within(since_of(song, now) % crafts.seconds(HOP_MS) / 0.9) } else { 0.0 }
+    let pieces: Vec<crafts.Piece> = [crafts.Piece {
+        size: (1.0 + fiddling, if is_quiet { 0.72 } else { 1.0 }, 1.0 - fiddling)
+        ..crafts.piece("night_counter/cricket", raised(CRICKET_HOME, (hop * carving.PI).sin() * 0.7), CRICKET_ANGLE + carving.PI + if is_song { (clock * 0.7).sin() * 0.5 } else { 0.0 })
+    }]
+    if is_song {
+        for i in 0..NOTES {
+            let (age, phase) = ((clock * 0.4 + i.to_f64() / NOTES.to_f64()) % 1.0, i.to_f64() * 2.0)
+            let at = (CRICKET_HOME.0 + (age * 5.0 + phase).sin() * 0.6, 0.9 + age * 2.4, CRICKET_HOME.2 + phase.cos() * 0.5)
+            pieces.push(crafts.piece("pharmacy/music_note", at, carving.PI / 4.0).sized((age * carving.PI).sin() * 5.0).leaning(0.0, (clock * 3.0 + i.to_f64()).sin() * 0.3))
+        }
+    }
+    pieces
+}
+
+fn lathering(suds: Option<u64>, now: u64) -> Vec<crafts.Piece> {
+    let since = since_of(suds, now)
+    let tipped = crafts.eased(crafts.within(since / crafts.seconds(TIPS_MS)))
+    let (x, z) = heading(THIMBLE, BUBBLE_FOOT)
+    let pieces = [crafts.piece("night_counter/thimble", raised(THIMBLE, tipped * 0.62), x.atan2(z)).leaning(tipped * TIPPED)]
+    for i in 0..FOAM {
+        let along = i.to_f64() / (FOAM - 1).to_f64()
+        let risen = crafts.eased(crafts.within((since - 0.5 - i.to_f64() * 0.28) / 1.2))
+        let size = risen * (0.8 + (i % 3).to_f64() * 0.18 + (crafts.seconds(now) * 1.4 + i.to_f64()).sin() * 0.04)
+        let at = lerp(THIMBLE, BUBBLE_FOOT, along)
+        if risen > 0.0 { pieces.push(crafts.Piece { size: (size, size * 0.55, size), ..crafts.piece("night_counter/foam", (at.0, 0.0, at.2 + (along * carving.TAU).sin() * 0.7), i.to_f64() * 1.7) }) }
+    }
+    pieces
+}
+
+pub fn Waking.pieces(waking: Waking, stirrer: Option<f64>, is_disturbed: bool, now: u64) -> Vec<crafts.Piece> {
+    let clock = crafts.seconds(now)
+    let turn = if stirrer is .Some(angle) { angle + 0.75 } else { PESTLE_RESTS }
+    let pieces = crafts.chained([dripping(clock), singing(waking.song, is_disturbed, now), lathering(waking.suds, now)])
+    pieces.push(crafts.piece("pharmacy/stone_pestle", (MORTAR_FOOT.0 + turn.sin() * 1.5, 1.7, MORTAR_FOOT.2 + turn.cos() * 1.5), turn).sized(GROWN).leaning(0.36))
+    pieces.push(crafts.piece("night_counter/ember_bed", raised(MORTAR_FOOT, BOWL_FLOOR - 0.03)).painted(carving.blend(COLD, HOT, waking.warmth() * (0.8 + 0.2 * (clock * 2.3).sin()))))
+    if waking.awake().is_some() {
+        let size = crafts.eased(crafts.within(since_of(waking.awake(), now) / 2.0)).max(0.01)
+        pieces.push(crafts.Piece { size: (size, size * (1.0 + (clock * 3.0).sin() * 0.03), size), ..crafts.piece("night_counter/great_bubble", raised(BUBBLE_FOOT, bubble_up(now) - 0.2), clock * 0.4) })
+    }
+    pieces
+}
+
+pub fn Waking.bubble(waking: Waking, now: u64) -> Option<f64> { if waking.awake().is_some() { .Some(bubble_up(now)) } else { .None } }
+
+pub fn Waking.hums(waking: Waking, is_home: bool) -> Vec<Hum> {
+    let outside = if is_home { 0.0 } else { 1.0 }
+    [
+        Hum { sound: "still", loudness: 0.8 },
+        Hum { sound: "cricket", loudness: if waking.song.is_some() { 0.75 * outside } else { 0.0 } },
+        Hum { sound: "mortar", loudness: waking.warmth() * 0.8 * outside },
+        Hum { sound: "suds", loudness: if waking.suds.is_some() { 0.7 * outside } else { 0.0 } },
+        Hum { sound: "home", loudness: if is_home { 0.95 } else if waking.awake().is_some() { 0.3 } else { 0.0 } },
+    ]
+}
+
+pub fn Waking.sounds(waking: Waking, is_disturbed: bool, from: u64, to: u64) -> Vec<str> {
+    let sounds: Vec<str> = []
+    if waking.song.is_none() && !is_disturbed { for _ in (from + CHIRP_MS - 1) / CHIRP_MS..(to + CHIRP_MS - 1) / CHIRP_MS { sounds.push("chirp") } }
+    for (moment, sound) in [(waking.suds, "pour the powder"), (waking.awake(), "first ever")] {
+        if moment is .Some(at) && from <= at && at < to { sounds.push(sound.clone()) }
+    }
+    sounds
+}
+
+fn tipping(now: f64) -> crafts.Hands {
+    let tipped = crafts.eased(crafts.within(now / crafts.seconds(TIPS_MS)))
+    crafts.both(0.2, 1.0 + 0.3 * tipped, 0.36 + 0.14 * tipped)
+}
+
+pub fn acts() -> Vec<crafts.Act> {
+    [
+        crafts.Act { name: "keep still", spot: "cricket", gives: ["song"], steps: [crafts.Step { name: "listen", lasts: PATIENCE_MS, cue: "chirp" }] },
+        crafts.Act { name: "tip the thimble", spot: "thimble", gives: ["suds"], steps: [crafts.Step { name: "tip", lasts: TIPS_MS, hands: tipping, cue: "pour the powder" }] },
+        crafts.Act { name: "drink, and grow", spot: "small flask", steps: [crafts.Step { name: "sip", lasts: 1800, hands: crafts.drinking, cue: "fall asleep" }] },
+    ]
+}

@@ -1,0 +1,166 @@
+namespace crafts
+
+const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+const DAY_MS: u64 = 86400000
+
+fn spelled(digits: [u64]) -> str { std.text.join([DIGITS[digit..digit + 1].clone() for digit in digits], "") }
+
+fn mixed(jars: [u64], now: u64) -> crafts.pharmacy.Mortar {
+    let mortar = crafts.pharmacy.Mortar.empty(now)
+    for jar in jars { if mortar.add(jar, now) is .Some(fuller) { mortar = fuller } }
+    for _ in 0..4 { if mortar.grind(now) is .Some(finer) { mortar = finer } }
+    mortar
+}
+
+fn thrown(presses: [(f64, f64, u64)]) -> crafts.pottery.Wheel {
+    let (wheel, now): (crafts.pottery.Wheel, u64) = (crafts.pottery.Wheel.fresh(), 0)
+    for (up, out, ticks) in presses {
+        wheel = wheel.pressed(up, out, now, now + ticks * 20)
+        now += ticks * 20
+    }
+    wheel
+}
+
+test "medicine: eighty four tonics keep the colours and names they had in the office" {
+    let sum: u64 = 7
+    for i in 0..84u64 { sum = (sum * 31 + crafts.pharmacy.color_of(crafts.pharmacy.jars_of(i)).to_u64()) % 1000000007 }
+    assert sum == 306438620
+    assert crafts.pharmacy.title_of(41) == "glowing, steaming, wobbly tonic" && crafts.pharmacy.title_of(84) == "midnight tonic"
+    for i in 0..84u64 { assert crafts.pharmacy.number_of(crafts.pharmacy.jars_of(i)) == i }
+}
+
+test "medicine: three different powders, four grinds and a brew give three sips and an empty mortar" {
+    let mortar = mixed([5, 5, 1, 3, 8], 1000)
+    assert mortar.jars == [5, 1, 3] && mortar.sip(1000).is_none() && mortar.grind(9000).is_none() && mortar.add(0, 9000).is_none()
+    for left in [2u64, 1, 3] {
+        if mortar.sip(9000) is .Some((rest, dose)) {
+            assert rest.sips == left && dose.mixture == crafts.pharmacy.number_of([1, 3, 5])
+            mortar = rest
+        } else { assert false }
+    }
+    assert mortar == crafts.pharmacy.Mortar.empty(9000)
+}
+
+test "medicine: only the order in which the globes shine makes the secret draught" {
+    for day in 0..6u64 {
+        let (now, order): (u64, Vec<(u64, u64)>) = (day * DAY_MS, [])
+        for globe in 0..3u64 {
+            let first: u64 = 0
+            while crafts.pharmacy.globe_shine(globe, now + first) == 0.0 { first += 50 }
+            order.push((first, crafts.pharmacy.GLOBE_JARS[globe].0))
+        }
+        order.sort()
+        let jars = [jar for (_, jar) in order]
+        assert mixed(jars, now).is_secret && !mixed(reversed(jars), now).is_secret
+    }
+}
+
+test "washing: colours run into each other as they did in the office" {
+    let loads: Vec<Vec<u64>> = [[0, 0], [1], [0, 1], [0, 0, 0, 0, 0, 1], [1, 3], [6, 3, 9, 0], [8, 10, 11, 4, 2, 7]]
+    let washes: Vec<u32> = [0xf6f1e6, 0xd8433c, 0xe8b6ad, 0xf0dacf, 0xe57940, 0x9ca297, 0xa88978]
+    for i in 0..loads.len() { assert crafts.laundrette.dyed_together(loads[i]) == washes[i] }
+    for (seconds, angle, foam) in [(1.0f64, 1.288730f64, 0.0f64), (7.5, 0.334930, 0.55), (19.0, 7.511270, 0.66), (24.0, 21.869025, 0.0), (31.0, 104.094977, 0.0), (40.0, 114.985832, 0.0)] {
+        assert (crafts.laundrette.drum_angle(seconds) - angle).abs() < 0.000001 && (crafts.laundrette.foam_at(seconds, 2) - foam).abs() < 0.000001
+    }
+}
+
+test "washing: a drum takes clothes and soap, runs once, and gives back one wash" {
+    let (drum, taken) = (crafts.laundrette.Drum.empty(), 0u64)
+    assert drum.press(.Nothing, 0).is_none() && drum.press(.Soap(0), 0).is_none()
+    for held in [crafts.laundrette.Held.Piece(1), .Piece(3), .Soap(0), .Nothing] {
+        if drum.press(held, 1000) is .Some((next, .Nothing)) {
+            drum = next
+            taken += 1
+        }
+    }
+    assert taken == 4 && drum.press(.Piece(2), 5000).is_none() && drum.press(.Nothing, 1000 + 32999).is_none()
+    if drum.press(.Nothing, 1000 + 33000) is .Some((left, .Wash(colour))) { assert left == crafts.laundrette.Drum.empty() && colour == 0xe57940 } else { assert false }
+}
+
+test "pottery: the same hands throw the same pot as in the office, however time is cut" {
+    let presses: [(f64, f64, u64); 9] = [(-1.0, 1.0, 50), (1.0, 0.0, 100), (-1.0, -1.0, 60), (1.0, 1.0, 80), (-1.0, 0.0, 100), (1.0, -1.0, 100), (1.0, 1.0, 30), (-1.0, 1.0, 40), (1.0, 0.0, 100)]
+    let shapes = ["jlmmmlkigecbaa970", "kllllkjhgedcba98f", "klllkieb87543334f", "klllljihgfeddegho", "kkllkjihgfeeeefgo", "gfddcba98766678az", "gfddcba987667bgiz", "gfddcba9acefgiklz", "gfddcbaaacdfhikkz"]
+    for i in 0..9u64 { assert spelled(thrown(presses[0..i + 1]).clay.written()) == shapes[i] }
+    let (whole, cut) = (crafts.pottery.Wheel.fresh().pressed(1.0, 1.0, 0, 3000), crafts.pottery.Wheel.fresh())
+    let at: u64 = 0
+    while at < 3000 {
+        let next = std.num.min(3000, at + 1 + at * 7 % 90)
+        cut = cut.pressed(1.0, 1.0, at, next)
+        at = next
+    }
+    assert whole.clay.radii == cut.clay.radii && whole.clay.raised == cut.clay.raised
+}
+
+test "pottery: the old pots keep their shapes, and each sings like itself and like no other" {
+    let old = crafts.pottery.old_pots()
+    let shapes = ["89bfjlmmjgedca88z", "deimppmid9778bdez", "6789acdeehmqsrqpz", "abehhgd9889bdeggz", "9999999cfikkgc86z", "57bgjkhebacfjkhfz", "hiloqrrpmjiiknqsz"]
+    for i in 0..shapes.len() {
+        assert spelled(old[i].written()) == shapes[i]
+        for j in 0..shapes.len() { assert crafts.pottery.clay_from(old[i].written()).sings_like(old[j]) == (i == j) }
+    }
+}
+
+test "pottery: a pot is thrown, dipped three times at most, fired once, and stays as it was fired" {
+    assert crafts.pottery.Wheel.fresh().cut_off(0).is_none()
+    let wheel = thrown([(-1.0, 1.0, 50), (1.0, 0.0, 200)])
+    let ware = wheel.cut_off(100000).get()?
+    assert ware.stage(100000) == .Wet && ware.stage(120000) == .Dry
+    for glaze in 0..3u64 { ware = ware.dipped(glaze).get()? }
+    assert ware.dipped(0).is_none()
+    let fired = ware.fire(130000)
+    assert fired.stage(153999) == .Dry && fired.stage(154000) == .Fired(ware.seed)
+    assert fired.fire(200000).fired == .Some(130000) && fired.dipped(0).is_none()
+    let (early, late) = (fired.pot(500000).model(), fired.pot(900000).model())
+    assert early.is_sound() && early.position == late.position && early.tone == late.tone
+    assert early.low.1.abs() < 0.001 && (early.high.1 - fired.pot(500000).clay.height()).abs() < 0.01 && (early.low.0 + early.high.0).abs() < 0.001
+}
+
+test "records: the needle falls once, the fader never leaves the room silent, and a record comes back as it was put on" {
+    let own = crafts.records.MusicBox.wound().pinned().cut()
+    let (decks, none) = crafts.records.Decks.empty().swap(0, .Some(own), 1000)
+    assert none.is_none() && decks.beat(1000).get()?.beats < 0.0 && decks.beat(2000).get()?.beats > 0.0
+    let (both, _) = decks.swap(1, .Some(.Album(2)), 5000)
+    let faded = both.slide(1, 6000)
+    for i in 0..40u64 {
+        let (left, right) = (faded.loudness(0, 6000 + i * 50), faded.loudness(1, 6000 + i * 50))
+        assert (left * left + right * right - 1.0).abs() < 0.000001
+    }
+    assert faded.loudness(1, 8000) > 0.999
+    let (_, back) = faded.swap(0, .None, 9000)
+    assert back == .Some(own)
+}
+
+test "flowers: a bouquet takes fifteen stems, wraps from three, costs their sum and can be written down" {
+    let bouquet = crafts.florist.Bouquet.new()
+    assert !bouquet.wrapped().is_wrapped
+    for i in 0..20u64 { bouquet = bouquet.with(i % 12) }
+    assert bouquet.is_full() && bouquet.stems.len() == 15 && bouquet.price() == 46 + 3 + 2 + 4
+    let wrapped = bouquet.wrapped()
+    assert wrapped.price() == bouquet.price() + 2 && wrapped.with(1) == wrapped && wrapped.without_last() == wrapped
+    assert crafts.florist.read_bouquet(wrapped.written()) == wrapped
+    assert bouquet.harmony() > crafts.florist.Bouquet { stems: [0, 0], is_wrapped: false }.harmony()
+}
+
+test "a haircut: every wish has its opposite, the hat waits for the end, and nothing else of the person changes" {
+    for seed in 0..40u64 {
+        let look = people.Look.of("guest $seed")
+        let client = crafts.barber.sat_down(look)
+        assert client.wishes(.NextCut).wishes(.LastCut).stood_up() == client.wishes(.NextColor).wishes(.LastColor).stood_up()
+        let cut = client.wishes(.NextCut).stood_up()
+        assert cut.hat == look.hat && cut.hair_color == look.hair_color && cut.beard == look.beard
+        if look.hair == .Hijab { assert cut == look } else { assert cut.hair != look.hair && client.wishes(.NextCut).look.hat == .Without }
+    }
+}
+
+test "the lift starts with closed doors, arrives and opens them, and can be called away on the road" {
+    let lift = Lift { from: 0.0, to: 9.0, called: 0 }
+    let last = 0.0f64
+    for i in 0..300u64 {
+        let height = lift.height(i * 50)
+        assert height >= last && height <= 9.0
+        if height > 0.001 && height < 8.99 { assert lift.doors(i * 50) == 0.0 }
+        last = height
+    }
+    assert last > 8.999 && lift.doors(15000) == 1.0
+    assert (lift.call(0.0, 4000).height(4000) - lift.height(4000)).abs() < 0.000001
+}

@@ -1,0 +1,137 @@
+namespace crafts.pottery
+
+const KILN_RADIUS: f64 = 1.24
+const KILN_HEIGHT: f64 = 3.62
+const KILN_SILL: f64 = 0.12
+const KILN_FLOOR: f64 = 0.13
+const KILN_SHELVES: [f64; 3] = [0.62, 1.02, 1.42]
+const MOUTH_HALF: f64 = 0.5
+const MOUTH_SPRING: f64 = 1.4
+const MOUTH_CROWN: f64 = 1.95
+const MOUTH_TURN: f64 = 0.5
+const STAVES: u64 = 48
+const COURSES: u64 = 24
+const SHOULDER: f64 = 1.95
+const NECK: f64 = 0.4
+const SOOT: u32 = 0x2a1d1a
+const BRICKS: [u32; 6] = [0x9c4a35, 0xa95a40, 0x8a4032, 0xb56c4e, 0x74382e, 0x9f5a46]
+const MORTAR: u32 = 0xcdb79c
+const FRAME: f64 = 17.0
+const FLOOR_RADIUS: f64 = 0.98
+const LINING: [(f64, f64); 6] = [(0.98, KILN_FLOOR), (1.0, 0.75), (1.0, 1.4), (0.96, MOUTH_CROWN + 0.02), (0.68, 2.3), (0.01, 2.6)]
+
+fn girth_at(z: f64) -> f64 {
+    if z < SHOULDER { return KILN_RADIUS - 0.05 * (z / SHOULDER * carving.PI).sin() }
+    let share = ((z - SHOULDER) / 1.4).min(1.0)
+    carving.mix(KILN_RADIUS, NECK, crafts.eased(share) * 0.86 + share * 0.14)
+}
+
+fn crown_at(x: f64) -> f64 { MOUTH_SPRING + (MOUTH_CROWN - MOUTH_SPRING) * (1.0 - (x / MOUTH_HALF).pow(2.0)).max(0.0).sqrt() }
+
+fn around(radius: f64, turn: f64, z: f64) -> (f64, f64, f64) { (turn.sin() * radius, -turn.cos() * radius, z) }
+
+fn front(x: f64) -> f64 { -(KILN_RADIUS.pow(2.0) - x * x).sqrt() - 0.012 }
+
+fn kiln_shell(mut a: carving.Carver) {
+    let turn_of = [(side.to_f64() / STAVES.to_f64() - 0.5) * carving.TAU for side in 0..=STAVES]
+    let up_of = [course.to_f64() / COURSES.to_f64() * KILN_HEIGHT for course in 0..=COURSES]
+    let tones = [a.any(BRICKS) for _ in 0..STAVES * COURSES]
+    crafts.pierced(mut a, [[around(girth_at(z), turn, z) for turn in turn_of] for z in up_of], .Some((0.0, 0.0, 1.0)), 60.0) { course, side =>
+        let (turn, z) = ((turn_of[side] + turn_of[side + 1]) / 2.0, (up_of[course] + up_of[course + 1]) / 2.0)
+        let x = turn.sin() * girth_at(z)
+        let soot = (1.0 - turn.abs() / 0.55).max(0.0) * (1.0 - (z - MOUTH_CROWN - 0.2).abs() / 0.5).max(0.0) * 0.6 + (z - 2.7).max(0.0) * 0.35
+        if turn.abs() < 1.0 && x.abs() < MOUTH_HALF && z > KILN_SILL && z < crown_at(x) { .None } else { .Some(carving.Skin { color: carving.blend(tones[course * STAVES + (side + course % 2) / 2], SOOT, soot) }) }
+    }
+}
+
+fn line(mut a: carving.Carver, girth: f64, skin_at: f64 -> carving.Skin) {
+    let turns = [(share - 0.5) * carving.TAU for share in crafts.shares(24)]
+    crafts.pierced(mut a, [[around(radius * girth, turn, z) for turn in turns] for (radius, z) in LINING], .Some((0.0, 0.0, 1.0)), 60.0) { row, i =>
+        let z = (LINING[row].1 + LINING[row + 1].1) / 2.0
+        if ((turns[i] + turns[i + 1]) / 2.0).abs() < MOUTH_TURN && z < MOUTH_CROWN { .None } else { .Some(skin_at(z)) }
+    }
+}
+
+fn mouth(mut a: carving.Carver) {
+    let (half, spring) = (MOUTH_HALF, MOUTH_SPRING)
+    for side in [-1.0f64, 1.0] {
+        for i in 0..5 {
+            let z = KILN_SILL + (i.to_f64() + 0.5) * ((spring - KILN_SILL) / 5.0)
+            a.box((if i % 2 == 1 { 0.11f64 } else { 0.15 }, 0.2, (spring - KILN_SILL) / 5.0 - 0.012), (side * (half + 0.055), front(half) + 0.06, z), BRICKS[((i.to_f64() * 2.0 + side + 1.0) % BRICKS.len().to_f64()).to_u64()], bevel: 0.008)
+        }
+    }
+    for i in 0..FRAME.to_u64() {
+        let turn = ((i.to_f64() + 0.5) / FRAME) * carving.PI
+        let (x, z) = (turn.cos() * (half + 0.06), spring + turn.sin() * (MOUTH_CROWN - spring + 0.06))
+        a.box((0.125, 0.2, 0.15), (x, front(x) + 0.06, z), BRICKS[(i * 5) % BRICKS.len()], bevel: 0.008, turn: (0.0, carving.UP - turn, 0.0))
+    }
+    a.box((half * 2.0 + 0.34, 0.34, 0.07), (0.0, front(half) + 0.02, KILN_SILL - 0.06), MORTAR, bevel: 0.015)
+}
+
+fn kiln_fire(mut a: carving.Carver) {
+    line(mut a, 0.97) { z => carving.Skin { color: carving.blend(0xffb45a, 0xe2521f, (z / 2.4).min(1.0)), look: .Glow } }
+    a.cylinder(0.94, 0.012, (0.0, 0.0, KILN_FLOOR + 0.03), 0xff9a45, 20, look: .Glow)
+}
+
+fn kiln(mut a: carving.Carver) {
+    a.lathe([(FLOOR_RADIUS, 0.0), (KILN_RADIUS + 0.12, 0.0), (KILN_RADIUS + 0.12, 0.09), (FLOOR_RADIUS, 0.09)], carving.FLAT, 0x8f8478, 32)
+    mouth(mut a)
+    line(mut a, 1.0) { z => carving.Skin { color: carving.blend(0x9a6a50, SOOT, (z - 1.0).max(0.0) * 0.6) } }
+    for z in [0.06f64, 2.06, 2.5, 3.0] {
+        a.ring(girth_at(z) + 0.012, 0.017, (0.0, 0.0, z), carving.IRON, 40, 5)
+        a.box((0.06, 0.05, 0.09), around(girth_at(z) + 0.03, 1.1, z), carving.IRON, bevel: 0.01, turn: (0.0, 0.0, 1.1))
+    }
+    a.lathe([(NECK + 0.02, 3.36), (NECK + 0.1, 3.42), (NECK + 0.1, 3.52), (NECK + 0.02, 3.62)], carving.FLAT, BRICKS[4], 28)
+    for (turn, z) in [(1.6f64, 0.62f64), (-1.6, 0.62), (2.7, 0.62)] {
+        a.box((0.34, 0.16, 0.3), around(KILN_RADIUS + 0.02, turn, z), carving.IRON, bevel: 0.02, turn: (0.0, 0.0, turn))
+        a.box((0.24, 0.02, 0.05), around(KILN_RADIUS + 0.105, turn, z - 0.04), 0xffa94a, turn: (0.0, 0.0, turn), look: .Glow)
+    }
+    a.cylinder(0.07, 0.03, around(KILN_RADIUS + 0.02, 0.72, 1.24), 0xe9e0cc, 16, bevel: 0.004, turn: (carving.UP, 0.0, 0.72))
+    a.ring(0.072, 0.009, around(KILN_RADIUS + 0.05, 0.72, 1.24), carving.IRON, 16, 5, (carving.UP, 0.0, 0.72))
+}
+
+fn kiln_floor(mut a: carving.Carver) {
+    a.cylinder(FLOOR_RADIUS - 0.02, 0.07, (0.0, 0.0, -0.07), 0x6e4536, 28, bevel: 0.008)
+    a.ring(FLOOR_RADIUS - 0.07, 0.016, (0.0, 0.0, 0.004), carving.IRON, 28, 5)
+    for turn in [0.0f64, carving.PI / 2.0] { a.box((FLOOR_RADIUS * 1.8, 0.06, 0.014), (0.0, 0.0, 0.004), carving.IRON, bevel: 0.004, turn: (0.0, 0.0, turn)) }
+}
+
+fn kiln_shelf(mut a: carving.Carver) {
+    a.box((0.98, 0.34, 0.022), (0.0, 0.68, 0.011), 0xd8c6a8, bevel: 0.006)
+    a.box((0.9, 0.27, 0.002), (0.0, 0.68, 0.0225), 0xefe6d6, bevel: 0.001)
+    for x in [-0.42f64, 0.42] {
+        a.lathe([(0.034, -0.1), (0.025, -0.08), (0.025, -0.02), (0.034, 0.0)], (x, 0.72, 0.0), 0xcbb594, 12, smooth: .Some(40.0), open: true)
+        a.cylinder(0.012, 0.004, (x * 0.7, 0.62 + x * 0.1, 0.021), if x > 0.0 { 0x8a5236 } else { 0x6b8f82 }, 9, bevel: 0.002, look: .Gloss)
+    }
+}
+
+fn kiln_door(mut a: carving.Carver) {
+    let (half, spring, crown) = (MOUTH_HALF, MOUTH_SPRING, MOUTH_CROWN)
+    let outline = carving.joined([(0.0f64, 0.0f64), (half * 2.0, 0.0)], carving.outline(11) { i =>
+        let turn = i.to_f64() / 10.0 * carving.PI
+        (half + turn.cos() * half, spring + turn.sin() * (crown - spring) - KILN_SILL)
+    })
+    a.at((0.0, 0.05, 0.0), (carving.UP, 0.0, 0.0)) { mut a => a.plate(outline, 0.1, carving.FLAT, 0x86705f, bevel: 0.012) }
+    for row in 0..11 {
+        for i in 0..5 {
+            let (x, z) = (0.1 + i.to_f64() * 0.195 + (row % 2).to_f64() * 0.03, 0.11 + row.to_f64() * 0.155)
+            if ((x - half) / half).hypot(0.0f64.max(z + 0.07 + KILN_SILL - spring) / (crown - spring)) < 0.96 {
+                a.box((0.18, 0.02, 0.135), (x, -0.058, z), BRICKS[(row * 3 + i * 2) % BRICKS.len()], bevel: 0.006)
+            }
+        }
+    }
+    for row in 0..6 {
+        for i in 0..4 {
+            let (x, z) = (0.13 + i.to_f64() * 0.245 - ((row % 2).to_f64() * 0.03), 0.16 + row.to_f64() * 0.285)
+            if ((x - half) / half).hypot(0.0f64.max(z + 0.13 + KILN_SILL - spring) / (crown - spring)) < 0.96 {
+                a.box((0.235, 0.016, 0.272), (x, 0.054, z), carving.blend(0xd9c3a0, SOOT, 0.12 + a.random() * 0.2), bevel: 0.006)
+            }
+        }
+    }
+    for z in [0.3f64, 1.2] {
+        a.box((half * 1.8, 0.014, 0.05), (half * 0.9, -0.074, z), carving.IRON, bevel: 0.004)
+        a.cylinder(0.026, 0.1, (0.0, -0.06, z - 0.05), carving.IRON, 10, bevel: 0.004)
+    }
+    a.ring(0.045, 0.011, (half, -0.078, 0.92), carving.STEEL, 14, 5, (carving.UP, 0.0, 0.0))
+    a.tube([(0.86, -0.075, 0.84), (0.86, -0.13, 0.86), (0.86, -0.13, 1.02), (0.86, -0.075, 1.04)], 0.012, carving.STEEL, 6)
+}

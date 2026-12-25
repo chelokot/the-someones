@@ -1,0 +1,231 @@
+namespace crafts.pets
+
+@derive(Copy) struct Lump { from: (f64, f64, f64), to: (f64, f64, f64), radii: (f64, f64), flat: (f64, f64, f64), merge: f64 }
+
+@derive(Copy) struct Spun { from: (f64, f64, f64), to: (f64, f64, f64), girth: f64, rows: u64, columns: u64 }
+
+@derive(Copy) struct Settled { point: (f64, f64, f64), out: (f64, f64, f64) }
+
+struct Coat { spots: Vec<Settled>, tones: Vec<u32>, patches: Vec<(Vec<u64>, u32)>, borders: Vec<(u64, u64)> }
+
+@derive(Copy) struct Lock { near: (f64, f64, f64), flow: (f64, f64, f64), long: f64, wide: f64, loose: f64 = 0.0, tone: u32 }
+
+const INK: u32 = 0x17151a
+const TINTED: u32 = 0x1000000
+const POLE: f64 = 0.05
+const SLOPE: f64 = 0.0008
+const WEB_THICK: f64 = 0.0009
+const HOMING: u64 = 5
+const LINKS: u64 = 1000000
+const STRAND: [(f64, f64); 4] = [(0.55, -0.35), (1.0, 0.12), (0.85, 0.14), (0.08, 0.0)]
+const STRAND_EDGES: [(f64, f64); 5] = [(-1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)]
+const FACETS: u64 = 12
+
+fn lobe(at: (f64, f64, f64), flat: (f64, f64, f64), merge: f64 = 0.02) -> Lump { Lump { from: at, to: at, radii: (1.0, 1.0), flat, merge } }
+
+fn limb(from: (f64, f64, f64), to: (f64, f64, f64), thick: f64, thin: f64, merge: f64 = 0.02) -> Lump { Lump { from, to, radii: (thick, thin), flat: carving.UNSTRETCHED, merge } }
+
+fn moved(point: (f64, f64, f64), way: (f64, f64, f64), far: f64) -> (f64, f64, f64) { (point.0 + way.0 * far, point.1 + way.1 * far, point.2 + way.2 * far) }
+
+fn midway(one: (f64, f64, f64), other: (f64, f64, f64)) -> (f64, f64, f64) { ((one.0 + other.0) / 2.0, (one.1 + other.1) / 2.0, (one.2 + other.2) / 2.0) }
+
+fn fade(one: u32, other: u32, at: f64, from: f64, to: f64) -> u32 { carving.blend(one, other, crafts.eased(crafts.within((at - from) / (to - from)))) }
+
+fn Lump.distance(lump: Lump, at: (f64, f64, f64)) -> f64 {
+    let (p, w) = (crafts.between(lump.from, at), crafts.between(lump.from, lump.to))
+    let long = w.0 * w.0 + w.1 * w.1 + w.2 * w.2
+    let share = if long == 0.0 { 0.0 } else { crafts.within((p.0 * w.0 + p.1 * w.1 + p.2 * w.2) / long) }
+    let thick = carving.mix(lump.radii.0, lump.radii.1, share)
+    let (fx, fy, fz) = (1.0 / (lump.flat.0 * thick), 1.0 / (lump.flat.1 * thick), 1.0 / (lump.flat.2 * thick))
+    let (x, y, z) = ((p.0 - w.0 * share) * fx, (p.1 - w.1 * share) * fy, (p.2 - w.2 * share) * fz)
+    let (near, steep) = ((x * x + y * y + z * z).sqrt(), (x * x * fx * fx + y * y * fy * fy + z * z * fz * fz).sqrt())
+    if steep == 0.0 { -thick } else { near * (near - 1.0) / steep }
+}
+
+fn depth(lumps: [Lump], at: (f64, f64, f64)) -> f64 {
+    let nearest = 1.0f64
+    for lump in lumps {
+        let far = lump.distance(at)
+        let touch = lump.merge - (nearest - far).abs()
+        nearest = nearest.min(far) - if touch > 0.0 { touch * touch / (4.0 * lump.merge) } else { 0.0 }
+    }
+    nearest
+}
+
+fn slope(lumps: [Lump], at: (f64, f64, f64)) -> (f64, f64, f64) {
+    let (x, y, z) = at
+    let a = depth(lumps, (x + SLOPE, y - SLOPE, z - SLOPE))
+    let b = depth(lumps, (x - SLOPE, y - SLOPE, z + SLOPE))
+    let c = depth(lumps, (x - SLOPE, y + SLOPE, z - SLOPE))
+    let d = depth(lumps, (x + SLOPE, y + SLOPE, z + SLOPE))
+    carving.unit_of((a - b - c + d, -a - b + c + d, -a + b - c + d))
+}
+
+fn settle(lumps: [Lump], near: (f64, f64, f64)) -> Settled {
+    let point = near
+    for _ in 0..6 { point = moved(point, slope(lumps, point), -depth(lumps, point)) }
+    Settled { point, out: slope(lumps, point) }
+}
+
+fn Spun.settled(spun: Spun, lumps: [Lump]) -> Vec<Settled> {
+    let (middle, reach) = (midway(spun.from, spun.to), crafts.between(spun.from, midway(spun.from, spun.to)))
+    let way = carving.unit_of(reach)
+    let right = carving.unit_of(crafts.cross(way, if way.2.abs() > 0.9 { (0.0, 1.0, 0.0) } else { (0.0, 0.0, 1.0) }))
+    let up = carving.unit_of(crafts.cross(right, way))
+    [{
+        let lean = POLE + (i / spun.columns).to_f64() / spun.rows.to_f64() * (carving.PI - POLE * 2.0)
+        let (turn, wide) = ((i % spun.columns).to_f64() / spun.columns.to_f64() * carving.TAU, lean.sin() * spun.girth)
+        settle(lumps, moved(moved(moved(middle, reach, -lean.cos()), right, turn.sin() * wide), up, -turn.cos() * wide))
+    } for i in 0..(spun.rows + 1) * spun.columns]
+}
+
+fn Spun.cells(spun: Spun) -> Vec<Vec<u64>> {
+    [{
+        let next = if i % spun.columns == spun.columns - 1 { i + 1 - spun.columns } else { i + 1 }
+        [i, next, next + spun.columns, i + spun.columns]
+    } for i in 0..spun.rows * spun.columns]
+}
+
+fn Spun.ends(spun: Spun) -> [Vec<u64>; 2] { [[spun.columns - 1 - i for i in 0..spun.columns], [spun.rows * spun.columns + i for i in 0..spun.columns]] }
+
+fn painted() -> carving.Skin { carving.Skin { color: carving.WHITE, look: .Paint } }
+
+fn bare() -> carving.Skin { carving.Skin { color: INK } }
+
+fn dressed(mut a: carving.Carver, lumps: [Lump], spun: Spun, lift: ((f64, f64, f64)) -> f64, is_bare: ((f64, f64, f64)) -> bool, tone: (Settled) -> u32) {
+    let (spots, corners) = (spun.settled(lumps), spun.cells())
+    for end in spun.ends() { corners.push(end.clone()) }
+    let patches = [crafts.Patch { corners: cell.clone(), skin: if is_bare(spots[cell[0]].point) { bare() } else { painted() } } for cell in corners]
+    crafts.dyed(mut a, [moved(spot.point, spot.out, lift(spot.point)) for spot in spots], patches, .Some(midway(spun.from, spun.to)), 80.0, [tone(spot) for spot in spots])
+}
+
+fn smooth(_: (f64, f64, f64)) -> f64 { 0.0 }
+
+fn everywhere(_: (f64, f64, f64)) -> bool { true }
+
+fn nowhere(_: (f64, f64, f64)) -> bool { false }
+
+fn pelt(mut a: carving.Carver, lumps: [Lump], spun: Spun, tone: (Settled) -> u32) { dressed(mut a, lumps, spun, smooth, everywhere, tone) }
+
+fn cut_pelt(mut a: carving.Carver, lumps: [Lump], spun: Spun, tone: (Settled) -> u32) {
+    let spots = spun.settled(lumps)
+    let coat = Coat { tones: [tone(spot) for spot in spots], spots, patches: [], borders: [] }
+    for cell in spun.cells() {
+        let first = coat.tones[cell[0]]
+        let is_plain = coat.tones[cell[1]] == first && coat.tones[cell[2]] == first && coat.tones[cell[3]] == first
+        if is_plain { coat.patches.push((cell.clone(), first)) } else {
+            coat.divide(lumps, [cell[0], cell[1], cell[2]], tone)
+            coat.divide(lumps, [cell[0], cell[2], cell[3]], tone)
+        }
+    }
+    for end in spun.ends() {
+        let around: Vec<u64> = []
+        for i in 0..end.len() {
+            around.push(end[i])
+            if coat.border_between(end[i], end[(i + 1) % end.len()]) is .Some(border) { around.push(border) }
+        }
+        coat.patches.push((around, coat.tones[end[0]]))
+    }
+    crafts.patchwork(mut a, [spot.point for spot in coat.spots], [crafts.Patch { corners: corners.clone(), skin: if color == TINTED { painted() } else { carving.Skin { color } } } for (corners, color) in coat.patches], .Some(midway(spun.from, spun.to)), 80.0)
+}
+
+fn link_of(one: u64, other: u64) -> u64 { std.num.min(one, other) * LINKS + std.num.max(one, other) }
+
+fn Coat.border_between(coat: Coat, one: u64, other: u64) -> Option<u64> {
+    for (link, border) in coat.borders { if link == link_of(one, other) { return .Some(border) } }
+    .None
+}
+
+fn Coat.where(mut coat: Coat, lumps: [Lump], from: (f64, f64, f64), to: (f64, f64, f64), kept: u32, tone: (Settled) -> u32) -> u64 {
+    let (near, far) = (from, to)
+    for _ in 0..HOMING {
+        let spot = settle(lumps, midway(near, far))
+        if tone(spot) == kept { near = spot.point } else { far = spot.point }
+    }
+    coat.spots.push(settle(lumps, midway(near, far)))
+    coat.spots.len() - 1
+}
+
+fn Coat.border(mut coat: Coat, lumps: [Lump], one: u64, other: u64, tone: (Settled) -> u32) -> u64 {
+    if coat.border_between(one, other) is .Some(known) { return known }
+    let (from, to, kept) = (coat.spots[one].point, coat.spots[other].point, coat.tones[one])
+    let added = coat.where(lumps, from, to, kept, tone)
+    coat.borders.push((link_of(one, other), added))
+    added
+}
+
+fn Coat.divide(mut coat: Coat, lumps: [Lump], corners: [u64; 3], tone: (Settled) -> u32) {
+    let (tones, spots) = ([coat.tones[corner] for corner in corners], [coat.spots[corner].point for corner in corners])
+    let (is_first, is_second, is_third) = (tones[1] != tones[2], tones[0] != tones[2], tones[0] != tones[1])
+    if !is_first && !is_second { coat.patches.push((corners.to_vec(), tones[0])) } else if is_first && is_second && is_third {
+        coat.spots.push(settle(lumps, midway(spots[0], midway(spots[1], spots[2]))))
+        let heart = coat.spots.len() - 1
+        for i in 0..3u64 {
+            let (ahead, behind) = (coat.border(lumps, corners[i], corners[(i + 1) % 3], tone), coat.border(lumps, corners[i], corners[(i + 2) % 3], tone))
+            coat.patches.push(([corners[i], ahead, heart, behind], tones[i]))
+        }
+    } else {
+        let odd: u64 = if !is_first { 0 } else if !is_second { 1 } else { 2 }
+        let (after, before) = ((odd + 1) % 3, (odd + 2) % 3)
+        let (ahead, behind) = (coat.border(lumps, corners[odd], corners[after], tone), coat.border(lumps, corners[odd], corners[before], tone))
+        let bend = coat.where(lumps, spots[odd], midway(spots[after], spots[before]), tones[odd], tone)
+        coat.patches.push(([bend, behind, corners[odd], ahead], tones[odd]))
+        coat.patches.push(([bend, ahead, corners[after], corners[before], behind], tones[after]))
+    }
+}
+
+fn web(mut a: carving.Carver, rows: [Vec<(f64, f64, f64)>], is_bare: (u64) -> bool, dye: (u64, u64) -> u32) {
+    let (across, last, count) = (rows[0].len(), rows.len() - 1, rows.len() * rows[0].len())
+    let (points, under, dyes, patches): (Vec<(f64, f64, f64)>, Vec<(f64, f64, f64)>, Vec<u32>, Vec<crafts.Patch>) = ([], [], [], [])
+    for row in 0..rows.len() {
+        for column in 0..across {
+            let ahead = crafts.between(rows[row][if column == 0 { 0 } else { column - 1 }], rows[row][std.num.min(column + 1, across - 1)])
+            let aside = crafts.between(rows[if row == 0 { 0 } else { row - 1 }][column], rows[std.num.min(row + 1, last)][column])
+            points.push(rows[row][column])
+            under.push(moved(rows[row][column], carving.unit_of(crafts.cross(ahead, aside)), -WEB_THICK))
+            dyes.push(dye(row, column))
+        }
+    }
+    for i in 0..last * (across - 1) * 2 {
+        let (cell, is_back) = (i % (last * (across - 1)), i >= last * (across - 1))
+        let low = cell / (across - 1) * across + cell % (across - 1)
+        let corners: Vec<u64> = [low, low + 1, low + across + 1, low + across]
+        patches.push(crafts.Patch { corners: if is_back { crafts.reversed([corner + count for corner in corners]) } else { corners }, skin: if is_bare(cell % (across - 1)) { bare() } else { painted() } })
+    }
+    crafts.dyed(mut a, crafts.chained([points, under]), patches, .None, 80.0, crafts.chained([dyes.clone(), dyes]))
+}
+
+fn along_the_skin(flow: (f64, f64, f64), out: (f64, f64, f64)) -> (f64, f64, f64) { carving.unit_of(moved(flow, out, -(flow.0 * out.0 + flow.1 * out.1 + flow.2 * out.2))) }
+
+fn locks(mut a: carving.Carver, lumps: [Lump], strands: [Lock]) {
+    for lock in strands {
+        let spot = settle(lumps, lock.near)
+        let (root, rings): ((f64, f64, f64), Vec<Vec<(f64, f64, f64)>>) = (spot.point, [])
+        for (step, (share, lift)) in carving.numbered(STRAND) {
+            let way = along_the_skin(lock.flow, spot.out)
+            let (side, heart) = (crafts.cross(way, spot.out), moved(spot.point, spot.out, lock.wide * lift + lock.loose * step.to_f64().pow(2.0)))
+            rings.push([moved(moved(heart, side, across * share * lock.wide), spot.out, up * share * lock.wide * 0.5) for (across, up) in STRAND_EDGES])
+            spot = settle(lumps, moved(spot.point, way, lock.long / 3.0))
+        }
+        a.sheet(rings, root, 180.0) { _, _ => carving.Skin { color: lock.tone } }
+    }
+}
+
+fn eyes(mut a: carving.Carver, size: f64, at: (f64, f64, f64), iris: u32 = 0x3a2418, rim: u32 = 0x2b211c, pupil: f64 = 0.78, lean: f64 = -0.35) {
+    let opening = pupil.asin()
+    let rings = [(0.0f64, 1.0f64), (opening * 0.55, 1.0), (opening, 1.0), ((opening + 1.4) / 2.0, 1.0), (1.4, 1.0), (1.72, 1.2)]
+    for side in carving.SIDES {
+        a.at((side * at.0, at.1, at.2), (0.0, 0.0, side * lean)) { mut a =>
+            a.sheet([carving.path(FACETS + 1) { i =>
+                let (turn, reach) = ((i % FACETS).to_f64() / FACETS.to_f64() * carving.TAU, open.sin() * wide * size)
+                (side * open.cos() * size * 0.62, turn.cos() * reach, turn.sin() * reach)
+            } for (open, wide) in rings], carving.FLAT, 80.0) { ring, _ => if ring > 3 { carving.Skin { color: rim } } else { carving.Skin { color: if ring > 1 { iris } else { INK }, look: .Gloss } } }
+            a.ball(size * 0.27, (side * size * 0.52, -size * 0.36, size * 0.42), carving.WHITE, 1, look: .Glow)
+        }
+    }
+}
+
+fn speckle(at: (f64, f64, f64), size: f64, seed: f64) -> f64 {
+    let (u, v, w) = (at.0 / size + seed * 3.1, at.1 / size + seed * 1.7, at.2 / size + seed)
+    ((u * 1.9 + (v * 1.3 + w).sin() * 1.4).sin() + (v * 2.1 + (w * 1.7 + u).sin() * 1.2).sin() + (w * 1.6 + u * 0.7).sin()) / 3.0
+}

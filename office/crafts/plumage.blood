@@ -1,0 +1,83 @@
+namespace crafts.pets
+
+@derive(Copy) struct Plume { near: (f64, f64, f64), flow: (f64, f64, f64), long: f64, wide: f64, heart: u32, rim: u32 }
+
+@derive(Copy) struct Wing { from: (f64, f64, f64), to: (f64, f64, f64), reach: f64, rows: u64, abreast: (f64, f64), long: f64, wide: (f64, f64) }
+
+@derive(Copy) struct Horn { y: f64, z: f64, wide: f64, tall: f64, dye: u32 }
+
+const VANE: [(f64, f64); 7] = [(0.0, -0.5), (0.42, -1.0), (0.8, -0.8), (1.0, 0.0), (0.8, 0.8), (0.42, 1.0), (0.0, 0.5)]
+const BLADE: [(f64, f64); 10] = [(0.0, 0.0), (0.5, 0.0), (0.92, 0.0), (0.0, -0.55), (0.5, -0.95), (0.92, -0.75), (0.0, 0.55), (0.5, 0.95), (0.92, 0.75), (1.0, 0.0)]
+const LIFTS: f64 = 0.22
+
+fn skin_of(is_tinted: bool) -> carving.Skin { if is_tinted { painted() } else { bare() } }
+
+fn plumes(mut a: carving.Carver, lumps: [Lump], all: [Plume], is_tinted: bool = false) {
+    let (points, dyes, patches): (Vec<(f64, f64, f64)>, Vec<u32>, Vec<crafts.Patch>) = ([], [], [])
+    for plume in all {
+        let root = settle(lumps, plume.near)
+        let way = along_the_skin(plume.flow, root.out)
+        let (side, first) = (crafts.cross(way, root.out), points.len())
+        for (i, (down, across)) in carving.numbered(carving.joined([(0.5f64, 0.0f64)], VANE)) {
+            let spot = settle(lumps, moved(moved(root.point, way, down * plume.long), side, across * plume.wide))
+            points.push(moved(spot.point, spot.out, (down + (1.0 - across.abs()) * 0.3) * plume.wide * LIFTS))
+            dyes.push(if i > 0 && down > 0.5 { plume.rim } else { plume.heart })
+        }
+        for i in 0..VANE.len() { patches.push(crafts.Patch { corners: [first, first + 1 + (i + 1) % VANE.len(), first + 1 + i], skin: skin_of(is_tinted) }) }
+    }
+    crafts.dyed(mut a, points, patches, .None, 80.0, dyes)
+}
+
+fn Wing.plumes(wing: Wing, tones: (f64) -> (u32, u32)) -> Vec<Plume> {
+    let (all, along): (Vec<Plume>, (f64, f64, f64)) = ([], crafts.between(wing.from, wing.to))
+    for side in carving.SIDES {
+        for row in 0..wing.rows {
+            let share = row.to_f64() / (wing.rows - 1).to_f64()
+            let (count, (heart, rim)) = (carving.rounded(carving.mix(wing.abreast.0, wing.abreast.1, share)), tones(share))
+            for i in 0..count.to_u64() {
+                let turn = -0.45 + (i.to_f64() + (row % 2).to_f64() * 0.5) / count * 2.1
+                let (x, y, z) = moved(wing.from, along, share)
+                all.push(Plume { near: (side * (x + turn.cos() * wing.reach), y + turn.sin() * wing.reach, z), flow: (side * along.0, along.1, along.2), long: wing.long, wide: carving.mix(wing.wide.0, wing.wide.1, share), heart, rim })
+            }
+        }
+    }
+    all
+}
+
+fn blade(mut a: carving.Carver, root: (f64, f64, f64), tip: (f64, f64, f64), out: (f64, f64, f64), wide: f64, heart: u32, rim: u32, is_tinted: bool = false) {
+    let way = crafts.between(root, tip)
+    let side = carving.unit_of(crafts.cross(way, out))
+    let points = [moved(moved(moved(root, way, down), side, across * wide), out, (1.0 - across.abs()) * wide * LIFTS) for (down, across) in BLADE]
+    let faces: Vec<Vec<u64>> = [[0, 1, 4, 3], [1, 2, 5, 4], [2, 9, 5], [0, 6, 7, 1], [1, 7, 8, 2], [2, 8, 9]]
+    let patches = [crafts.Patch { corners: face.clone(), skin: skin_of(is_tinted) } for face in faces]
+    for face in faces { patches.push(crafts.Patch { corners: crafts.reversed([corner + BLADE.len() for corner in face]), skin: skin_of(is_tinted) }) }
+    crafts.dyed(mut a, crafts.chained([points, [moved(point, out, -wide * 0.06) for point in points]]), patches, .None, 80.0, [if i % BLADE.len() < 3 { heart } else { rim } for i in 0..BLADE.len() * 2])
+}
+
+fn beak(mut a: carving.Carver, rings: [Horn]) {
+    let (points, dyes, last): (Vec<(f64, f64, f64)>, Vec<u32>, u64) = ([], [], rings.len() - 1)
+    for i in 0..rings.len() {
+        let (ring, before, after) = (rings[i], rings[if i == 0 { 0 } else { i - 1 }], rings[std.num.min(i + 1, last)])
+        let (_, back, up) = carving.unit_of((0.0, before.z - after.z, after.y - before.y))
+        for step in 0..FACETS {
+            let turn = step.to_f64() / FACETS.to_f64() * carving.TAU
+            points.push((turn.sin() * ring.wide, ring.y - back * turn.cos() * ring.tall, ring.z - up * turn.cos() * ring.tall))
+            dyes.push(ring.dye)
+        }
+    }
+    let patches = [{
+        let next = if i % FACETS == FACETS - 1 { i + 1 - FACETS } else { i + 1 }
+        crafts.Patch { corners: [i, i + FACETS, next + FACETS, next], skin: carving.Skin { color: INK, look: .Gloss } }
+    } for i in 0..last * FACETS]
+    crafts.dyed(mut a, points, patches, .None, 80.0, dyes)
+}
+
+fn grip(mut a: carving.Carver, hip: (f64, f64, f64), perch: (f64, f64, f64), radius: f64, thick: f64, color: u32) {
+    let ((x, y, z), round) = (perch, radius + thick)
+    for side in carving.SIDES {
+        a.tube([(side * hip.0, hip.1, hip.2), (side * x, y, z + round)], thick * 1.25, color, 6, smooth: .Some(80.0))
+        for ahead in carving.SIDES { for spread in carving.SIDES {
+            a.tube([(side * x + spread * thick * (0.6 + turn * 0.75), y - ahead * turn.sin() * round, z + turn.cos() * round) for turn in [0.0f64, 0.7, 1.5, 2.3]], thick * 0.85, color, 5, smooth: .Some(80.0))
+        } }
+    }
+}

@@ -1,0 +1,168 @@
+namespace crafts.pottery
+
+const RINGS: u64 = 16
+const LEAST: f64 = 0.02
+const MOST: f64 = 0.16
+const WALL: f64 = 0.011
+const VOLUME: f64 = 0.0016
+const TALLEST: f64 = 0.46
+const SOLID_WALL: f64 = 0.03
+const LUMP: f64 = 0.075
+const DIGITS: f64 = 35.0
+const FINGERS: f64 = 0.13
+const PRESSES: f64 = 0.075
+const RISES: f64 = 0.42
+const RELAXES: f64 = 5.0
+const STEEPEST: f64 = 0.55
+const HANDS_PER_SECOND: f64 = 0.5
+const TICK_MS: u64 = 20
+const TICK: f64 = 0.02
+const CENTRING_MS: u64 = 5000
+const THROWING_MS: u64 = 26000
+const ONE_POT_MS: u64 = 38000
+const STROKES: f64 = 5.0
+const PITCHES: f64 = 9.0
+const NOTE_MS: u64 = 200
+const PHRASE_MS: u64 = 3200
+const HUMS_EVERY_MS: u64 = 64000
+const MISSING: u64 = 3
+
+@derive(Copy) pub struct Clay { pub radii: [f64; 16], pub raised: f64 }
+
+@derive(Copy, Eq, Show) pub struct Note { pub pitch: u64, pub at: u64, pub lasts: u64 }
+
+@derive(Copy) pub struct Wheel { pub clay: Clay, pub level: f64, pub pressure: f64 }
+
+pub fn lump() -> Clay {
+    let radii: [f64; 16] = [LUMP; 16]
+    for i in 0..RINGS { radii[i] = LUMP * (1.0 - 0.34 * (i.to_f64() / 15.0).pow(3.0)) }
+    Clay { radii, raised: 0.0 }
+}
+
+fn inner_radius(radius: f64, raised: f64) -> f64 { (radius - carving.mix(SOLID_WALL, WALL, raised)).max(0.004) }
+
+pub fn Clay.height(clay: Clay) -> f64 {
+    let area = 0.0f64
+    for radius in clay.radii { area += (radius * radius - clay.raised * inner_radius(radius, clay.raised).pow(2.0)) / RINGS.to_f64() }
+    (VOLUME / (carving.PI * area)).min(TALLEST)
+}
+
+pub fn Clay.radius(clay: Clay, level: f64) -> f64 {
+    let along = crafts.within(level) * 15.0
+    let i = std.num.min(14, along.to_u64())
+    let share = along - i.to_f64()
+    let (a, b, c, d) = (clay.radii[if i == 0 { 0 } else { i - 1 }], clay.radii[i], clay.radii[i + 1], clay.radii[std.num.min(15, i + 2)])
+    (b + 0.5 * share * (c - a + share * (2.0 * a - 5.0 * b + 4.0 * c - d + share * (3.0 * (b - c) + d - a)))).max(LEAST).min(MOST)
+}
+
+fn Clay.shaped(clay: Clay, level: f64, push: f64, lift: f64) -> Clay {
+    let (touch, pressed): ([f64; 16], [f64; 16]) = ([0.0; 16], [0.0; 16])
+    for i in 0..RINGS {
+        touch[i] = (-((i.to_f64() / 15.0 - level) / FINGERS).pow(2.0)).exp()
+        pressed[i] = (clay.radii[i] + push * PRESSES * touch[i] * TICK).max(LEAST).min(MOST)
+    }
+    let (radii, steepest) = (pressed, clay.height() / 15.0 / STEEPEST)
+    for i in 0..RINGS {
+        let middle = (pressed[if i == 0 { 0 } else { i - 1 }] + pressed[std.num.min(15, i + 1)]) / 2.0
+        radii[i] += (middle - pressed[i]) * RELAXES * TICK * touch[i]
+        if i > 0 { radii[i] = radii[i].max(radii[i - 1] - steepest).min(radii[i - 1] + steepest) }
+    }
+    Clay { radii, raised: crafts.within(clay.raised + lift.max(0.0) * RISES * TICK) }
+}
+
+pub fn Clay.written(clay: Clay) -> [u64; 17] {
+    let digits: [u64; 17] = [carving.rounded(clay.raised * DIGITS).to_u64(); 17]
+    for i in 0..RINGS { digits[i] = carving.rounded((clay.radii[i] - LEAST) / (MOST - LEAST) * DIGITS).to_u64() }
+    digits
+}
+
+pub fn clay_from(digits: [u64; 17]) -> Clay {
+    let radii: [f64; 16] = [0.0; 16]
+    for i in 0..RINGS { radii[i] = carving.mix(LEAST, MOST, digits[i].to_f64() / DIGITS) }
+    Clay { radii, raised: digits[RINGS].to_f64() / DIGITS }
+}
+
+pub fn Clay.is_open(clay: Clay) -> bool { clay.raised > 0.3 }
+
+pub fn Wheel.fresh() -> Wheel { Wheel { clay: lump(), level: 0.5, pressure: 0.0 } }
+
+pub fn Wheel.pressed(wheel: Wheel, up: f64, out: f64, from: u64, to: u64) -> Wheel {
+    let now = wheel
+    for _ in from / TICK_MS..to / TICK_MS {
+        let level = crafts.within(now.level + up * HANDS_PER_SECOND * TICK)
+        let clay = if level == now.level && out == 0.0 { now.clay } else { now.clay.shaped(level, out, (level - now.level) / TICK) }
+        now = Wheel { clay, level, pressure: out.abs() }
+    }
+    now
+}
+
+fn clay_of(form: [(f64, f64)], wide: f64 = 1.0) -> Clay {
+    let radii: [f64; 16] = [0.0; 16]
+    for i in 0..RINGS {
+        let (level, next): (f64, u64) = (i.to_f64() / 15.0, 1)
+        while form[next].0 < level { next += 1 }
+        let ((from, low), (to, high)) = (form[next - 1], form[next])
+        radii[i] = carving.mix(low, high, crafts.eased((level - from) / (to - from))) * wide
+    }
+    Clay { radii, raised: 1.0 }
+}
+
+pub fn form_of(seed: u64) -> Clay {
+    let forms: Vec<Vec<(f64, f64)>> = [
+        [(0.0, 0.052), (0.32, 0.108), (0.62, 0.085), (0.82, 0.034), (1.0, 0.05)], [(0.0, 0.045), (0.3, 0.075), (0.65, 0.112), (0.88, 0.07), (1.0, 0.078)],
+        [(0.0, 0.06), (0.2, 0.095), (0.45, 0.06), (0.75, 0.045), (1.0, 0.07)], [(0.0, 0.042), (0.4, 0.09), (0.8, 0.125), (1.0, 0.14)],
+        [(0.0, 0.05), (0.5, 0.058), (0.78, 0.075), (0.9, 0.04), (1.0, 0.044)], [(0.0, 0.055), (0.25, 0.118), (0.5, 0.122), (0.75, 0.07), (1.0, 0.066)],
+    ]
+    clay_of(forms[seed % 6], 0.92 + (seed * 7 % 5).to_f64() * 0.04)
+}
+
+pub fn old_pots() -> Vec<Clay> {
+    let forms: Vec<Vec<(f64, f64)>> = [
+        [(0.0, 0.05), (0.4, 0.11), (0.75, 0.07), (1.0, 0.05)], [(0.0, 0.07), (0.3, 0.12), (0.7, 0.045), (1.0, 0.075)], [(0.0, 0.045), (0.5, 0.075), (0.8, 0.13), (1.0, 0.12)],
+        [(0.0, 0.06), (0.25, 0.09), (0.55, 0.05), (1.0, 0.085)], [(0.0, 0.055), (0.35, 0.055), (0.7, 0.1), (1.0, 0.045)],
+        [(0.0, 0.04), (0.3, 0.1), (0.6, 0.06), (0.85, 0.1), (1.0, 0.08)], [(0.0, 0.09), (0.35, 0.13), (0.7, 0.09), (1.0, 0.13)],
+    ]
+    [clay_of(form) for form in forms]
+}
+
+pub fn thrown_by_the_master(now: u64, seed: u64) -> Wheel {
+    let (age, goal) = (now % ONE_POT_MS, form_of(now / ONE_POT_MS + seed))
+    if age < CENTRING_MS { return Wheel { clay: lump(), level: 0.55 + 0.15 * (crafts.seconds(age) * 1.4).sin(), pressure: 0.7 } }
+    let done = ((age - CENTRING_MS).to_f64() / THROWING_MS.to_f64()).min(1.0)
+    let (start, share) = (lump(), crafts.eased(done))
+    let radii = goal.radii
+    for i in 0..RINGS { radii[i] = carving.mix(start.radii[i], goal.radii[i], share) }
+    Wheel { clay: Clay { radii, raised: (done * 1.35).min(1.0) }, level: if done == 1.0 { 1.0 } else { done * STROKES % 1.0 }, pressure: if done == 1.0 { 0.0 } else { 0.6 } }
+}
+
+fn pitch_of(radius: f64) -> u64 { carving.rounded((MOST / radius).ln() / (MOST / LEAST).ln() * PITCHES).to_u64() }
+
+pub fn Clay.song(clay: Clay) -> Vec<Note> {
+    let song: Vec<Note> = []
+    for (i, radius) in carving.numbered(clay.radii) {
+        let (pitch, last) = (pitch_of(radius), song.len())
+        if last > 0 && song[last - 1].pitch == pitch { song[last - 1].lasts += NOTE_MS } else { song.push(Note { pitch, at: i * NOTE_MS, lasts: NOTE_MS }) }
+    }
+    song
+}
+
+pub fn Clay.cues(clay: Clay, who: str) -> Vec<crafts.Cue> { [crafts.Cue { sound: "$who ${note.pitch}", at: note.at } for note in clay.song()] }
+
+pub fn Clay.sings_like(clay: Clay, old: Clay) -> bool {
+    let (furthest, off): (u64, u64) = (0, 0)
+    for i in 0..RINGS {
+        let (mine, its) = (pitch_of(clay.radii[i]), pitch_of(old.radii[i]))
+        let by = std.num.max(mine, its) - std.num.min(mine, its)
+        furthest = std.num.max(furthest, by)
+        if by > 0 { off += 1 }
+    }
+    clay.raised > 0.85 && furthest <= 1 && off <= 5
+}
+
+pub fn hummed_by_the_master() -> Vec<crafts.Cue> {
+    let cues: Vec<crafts.Cue> = []
+    for (i, old) in carving.numbered(old_pots()) {
+        if i != MISSING { for note in old.song() { cues.push(crafts.Cue { sound: "hum ${note.pitch}", at: i * PHRASE_MS + note.at }) } }
+    }
+    cues
+}

@@ -1,0 +1,148 @@
+namespace crafts.pets
+
+const PIG_COUNT: u64 = 3
+const DUCHESS: u64 = 1
+const PIG_EARS: [u32; 3] = [0xa35a2c, 0xe3ac68, 0x43322b]
+const LAP_RADIUS: f64 = 2.85
+const LAPS: f64 = 4.0
+const TROT: f64 = 0.75
+const GALLOP: f64 = 1.3
+const BEHIND: f64 = 0.36
+const LINES_UP: f64 = 1.6
+const JOINS: f64 = -0.62 * carving.PI
+const HIDEOUT: (f64, f64, f64) = (-4.48, MEADOW_FLOOR, -6.55)
+const MEAL: Swell = Swell { rise: 1.4, until: 19.0, gone: 21.0 }
+const HIDING: Swell = Swell { rise: 0.5, until: 6.0, gone: 9.0 }
+const STROKES: i64 = 6
+const STAYS_NEAT_MS: u64 = 72000000
+const ASIDE_WITHIN: f64 = 0.6
+const ASIDE_BY: f64 = 0.42
+const POPCORN: f64 = 1.9
+const HALF_HOUR: f64 = 1800.0
+const EXPRESS_RESTS: f64 = 240.0
+const EXPRESS_BURST: f64 = 9.0
+const EXPRESS_WALKS: f64 = 6.0
+const SHY: Swell = Swell { rise: 0.35, until: 4.0, gone: 7.0 }
+const FED: Swell = Swell { rise: 1.0, until: 5.0, gone: 6.5 }
+
+fn lap() -> Track {
+    track(carving.path(72) { i =>
+        let turn = JOINS + 0.9 + i.to_f64() / 72.0 * carving.TAU
+        on_ring(turn, LAP_RADIUS, 0.0)
+    }, true)
+}
+
+fn entry() -> Track {
+    let (door, floor, out) = (MEADOW.door, MEADOW_FLOOR, MEADOW.z1 + MEADOW_RAMP)
+    track([(door, floor, MEADOW.z1 - 1.3), (door, floor, MEADOW.z1), (door, 0.0, out), (door + 0.3, 0.0, out + 0.35), (-3.2, 0.0, -2.75), on_ring(JOINS + 0.9, LAP_RADIUS, 0.0)], false)
+}
+
+fn line() -> Track { track([(-1.75, 0.0, -0.75), (-0.9, 0.0, -1.55), (0.6, 0.0, -1.95), (1.85, 0.0, -2.35), (2.9, 0.0, -3.4), (3.08, 0.0, -4.6), (3.05, 0.0, -6.9), (2.85, 0.0, -8.3)], false) }
+
+fn Life.last_lap(life: Life) -> f64 { life.entry.length + LAPS * life.lap.length }
+
+fn Life.home(life: Life) -> f64 { life.last_lap() + life.entry.length }
+
+fn Life.trail(life: Life, way: f64) -> Stride {
+    if way < life.entry.length { return life.entry.stride(way) }
+    if way < life.last_lap() { return Stride { way, ..life.lap.stride(way - life.entry.length) } }
+    let back = life.entry.stride(life.home() - way)
+    Stride { at: back.at, look: back.look + carving.PI, way }
+}
+
+fn Life.lead(life: Life, gate: Option<Deed>, clock: f64) -> Option<f64> {
+    if gate is .Some(opened) {
+        let gone = since(gate, clock)
+        let way = if opened.much > 0 { opened.much.to_f64() / 100.0 + gone * GALLOP } else { (gone - LINES_UP) * TROT }
+        if way < life.home() + PIG_COUNT.to_f64() * BEHIND + LINES_UP * TROT { return .Some(way) }
+    }
+    .None
+}
+
+pub fn Life.are_pigs_out(life: Life, care: Care, now: u64) -> bool { life.lead(care.gate, crafts.seconds(now)).is_some() }
+
+pub fn Life.call_pigs_home(life: Life, mut care: Care, now: u64) {
+    if life.lead(care.gate, crafts.seconds(now)) is .Some(lead) {
+        if lead > life.entry.length + PIG_COUNT.to_f64() * BEHIND && lead < life.last_lap() {
+            let left = ((life.last_lap() - lead) / life.lap.length).floor()
+            care.gate = .Some(Deed { at: now, much: carving.rounded((lead + left * life.lap.length) * 100.0).to_i64() })
+        }
+    }
+}
+
+fn grass_at(i: u64, count: i64) -> (f64, f64, f64) {
+    let own = i.to_i64()
+    (MEADOW.x0 + 0.42 + chance([own, count, 3]) * 0.5, MEADOW_FLOOR, MEADOW.z0 + 1.15 + (i.to_f64() + chance([own, count, 4])) / PIG_COUNT.to_f64() * (MEADOW.z1 - MEADOW.z0 - 1.45))
+}
+
+fn Life.pig_at(life: Life, i: u64, clock: f64, care: Care) -> Stride {
+    let (grazing, _) = stroll(clock, 11.0, i.to_f64() / PIG_COUNT.to_f64(), 0.34) { count => grass_at(i, count) }
+    let place = i.to_f64() - 1.0
+    let table = Stride { at: (MEADOW.x1 - 0.17, MEADOW_FLOOR, metres(care.lettuce) + place * 0.24), look: carving.UP }
+    let hidden = Stride { at: (HIDEOUT.0, HIDEOUT.1, HIDEOUT.2 + place * 0.16), look: carving.UP }
+    let at_home = grazing.toward(table, MEAL.at(since(care.lettuce, clock))).toward(hidden, HIDING.at(since(care.pigs_scared, clock)))
+    if life.lead(care.gate, clock) is .Some(lead) {
+        let (way, home) = (lead - i.to_f64() * BEHIND, life.home())
+        if way < 0.0 { at_home.toward(life.trail(0.0), 0.0f64.max(1.0 + way / (LINES_UP * TROT))) } else if way < home { life.trail(way) } else { life.trail(home).toward(at_home, 1.0f64.min((way - home) / (LINES_UP * TROT))) }
+    } else { at_home }
+}
+
+fn step_aside(pig: Stride, feet: [(f64, f64, f64)]) -> Stride {
+    let (x, up, z) = pig.at
+    if up > 0.05 { return pig }
+    for foot in feet {
+        let away = level_apart(pig.at, foot)
+        if away < ASIDE_WITHIN {
+            let push = (1.0 - away / ASIDE_WITHIN) * ASIDE_BY / away.max(0.05)
+            return Stride { at: (x + (x - foot.0) * push, up, z + (z - foot.2) * push), ..pig }
+        }
+    }
+    pig
+}
+
+fn Life.in_the_meadow(life: Life, mut pieces: Vec<crafts.Piece>, care: Care, feet: [(f64, f64, f64)], clock: f64) {
+    let (is_out, is_neat, bites) = (life.lead(care.gate, clock).is_some(), care.strokes((clock * 1000.0).to_u64()) == STROKES, 0.0f64.max(1.0 - since(care.lettuce, clock) / 19.0))
+    for (i, breed) in [(0u64, "biscuit"), (1, "duchess"), (2, "pip")] {
+        let (own, gait) = (i.to_f64(), gait(clock) { then => step_aside(life.pig_at(i, then, care), feet) })
+        let patter = 1.0f64.min(gait.speed * 3.0)
+        let nibble = if bites > 0.0 && !is_out && gait.speed < 0.1 { (clock * 21.0 + own).sin() * 0.09 + 0.2 } else { (clock * 1.3 + own * 2.0).sin() * 0.05 + if gait.speed < 0.05 { 0.22 * 0.0f64.max((clock * 0.5 + own * 2.2).sin()) } else { 0.0 } }
+        let jump = round_at(gait.way, POPCORN)
+        let hop = if is_out && jump.since < 0.4 && chance([i.to_i64(), jump.count, 51]) < 0.3 { 0.0f64.max((jump.since * carving.TAU / 0.8).sin()) * 0.09 } else { 0.0 }
+        let (step, (x, up, z)) = ((gait.way * 46.0).sin(), gait.at)
+        let slope = if up > 0.01 && up < MEADOW_FLOOR - 0.01 { 0.5 * gait.heading.cos() * 1.0f64.min(gait.speed * 4.0) } else { 0.0 }
+        let root = standing((x, up + step.abs() * 0.008 * patter + hop, z), gait.heading, pitch: slope - hop * 2.0)
+        let sway = Bend { turn: (0.0, step * 0.05 * patter, step * 0.04 * patter), size: breath(clock, own).size }
+        let head = root.holding((0.0, 0.112, 0.12), turn: (nibble, (clock * 0.7 + own * 3.0).sin() * 0.24 * (1.0 - patter), 0.0))
+        pieces.push(root.holding((0.0, 0.092, 0.0), sway).shown(if i != DUCHESS { "pig_$breed" } else if is_neat { "pig_groomed" } else { "pig_scruffy" }))
+        pieces.push(head.shown("pig_${breed}_head"))
+        pieces.push(head.shown("pig_snout"))
+        pieces.push(head.holding((0.0, 0.036, -0.008), turn: (0.0f64.max((clock * 1.9 + own * 2.6).sin() - 0.86) * 2.6 * (clock * 38.0).sin() - 0.25 * patter, 0.0, 0.0)).shown("pig_ears").painted(PIG_EARS[i]))
+        pieces.push(head.holding((0.0, 0.014, 0.048), blink(clock, own)).shown("pig_eyes"))
+        for (along, way) in [(0.085f64, 0.7f64), (-0.095, -0.7)] { pieces.push(root.holding((0.0, 0.05, along), turn: (step * way * patter, 0.0, 0.0)).shown("pig_feet")) }
+        if i == DUCHESS && is_neat { pieces.push(head.shown("pig_bow")) }
+    }
+    let swings = if is_out { 1.0 - (-6.0 * since(care.gate, clock)).exp() } else { 0.0 }
+    pieces.push(crafts.piece("pets/meadow_gate", (MEADOW.door - MEADOW.door_wide / 2.0, MEADOW_FLOOR, MEADOW.z1), swings * 1.75))
+    if bites > 0.0 { pieces.push(crafts.Piece { size: (0.5 + bites * 0.7, 0.4 + bites * 0.8, 0.5 + bites * 0.7), ..crafts.piece("pets/lettuce", (MEADOW.x1 - 0.07, MEADOW_FLOOR + 0.01, metres(care.lettuce))) }) }
+}
+
+fn Life.express_at(life: Life, clock: f64) -> Stride {
+    let half = round_at(clock, HALF_HOUR)
+    let burst = round_at(half.since, EXPRESS_BURST)
+    let share = 1.0f64.min((burst.count.to_f64() + 1.0f64.min(burst.since / EXPRESS_WALKS)) * EXPRESS_BURST / (HALF_HOUR - EXPRESS_RESTS))
+    let is_outward = half.count % 2 == 0
+    let way = if is_outward { share } else { 1.0 - share } * life.line.length
+    Stride { at: life.line.at(way), look: life.line.heading(way) + if is_outward { 0.0 } else { carving.PI }, way: share * life.line.length }
+}
+
+fn Life.on_the_line(life: Life, mut pieces: Vec<crafts.Piece>, touched: Option<Deed>, clock: f64) {
+    let (stride, is_fed) = (life.express_at(clock), touched is .Some(done) && done.much == LEAF)
+    let (shy, fed) = (if is_fed { 0.0 } else { SHY.at(since(touched, clock)) }, if is_fed { FED.at(since(touched, clock)) } else { 0.0 })
+    let (pace, tucked) = ((stride.way * 260.0).sin() * 0.5 * (1.0 - shy), (1.0 - shy * 0.3, 1.0 - shy * 0.3, 1.0 - shy * 0.4))
+    let root = standing((stride.at.0, -0.03 * shy, stride.at.2), stride.look, roll: pace * 0.06)
+    let head = root.holding((0.0, 0.07, 0.13), Bend { turn: (-0.2 - fed * 0.25 + (clock * 9.0).sin() * 0.12 * fed, (clock * 0.4).sin() * 0.35 * (1.0 - fed), 0.0), shift: (0.0, 0.0, -0.06 * shy), size: tucked })
+    pieces.push(root.holding((0.0, 0.075, 0.0), breath(clock * 0.5, 0.0, 0.006)).shown("tortoise"))
+    pieces.push(head.shown("tortoise_head"))
+    pieces.push(head.holding((0.0, 0.03, 0.058), blink(clock * 0.6, 2.0)).shown("tortoise_eyes"))
+    for (along, way) in [(0.09f64, 1.0f64), (-0.09, -1.0)] { pieces.push(root.holding((0.0, 0.055, along), turn: (pace * way, 0.0, 0.0), size: tucked).shown("tortoise_feet")) }
+}

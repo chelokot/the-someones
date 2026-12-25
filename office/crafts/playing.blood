@@ -1,0 +1,218 @@
+namespace crafts.records
+
+const SPIN: f64 = 33.3 / 60.0 * carving.TAU
+const ARM_RESTS: f64 = -0.42
+const GROOVES: (f64, f64) = (0.02, 0.3)
+const NEEDLE_MS: u64 = 900
+const SIDE_MS: u64 = 180000
+const SLIDE_MS: u64 = 1400
+const FLIPS: f64 = 7.0
+const LEAN: (f64, f64) = (-0.2, 0.36)
+const BARREL_RADIUS: f64 = 0.27
+const BARREL_TOOTH: f64 = 0.15
+const PIN_STEPS: u64 = 16
+const TEETH: u64 = 9
+const STEP_MS: u64 = 210
+const ROUNDS: u64 = 2
+const STEP_ANGLE: f64 = carving.TAU / PIN_STEPS.to_f64()
+const FIRST_TUNE: [u64; 16] = [64, 4, 32, 4, 128, 4, 32, 4, 64, 4, 32, 8, 128, 4, 1, 16]
+const PAINTS: [u32; 8] = [RED, TEAL, HONEY, 0x7a5fb0, 0x4d8f5a, 0xd9709a, 0x3f78b5, 0xe88a4a]
+const FIRST_WORDS: [str; 8] = ["Copper", "Paper", "Sunday", "Tin", "Velvet", "Little", "Backyard", "Rooftop"]
+const LAST_WORDS: [str; 8] = ["Rain", "Parade", "Waltz", "Clockwork", "Fireflies", "Kettle", "Postcard", "Tram"]
+
+@derive(Copy, Eq, Show) pub enum Recording { Album(u64), Own([u64; 16]) }
+
+@derive(Copy) pub struct Crate { from: f64, pub shows: u64, since: u64 }
+
+@derive(Copy, Eq, Show) pub struct Deck { pub on: Option<Recording> = .None, pub since: u64 = 0 }
+
+@derive(Copy, Eq, Show) pub struct Decks { pub decks: [Deck; 2], pub live: u64, pub slid: Option<u64> = .None }
+
+@derive(Copy) pub struct Beat { pub beats: f64, pub loudness: f64 }
+
+@derive(Copy, Eq, Show) pub struct MusicBox { pub pins: [u64; 16], pub step: u64 = 0, pub tooth: u64 = 4 }
+
+fn key_of(pins: [u64; 16]) -> u64 {
+    let key: u64 = 7
+    for row in pins { key = (key * 31 + row) % 1000003 }
+    key
+}
+
+pub fn Recording.title(recording: Recording) -> str {
+    match recording {
+        .Album(album) => albums()[album].title.clone(),
+        .Own(pins) => "${FIRST_WORDS[key_of(pins) % 8]} ${LAST_WORDS[key_of(pins) / 8 % 8]}",
+    }
+}
+
+pub fn Recording.label(recording: Recording) -> u32 {
+    match recording {
+        .Album(album) => albums()[album].label,
+        .Own(pins) => PAINTS[key_of(pins) % 8],
+    }
+}
+
+fn Recording.beat_seconds(recording: Recording) -> f64 {
+    match recording {
+        .Album(album) => 60.0 / albums()[album].tempo,
+        .Own(_) => crafts.seconds(STEP_MS * 2),
+    }
+}
+
+pub fn Recording.sleeve(recording: Recording, at: (f64, f64, f64), turn: f64) -> crafts.Piece {
+    match recording {
+        .Album(album) => put(sleeve_of(album), at, turn),
+        .Own(_) => put("sleeve_own", at, turn).painted(recording.label()),
+    }
+}
+
+pub fn Recording.carried(recording: Recording, at: (f64, f64, f64), yaw: f64) -> crafts.Piece {
+    let (tilt, middle) = (-0.62f64, SLEEVE_SIDE / 2.0)
+    let ahead = 0.38 + middle * tilt.sin()
+    recording.sleeve((at.0 + yaw.sin() * ahead, at.1 + 1.05 - middle * tilt.cos(), at.2 + yaw.cos() * ahead), yaw + carving.PI).leaning(tilt)
+}
+
+pub fn Crate.still() -> Crate { Crate { from: 0.0, shows: 0, since: 0 } }
+
+fn Crate.front(crate: Crate, now: u64) -> f64 { crate.shows.to_f64() + (crate.from - crate.shows.to_f64()) * (-FLIPS * crafts.seconds(now - crate.since)).exp() }
+
+pub fn Crate.flip(crate: Crate, now: u64) -> Crate { Crate { from: crate.front(now), shows: (crate.shows + 1) % 10, since: now } }
+
+pub fn Crate.pieces(crate: Crate, bin: Bin, now: u64, offered: f64) -> Vec<crafts.Piece> {
+    let (front, (x, up, z)) = (crate.front(now), bin.at)
+    [{
+        let n = i.to_f64()
+        let (passed, shown) = (crafts.eased(crafts.within(front - n)), (1.0 - (front - n).abs()).max(0.0) * offered)
+        let ahead = (4.5 - n) * 0.05 + (passed - 0.5) * 0.05
+        put(sleeve_of(album), (x + bin.turn.sin() * ahead, up + shown * SLEEVE_SIDE * 0.42, z + bin.turn.cos() * ahead), bin.turn).leaning(carving.mix(LEAN.0, LEAN.1, passed))
+    } for (i, album) in carving.numbered(bin.albums)]
+}
+
+pub fn Decks.empty() -> Decks { Decks { decks: [Deck {}, Deck {}], live: 0 } }
+
+pub fn Decks.slide(decks: Decks, to: u64, now: u64) -> Decks { Decks { decks: decks.decks, live: to, slid: .Some(now) } }
+
+pub fn Decks.swap(decks: Decks, deck: u64, held: Option<Recording>, now: u64) -> (Decks, Option<Recording>) {
+    let next = decks
+    next.decks[deck] = Deck { on: held, since: now }
+    (if held.is_some() && decks.decks[1 - deck].on.is_none() && decks.live != deck { next.slide(deck, now) } else { next }, decks.decks[deck].on)
+}
+
+fn Decks.crossfade(decks: Decks, now: u64) -> f64 {
+    let gone = if decks.slid is .Some(at) { crafts.eased(crafts.within((now - at).to_f64() / SLIDE_MS.to_f64())) } else { 1.0 }
+    ((1 - decks.live).to_f64() - gone).abs()
+}
+
+pub fn Decks.loudness(decks: Decks, deck: u64, now: u64) -> f64 { ((decks.crossfade(now) - deck.to_f64()).abs() * carving.UP).cos() }
+
+pub fn Decks.beat(decks: Decks, now: u64) -> Option<Beat> {
+    let loudest: Option<Beat> = .None
+    for (i, deck) in carving.numbered(decks.decks) {
+        let loudness = decks.loudness(i, now)
+        if deck.on is .Some(recording) && !(loudest is .Some(beat) && beat.loudness >= loudness) {
+            loudest = .Some(Beat { beats: (crafts.seconds(now - deck.since) - crafts.seconds(NEEDLE_MS)) / recording.beat_seconds(), loudness })
+        }
+    }
+    loudest
+}
+
+pub fn Decks.pieces(decks: Decks, now: u64) -> Vec<crafts.Piece> {
+    let pieces: Vec<crafts.Piece> = [put("fader", (PIT_X + (decks.crossfade(now) * 2.0 - 1.0) * 0.05, CONSOLE_H + 0.104 - PIT_DEPTH, PIT_Z + 0.11))]
+    for (i, deck) in carving.numbered(decks.decks) {
+        let ((x, up, z), arm) = (deck_at(i), ARM_RESTS)
+        if deck.on is .Some(recording) {
+            let age = now - deck.since
+            let groove = carving.mix(GROOVES.0, GROOVES.1, (age % SIDE_MS).to_f64() / SIDE_MS.to_f64())
+            arm = carving.mix(ARM_RESTS, groove, crafts.eased(crafts.within(age.to_f64() / NEEDLE_MS.to_f64())))
+            pieces.push(put("disc", (x - 0.03, up + 0.01, z), -crafts.seconds(age) * SPIN).painted(recording.label()))
+        }
+        pieces.push(put("arm", (x + 0.2, up + 0.045, z - 0.14), arm))
+    }
+    pieces
+}
+
+pub fn Beat.swing(beat: Beat) -> f64 { (beat.beats * carving.PI).sin() }
+
+pub fn Beat.hit(beat: Beat) -> f64 { (beat.beats * carving.PI).cos().abs().pow(3.0) }
+
+pub fn Beat.light(beat: Beat) -> f64 { PIT_LIGHT * (1.0 + (beat.hit() - 0.5) * 0.36 * beat.loudness) }
+
+pub fn Beat.nod(beat: Beat) -> f64 { beat.hit() * 0.16 }
+
+pub fn Beat.sway(beat: Beat) -> f64 { beat.swing() * 0.05 }
+
+pub fn Beat.keeper(beat: Beat) -> crafts.Hands {
+    let hit = beat.hit()
+    crafts.Hands { right: crafts.arm(0.2, 1.06 + hit * 0.04, 0.34, (0.0, -1.0, 0.0), 0.3), left: crafts.arm(-0.12, 1.12 + hit * 0.05, 0.36, (0.0, -1.0, 0.0), 0.5) }
+}
+
+pub fn dancing(beat: Option<Beat>) -> crafts.Piece {
+    let (swing, hit) = if beat is .Some(felt) { (felt.swing(), felt.hit()) } else { (0.0f64, 0.0f64) }
+    put("dancer", (3.2, TABLE_TILL + hit * 0.02, -3.15), -carving.UP).leaning(0.0, swing * 0.34)
+}
+
+pub fn MusicBox.wound() -> MusicBox { MusicBox { pins: FIRST_TUNE } }
+
+pub fn MusicBox.has(drum: MusicBox, step: u64, tooth: u64) -> bool { drum.pins[step] >> tooth & 1 == 1 }
+
+pub fn MusicBox.at_step(drum: MusicBox, step: u64) -> MusicBox { MusicBox { step: step % PIN_STEPS, ..drum } }
+
+pub fn MusicBox.at_tooth(drum: MusicBox, tooth: u64) -> MusicBox { MusicBox { tooth: tooth % TEETH, ..drum } }
+
+pub fn MusicBox.pinned(drum: MusicBox) -> MusicBox {
+    let pins = drum.pins
+    pins[drum.step] ^= 1 << drum.tooth
+    MusicBox { pins, ..drum }
+}
+
+pub fn MusicBox.cut(drum: MusicBox) -> Recording { .Own(drum.pins) }
+
+pub fn MusicBox.cues(drum: MusicBox) -> Vec<crafts.Cue> {
+    let cues: Vec<crafts.Cue> = []
+    for at in 0..PIN_STEPS * ROUNDS {
+        for tooth in 0..TEETH { if drum.has(at % PIN_STEPS, tooth) { cues.push(crafts.Cue { sound: "comb tooth ${tooth + 1}", at: at * STEP_MS }) } }
+    }
+    cues
+}
+
+pub fn MusicBox.pieces(drum: MusicBox, cranked: Option<u64>, is_worked: bool) -> Vec<crafts.Piece> {
+    let turned = if cranked is .Some(age) { carving.UP + age.to_f64() / STEP_MS.to_f64() * STEP_ANGLE } else { 0.75 + drum.step.to_f64() * STEP_ANGLE }
+    let pieces: Vec<crafts.Piece> = [put("barrel", MUSIC_BOX, carving.PI).leaning(turned)]
+    for step in 0..PIN_STEPS {
+        for tooth in 0..TEETH { if drum.has(step, tooth) { pieces.push(on_the_barrel("pin", turned, step, tooth)) } }
+    }
+    if is_worked && cranked.is_none() { pieces.push(on_the_barrel("cursor", turned, drum.step, drum.tooth)) }
+    pieces
+}
+
+fn on_the_barrel(model: str, turned: f64, step: u64, tooth: u64) -> crafts.Piece {
+    put(model, (MUSIC_BOX.0 - (tooth.to_f64() - 4.0) * BARREL_TOOTH, MUSIC_BOX.1, MUSIC_BOX.2), carving.PI).leaning(turned - step.to_f64() * STEP_ANGLE)
+}
+
+fn flipping(now: f64) -> crafts.Hands {
+    let pull = (crafts.within(now * 2.8) * carving.PI).sin()
+    crafts.Hands { right: crafts.arm(0.08, 1.02 + pull * 0.05, 0.5 - pull * 0.14, (0.0, -0.3, -1.0), 0.6), left: crafts.arm(-0.16, 0.94, 0.4, (0.4, -0.9, 0.0), 0.2) }
+}
+
+fn setting_the_needle(now: f64) -> crafts.Hands { crafts.Hands { right: crafts.arm(0.2 - 0.1 * crafts.eased(crafts.within(now * 1.1)), 1.08 - 0.04 * crafts.within(now), 0.4, (-0.3, -0.9, 0.0), 0.8) } }
+
+fn cranking(now: f64) -> crafts.Hands {
+    let turn = now / crafts.seconds(STEP_MS) * STEP_ANGLE
+    crafts.Hands { right: crafts.arm(0.42, 1.0 + turn.cos() * 0.2, 0.4 + turn.sin() * 0.2, (-1.0, 0.0, 0.0), 0.9), left: crafts.arm(-0.2, 0.96, 0.36, (0.0, -1.0, 0.0), 0.2) }
+}
+
+pub fn acts() -> Vec<crafts.Act> {
+    [
+        crafts.Act { name: "flip through a crate", spot: "bin", steps: [crafts.Step { name: "flip", lasts: 360, hands: flipping, cue: "sleeve flicks" }] },
+        crafts.Act { name: "take a record", spot: "bin", gives: ["record"], steps: [crafts.Step { name: "lift", lasts: 700, hands: crafts.lifting, cue: "sleeve slides out" }] },
+        crafts.Act {
+            name: "play a record", spot: "deck", needs: ["record"],
+            steps: [crafts.Step { name: "lay it", lasts: 700, hands: crafts.putting_down }, crafts.Step { name: "lower the needle", lasts: NEEDLE_MS, hands: setting_the_needle, cue: "needle drops" }],
+        },
+        crafts.Act { name: "slide the crossfader", spot: "deck", steps: [crafts.Step { name: "slide", lasts: SLIDE_MS, hands: setting_the_needle }] },
+        crafts.Act { name: "set a pin", spot: "music box", steps: [crafts.Step { name: "press", lasts: 250, hands: flipping, cue: "pin clicks" }] },
+        crafts.Act { name: "crank the music box", spot: "music box", steps: [crafts.Step { name: "crank", lasts: PIN_STEPS * STEP_MS * ROUNDS, hands: cranking }] },
+        crafts.Act { name: "cut the record", spot: "music box", gives: ["record"], steps: [crafts.Step { name: "press", lasts: 1600, hands: crafts.putting_down, cue: "record is stamped" }] },
+        crafts.Act { name: "ring the till", spot: "till", steps: [crafts.Step { name: "ring", lasts: 500, hands: setting_the_needle, cue: "till rings" }] },
+    ]
+}

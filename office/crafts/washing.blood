@@ -1,0 +1,195 @@
+namespace crafts.laundrette
+
+const DYES: [u32; 12] = [0xf6f1e6, 0xd8433c, 0xee8a3c, 0xf3c545, 0x6fae5a, 0x3fa39a, 0x3d79c2, 0x7a5bb5, 0xe88aa8, 0x3a4256, 0x9a6b4a, 0xb9c4c9]
+const DYE_NAMES: [str; 12] = ["white", "red", "orange", "yellow", "green", "teal", "blue", "violet", "pink", "charcoal", "brown", "grey"]
+const POWDER_NAMES: [str; 3] = ["rose", "mint", "sun"]
+const PILES: [[u64; 5]; 3] = [[0, 1, 0, 6, 3], [8, 0, 5, 7, 2], [4, 0, 3, 11, 1]]
+const FAST_COLOURS: f64 = 0.22
+const MOST_IN_A_DRUM: u64 = 6
+const MOST_SPOONS: u64 = 4
+const FILLED_MS: u64 = 3000
+const WASHED_MS: u64 = 16000
+const RINSED_MS: u64 = 20000
+const SPUN_MS: u64 = 30000
+const DONE_MS: u64 = 33000
+const HUM_MS: u64 = 1900
+const REVERSES: f64 = 4.0
+const SLOW: f64 = carving.TAU * 0.55
+const FAST: f64 = carving.TAU * 2.6
+const OVERFLOWS: f64 = 1.2
+const FOAM_PER_SPOON: f64 = 0.55
+const WHEEL_SPEED: f64 = 2.4
+const LUMPS: u64 = 6
+const RAIL_DYES: [u64; 8] = [0, 6, 8, 11, 5, 1, 9, 3]
+const CHILDREN: f64 = 0.54
+
+@derive(Eq, Show) pub struct Drum { pub load: Vec<u64>, pub spoons: u64, pub started: Option<u64> }
+
+@derive(Copy, Eq, Show) pub enum Held { Nothing, Piece(u64), Soap(u64), Wash(u32) }
+
+@derive(Copy, Eq, Show) pub enum Phase { Loading, Filling, Washing, Rinsing, Spinning, Slowing, Done }
+
+pub fn Drum.empty() -> Drum { Drum { load: [], spoons: 0, started: .None } }
+
+pub fn Drum.phase(drum: Drum, now: u64) -> Phase {
+    if drum.started is .Some(start) {
+        let age = now - start
+        if age < FILLED_MS { .Filling } else if age < WASHED_MS { .Washing } else if age < RINSED_MS { .Rinsing } else if age < SPUN_MS { .Spinning } else if age < DONE_MS { .Slowing } else { .Done }
+    } else { .Loading }
+}
+
+pub fn Drum.press(drum: Drum, held: Held, now: u64) -> Option<(Drum, Held)> {
+    match (drum.phase(now), held) {
+        (.Loading, .Piece(dye)) if drum.load.len() < MOST_IN_A_DRUM => .Some((Drum { load: carving.joined(drum.load, [dye]), spoons: drum.spoons, started: .None }, .Nothing)),
+        (.Loading, .Soap(_)) if !drum.load.is_empty() && drum.spoons < MOST_SPOONS => .Some((Drum { load: drum.load.clone(), spoons: drum.spoons + 1, started: .None }, .Nothing)),
+        (.Loading, .Nothing) if !drum.load.is_empty() => .Some((Drum { load: drum.load.clone(), spoons: drum.spoons, started: .Some(now) }, .Nothing)),
+        (.Done, .Nothing) => .Some((Drum.empty(), .Wash(dyed_together(drum.load)))),
+        _ => .None,
+    }
+}
+
+pub fn Drum.sound(before: Drum, held: Held) -> str { if held is .Soap(_) { "pour the powder" } else if held is .Nothing && before.started is .None { "clunk" } else { "rustle" } }
+
+pub fn Drum.cues(drum: Drum) -> Vec<crafts.Cue> {
+    if drum.started is .None { return [] }
+    carving.joined(carving.joined([crafts.Cue { sound: "clunk", at: 0 }], crafts.spread_cues("drum hum", HUM_MS, HUM_MS, DONE_MS)), [crafts.Cue { sound: "wash is ready", at: DONE_MS }])
+}
+
+pub fn from_the_pile(pile: u64, taken: u64) -> Held { .Piece(PILES[pile][taken % 5]) }
+
+pub fn dyed_together(load: [u64]) -> u32 {
+    let colours = [DYES[dye] for dye in load if dye != 0]
+    if colours.is_empty() { return DYES[0] }
+    let count = colours.len().to_f64()
+    let strength = FAST_COLOURS.max(count / load.len().to_f64())
+    crafts.color_from(crafts.each_light { i =>
+        let sum = 0.0f64
+        for colour in colours { sum += (crafts.light_of(colour, i) + 0.02).ln() / count }
+        carving.mix(crafts.light_of(DYES[0], i), sum.exp() - 0.02, strength)
+    })
+}
+
+pub fn hang_up(rail: [u32], wash: u32) -> Vec<u32> { [colour for colour in carving.joined([wash], rail)[0..std.num.min(rail.len() + 1, RAIL_DYES.len())]] }
+
+pub fn drum_angle(seconds: f64) -> f64 {
+    let rolled = SLOW * REVERSES / carving.PI * (1.0 - (seconds.min(20.0) * carving.PI / REVERSES).cos())
+    let (sped, slowed) = (seconds.max(20.0).min(30.0) - 20.0, seconds.max(30.0).min(33.0) - 30.0)
+    rolled + FAST * sped * sped / 20.0 + FAST * (slowed - slowed * slowed / 6.0)
+}
+
+fn pressed(seconds: f64) -> f64 { crafts.within((seconds - 20.0) / 2.5).min(crafts.within((33.0 - seconds) / 1.5)) }
+
+pub fn foam_at(seconds: f64, spoons: u64) -> f64 { crafts.within((seconds - 3.0) / 9.0).min(crafts.within((22.0 - seconds) / 5.0)) * spoons.to_f64() * FOAM_PER_SPOON }
+
+fn rattle(seconds: f64) -> f64 { if seconds < 20.0 || seconds >= 30.0 { 0.0 } else { ((seconds - 20.0) / 10.0).pow(2.0) } }
+
+fn tumbling(seconds: f64, i: u64) -> (f64, f64, f64) {
+    let (place, reach, low, high) = (i.to_f64() / LUMPS.to_f64(), 0.215f64, 0.35 - carving.UP, 2.3f64)
+    let beat = seconds * 0.62 + place + (i.to_f64() * 9.1).sin() * 0.06
+    let share = beat - beat.floor()
+    let (drop, angle) = (((share - 0.62) / 0.38).max(0.0), low + (high - low) * (share / 0.62).min(1.0))
+    let x = if drop > 0.0 { carving.mix(high.cos(), low.cos(), drop) } else { angle.cos() } * reach
+    let y = if drop > 0.0 { carving.mix(high.sin(), low.sin(), drop * drop) } else { angle.sin() } * reach
+    let (press, on_wall) = (pressed(seconds), drum_angle(seconds) + place * carving.TAU)
+    (carving.mix(x, on_wall.cos() * 0.27, press), carving.mix(y, on_wall.sin() * 0.27, press), beat * 2.2 * (1.0 - press) + on_wall * press)
+}
+
+pub fn porthole(k: u64) -> (f64, f64, f64) {
+    (-INSIDE_SIDE + WASHERS_DEPTH, WASHERS_PLINTH + (k / WASHERS_COLUMNS).to_f64() * WASHERS_H + PORTHOLE_UP, -(WASHERS_FROM + ((k % WASHERS_COLUMNS).to_f64() + 0.5) * WASHERS_W))
+}
+
+pub fn Drum.pieces(drum: Drum, k: u64, now: u64) -> Vec<crafts.Piece> {
+    let (x, up, z) = porthole(k)
+    let is_shut = drum.phase(now) != .Loading && drum.phase(now) != .Done
+    let age = if drum.started is .Some(start) { crafts.seconds(now - start) } else { 0.0 }
+    let shaken = up + (age * 83.0 + k.to_f64()).sin() * 0.007 * rattle(age)
+    let all: Vec<crafts.Piece> = [
+        crafts.piece("laundrette/washer_drum", (x - 0.1, shaken, z), carving.UP).leaning(0.0, drum_angle(age)),
+        crafts.piece("laundrette/washer_door", (x + 0.005, shaken, z + HINGE), carving.UP - if is_shut { 0.0 } else { 1.9 + (k % 3).to_f64() * 0.12 }),
+    ]
+    let dyed = dyed_together(drum.load)
+    for i in 0..drum.load.len() {
+        let (across, high, roll) = if is_shut { tumbling(age, i) } else { (((i % 3).to_f64() - 1.0) * 0.15, -0.24 + (i / 3).to_f64() * 0.11, i.to_f64() * 1.3) }
+        let spot = (x - 0.26 - (i % 3).to_f64() * 0.12, up + high, z + across)
+        all.push(crafts.piece(if i % 3 == 1 { "laundrette/wash_twist" } else { "laundrette/wash_lump" }, spot, carving.UP).sized(0.86).leaning(0.0, roll).painted(if age > 9.5 { dyed } else { DYES[drum.load[i]] }))
+    }
+    let foam = foam_at(age, drum.spoons)
+    if foam > 0.0 {
+        for i in 0..4u64 {
+            let swell = foam.min(1.0) * (0.8 + 0.2 * (age * 2.0 + i.to_f64() * 2.0).sin())
+            all.push(crafts.piece("laundrette/foam", (x - 0.13, up - 0.27 + foam.min(1.0) * 0.06 * (i % 2).to_f64(), z - (i.to_f64() - 1.5) * 0.12), i.to_f64() * 1.7).sized(swell * 0.72))
+        }
+    }
+    for i in 0..9u64 {
+        let (n, column) = (i.to_f64(), (i % 3).to_f64())
+        let spilt = crafts.within((foam - OVERFLOWS) * 2.4 - n * 0.12)
+        let spot: (f64, f64, f64) = if i < 3 { (x + 0.06, (up - 0.33) * (1.0 - n * 0.28), z - (n - 1.0) * 0.16) } else { (x + 0.2 + column * 0.24, 0.0, z - (n - 5.5) * 0.17) }
+        if spilt > 0.0 { all.push(crafts.piece("laundrette/foam", spot, n * 2.1).sized(spilt * (1.1 + column * 0.35))) }
+    }
+    all
+}
+
+pub fn held_piece(held: Held, at: (f64, f64, f64), turn: f64) -> Option<crafts.Piece> {
+    match held {
+        .Nothing => .None,
+        .Piece(dye) => .Some(crafts.piece("laundrette/wash_twist", at, turn).painted(DYES[dye])),
+        .Soap(powder) => .Some(crafts.piece("laundrette/soap_scoop", at, turn).painted(POWDERS[powder])),
+        .Wash(colour) => .Some(crafts.piece("laundrette/wash_lump", at, turn).painted(colour)),
+    }
+}
+
+pub fn on_the_rail(rail: [u32], seconds: f64) -> Vec<crafts.Piece> {
+    let (straight, bend) = (RAIL_TO - RAIL_FROM - RAIL_HALF * 2.0, carving.PI * RAIL_HALF)
+    let length = (straight + bend) * 2.0
+    [{
+        let way = (i.to_f64() / RAIL_HANGERS * length + seconds * 0.16) % length
+        let along = way % (straight + bend)
+        let angle = (along - straight).max(0.0) / RAIL_HALF
+        let sign = if way < straight + bend { 1.0 } else { -1.0 }
+        let into = along.min(straight) + angle.sin() * RAIL_HALF
+        let clothes = ["laundrette/hung_tee", "laundrette/hung_coat", "laundrette/hung_dress"][i * 5 % 3]
+        crafts.piece(clothes, (RAIL_X + angle.cos() * RAIL_HALF * sign, RAIL_UP - 0.19, -((RAIL_FROM + RAIL_TO) / 2.0 + sign * (into - straight / 2.0))), sign * (carving.UP - angle) + (seconds * 1.7 + i.to_f64()).sin() * 0.05).sized(CHILDREN).painted(if i < rail.len() { rail[i] } else { DYES[RAIL_DYES[i]] })
+    } for i in 0..RAIL_HANGERS.to_u64()]
+}
+
+pub fn sheets(people: [(f64, f64)], seconds: f64) -> Vec<crafts.Piece> {
+    [{
+        let (row, half) = ((i / 2), (i % 2).to_f64())
+        let (x, z) = (LINES_FROM + 0.66 + half * 1.2, -LINES_INTO[row])
+        let push = 0.0f64
+        for (px, pz) in people { push -= (z - pz).signum() * (1.0 - (px - x).hypot(pz - z) / 0.75).max(0.0) }
+        crafts.piece("laundrette/wet_sheet", (x, LINES_UP, z)).leaning(push.max(-1.0).min(1.0) * 0.62 + (seconds * 0.9 + i.to_f64() * 1.7).sin() * 0.025).painted(DYES[[5u64, 0, 0, 8, 3, 0][i]])
+    } for i in 0..6u64]
+}
+
+pub fn wheel_speed(speed: f64, is_somebody_in: bool, dt: f64) -> f64 { speed + ((if is_somebody_in { WHEEL_SPEED } else { 0.0 }) - speed) * (dt * 1.5).min(1.0) }
+
+pub fn wheel(run: f64) -> crafts.Piece { crafts.piece("laundrette/dryer_wheel", (WHEEL_X, WHEEL_UP, -(INSIDE_BACK - WHEEL_HOUSE + 0.06))).leaning(0.0, run) }
+
+fn throwing(now: f64) -> crafts.Hands { crafts.both(0.13, 1.0 + 0.16 * (within_half(now) * carving.PI).sin(), 0.3 + 0.24 * within_half(now)) }
+
+fn within_half(now: f64) -> f64 { crafts.within(now * 2.0) }
+
+fn hanging(now: f64) -> crafts.Hands { crafts.both(0.2, 1.1 + 0.68 * crafts.eased(crafts.within(now * 0.9)), 0.28, 0.75) }
+
+fn running(now: f64) -> crafts.Hands {
+    let swing = (now * 7.0).sin()
+    crafts.Hands { right: crafts.arm(0.2, 1.05, 0.12 + swing * 0.2, (-1.0, 0.0, 0.0), 0.9), left: crafts.arm(-0.2, 1.05, 0.12 - swing * 0.2, (1.0, 0.0, 0.0), 0.9) }
+}
+
+pub fn acts() -> Vec<crafts.Act> {
+    [
+        crafts.Act { name: "take from the pile", spot: "pile", gives: ["dirty clothes"], steps: [crafts.Step { name: "take", lasts: 700, hands: crafts.lifting, cue: "rustle" }] },
+        crafts.Act { name: "throw it in", spot: "washers", needs: ["dirty clothes"], steps: [crafts.Step { name: "throw", lasts: 600, hands: throwing, cue: "rustle" }] },
+        crafts.Act { name: "pour the soap", spot: "washers", needs: ["soap"], steps: [crafts.Step { name: "pour", lasts: 900, hands: crafts.pouring, cue: "pour the powder" }] },
+        crafts.Act {
+            name: "wash", spot: "washers", needs: ["loaded drum"], gives: ["wet wash"],
+            steps: [
+                crafts.Step { name: "fill", lasts: FILLED_MS, cue: "clunk" }, crafts.Step { name: "wash", lasts: WASHED_MS - FILLED_MS, cue: "drum hum" },
+                crafts.Step { name: "rinse", lasts: RINSED_MS - WASHED_MS }, crafts.Step { name: "spin", lasts: SPUN_MS - RINSED_MS, cue: "rattle" }, crafts.Step { name: "slow down", lasts: DONE_MS - SPUN_MS },
+            ],
+        },
+        crafts.Act { name: "hang it up", spot: "rail", needs: ["wet wash"], gives: ["clean clothes"], steps: [crafts.Step { name: "hang", lasts: 1400, hands: hanging, cue: "rustle" }] },
+        crafts.Act { name: "run in the dryer", spot: "wheel", needs: ["wet wash"], gives: ["dry clothes"], steps: [crafts.Step { name: "run", lasts: 12000, hands: running, cue: "wheel turns" }] },
+    ]
+}

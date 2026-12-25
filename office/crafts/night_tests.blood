@@ -1,0 +1,107 @@
+namespace crafts.night_counter
+
+const PACE: f64 = 0.1
+
+struct Walk { at: (f64, f64, f64), is_on_the_floor: bool = true }
+
+fn Walk.to(mut walk: Walk, spot: (f64, f64, f64), bubble: Option<f64> = .None) {
+    let (from, paces) = (walk.at, (away(walk.at, spot) / PACE).to_u64() + 1)
+    for i in 1..=paces {
+        let (x, _, z) = lerp(from, spot, i.to_f64() / paces.to_f64())
+        if floor_under((x, walk.at.1, z), bubble) is .Some(up) {
+            walk.is_on_the_floor = walk.is_on_the_floor && walk.at.1 - up < STEP
+            walk.at = (x, up, z)
+        } else { walk.is_on_the_floor = false }
+    }
+}
+
+fn Walk.round(mut walk: Walk, to: f64) {
+    let (from, reach) = (walk.at.0.atan2(walk.at.2), walk.at.0.hypot(walk.at.2))
+    for share in crafts.shares(60) { walk.to(on_boards(from + (to - from) * share, reach)) }
+}
+
+fn waking_after(order: [str]) -> Waking {
+    let (waking, now): (Waking, u64) = (Waking.asleep(), 0)
+    for deed in order {
+        now += 5000
+        waking = match deed {
+            "lap" => waking.lap(now),
+            "tip" => waking.tip(now),
+            _ => waking.listen(now - PATIENCE_MS - 1, now),
+        }
+    }
+    waking
+}
+
+fn close(one: (f64, f64, f64), other: (f64, f64, f64), by: f64) -> bool { straight(one, other) < by }
+
+test "a guest can walk from the arrival up the ruler into the mortar, and by bubble and coil into the copper home" {
+    let (walk, ramp) = (Walk { at: START }, RAMP_WAY[0].0.atan2(RAMP_WAY[0].2))
+    walk.round(ramp)
+    for spot in RAMP_WAY { walk.to(spot) }
+    walk.to(raised(MORTAR_FOOT, BOWL_FLOOR))
+    assert walk.is_on_the_floor && close(walk.at, raised(MORTAR_FOOT, BOWL_FLOOR), 0.1)
+    for spot in [RAMP_WAY[2], RAMP_WAY[1], RAMP_WAY[0], on_boards(ramp, BOARDS_OUTER - 0.1)] { walk.to(spot) }
+    walk.round(BUBBLE_FOOT.0.atan2(BUBBLE_FOOT.2))
+    walk.to(BUBBLE_FOOT, .Some(0.0))
+    let top = bubble_up(BUBBLE_STAYS + BUBBLE_RISES)
+    walk.at = raised(BUBBLE_FOOT, BUBBLE_LOW + top)
+    for share in crafts.shares(CLIMB_STEPS * 4) { walk.to(climb_at(share), .Some(top)) }
+    assert walk.is_on_the_floor && is_home(walk.at)
+    walk.to((0.0, HOME_UP, 0.0))
+    assert walk.is_on_the_floor
+}
+
+test "without the bubble the coil is out of reach" {
+    assert floor_under(raised(BUBBLE_FOOT, 0.0), .None) == .Some(0.0)
+    assert LANDING_LEVEL > STEP * 4.0
+}
+
+test "the bubble starts and ends every round on the counter and moves without jumps" {
+    assert bubble_up(0) == 0.0 && bubble_up(BUBBLE_STAYS + BUBBLE_RISES + BUBBLE_WAITS + BUBBLE_SINKS) == 0.0
+    for i in 0..400u64 { assert (bubble_up(i * 50 + 50) - bubble_up(i * 50)).abs() < 0.3 }
+}
+
+test "song, heat and suds wake the bubble in any order, and only together" {
+    assert waking_after(["lap", "lap", "lap", "lap", "tip"]).awake().is_none()
+    assert waking_after(["listen", "tip", "lap", "lap", "lap"]).awake().is_none()
+    assert waking_after(["listen", "tip", "lap", "lap", "lap", "lap", "lap"]).awake() == .Some(30000)
+    assert waking_after(["lap", "tip", "lap", "tip", "lap", "lap", "listen"]).awake() == .Some(35000)
+}
+
+test "a lap is a full turn either way, however the steps are cut" {
+    for (count, way) in [(37u64, 1.0f64), (37, -1.0), (400, 1.0)] {
+        let (stirring, laps): (Stirring, u64) = (Stirring { angle: 0.0 }, 0)
+        for i in 1..=count {
+            let (next, is_round) = stirring.on((MORTAR_FOOT.0 + (way * i.to_f64() * 0.6).sin() * 2.0, BOWL_FLOOR, MORTAR_FOOT.2 + (way * i.to_f64() * 0.6).cos() * 2.0))
+            stirring = next
+            if is_round { laps += 1 }
+        }
+        assert laps == (count.to_f64() * 0.6 / 6.6).to_u64()
+    }
+}
+
+test "the cricket sings only to those who keep still beside it" {
+    let beside = on_boards(CRICKET_ANGLE, 19.0)
+    let (calm, running) = (Guest { at: beside, speed: 0.0 }, Guest { at: beside, speed: 2.0 })
+    assert is_listening(beside, [calm]) && !is_listening(beside, [calm, running]) && !is_listening(START, [calm])
+    assert Waking.asleep().listen(1000, 1000 + PATIENCE_MS).song.is_none()
+}
+
+test "the night sounds the same however time is cut" {
+    let waking = waking_after(["tip", "lap", "lap", "lap", "lap", "listen"])
+    for one in [waking, Waking.asleep()] {
+        let (parts, at): (Vec<str>, u64) = ([], 0)
+        while at < 60000 {
+            for sound in one.sounds(false, at, at + 48) { parts.push(sound.clone()) }
+            at += 48
+        }
+        assert parts == one.sounds(false, 0, 60000)
+    }
+}
+
+test "through the window a guest at home is a giant outside, and everywhere else a tiny one in the copper home" {
+    let (tiny, giant) = (likeness(START, 0.0), likeness((1.0, HOME_UP, 2.0), 0.0))
+    assert tiny.size == 1.0 / GROWN && is_home(tiny.at)
+    assert giant.size > GROWN && giant.at.0.hypot(giant.at.2) > BOARDS_OUTER
+}
