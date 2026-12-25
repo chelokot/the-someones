@@ -1,0 +1,111 @@
+namespace motion
+
+@derive(Copy, Eq, Show) pub enum Says {
+    Joy, Amusement, Grief, Offence, Despair, Anger, Closed, Impatience, Dismay, Interest, Fear, Cold, Surprise, Puzzled, Doubt, Tiredness, Respect, Agreement, Refusal, Shyness, Ease,
+    Greeting, Friendship, Love, Comfort, Secrecy, Quarrel, Help, Trust, Play, Hostility,
+}
+
+@derive(Copy) pub struct Beat { pub seconds: f64, pub share: f64, pub is_second: bool }
+
+pub struct Gesture {
+    pub name: str
+    pub says: Says
+    pub lasts: i64
+    pub is_held: bool = false
+    pub moves_in: i64 = 320
+    pub moves_out: i64 = 320
+    pub people: u64 = 1
+    pub apart: f64 = 0.0
+    pub aside: f64 = 0.0
+    pub is_beside: bool = false
+    pub touches: Option<Touch> = .None
+    pub attitude: fn(Beat) -> Attitude
+}
+
+@derive(Copy) pub struct Touch { pub first: i64, pub every: i64, pub times: i64, pub sounds: Sound }
+
+@derive(Copy, Eq, Show) pub enum Sound { Clap, Pat, Knock, Stomp, Rustle }
+
+@derive(Copy, Eq) pub struct Doing { pub began: i64, pub let_go: Option<i64> = .None }
+
+pub fn gestures() -> Vec<Gesture> {
+    let all = alone()
+    for some in [together(), dances()] { for gesture in some { all.push(gesture.clone()) } }
+    all
+}
+
+pub fn gesture(name: str) -> Option<Gesture> {
+    for each in gestures() { if each.name == name { return .Some(each.clone()) } }
+    .None
+}
+
+pub fn Gesture.ends(gesture: Gesture, doing: Doing) -> Option<i64> {
+    if !gesture.is_held { return .Some(doing.began + gesture.lasts) }
+    if doing.let_go is .Some(when) { .Some(when + gesture.moves_out) } else { .None }
+}
+
+pub fn Gesture.is_over(gesture: Gesture, doing: Doing, now: i64) -> bool { if gesture.ends(doing) is .Some(end) { now >= end } else { false } }
+
+pub fn Gesture.share(gesture: Gesture, doing: Doing, now: i64) -> f64 {
+    let comes = people.smooth(0.0, gesture.moves_in.to_f64(), (now - doing.began).to_f64())
+    if gesture.ends(doing) is .Some(end) { comes * people.smooth(0.0, gesture.moves_out.to_f64(), (end - now).to_f64()) } else { comes }
+}
+
+pub fn Gesture.beat(gesture: Gesture, doing: Doing, now: i64, is_second: bool = false) -> Beat {
+    let since = std.num.max(0, now - doing.began)
+    Beat { seconds: since.to_f64() / 1000.0, share: (if gesture.is_held { since % gesture.lasts } else { std.num.min(since, gesture.lasts) }).to_f64() / gesture.lasts.to_f64(), is_second }
+}
+
+pub fn Gesture.touches_between(gesture: Gesture, doing: Doing, from: i64, to: i64) -> i64 {
+    let .Some(Touch { first, every, times, .. }) = gesture.touches else { return 0 }
+    let last = if gesture.is_held { NO_END } else { times }
+    touched(first, every, last, to - doing.began) - touched(first, every, last, from - doing.began)
+}
+
+const NO_END: i64 = 1 << 40
+
+fn touched(first: i64, every: i64, times: i64, since: i64) -> i64 { if since < first { 0 } else { std.num.min(times, 1 + (since - first) / every) } }
+
+fn toward_from(from: people.V3, to: people.V3) -> f64 { (to.x - from.x).atan2(to.z - from.z) }
+
+fn ahead_of(place: people.Place, aside: f64, ahead: f64) -> people.V3 { place.at.plus(people.Turn.about(people.UP, place.yaw).apply(v(aside, 0.0, ahead))) }
+
+pub fn Gesture.partner_stands(gesture: Gesture, first: people.Place) -> people.Place {
+    if gesture.is_beside { people.Place { at: ahead_of(first, gesture.aside, gesture.apart), yaw: first.yaw } } else { people.Place { at: ahead_of(first, gesture.aside, gesture.apart), yaw: first.yaw + people.PI } }
+}
+
+pub fn Gesture.meet(gesture: Gesture, first: people.V3, second: people.V3) -> (people.Place, people.Place) {
+    let middle = first.toward(second, 0.5)
+    let across = toward_from(first, second)
+    let yaw = if gesture.is_beside { across - gesture.aside.atan2(gesture.apart) } else { across }
+    let own = people.Place { at: middle, yaw }
+    let stands = people.Place { at: ahead_of(own, -gesture.aside / 2.0, -gesture.apart / 2.0), yaw }
+    (stands, gesture.partner_stands(stands))
+}
+
+fn between(own: people.Place, other: people.V3, height: f64) -> people.Frame {
+    let yaw = toward_from(own.at, other)
+    people.Frame.of(own.at.toward(other, 0.5), people.Turn.about(people.UP, yaw), v(height, height, height))
+}
+
+pub fn Gesture.held(gesture: Gesture, beat: Beat) -> Attitude {
+    let shape = gesture.attitude
+    shape(beat)
+}
+
+pub fn Gesture.pose(gesture: Gesture, doing: Doing, now: i64, mut skeleton: people.Skeleton, feet: people.V3) {
+    let share = gesture.share(doing, now)
+    let attitude = gesture.held(gesture.beat(doing, now))
+    attitude.settle(mut skeleton, share)
+    attitude.reach(mut skeleton, feet, .None, people.Frame.of(feet, people.UNTURNED, people.ONE), share)
+}
+
+pub fn Gesture.pose_both(gesture: Gesture, doing: Doing, now: i64, mut first: people.Skeleton, first_stands: people.Place, mut second: people.Skeleton, second_stands: people.Place) {
+    let share = gesture.share(doing, now)
+    let (own, other) = (gesture.held(gesture.beat(doing, now)), gesture.held(gesture.beat(doing, now, true)))
+    own.settle(mut first, share)
+    other.settle(mut second, share)
+    let height = (first.scale + second.scale) / 2.0
+    own.reach(mut first, first_stands.at, .Some(second.frames(second_stands.at)), between(first_stands, second_stands.at, height), share)
+    other.reach(mut second, second_stands.at, .Some(first.frames(first_stands.at)), between(second_stands, first_stands.at, height), share)
+}

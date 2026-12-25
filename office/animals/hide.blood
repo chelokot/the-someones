@@ -1,0 +1,82 @@
+namespace animals
+
+struct Hide { figure: people.Figure, coarse: f64 }
+
+@derive(Copy) struct Cloth { fabric: people.Fabric, is_open: bool = false }
+
+fn Hide.new(coarse: f64) -> Hide { Hide { figure: people.Figure { position: [], normal: [], tone: [], skin: [], cloth: [], index: [] }, coarse } }
+
+fn Hide.is_far(hide: Hide) -> bool { hide.coarse >= 3.0 }
+
+fn Hide.fewer(hide: Hide, count: u64) -> u64 { std.num.max(3, (count.to_f64() / hide.coarse.sqrt()).to_u64()) }
+
+fn on_bone(bone: u64) -> Bind { Bind { from: bone, to: bone, share: 0.0 } }
+
+fn Hide.vertices(hide: Hide) -> u64 { hide.figure.position.len() / 4 }
+
+fn Hide.put(mut hide: Hide, at: people.V3, out: people.V3, color: u32, fabric: people.Fabric, bind: Bind, cloth: (f64, f64)) {
+    hide.figure.position.append_copy([people.packed(at.x), people.packed(at.y), people.packed(at.z), 0])
+    for value in [out.x, out.y, out.z, 0.0] { hide.figure.normal.push(people.nearest(value * 127.0).to_i8()) }
+    hide.figure.tone.append_copy([(color >> 16 & 255).to_u8(), (color >> 8 & 255).to_u8(), (color & 255).to_u8(), fabric.slot().to_u8()])
+    hide.figure.skin.append_copy([bind.from.to_u8(), bind.to.to_u8(), people.nearest(bind.share * 255.0).to_u8(), 0])
+    hide.figure.cloth.append_copy([people.packed(cloth.0), people.packed(cloth.1)])
+}
+
+fn Hide.weld(mut hide: Hide, flesh: Flesh, color: u64 -> u32) {
+    let first = hide.vertices()
+    for v in 0..flesh.points.len() { hide.put(flesh.points[v], flesh.outs[v], color(v), .Hair, flesh.binds[v], flesh.cloth[v]) }
+    for corner in flesh.triangles { hide.figure.index.push((first + corner).to_u16()) }
+}
+
+fn Hide.sheet(mut hide: Hide, rings: people.Rings, cloth: Cloth, color: (u64, u64) -> u32, bind: people.V3 -> Bind) {
+    let (first, wide, bands) = (hide.vertices(), rings.wide, rings.len() - 1)
+    let spans = if cloth.is_open { wide - 1 } else { wide }
+    let (faces, facing) = people.measure_faces(rings, spans)
+    for ring in 0..=bands {
+        for column in 0..=spans {
+            let (at, sum) = (column % wide, people.ORIGIN)
+            for band in (if ring == 0 { 0 } else { ring - 1 })..=std.num.min(bands - 1, ring) {
+                if !cloth.is_open || column > 0 { sum = sum.plus(faces[band * spans + (column + spans - 1) % spans]) }
+                if !cloth.is_open || column < spans { sum = sum.plus(faces[band * spans + column % spans]) }
+            }
+            let point = rings.points[ring * wide + at]
+            let out = sum.times(facing).unit()
+            hide.put(point, if out.size() == 0.0 { people.UP } else { out }, color(ring, at), cloth.fabric, bind(point), (column.to_f64() / spans.to_f64() * 0.1, ring.to_f64() * 0.01))
+        }
+    }
+    let row = spans + 1
+    for band in 0..bands {
+        for span in 0..spans {
+            let (a, b) = (first + band * row + span, first + band * row + span + 1)
+            let (c, d) = (b + row, a + row)
+            hide.triangle(a, b, c, facing)
+            hide.triangle(a, c, d, facing)
+        }
+    }
+}
+
+fn Hide.is_same_spot(hide: Hide, one: u64, other: u64) -> bool { [i for i in 0..3u64 if hide.figure.position[one * 4 + i] != hide.figure.position[other * 4 + i]].is_empty() }
+
+fn Hide.triangle(mut hide: Hide, a: u64, b: u64, c: u64, facing: f64) {
+    if hide.is_same_spot(a, b) || hide.is_same_spot(b, c) || hide.is_same_spot(a, c) { return }
+    for corner in if facing > 0.0 { [a, b, c] } else { [a, c, b] } { hide.figure.index.push(corner.to_u16()) }
+}
+
+fn Hide.tube(mut hide: Hide, path: [people.V3], radii: [f64], sides: u64, color: u32, fabric: people.Fabric, bone: u64, flat: f64 = 1.0, outs: [people.V3] = people.NO_GUIDE) {
+    hide.sheet(people.tube_rings(path, radii, hide.fewer(sides), flat, outs), Cloth { fabric }, { _, _ => color }, { _ => on_bone(bone) })
+}
+
+fn Hide.ball(mut hide: Hide, middle: people.V3, size: people.V3, rows: u64, sides: u64, color: u32, fabric: people.Fabric, bone: u64, swell: people.V3 -> f64) {
+    let rings = people.Rings.new()
+    let round = people.turns(hide.fewer(sides))
+    for up in people.steps(-people.HALF_PI, people.HALF_PI, hide.fewer(rows)) {
+        rings.add(round) { turn =>
+            let way = people.v3(turn.cos() * up.cos(), up.sin(), turn.sin() * up.cos())
+            let far = swell(way)
+            people.v3(middle.x + way.x * size.x * far, middle.y + way.y * size.y * far, middle.z + way.z * size.z * far)
+        }
+    }
+    hide.sheet(rings, Cloth { fabric }, { _, _ => color }, { _ => on_bone(bone) })
+}
+
+fn round(_: people.V3) -> f64 { 1.0 }

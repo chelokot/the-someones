@@ -1,0 +1,137 @@
+namespace motion
+
+@derive(Copy) pub enum On { Rest, Chest, Head, Between, Theirs(people.Bone) }
+
+@derive(Copy) pub struct Hand {
+    pub on: On = .Rest
+    pub at: people.V3 = people.ORIGIN
+    pub elbow_out: f64 = 0.35
+    pub palm: people.Palm = .Loose
+    pub fold: f64 = 0.0
+    pub thumb: f64 = 0.0
+}
+
+@derive(Copy) pub struct Face {
+    pub smile: f64 = 0.0
+    pub shut: f64 = 0.0
+    pub open: f64 = 0.0
+    pub looks_aside: f64 = 0.0
+    pub looks_down: f64 = 0.0
+}
+
+@derive(Copy) pub struct Attitude {
+    pub up: f64 = 0.0
+    pub drop: f64 = 0.0
+    pub ahead: f64 = 0.0
+    pub aside: f64 = 0.0
+    pub lean: f64 = 0.0
+    pub twist: f64 = 0.0
+    pub roll: f64 = 0.0
+    pub tucked: f64 = 0.0
+    pub steps: [people.V3; 2] = [people.ORIGIN; 2]
+    pub bend: people.V3 = people.ORIGIN
+    pub neck: people.V3 = people.ORIGIN
+    pub hands: [Hand; 2] = [Hand {}; 2]
+    pub face: Face = NEUTRAL
+}
+
+const NEUTRAL: Face = Face {}
+
+pub const RIGHT: u64 = 0
+pub const LEFT: u64 = 1
+
+const WAIST: f64 = people.HIP_HEIGHT * people.WAIST_ABOVE_HIP
+const TUCK_ACROSS: f64 = 0.12
+const TUCK_LOWER: f64 = 0.03
+const TUCK_AHEAD: f64 = 0.28
+const SHINS_APART: f64 = 0.05
+const CROSSES_FROM: f64 = 0.24
+const CROSSES_APART: f64 = 0.26
+const CROSSES_FOR: f64 = 0.42
+const KNEES_APART: f64 = 0.8
+const FOOT_ON_ITS_SIDE: f64 = 0.7
+const LASHES_FALL: f64 = people.LASH_HEIGHT * 2.2
+const EYES_HIDE: f64 = 0.6
+
+fn v(x: f64, y: f64, z: f64) -> people.V3 { people.v3(x, y, z) }
+
+fn on(on: On, at: people.V3, palm: people.V3, elbow_out: f64 = 0.35, fold: f64 = 0.12) -> Hand { Hand { on, at, elbow_out, palm: .Faces(palm), fold } }
+
+fn both(hand: f64 -> Hand) -> [Hand; 2] { [hand(-1.0), hand(1.0)] }
+
+fn wave(clock: f64, every: f64, late: f64 = 0.0) -> f64 { ((clock / every - late) * people.TAU).sin() }
+
+fn bend_further(mut joint: people.Joint, height: f64, by: people.V3) {
+    let turn = people.Turn.yxz(by.x, by.y, by.z)
+    let moved = v(0.0, height, 0.0).minus(turn.apply(v(0.0, height, 0.0)))
+    joint.at = joint.at.plus(joint.turn.apply(moved))
+    joint.turn = joint.turn.times(turn)
+}
+
+fn sole_turn(skeleton: people.Skeleton, side: f64) -> people.Turn { skeleton.joints[people.Bone.Body.slot()].turn.times(skeleton.leg_turn(side)).times(skeleton.joints[people.ankle_of(side).slot()].turn) }
+
+pub fn Attitude.settle(attitude: Attitude, mut skeleton: people.Skeleton, share: f64) {
+    if share <= 0.0 { return }
+    let planted = [(skeleton.ankle_at(skeleton.body_frame(people.ORIGIN), side), sole_turn(skeleton, side)) for side in people.SIDES]
+    let body = skeleton.joints[people.Bone.Body.slot()]
+    let hip = body.frame().point(v(0.0, people.HIP_HEIGHT, 0.0))
+    let facing = people.Turn.about(people.UP, body.turn.apply(people.AHEAD).x.atan2(body.turn.apply(people.AHEAD).z))
+    let moved = hip.plus(facing.apply(v(attitude.aside, attitude.up - attitude.drop, attitude.ahead)).times(share))
+    let turn = people.Turn.about(people.UP, attitude.twist * share).times(body.turn).times(people.Turn.about(people.RIGHT, attitude.lean * share)).times(people.Turn.about(people.AHEAD, attitude.roll * share))
+    skeleton.joints[people.Bone.Body.slot()] = people.Joint { at: moved.minus(turn.apply(v(0.0, people.HIP_HEIGHT, 0.0))), turn, ..body }
+    let inside = skeleton.body_frame(people.ORIGIN)
+    for i in 0..2 {
+        let (side, (ankle, sole)) = (people.SIDES[i], planted[i])
+        let from = CROSSES_FROM + i.to_f64() * CROSSES_APART
+        let crossed = people.smooth(from, from + CROSSES_FOR, attitude.tucked * share)
+        let stepped = inside.inside(ankle.plus(facing.apply(attitude.steps[i].along(people.UP, attitude.up)).times(share * skeleton.scale)))
+        let tucked = v(-side * TUCK_ACROSS, stepped.y - TUCK_LOWER, TUCK_AHEAD + side * SHINS_APART)
+        let toward = stepped.toward(tucked, crossed).along(people.UP, (0.045 + TUCK_AHEAD * 0.14) * (people.PI * crossed).sin()).minus(people.hip_of(side))
+        skeleton.place_ankle(side, toward)
+        let opened = people.Turn.about(toward.unit(), -side * KNEES_APART * crossed)
+        let leg = people.leg_of(side).slot()
+        skeleton.joints[leg].turn = opened.times(skeleton.joints[leg].turn)
+        skeleton.joints[people.ankle_of(side).slot()].turn = skeleton.leg_turn(side).back().times(turn.back()).times(sole).toward(people.Turn.about(people.RIGHT, FOOT_ON_ITS_SIDE), crossed)
+    }
+    bend_further(mut skeleton.joints[people.Bone.Spine.slot()], WAIST, attitude.bend.times(share))
+    bend_further(mut skeleton.neck, people.NECK_BASE, attitude.neck.times(share))
+    attitude.face.show(mut skeleton, share)
+}
+
+fn Face.show(face: Face, mut skeleton: people.Skeleton, share: f64) {
+    let (smile, lashes) = (people.Bone.Smile.slot(), people.Bone.Lashes.slot())
+    let curve = if face.smile < 0.0 { 1.0 + face.smile * 2.1 } else { 1.0 + face.smile * 0.9 }
+    skeleton.joints[smile].scale = skeleton.joints[smile].scale.toward(v(1.0 + face.smile * 0.22, curve, 1.0), share)
+    skeleton.joints[lashes].at = skeleton.joints[lashes].at.along(v(0.0, -LASHES_FALL, people.LID_LIFT), face.shut * share)
+    if face.shut * share >= EYES_HIDE { skeleton.are_eyes_seen = false }
+    let (gaze, mouth) = (people.Bone.Gaze.slot(), people.Bone.Mouth.slot())
+    skeleton.joints[gaze].turn = skeleton.joints[gaze].turn.toward(people.Turn.xyz(face.looks_down * people.EYE_SHARE, face.looks_aside * people.EYE_SHARE, 0.0), share)
+    if face.open * share > 0.04 {
+        skeleton.is_mouth_seen = true
+        skeleton.joints[mouth].scale = v(0.55 + face.open * 0.6, 0.2 + face.open * share * 1.25, 0.5)
+    }
+}
+
+fn spine_of(skeleton: people.Skeleton, feet: people.V3) -> people.Frame { skeleton.body_frame(feet).times(skeleton.joints[people.Bone.Spine.slot()].frame()) }
+
+fn head_of(skeleton: people.Skeleton) -> people.Frame { skeleton.neck.frame().times(skeleton.joints[people.Bone.Head.slot()].frame()) }
+
+pub fn hand_goes(mut skeleton: people.Skeleton, feet: people.V3, side: f64, hand: Hand, frame: people.Frame, share: f64) {
+    let spine = spine_of(skeleton, feet)
+    let palm = if hand.palm is .Faces(way) { people.Palm.Faces(spine.inside(spine.at.plus(frame.way(way))).unit()) } else { hand.palm }
+    skeleton.pose_arm(side, people.ArmPose { at: head_of(skeleton).inside(spine.inside(frame.point(hand.at))), is_by_head: true, elbow_out: hand.elbow_out, palm, fold: hand.fold, thumb: hand.thumb }, share)
+}
+
+pub fn Attitude.reach(attitude: Attitude, mut skeleton: people.Skeleton, feet: people.V3, theirs: Option<[people.Frame; 27]>, between: people.Frame, share: f64) {
+    if share <= 0.0 { return }
+    for i in 0..2 {
+        let (side, hand) = (people.SIDES[i], attitude.hands[i])
+        match hand.on {
+            .Rest => {},
+            .Chest => skeleton.pose_arm(side, people.ArmPose { at: hand.at, elbow_out: hand.elbow_out, palm: hand.palm, fold: hand.fold, thumb: hand.thumb }, share),
+            .Head => skeleton.pose_arm(side, people.ArmPose { at: hand.at, is_by_head: true, elbow_out: hand.elbow_out, palm: hand.palm, fold: hand.fold, thumb: hand.thumb }, share),
+            .Between => hand_goes(mut skeleton, feet, side, hand, between, share),
+            .Theirs(bone) => { if theirs is .Some(frames) { hand_goes(mut skeleton, feet, side, hand, frames[bone.slot()], share) } },
+        }
+    }
+}

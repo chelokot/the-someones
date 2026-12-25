@@ -1,0 +1,223 @@
+namespace animals
+
+pub const PELVIS: u64 = 0
+pub const LOIN: u64 = 1
+pub const CHEST: u64 = 2
+pub const NECK: u64 = 3
+pub const HEAD: u64 = 4
+pub const JAW: u64 = 5
+pub const LIDS: u64 = 6
+pub const EYES: u64 = 7
+pub const PUPIL: u64 = 8
+pub const EAR: u64 = 10
+pub const ARM: u64 = 12
+pub const FOREARM: u64 = 13
+pub const PAW: u64 = 14
+pub const THIGH: u64 = 18
+pub const SHIN: u64 = 19
+pub const HOCK: u64 = 20
+pub const TOES: u64 = 21
+pub const BUN: u64 = 26
+pub const TAIL: u64 = 28
+pub const FOUR_LEGGED: u64 = 33
+pub const ROW_TEXELS: u64 = FOUR_LEGGED * 3
+const WETNESS: u64 = people.ACCENTS_AT / 3
+const TAIL_LINKS: u64 = 5
+
+const LONGEST: f64 = 0.998
+const LID_TRAVEL: f64 = 1.36
+const EYES_SINK: f64 = 0.0045
+const JAW_OPENS: f64 = 0.62
+const BLADE_SLIDES: f64 = 0.032
+const RELAXED_ARM: f64 = 0.93
+
+fn right_twin(bone: u64) -> u64 {
+    if bone == PUPIL || bone == EAR { return bone + 1 }
+    if bone >= ARM && bone <= PAW { return bone + 3 }
+    if bone >= THIGH && bone <= TOES { bone + 4 } else { bone }
+}
+
+fn on_side(bone: u64, side: f64) -> u64 { if side > 0.0 { bone } else { right_twin(bone) } }
+
+@derive(Copy) pub struct Foot {
+    pub at: people.V3
+    pub lean: f64 = 0.0
+    pub turn: f64 = 0.0
+    pub out: f64 = 0.15
+    pub up: f64 = 0.25
+    pub tuck: f64 = 0.0
+    pub droop: f64 = 0.0
+    pub roll: f64 = 0.0
+}
+
+@derive(Copy) pub struct Pose {
+    pub at: people.V3
+    pub pelvis: people.V3 = people.ORIGIN
+    pub loin: people.V3 = people.ORIGIN
+    pub chest: people.V3 = people.ORIGIN
+    pub neck: people.V3 = people.ORIGIN
+    pub head: people.V3 = people.ORIGIN
+    pub feet: [Foot; 4]
+    pub tail: [(f64, f64); 5]
+    pub ears: [people.V3; 2] = [people.ORIGIN; 2]
+    pub shut: f64 = 0.04
+    pub yawn: f64 = 0.0
+    pub wide: f64 = 0.78
+    pub girth: people.V3 = people.ONE
+    pub bun: f64 = 0.01
+}
+
+fn Foot.mirrored(foot: Foot) -> Foot { Foot { at: flipped(foot.at), turn: -foot.turn, roll: -foot.roll, ..foot } }
+
+fn Foot.toward(a: Foot, b: Foot, share: f64) -> Foot {
+    Foot {
+        at: a.at.toward(b.at, share), lean: people.mix(a.lean, b.lean, share), turn: people.mix(a.turn, b.turn, share), out: people.mix(a.out, b.out, share),
+        up: people.mix(a.up, b.up, share), tuck: people.mix(a.tuck, b.tuck, share), droop: people.mix(a.droop, b.droop, share), roll: people.mix(a.roll, b.roll, share),
+    }
+}
+
+pub fn Pose.toward(a: Pose, b: Pose, share: f64) -> Pose {
+    if share <= 0.0 { return a }
+    if share >= 1.0 { return b }
+    let (feet, tail) = (a.feet, a.tail)
+    for i in 0..4 { feet[i] = a.feet[i].toward(b.feet[i], share) }
+    for i in 0..TAIL_LINKS { tail[i] = (people.mix(a.tail[i].0, b.tail[i].0, share), people.mix(a.tail[i].1, b.tail[i].1, share)) }
+    Pose {
+        at: a.at.toward(b.at, share), pelvis: a.pelvis.toward(b.pelvis, share), loin: a.loin.toward(b.loin, share), chest: a.chest.toward(b.chest, share),
+        neck: a.neck.toward(b.neck, share), head: a.head.toward(b.head, share), feet, tail,
+        ears: [a.ears[0].toward(b.ears[0], share), a.ears[1].toward(b.ears[1], share)],
+        shut: people.mix(a.shut, b.shut, share), yawn: people.mix(a.yawn, b.yawn, share), wide: people.mix(a.wide, b.wide, share),
+        girth: a.girth.toward(b.girth, share), bun: people.mix(a.bun, b.bun, share),
+    }
+}
+
+pub struct Anatomy { pub joints: Vec<people.V3>, pub fore: people.V3, pub hind: people.V3, pub half_body: f64, pub pupil: ((f64, f64), (f64, f64)) }
+
+pub struct Bones { pub frames: Vec<people.Frame>, pub rests: Vec<people.V3> }
+
+fn turned_by(angles: people.V3) -> people.Turn { people.Turn.yxz(angles.x, angles.y, angles.z) }
+
+fn foot_turn(pitch: f64, yaw: f64, roll: f64) -> people.Turn { people.Turn.about(people.UP, yaw).times(people.Turn.about(people.AHEAD, roll)).times(people.Turn.about(people.RIGHT, pitch)) }
+
+fn set_down(at: people.V3, turn: people.Turn) -> people.Frame { people.Frame.of(at, turn, people.ONE) }
+
+fn sized(frame: people.Frame, by: people.V3) -> people.Frame { people.Frame { right: frame.right.times(by.x), up: frame.up.times(by.y), ahead: frame.ahead.times(by.z), at: frame.at } }
+
+fn even(size: f64) -> people.V3 { people.v3(size, size, size) }
+
+fn hinge_of(top: people.V3, middle: people.V3, low: people.V3) -> people.V3 { middle.minus(top).cross(low.minus(top)).unit() }
+
+struct Link { from: people.V3, to: people.V3, hinge: people.V3 }
+
+fn Link.basis(link: Link) -> people.Frame {
+    let toward = link.to.minus(link.from).unit()
+    people.Frame { right: link.hinge, up: toward, ahead: link.hinge.cross(toward), at: link.from }
+}
+
+fn Link.moved_from(link: Link, rest: Link) -> people.Frame {
+    let (now, was) = (link.basis(), rest.basis())
+    people.Frame {
+        right: now.way(spot(was.right.x, was.up.x, was.ahead.x)), up: now.way(spot(was.right.y, was.up.y, was.ahead.y)),
+        ahead: now.way(spot(was.right.z, was.up.z, was.ahead.z)), at: link.from,
+    }
+}
+
+fn Bones.hang(mut bones: Bones, from: u64, bone: u64, angles: people.V3, long: f64) {
+    let away = bones.rests[bone].minus(bones.rests[from])
+    bones.frames[bone] = bones.frames[from].times(set_down(people.v3(away.x, away.y, away.z * long), turned_by(angles)))
+}
+
+pub fn Anatomy.bend(anatomy: Anatomy, pose: Pose) -> Bones {
+    let bones = Bones { frames: Vec.filled(FOUR_LEGGED, set_down(pose.at, turned_by(pose.pelvis))), rests: anatomy.joints.clone() }
+    let long = pose.girth.z
+    bones.hang(PELVIS, LOIN, pose.loin, long)
+    bones.hang(LOIN, CHEST, pose.chest, long)
+    bones.hang(CHEST, NECK, pose.neck, long)
+    bones.hang(NECK, HEAD, pose.head, long)
+    let below = bones.frames[LOIN].at
+    bones.frames[BUN] = people.Frame.of(people.v3(below.x, below.y * (1.0 - pose.bun), below.z), people.UNTURNED, even(pose.bun))
+    let shut = people.most(0.0, pose.shut)
+    let (open, sunk) = (pose.wide * (1.0 - shut), shut * shut * EYES_SINK)
+    bones.hang(HEAD, JAW, people.v3(pose.yawn * JAW_OPENS, 0.0, 0.0), 1.0)
+    bones.hang(HEAD, EYES, people.ORIGIN, 1.0)
+    bones.hang(HEAD, LIDS, people.ORIGIN, 1.0)
+    bones.frames[EYES] = bones.frames[EYES].times(set_down(people.v3(0.0, 0.0, -sunk), people.UNTURNED))
+    bones.frames[LIDS] = bones.frames[LIDS].times(set_down(people.v3(0.0, 0.0, -sunk * 0.6), people.Turn.about(people.RIGHT, pose.shut * LID_TRAVEL)))
+    let parent = PELVIS
+    for i in 0..TAIL_LINKS {
+        bones.hang(parent, TAIL + i, people.ORIGIN, 1.0)
+        bones.frames[TAIL + i] = set_down(bones.frames[TAIL + i].at, people.Turn.yxz(pose.tail[i].0, -pose.tail[i].1, 0.0))
+        parent = TAIL + i
+    }
+    let (across, tall) = anatomy.pupil
+    for i in 0..2 {
+        let side = SIDES[i]
+        bones.hang(HEAD, on_side(EAR, side), pose.ears[i], 1.0)
+        bones.hang(EYES, on_side(PUPIL, side), people.ORIGIN, 1.0)
+        bones.frames[on_side(PUPIL, side)] = sized(bones.frames[on_side(PUPIL, side)], people.v3(people.mix(across.0, across.1, open), people.mix(tall.0, tall.1, open), 1.0))
+        bones.plant(anatomy, pose.feet[i], side, true, pose.girth)
+        bones.plant(anatomy, pose.feet[i + 2], side, false, pose.girth)
+    }
+    for bone in [PELVIS, LOIN, CHEST] { bones.frames[bone] = sized(bones.frames[bone], pose.girth) }
+    bones
+}
+
+const SIDES: [f64; 2] = [1.0, -1.0]
+
+fn Bones.plant(mut bones: Bones, anatomy: Anatomy, foot: Foot, side: f64, is_fore: bool, girth: people.V3) {
+    let (upper, lower) = if is_fore { (on_side(ARM, side), on_side(FOREARM, side)) } else { (on_side(THIGH, side), on_side(SHIN, side)) }
+    let (paw, heel) = if is_fore { (on_side(PAW, side), on_side(PAW, side)) } else { (on_side(TOES, side), on_side(HOCK, side)) }
+    let trunk = if is_fore { CHEST } else { PELVIS }
+    let sole = if is_fore { anatomy.fore } else { anatomy.hind }
+    let turn = foot_turn(if is_fore { foot.lean } else { foot.droop }, foot.turn, foot.roll)
+    let under = if side > 0.0 { sole } else { flipped(sole) }
+    let joint = turn.apply(bones.rests[paw].minus(under)).plus(foot.at)
+    bones.frames[paw] = set_down(joint, turn)
+    let end = joint
+    if !is_fore {
+        let heel_turn = foot_turn(foot.lean, foot.turn, foot.roll)
+        end = joint.plus(heel_turn.apply(bones.rests[heel].minus(bones.rests[paw])))
+        bones.frames[heel] = set_down(end, heel_turn)
+    }
+    let reached = bones.reach(upper, lower, if is_fore { paw } else { heel }, trunk, end, side * foot.out, foot.up, is_fore, girth)
+    bones.frames[paw].at = joint.plus(reached.minus(end))
+    if !is_fore { bones.frames[heel].at = reached }
+    if foot.tuck > 0.0 { for bone in [upper, lower, paw] { bones.frames[bone] = sized(bones.frames[bone], even(1.0 - foot.tuck)) } }
+}
+
+fn Bones.reach(mut bones: Bones, upper: u64, lower: u64, last: u64, trunk: u64, end: people.V3, out: f64, up: f64, is_fore: bool, girth: people.V3) -> people.V3 {
+    let (high, middle, low) = (bones.rests[upper], bones.rests[lower], bones.rests[last])
+    let (a, b) = (middle.minus(high).size(), low.minus(middle).size())
+    let hung = high.minus(bones.rests[trunk])
+    let top = bones.frames[trunk].point(people.v3(hung.x * girth.x, hung.y * girth.y, hung.z * girth.z))
+    if is_fore {
+        let slack = end.minus(top).size() - (a + b) * RELAXED_ARM
+        top = top.along(end.minus(top).unit(), people.held(slack, -BLADE_SLIDES, BLADE_SLIDES))
+    }
+    let way = end.minus(top).unit()
+    let reach = people.least(end.minus(top).size(), (a + b) * LONGEST)
+    let reached = top.along(way, reach)
+    let shift = (reach * reach + a * a - b * b) / (2.0 * reach)
+    let pole = bones.frames[trunk].way(people.v3(out, up, if is_fore { -1.0 } else { 1.0 })).unit()
+    let aside = pole.along(way, -pole.dot(way)).unit()
+    let bent = top.along(way, shift).along(aside, people.most(0.0, a * a - shift * shift).sqrt())
+    let (hinge, rest_hinge) = (hinge_of(top, bent, reached), hinge_of(high, middle, low))
+    bones.frames[upper] = Link { from: top, to: bent, hinge }.moved_from(Link { from: high, to: middle, hinge: rest_hinge })
+    bones.frames[lower] = Link { from: bent, to: reached, hinge }.moved_from(Link { from: middle, to: low, hinge: rest_hinge })
+    reached
+}
+
+pub fn Bones.write(bones: Bones, root: people.Frame, dry: f64, mut row: Vec<f32>) {
+    for bone in 0..FOUR_LEGGED {
+        if bone >= bones.frames.len() || bone == WETNESS {
+            row.append_copy([0.0, 0.0, 0.0, dry.to_f32(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            continue
+        }
+        let people.Frame { right, up, ahead, at } = root.times(bones.frames[bone])
+        let rest = bones.rests[bone]
+        let moved = at.minus(right.times(rest.x).along(up, rest.y).along(ahead, rest.z))
+        for value in [right.x, up.x, ahead.x, moved.x, right.y, up.y, ahead.y, moved.y, right.z, up.z, ahead.z, moved.z] { row.push(value.to_f32()) }
+    }
+}
+
+pub fn Bones.place(bones: Bones, bone: u64, rest: people.V3) -> people.V3 { bones.frames[bone].point(rest.minus(bones.rests[bone])) }

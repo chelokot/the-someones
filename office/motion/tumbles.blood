@@ -1,0 +1,141 @@
+namespace motion
+
+struct Limbs { head: people.V3, arms: [people.V3; 2], elbows: [people.V3; 2], legs: [people.V3; 2], knees: [people.V3; 2] }
+
+const FLAILING: Limbs = Limbs { head: v(-0.45, 0.0, 0.3), arms: [v(-2.3, 0.0, -0.7), v(-1.5, 0.0, 0.9)], elbows: [v(-0.3, 0.0, 0.0), v(-0.7, 0.0, 0.0)], legs: [v(-0.55, 0.0, -0.12), v(-0.15, 0.0, 0.14)], knees: [v(0.7, 0.0, 0.0), v(0.3, 0.0, 0.0)] }
+const ON_THE_BACK: Limbs = Limbs { head: v(0.05, 0.55, 0.12), arms: [v(0.06, 0.0, -1.25), v(0.06, 0.0, 2.2)], elbows: [v(-0.1, 0.0, -0.5), v(-0.1, 0.0, 0.6)], legs: [v(-0.75, 0.0, -0.16), v(0.02, 0.0, 0.22)], knees: [v(1.35, 0.0, 0.0), v(0.06, 0.0, 0.0)] }
+const ON_THE_FACE: Limbs = Limbs { head: v(-0.1, 1.25, 0.0), arms: [v(-0.05, 0.0, -2.3), v(-0.05, 0.0, 1.1)], elbows: [v(-0.1, 0.0, -0.5), v(-0.1, 0.0, 0.4)], legs: [v(0.02, 0.0, -0.24), v(0.02, 0.0, 0.12)], knees: [v(0.08, 0.0, 0.0), v(0.5, 0.0, 0.0)] }
+const SITTING_UP: Limbs = Limbs { head: v(0.35, 0.0, 0.0), arms: [v(0.55, 0.0, -0.35), v(-1.95, 0.0, -0.25)], elbows: [v(-0.1, 0.0, 0.0), v(-1.75, 0.0, 0.0)], legs: [v(-1.5, 0.0, -0.18), v(-1.5, 0.0, 0.18)], knees: [v(0.5, 0.0, 0.0), v(0.25, 0.0, 0.0)] }
+const WOOZY: Limbs = Limbs { head: v(0.22, 0.0, 0.0), arms: [v(-0.35, 0.0, -0.5), v(-1.95, 0.0, -0.25)], elbows: [v(-0.3, 0.0, 0.0), v(-1.75, 0.0, 0.0)], legs: [v(0.0, 0.0, -0.08), v(0.0, 0.0, 0.08)], knees: [v(0.1, 0.0, 0.0), v(0.1, 0.0, 0.0)] }
+const UPRIGHT: Limbs = Limbs { head: people.ORIGIN, arms: [people.ORIGIN; 2], elbows: [v(-0.2, 0.0, 0.0); 2], legs: [people.ORIGIN; 2], knees: [people.ORIGIN; 2] }
+const DRAPED: Limbs = Limbs { head: v(0.62, 0.0, 0.0), arms: [v(-1.45, 0.0, -0.1), v(-1.45, 0.0, 0.1)], elbows: [v(-0.15, 0.0, 0.0); 2], legs: [v(-0.85, 0.0, -0.06), v(-0.85, 0.0, 0.06)], knees: [v(0.3, 0.0, 0.0); 2] }
+const CRADLED: Limbs = Limbs { head: v(0.2, -0.35, -0.2), arms: [v(-0.5, 0.0, 0.25), v(-0.9, 0.0, 0.2)], elbows: [v(-1.5, 0.0, 0.0), v(-1.2, 0.0, 0.0)], legs: [v(-1.35, 0.0, 0.02), v(-1.25, 0.0, -0.02)], knees: [v(1.45, 0.0, 0.0), v(1.35, 0.0, 0.0)] }
+
+pub const FALLS_MS: i64 = 700
+pub const RECOVERS_MS: i64 = 2600
+const TOPPLES: f64 = 0.78
+const ON_THE_FLOOR: f64 = 0.17
+const LIMBS_FOLLOW: f64 = 11.0
+const FLAILS: f64 = 21.0
+const SOLE_BELOW: f64 = people.HIP_HEIGHT - people.ANKLE_DROP
+const TUCKS_AHEAD: f64 = 0.7
+
+@derive(Copy, Eq) pub struct Fall { pub hit: i64, pub lies: i64, pub toward: i64, pub was_facing: i64 }
+
+@derive(Copy, Eq, Show) pub enum Downed { Standing, Falling, Lying, Rising }
+
+struct Laid { hip: people.V3, heading: f64, tilt: f64, roll: f64 }
+
+pub fn Fall.stage(fall: Fall, now: i64) -> Downed {
+    let since = now - fall.hit
+    if since < 0 || since >= FALLS_MS + fall.lies + RECOVERS_MS { .Standing } else if since < FALLS_MS { .Falling } else if since < FALLS_MS + fall.lies { .Lying } else { .Rising }
+}
+
+fn topple_share(since: i64) -> f64 {
+    let share = since.to_f64() / FALLS_MS.to_f64()
+    if share < TOPPLES { (people.most(0.0, share) / TOPPLES).pow(2.4) } else if share >= 1.0 { 1.0 } else { 1.0 - ((share - TOPPLES) / (1.0 - TOPPLES) * people.PI).sin() * 0.07 }
+}
+
+fn Fall.standing_roll(fall: Fall) -> f64 { people.turn_between(angle(fall.toward) + people.PI, angle(fall.was_facing)) }
+
+fn angle(milliradians: i64) -> f64 { milliradians.to_f64() / 1000.0 }
+
+pub fn Fall.is_on_the_back(fall: Fall) -> bool { fall.standing_roll().abs() <= people.HALF_PI }
+
+fn Fall.lying_roll(fall: Fall) -> f64 { if fall.is_on_the_back() { 0.0 } else { people.sign(fall.standing_roll()) * people.PI } }
+
+fn Fall.laid(fall: Fall, now: i64, scale: f64) -> Laid {
+    let (since, heading, tall) = (now - fall.hit, angle(fall.toward), people.HIP_HEIGHT * scale)
+    let away = v(heading.sin(), 0.0, heading.cos())
+    if since < FALLS_MS + fall.lies {
+        let share = topple_share(since)
+        let tilt = share * people.HALF_PI
+        return Laid { hip: away.times(tilt.sin() * tall).along(people.UP, tilt.cos() * tall + tilt.sin() * ON_THE_FLOOR), heading, tilt, roll: people.mix(fall.standing_roll(), fall.lying_roll(), people.smooth(0.0, 0.8, share)) }
+    }
+    let share = (since - FALLS_MS - fall.lies).to_f64() / RECOVERS_MS.to_f64()
+    let (over, sat, stood) = (people.smooth(0.02, 0.18, share), people.smooth(0.18, 0.42, share), people.smooth(0.5, 0.74, share))
+    let sway = (share * 22.0).sin() * 0.09 * sat * (1.0 - people.smooth(0.85, 1.0, share))
+    let turned = heading + people.turn_between(heading, angle(fall.was_facing) + people.PI) * stood
+    Laid { hip: away.times(tall * (1.0 - stood)).along(people.UP, people.mix(ON_THE_FLOOR, tall, stood)), heading: turned, tilt: people.mix(people.HALF_PI, 0.0, sat) + sway, roll: people.mix(fall.lying_roll(), 0.0, over) }
+}
+
+fn Limbs.toward(a: Limbs, b: Limbs, share: f64) -> Limbs {
+    Limbs {
+        head: a.head.toward(b.head, share), arms: closer(a.arms, b.arms, share), elbows: closer(a.elbows, b.elbows, share),
+        legs: closer(a.legs, b.legs, share), knees: closer(a.knees, b.knees, share),
+    }
+}
+
+fn closer(a: [people.V3; 2], b: [people.V3; 2], share: f64) -> [people.V3; 2] { [a[0].toward(b[0], share), a[1].toward(b[1], share)] }
+
+fn Fall.limbs(fall: Fall, now: i64) -> Limbs {
+    let (rises, sprawled) = (fall.hit + FALLS_MS + fall.lies, if fall.is_on_the_back() { ON_THE_BACK } else { ON_THE_FACE })
+    let limbs = UPRIGHT
+    let steps = [(fall.hit - 120, FLAILING), (fall.hit + FALLS_MS * 78 / 100, sprawled), (rises + RECOVERS_MS * 18 / 100, SITTING_UP), (rises + RECOVERS_MS * 52 / 100, WOOZY), (rises + RECOVERS_MS * 85 / 100, UPRIGHT)]
+    for i in 0..steps.len() {
+        let until = if i + 1 < steps.len() { std.num.min(now, steps[i + 1].0) } else { now }
+        if until > steps[i].0 { limbs = limbs.toward(steps[i].1, 1.0 - (-LIMBS_FOLLOW * (until - steps[i].0).to_f64() / 1000.0).exp()) }
+    }
+    limbs
+}
+
+fn Limbs.show(limbs: Limbs, mut skeleton: people.Skeleton, swing: f64) {
+    bend_joint(mut skeleton, .Head, limbs.head, swing * 0.4)
+    for i in 0..2 {
+        let (side, lead) = (people.SIDES[i], if i == 0 { swing } else { -swing })
+        for (bone, bent) in [(people.arm_of(side), limbs.arms[i]), (people.elbow_of(side), limbs.elbows[i]), (people.leg_of(side), limbs.legs[i]), (people.knee_of(side), limbs.knees[i])] { bend_joint(mut skeleton, bone, bent, lead) }
+        skeleton.joints[people.ankle_of(side).slot()].turn = people.UNTURNED
+    }
+    skeleton.joints[people.Bone.Spine.slot()].turn = people.UNTURNED
+    skeleton.joints[people.Bone.Spine.slot()].at = people.ORIGIN
+    skeleton.neck = people.RESTING
+}
+
+fn bend_joint(mut skeleton: people.Skeleton, bone: people.Bone, bent: people.V3, swing: f64) { skeleton.joints[bone.slot()].turn = people.Turn.xyz(bent.x + swing, bent.y, bent.z) }
+
+fn Laid.show(laid: Laid, mut skeleton: people.Skeleton) {
+    let turn = people.Turn.about(people.UP, laid.heading + people.PI).times(people.Turn.about(people.RIGHT, -laid.tilt)).times(people.Turn.about(people.UP, laid.roll))
+    skeleton.joints[people.Bone.Body.slot()] = people.Joint { at: laid.hip.times(1.0 / skeleton.scale).minus(turn.apply(v(0.0, people.HIP_HEIGHT, 0.0))), turn, scale: people.ONE }
+}
+
+fn stay_above_the_floor(mut skeleton: people.Skeleton, yaw: f64) {
+    let (body, facing) = (skeleton.body_frame(people.ORIGIN), people.Turn.about(people.UP, yaw))
+    for side in people.SIDES {
+        let (ankle, foot) = (skeleton.ankle_at(body, side), people.ankle_of(side).slot())
+        let sunk = SOLE_BELOW * skeleton.scale - ankle.y
+        if sunk <= 0.0 { continue }
+        skeleton.place_ankle(side, body.inside(ankle.along(people.UP, sunk).along(facing.apply(people.AHEAD), sunk * TUCKS_AHEAD)).minus(people.hip_of(side)))
+        let flat = skeleton.leg_turn(side).back().times(skeleton.joints[people.Bone.Body.slot()].turn.back()).times(facing)
+        skeleton.joints[foot].turn = skeleton.joints[foot].turn.toward(flat, people.smooth(0.0, 0.06, sunk))
+    }
+}
+
+pub fn Fall.pose(fall: Fall, now: i64, mut skeleton: people.Skeleton) {
+    let stage = fall.stage(now)
+    if stage == .Standing { return }
+    let clock = now.to_f64() / 1000.0
+    let laid = fall.laid(now, skeleton.scale)
+    laid.show(mut skeleton)
+    fall.limbs(now).show(mut skeleton, if stage == .Falling { (clock * FLAILS).sin() * 0.3 } else if stage == .Lying { (clock * 1.7).sin() * 0.025 } else { (clock * 5.0).sin() * 0.06 })
+    stay_above_the_floor(mut skeleton, laid.heading + people.PI)
+    Face { shut: if stage == .Lying { 1.0 } else if stage == .Rising { 0.45 } else { 0.0 }, open: if stage == .Falling { 0.9 } else { 0.0 }, smile: -0.4 }.show(mut skeleton, 1.0)
+}
+
+@derive(Copy, Eq, Show) pub enum Carrying { InArms, OverTheShoulder }
+
+const OVER_THE_SHOULDERS: people.V3 = v(0.0, 1.5, -0.04)
+const BEFORE_THE_CHEST: people.V3 = v(-0.06, 1.03, 0.3)
+
+pub fn Carrying.pose(carrying: Carrying, mut bearer: people.Skeleton, bearer_stands: people.Place, mut carried: people.Skeleton, now: i64, speed: f64) {
+    let (clock, stride) = (now.to_f64() / 1000.0, people.least(1.0, speed / 3.0))
+    let is_held = carrying == .InArms
+    let weighed = Attitude { drop: 0.03, lean: if is_held { -0.05 } else { 0.1 }, bend: v(if is_held { -0.09 } else { 0.12 }, 0.0, 0.0), neck: v(if is_held { 0.16 } else { 0.05 }, if is_held { 0.22 } else { 0.0 }, 0.0), face: Face { smile: if is_held { 0.4 } else { -0.2 } } }
+    weighed.settle(mut bearer, 1.0)
+    let hip = spine_of(bearer, people.ORIGIN).point(if is_held { BEFORE_THE_CHEST } else { OVER_THE_SHOULDERS }).along(people.UP, (clock * 14.0).sin().abs() * 0.03 * stride)
+    Laid { hip, heading: bearer_stands.yaw + people.HALF_PI, tilt: if is_held { 1.02 } else { people.HALF_PI + (clock * 7.0).sin() * 0.05 * stride }, roll: if is_held { 0.0 } else { people.PI } }.show(mut carried)
+    (if is_held { CRADLED } else { DRAPED }).show(mut carried, (clock * 7.0).sin() * (0.02 + stride * if is_held { 0.05 } else { 0.25 }))
+    let theirs = carried.frames(bearer_stands.at)
+    let grips = if is_held { [on(.Theirs(.RightKnee), v(0.0, 0.03, -0.07), people.AHEAD, 0.3, 0.3), on(.Theirs(.Spine), v(0.02, 1.2, -0.15), people.AHEAD, 0.35, 0.2)] } else { [on(.Theirs(.LeftKnee), v(0.0, 0.05, 0.06), INWARD, 0.8, 0.6), on(.Theirs(.RightElbow), v(0.0, -0.05, 0.05), INWARD, 0.8, 0.6)] }
+    Attitude { hands: grips }.reach(mut bearer, bearer_stands.at, .Some(theirs), people.Frame.of(bearer_stands.at, people.UNTURNED, people.ONE), 1.0)
+    if is_held { Attitude { hands: [on(.Theirs(.Spine), v(0.12, 1.36, -0.08), people.AHEAD, 0.4, 0.2), on(.Chest, v(0.0, 1.0, 0.17), v(0.0, 0.0, -1.0))], face: Face { smile: 0.5, shut: 0.3 } }.reach(mut carried, bearer_stands.at, .Some(bearer.frames(bearer_stands.at)), people.Frame.of(bearer_stands.at, people.UNTURNED, people.ONE), 1.0) }
+}

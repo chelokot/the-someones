@@ -1,0 +1,82 @@
+namespace animals
+
+const CORNER_WAY: f64 = 0.35
+const STARTS_WITHIN: f64 = 0.25
+const SETTLES: f64 = 1.1
+const SINKS: f64 = 0.008
+const GETS_UP: f64 = 0.55
+const CROUCHES: f64 = 0.3
+const ARC: f64 = 0.1
+
+@derive(Copy, Eq, Show) pub enum Kind { Cat, Dog }
+
+pub struct Beast { pub kind: Kind, pub anatomy: Anatomy }
+
+pub struct Moment { pub at: people.V3, pub heading: f64, pub pose: Pose }
+
+pub fn Beast.new(kind: Kind) -> Beast { Beast { kind, anatomy: if kind == .Cat { cat_anatomy() } else { dog_anatomy() } } }
+
+pub fn sew(kind: Kind, coat: Coat, coarse: f64) -> people.Figure { if kind == .Cat { sew_cat(coat, coarse) } else { sew_dog(coat, coarse) } }
+
+pub fn Kind.pose(kind: Kind, doing: Doing) -> Pose { if kind == .Cat { cat_pose(doing) } else { dog_pose(doing) } }
+
+pub fn Kind.gait(kind: Kind, pace: Pace) -> Gait {
+    match (kind, pace) { (.Cat, .Walk) => CAT_WALK, (.Cat, .Trot) => CAT_TROT, (.Dog, .Walk) => DOG_WALK, (.Dog, .Trot) => DOG_TROT }
+}
+
+pub fn Kind.speed(kind: Kind, pace: Pace) -> i64 {
+    match (kind, pace) { (.Cat, .Walk) => 620, (.Cat, .Trot) => 1600, (.Dog, .Walk) => 1050, (.Dog, .Trot) => 2700 }
+}
+
+pub fn Kind.rests(kind: Kind, doing: Doing) -> (i64, i64) {
+    let (least, longest) = match doing { .Loaf => (2 * MINUTE, 5 * MINUTE), .Curl => (4 * MINUTE, 9 * MINUTE), .Sprawl => (MINUTE * 4 / 5, MINUTE * 8 / 5), _ => (MINUTE * 7 / 10, 2 * MINUTE) }
+    if kind == .Cat { (least, longest) } else { (least / 2, longest / 2) }
+}
+
+fn Point.spot(at: Point, up: i64) -> people.V3 { spot(thousandth(at.x), thousandth(up), thousandth(at.z)) }
+
+fn Kind.rest_on(kind: Kind, seat: Spot) -> Moment {
+    Moment { at: seat.at.spot(seat.up).along(people.UP, if seat.up == 0 { 0.0 } else { -SINKS }), heading: thousandth(seat.turn), pose: kind.pose(seat.doing) }
+}
+
+pub fn Moment.toward(from: Moment, to: Moment, share: f64) -> Moment {
+    Moment { at: from.at.toward(to.at, share), heading: from.heading + people.turn_between(from.heading, to.heading) * share, pose: from.pose.toward(to.pose, share) }
+}
+
+pub fn Moment.frame(moment: Moment) -> people.Frame { people.Frame.of(moment.at, people.Turn.about(people.UP, moment.heading), people.ONE) }
+
+fn Kind.hop(kind: Kind, from: Moment, to: Moment, share: f64) -> Moment {
+    let is_jump = (from.at.y - to.at.y).abs() > 0.05
+    let airborne = if is_jump { (people.PI * share).sin() } else { 0.0 }
+    let between = from.toward(to, people.smooth(0.0, 1.0, share))
+    let up = people.mix(from.at.y, to.at.y, people.smooth(0.0, if to.at.y > from.at.y { 0.75 } else { 1.0 }, share)) + airborne * ARC
+    Moment { at: spot(between.at.x, up, between.at.z), heading: between.heading, pose: between.pose.toward(kind.pose(.Leap), airborne * 0.9) }
+}
+
+pub fn Beast.moment(beast: Beast, plan: Plan, now: i64) -> Moment {
+    let (kind, stand) = (beast.kind, beast.kind.pose(.Stand))
+    let (stage, seat) = (plan.stage(now), beast.kind.rest_on(plan.spot))
+    if stage is .Resting(since) { return Moment { pose: stand.toward(seat.pose, people.smooth(0.0, SETTLES, thousandth(since))), ..seat } }
+    let (first, last) = (plan.path[0], plan.path[plan.path.len() - 1])
+    let (starts_facing, ends_facing) = if plan.path.len() > 1 { (thousandth(first.turn_to(plan.path[1])), thousandth(plan.path[plan.path.len() - 2].turn_to(last))) } else { (thousandth(plan.from.turn), thousandth(plan.from.turn)) }
+    match stage {
+        .Walking(walked) => {
+            let track = Track.through([at.spot(0) for at in plan.path])
+            let way = people.least(thousandth(walked), track.length())
+            let effort = people.smooth(0.0, STARTS_WITHIN, people.least(way, track.length() - way))
+            let here = track.at(way)
+            let was = if hop_ms(plan.from) == 0 { thousandth(plan.from.turn) } else { starts_facing }
+            Moment {
+                at: here.at, heading: was + people.turn_between(was, here.yaw) * people.smooth(0.0, CORNER_WAY, way),
+                pose: stand.toward(kind.gait(plan.pace).stride(beast.anatomy, stand, track, way, effort), effort),
+            }
+        },
+        .Leaving(since, lasts) => {
+            let (rest, share) = (kind.rest_on(plan.from), since.to_f64() / lasts.to_f64())
+            let up = Moment { pose: rest.pose.toward(stand, people.smooth(0.0, GETS_UP, share)), ..rest }
+            if share < GETS_UP { up } else { kind.hop(up, Moment { at: first.spot(0), heading: starts_facing, pose: stand }, (share - GETS_UP) / (1.0 - GETS_UP)) }
+        },
+        .Arriving(since, lasts) => kind.hop(Moment { at: last.spot(0), heading: ends_facing, pose: stand }, Moment { pose: stand, ..seat }, people.most(0.0, (since.to_f64() / lasts.to_f64() - CROUCHES) / (1.0 - CROUCHES))),
+        .Resting(_) => seat,
+    }
+}

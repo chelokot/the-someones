@@ -1,0 +1,64 @@
+namespace motion
+
+pub const BEATS_A_MINUTE: f64 = 116.0
+const BEATS_A_MOVE: f64 = 8.0
+
+@derive(Copy, Eq, Show) pub enum Move { PumpFists, PointAtTheSky, WaveOverhead, RollForearms, RaiseTheRoof, ClapOnTwo, SwingLow }
+
+pub struct Routine { pub name: str, pub moves: [Move; 4], pub aside: f64, pub dip: f64, pub twist: f64, pub nod: f64, pub tilt: f64, pub step: f64 }
+
+pub const ROUTINES: [Routine; 3] = [
+    Routine { name: "step", moves: [.PumpFists, .PointAtTheSky, .RollForearms, .WaveOverhead], aside: 0.75, dip: 0.03, twist: 0.22, nod: 0.16, tilt: 0.07, step: 0.05 },
+    Routine { name: "bounce", moves: [.RaiseTheRoof, .PumpFists, .RaiseTheRoof, .RollForearms], aside: 0.2, dip: 0.075, twist: 0.08, nod: 0.24, tilt: 0.02, step: 0.0 },
+    Routine { name: "sway", moves: [.SwingLow, .ClapOnTwo, .WaveOverhead, .ClapOnTwo], aside: 1.0, dip: 0.015, twist: 0.38, nod: 0.06, tilt: 0.13, step: 0.03 },
+]
+
+fn swayed(beat: f64) -> f64 { (beat * people.PI).sin() }
+
+fn dipped(beat: f64) -> f64 { 0.5 + 0.5 * (beat * people.TAU).cos() }
+
+fn Move.hand(made: Move, beat: f64, side: f64) -> people.V3 {
+    let sway = swayed(beat)
+    match made {
+        .PumpFists => v(side * 0.24 + sway * 0.05, 1.14 + side * sway * 0.13, 0.32),
+        .PointAtTheSky => {
+            let up = if side < 0.0 { 0.5 + swayed(beat + 0.5) * 0.5 } else { 0.0 }
+            v(side * (0.2 + up * 0.22), 0.98 + up * 0.76, 0.2 - up * 0.04)
+        },
+        .WaveOverhead => v(side * 0.2 + sway * 0.13, 1.71 - sway.abs() * 0.03, 0.12),
+        .RollForearms => {
+            let turn = beat * people.TAU + if side < 0.0 { 0.0 } else { people.PI }
+            v(side * 0.05, 1.18 + turn.sin() * 0.08, 0.32 + turn.cos() * 0.07)
+        },
+        .RaiseTheRoof => v(side * 0.3, 1.72 - dipped(beat) * 0.26, 0.12),
+        .ClapOnTwo => v(side * (0.05 + 0.13 * (1.0 + (beat * people.PI).cos())), 1.24, 0.34),
+        .SwingLow => v(side * 0.3 + sway * 0.14, 0.96 + side * sway * 0.07, 0.2),
+    }
+}
+
+pub fn Routine.hand(routine: Routine, beat: f64, side: f64) -> people.V3 {
+    let turn = beat / BEATS_A_MOVE
+    let now = turn.floor()
+    let made = now.to_i64().to_u64()
+    routine.moves[made % 4].hand(beat, side).toward(routine.moves[(made + 1) % 4].hand(beat, side), people.smooth(BEATS_A_MOVE - 1.0, BEATS_A_MOVE, (turn - now) * BEATS_A_MOVE))
+}
+
+pub fn Routine.attitude(routine: Routine, beat: f64) -> Attitude {
+    let (sway, dip) = (swayed(beat), dipped(beat))
+    Attitude {
+        drop: 0.012 + dip * routine.dip, aside: sway * routine.aside * people.ASIDE_SHIFT * people.HIP_HEIGHT, roll: sway * routine.aside * people.ASIDE_DROP, twist: (beat * people.HALF_PI).sin() * routine.twist,
+        bend: v(0.0, 0.0, -sway * routine.aside * people.ASIDE_DROP), neck: v(dip * routine.nod, 0.0, sway * routine.tilt),
+        steps: [v(0.0, people.most(0.0, sway) * routine.step, 0.0), v(0.0, people.most(0.0, -sway) * routine.step, 0.0)],
+        hands: both { side => Hand { on: .Chest, at: routine.hand(beat, side), elbow_out: 0.4, fold: 0.85 } }, face: Face { smile: 0.8 },
+    }
+}
+
+fn danced(beat: Beat, routine: u64) -> Attitude { ROUTINES[routine].attitude(beat.seconds * BEATS_A_MINUTE / 60.0) }
+
+fn dances() -> Vec<Gesture> {
+    [
+        Gesture { name: "dance in steps", says: .Joy, lasts: 16552, is_held: true, attitude: { beat => danced(beat, 0) } },
+        Gesture { name: "dance and bounce", says: .Joy, lasts: 16552, is_held: true, attitude: { beat => danced(beat, 1) } },
+        Gesture { name: "dance and sway", says: .Joy, lasts: 16552, is_held: true, attitude: { beat => danced(beat, 2) } },
+    ]
+}

@@ -1,0 +1,146 @@
+namespace animals
+
+const GOLDEN: f64 = 2.39996
+const COMPANY: u64 = 6
+const SCARED_WITHIN: i64 = 3400
+const COMES_BEYOND: i64 = 5000
+const SAFE_BEYOND: i64 = 9000
+const SHORTEST_FLIGHT: i64 = 12000
+const LONGEST_FLIGHT: i64 = 55000
+const SONGBIRD_SPEED: f64 = 7.5
+const LEAVES_APART: f64 = 0.09
+
+pub struct Pond { pub at: people.V3, pub half_length: f64, pub half_width: f64, pub island: people.V3, pub island_radius: f64 }
+
+@derive(Copy) pub struct Feast { pub at: people.V3, pub starts: i64, pub ends: i64 }
+
+const DUCK_FLOATS: f64 = -0.088
+const RUSH: f64 = 1.15
+const DUCKS_APART: f64 = 0.34
+
+fn Pond.keep(pond: Pond, at: people.V3, share: f64) -> people.V3 {
+    let (x, z) = (at.x - pond.at.x, at.z - pond.at.z)
+    let out = people.most(1.0, people.v3(x / pond.half_length, 0.0, z / pond.half_width).size() / share)
+    let inside = pond.at.plus(people.v3(x / out, 0.0, z / out))
+    let away = inside.minus(pond.island)
+    let far = people.v3(away.x, 0.0, away.z).size()
+    if far >= pond.island_radius || far == 0.0 { inside } else { inside.along(people.v3(away.x / far, 0.0, away.z / far), pond.island_radius - far) }
+}
+
+fn Pond.stroll(pond: Pond, i: u64, clock: f64) -> people.V3 {
+    let n = i.to_f64()
+    let (angle, share) = (n * 1.9 + clock * 0.05 * (if i % 2 == 0 { 1.0 } else { -1.0 }) + (clock * 0.11 + n * 4.0).sin() * 0.5, 0.62 + 0.12 * (clock * 0.07 + n * 2.6).sin())
+    pond.keep(pond.at.plus(people.v3(angle.cos() * pond.half_length * share, 0.0, angle.sin() * pond.half_width * share)), 0.78)
+}
+
+fn Pond.duck_at(pond: Pond, i: u64, now: i64, feast: Option<Feast>) -> (people.V3, f64) {
+    let stroll = pond.stroll(i, thousandth(now))
+    if feast is .Some(Feast { at, starts, ends }) {
+        let n = i.to_f64()
+        let seat = pond.keep(at.plus(people.v3((n * GOLDEN).cos(), 0.0, (n * GOLDEN).sin()).times(DUCKS_APART * (0.6 + n.sqrt() * 0.6))), 0.86)
+        let takes = pond.swims(pond.stroll(i, thousandth(starts)), seat, 1.0).1 / RUSH + 0.6
+        let there = people.smooth(0.0, takes, thousandth(now - starts)) * (1.0 - people.smooth(0.0, takes * 3.0, thousandth(now - ends)))
+        return (pond.keep(pond.swims(stroll, seat, there).0, 0.86), there)
+    }
+    (stroll, 0.0)
+}
+
+fn Pond.swims(pond: Pond, from: people.V3, to: people.V3, share: f64) -> (people.V3, f64) {
+    let (a, b) = (from.minus(pond.island), to.minus(pond.island))
+    let (start, turn) = (a.x.atan2(a.z), people.turn_between(a.x.atan2(a.z), b.x.atan2(b.z)))
+    let (near, far) = (people.v3(a.x, 0.0, a.z).size(), people.v3(b.x, 0.0, b.z).size())
+    let (angle, reach) = (start + turn * share, people.mix(near, far, share))
+    (people.v3(pond.island.x + angle.sin() * reach, pond.at.y, pond.island.z + angle.cos() * reach), (far - near).abs() + turn.abs() * people.most(near, far))
+}
+
+pub fn Pond.duck(pond: Pond, i: u64, now: i64, feast: Option<Feast>) -> (people.Frame, BirdPose) {
+    let ((was, _), (at, there), (next, _)) = (pond.duck_at(i, now - 120, feast), pond.duck_at(i, now, feast), pond.duck_at(i, now + 120, feast))
+    let (way, clock) = (next.minus(was), thousandth(now))
+    let toward = if feast is .Some(food) { people.v3(way.x, 0.0, way.z).toward(food.at.minus(at), people.smooth(0.9, 1.0, there)) } else { way }
+    let dips = people.smooth(0.92, 1.0, there) * (0.5 + 0.5 * (clock * 5.2 + i.to_f64() * 2.0).sin())
+    let bob = (clock * 1.7 + i.to_f64()).sin() * 0.006
+    let paddle = (clock * 7.0 + i.to_f64()).sin() * 0.4
+    (people.Frame.of(at.along(people.UP, DUCK_FLOATS + bob), people.Turn.yxz(0.0, toward.x.atan2(toward.z), bob * 3.0), people.ONE), BirdPose { pitch: dips * 0.35, neck: dips * 1.3, legs: [1.2 + paddle, 1.2 - paddle], glance: (clock * 0.4 + i.to_f64() * 3.0).sin() * 0.5 * (1.0 - there) })
+}
+
+@derive(Copy, Eq, Show) pub enum Kept { Crown, Shelter, Table }
+
+@derive(Copy) pub struct Roost { pub who: u64, pub kept: Kept, pub at: people.V3, pub radius: people.V3 }
+
+@derive(Copy) pub struct Songbirds { pub roost: Roost, pub came_from: Roost, pub leaves: i64 }
+
+fn Roost.foot(roost: Roost) -> Point { Point { x: millis(roost.at.x), z: millis(roost.at.z) } }
+
+fn Roost.seat(roost: Roost, order: u64) -> people.V3 {
+    let angle = if roost.kept == .Table { order.to_f64() / COMPANY.to_f64() * people.TAU } else { order.to_f64() * GOLDEN + roost.at.x }
+    let out = if roost.kept == .Table { 1.0 } else { 0.84 }
+    let up = if roost.kept == .Crown { 0.1 - (order % 3).to_f64() * 0.16 } else { 0.0 }
+    roost.at.plus(people.v3(angle.cos() * roost.radius.x * out, roost.radius.y * up, angle.sin() * roost.radius.z * out))
+}
+
+pub fn Songbirds.new(roost: Roost) -> Songbirds { Songbirds { roost, came_from: roost, leaves: 0 } }
+
+fn Songbirds.lasts(birds: Songbirds, order: u64) -> f64 { birds.came_from.seat(order).minus(birds.roost.seat(order)).size() / (SONGBIRD_SPEED * (1.0 + order.to_f64() * 0.06)) }
+
+pub fn Songbirds.are_settled(birds: Songbirds, now: i64) -> bool { [order for order in 0..COMPANY if thousandth(now - birds.leaves) < order.to_f64() * LEAVES_APART + birds.lasts(order)].is_empty() }
+
+fn nearest_to(at: Point, crowd: [Passer]) -> i64 {
+    let least = FAR_AWAY
+    for passer in crowd { least = std.num.min(least, passer.at.away(at)) }
+    least
+}
+
+pub fn choose_roosts(mut companies: Vec<Songbirds>, roosts: [Roost], crowd: [Passer], rains: bool, now: i64) {
+    for i in 0..companies.len() {
+        let birds = companies[i]
+        let here = birds.roost.foot()
+        let suits = if rains { Kept.Shelter } else { Kept.Crown }
+        let taken = [company.roost.who for company in companies]
+        if !birds.are_settled(now) { continue }
+        let is_scared = nearest_to(here, crowd) < SCARED_WITHIN
+        let is_out_of_place = birds.roost.kept != suits && (rains || birds.roost.kept != .Table)
+        let is_hungry = birds.roost.kept == .Crown && !rains
+        let (best, least): (Option<Roost>, i64) = (.None, LONGEST_FLIGHT)
+        for roost in roosts {
+            let (far, calm) = (roost.foot().away(here), nearest_to(roost.foot(), crowd))
+            let calls = if roost.kept == .Table { is_hungry && calm >= COMES_BEYOND } else { roost.kept == suits && (is_scared || is_out_of_place) && calm >= SAFE_BEYOND && (is_out_of_place || far >= SHORTEST_FLIGHT) }
+            if calls && far < least && !taken.contains(roost.who) {
+                best = .Some(roost)
+                least = far
+            }
+        }
+        if best is .Some(roost) { companies[i] = Songbirds { roost, came_from: birds.roost, leaves: now } }
+    }
+}
+
+pub fn Songbirds.bird(birds: Songbirds, order: u64, now: i64) -> (people.Frame, BirdPose) {
+    let (from, to, clock) = (birds.came_from.seat(order), birds.roost.seat(order), thousandth(now))
+    let since = thousandth(now - birds.leaves) - order.to_f64() * LEAVES_APART
+    let share = if since <= 0.0 { 0.0 } else { people.least(1.0, since / birds.lasts(order)) }
+    let turn = order.to_f64() * GOLDEN + birds.roost.at.x
+    if share < 1.0 && share > 0.0 {
+        let way = to.minus(from)
+        let height = people.least(2.5, way.size() * 0.07)
+        let climb = (way.y + people.PI * (people.PI * share).cos() * height).atan2(way.size())
+        let pose = wingbeat(share, since * 1.6)
+        return (people.Frame.of(from.toward(to, share).along(people.UP, (people.PI * share).sin() * height), people.Turn.yxz(-climb * 0.6, way.x.atan2(way.z), 0.0), people.ONE), BirdPose { pitch: pose.pitch * 0.3, neck: 0.2, ..pose })
+    }
+    let (at, roost) = if share > 0.0 { (to, birds.roost) } else { (from, birds.came_from) }
+    let is_eating = roost.kept == .Table
+    let peck = if is_eating { people.most(0.0, (clock * 3.4 + turn * 2.0).sin() - 0.35) * 0.9 } else { 0.0 }
+    let facing = if is_eating { (roost.at.x - at.x).atan2(roost.at.z - at.z) } else { turn }
+    let hop = people.most(0.0, (clock * 0.9 + turn * 5.0).sin() - 0.96) * 0.6
+    (people.Frame.of(at.along(people.UP, hop), people.Turn.about(people.UP, facing), people.ONE), BirdPose { pitch: peck * 0.6, neck: peck, glance: people.sign((clock * 0.7 + turn).sin()) * 0.6 * (1.0 - peck) })
+}
+
+pub struct Firefly { pub at: people.V3, pub glow: f64 }
+
+pub fn firefly(home: people.V3, radius: f64, i: u64, now: i64, night: f64) -> Firefly {
+    let (clock, n) = (thousandth(now), i.to_f64())
+    let (slow, quick) = (clock * (0.11 + (i % 5).to_f64() * 0.02) + n * 2.4, clock * 0.7 + n * 1.7)
+    let reach = radius * (0.55 + 0.35 * (slow * 1.7 + n).sin())
+    Firefly {
+        at: home.plus(people.v3(slow.cos() * reach + quick.sin() * 0.18, 0.75 + 0.4 * (slow * 2.3 + n).sin() + 0.07 * (quick * 1.9).sin(), slow.sin() * reach + (quick * 0.83).cos() * 0.18)),
+        glow: people.most(0.0, (clock * (0.9 + (i % 7).to_f64() * 0.09) + n * 2.9).sin()).pow(0.7) * people.smooth(0.45, 0.85, night),
+    }
+}

@@ -1,0 +1,317 @@
+namespace animals
+
+pub const TICK_MS: i64 = 100
+
+const MINUTE: i64 = 60000
+const ELBOW_ROOM: i64 = 600
+const DOORSTEP_REACH: i64 = 1200
+const HAND_REACH: i64 = 1040
+const PETTING_SLACK: i64 = 320
+const LOOKS_AHEAD: i64 = 17
+const LOOK_MS: i64 = 50
+const PASSES_WITHIN: i64 = 480
+const TREADS_WITHIN: i64 = 560
+const SLOWEST_FEET: i64 = 800
+const STEPS_ASIDE: [i64; 4] = [1280, 880, -1280, -880]
+const STANDS_ASIDE_MS: i64 = 1500
+const CALM_MS: i64 = 900
+const LINGERS_MS: i64 = 6000
+const PATIENCE: (i64, i64) = (14000, 40000)
+const CALM_IN_ARMS: (i64, i64) = (17000, 23000)
+const WRIGGLES_MS: i64 = 2600
+const DOZES_IN_ARMS: u64 = 600
+const TROTS: u64 = 250
+const SUN_CALLS: u64 = 350
+const SUN_TEMPTS: u64 = 800
+const LEAPS_OFF: i64 = 800
+const HELD_AHEAD: i64 = 190
+const HELD_UP: i64 = 1070
+const LANDS_TOWARD: [i64; 8] = [0, 800, -800, 1600, -1600, 2400, -2400, 3142]
+const HEELS: (i64, i64) = (2600, 900)
+const KEEPS_UP: i64 = 1500
+const FRIEND_RESTS: (i64, i64) = (20000, 60000)
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: i64, pub z: i64 }
+
+@derive(Copy, Eq, Show) pub struct Spot { pub at: Point, pub up: i64 = 0, pub turn: i64 = 0, pub doing: Doing }
+
+@derive(Eq) pub struct Plan { pub starts: i64, pub from: Spot, pub path: Vec<Point>, pub pace: Pace, pub speed: i64, pub spot: Spot }
+
+@derive(Copy, Eq, Show) pub enum Stage { Leaving(i64, i64), Walking(i64), Arriving(i64, i64), Resting(i64) }
+
+@derive(Copy, Eq, Show) pub enum Mood { Content, Asleep, Restless }
+
+@derive(Eq) pub struct Haunt { pub who: u64, pub at: Point, pub up: i64, pub turn: i64, pub doorstep: Point, pub doings: Vec<Doing>, pub is_sunny: bool }
+
+@derive(Copy) pub struct Passer { pub who: u64, pub at: Point, pub pace: Point, pub turn: i64, pub is_seated: bool = false }
+
+struct Perch { name: str, asides: [i64; 3], ahead: i64, up: i64, front: i64, is_facing_it: bool, doings: [Doing; 2] }
+
+const PERCHES: [Perch; 6] = [
+    Perch { name: "sofa", asides: [-680, 0, 680], ahead: 120, up: 500, front: 500, is_facing_it: false, doings: [.Curl, .Loaf] },
+    Perch { name: "armchair", asides: [0, 0, 0], ahead: 100, up: 473, front: 500, is_facing_it: false, doings: [.Curl, .Loaf] },
+    Perch { name: "lounge_bench", asides: [-600, 0, 600], ahead: 0, up: 451, front: 425, is_facing_it: false, doings: [.Loaf, .Sit] },
+    Perch { name: "aquarium", asides: [0, 0, 0], ahead: 750, up: 0, front: 750, is_facing_it: true, doings: [.Sit, .Sit] },
+    Perch { name: "fireplace", asides: [0, 0, 0], ahead: 950, up: 0, front: 950, is_facing_it: true, doings: [.Curl, .Loaf] },
+    Perch { name: "doormat", asides: [0, 0, 0], ahead: 0, up: 0, front: 0, is_facing_it: false, doings: [.Loaf, .Sit] },
+]
+const STEP_BACK: i64 = 350
+
+fn millis(value: f64) -> i64 { people.nearest(value * 1000.0) }
+
+fn thousandth(value: i64) -> f64 { value.to_f64() / 1000.0 }
+
+pub fn Point.beside(from: Point, turn: i64, aside: i64, ahead: i64) -> Point {
+    let (sin, cos) = (millis(thousandth(turn).sin()), millis(thousandth(turn).cos()))
+    Point { x: from.x + (aside * cos + ahead * sin) / 1000, z: from.z + (ahead * cos - aside * sin) / 1000 }
+}
+
+pub fn Point.away(from: Point, to: Point) -> i64 {
+    let (x, z) = (to.x - from.x, to.z - from.z)
+    (x * x + z * z).to_f64().sqrt().to_i64()
+}
+
+fn Point.turn_to(from: Point, to: Point) -> i64 { millis((to.x - from.x).to_f64().atan2((to.z - from.z).to_f64())) }
+
+pub fn haunts_on(kind: str, who: u64, at: Point, turn: i64) -> Vec<Haunt> {
+    let all: Vec<Haunt> = []
+    for perch in PERCHES {
+        if perch.name != kind { continue }
+        for i in 0..perch.asides.len() {
+            if i > 0 && perch.asides[i] == perch.asides[0] { break }
+            all.push(Haunt {
+                who, at: at.beside(turn, perch.asides[i], perch.ahead), up: perch.up, turn: if perch.is_facing_it { turn + 3142 } else { turn },
+                doorstep: at.beside(turn, perch.asides[i], if perch.up == 0 { perch.ahead } else { perch.front + STEP_BACK }), doings: [doing for doing in perch.doings], is_sunny: false,
+            })
+        }
+    }
+    all
+}
+
+pub fn sunny_haunt(who: u64, at: Point, turn: i64) -> Haunt { Haunt { who, at, up: 0, turn, doorstep: at, doings: [.Sprawl], is_sunny: true } }
+
+fn hop_ms(spot: Spot) -> i64 { if spot.up > 0 { 900 } else if spot.doing == .Stand { 0 } else { 380 } }
+
+pub fn Plan.length(plan: Plan) -> i64 {
+    let sum: i64 = 0
+    for i in 1..plan.path.len() { sum += plan.path[i - 1].away(plan.path[i]) }
+    sum
+}
+
+pub fn Plan.arrives(plan: Plan) -> i64 { plan.starts + hop_ms(plan.from) + hop_ms(plan.spot) + plan.length() * 1000 / plan.speed }
+
+pub fn Plan.stage(plan: Plan, now: i64) -> Stage {
+    let (since, leaves, arrives, lands) = (now - plan.starts, hop_ms(plan.from), plan.arrives(), hop_ms(plan.spot))
+    if since < leaves { return .Leaving(std.num.max(0, since), leaves) }
+    if now >= arrives { return .Resting(now - arrives) }
+    if arrives - now < lands { return .Arriving(lands - (arrives - now), lands) }
+    .Walking((since - leaves) * plan.speed / 1000)
+}
+
+fn Plan.is_resting(plan: Plan, now: i64) -> bool { plan.stage(now) is .Resting(_) }
+
+pub fn Plan.ground(plan: Plan, now: i64) -> Point {
+    let left = match plan.stage(now) { .Leaving(_, _) => { return plan.path[0] }, .Walking(walked) => walked, .Arriving(_, _) | .Resting(_) => { return plan.path[plan.path.len() - 1] } }
+    for i in 1..plan.path.len() {
+        let (from, to) = (plan.path[i - 1], plan.path[i])
+        let long = from.away(to)
+        if left < long { return Point { x: from.x + (to.x - from.x) * left / long, z: from.z + (to.z - from.z) * left / long } }
+        left -= long
+    }
+    plan.path[plan.path.len() - 1]
+}
+
+pub struct Mind {
+    pub kind: Kind
+    pub plan: Plan
+    pub petters: Vec<u64> = []
+    pub carrier: Option<u64> = .None
+    pub mood: Mood = .Content
+    pub mood_since: i64
+    pub friend: Option<u64> = .None
+    haunt: Option<Haunt> = .None
+    goes_back: Option<Point> = .None
+    rests_until: i64
+    calm_until: i64 = 0
+    enough_at: i64 = 0
+    had_sun: bool = false
+    dice: carving.Dice
+}
+
+pub fn Mind.new(kind: Kind, seed: u64, at: Point, now: i64) -> Mind {
+    let spot = Spot { at, doing: .Sit }
+    Mind { kind, plan: Plan { starts: now - 2 * hop_ms(spot), from: spot, path: [at], pace: .Walk, speed: 1, spot }, mood_since: now, rests_until: now, dice: carving.Dice.new(seed * 7919 + 104729) }
+}
+
+fn Mind.chance(mut mind: Mind, permille: u64) -> bool { mind.dice.roll() * 1000.0 < permille.to_f64() }
+
+fn Mind.between(mut mind: Mind, range: (i64, i64)) -> i64 { roll_between(mut mind.dice, range.0, range.1) }
+
+fn Mind.one_of(mut mind: Mind, count: u64) -> u64 { std.num.min((mind.dice.roll() * count.to_f64()).to_u64(), count - 1) }
+
+fn Mind.is_in_reach(mind: Mind, person: Passer, now: i64, slack: i64 = 0) -> bool { mind.carrier.is_none() && mind.plan.is_resting(now) && person.at.away(mind.plan.spot.at) <= HAND_REACH + slack }
+
+pub fn Mind.pet(mut mind: Mind, person: Passer, is_petting: bool, now: i64) -> bool {
+    let is_known = mind.petters.contains(person.who)
+    if is_known == is_petting || (is_petting && !mind.is_in_reach(person, now)) { return false }
+    if is_petting {
+        if mind.petters.is_empty() { mind.enough_at = now + mind.between(PATIENCE) }
+        mind.petters.push(person.who)
+    } else { mind.forget(person.who, now) }
+    if !mind.petters.is_empty() { mind.rests_until = mind.enough_at }
+    true
+}
+
+fn Mind.forget(mut mind: Mind, who: u64, now: i64) {
+    mind.petters = [each for each in mind.petters if each != who]
+    if mind.petters.is_empty() { mind.rests_until = std.num.max(mind.rests_until, now + LINGERS_MS) }
+}
+
+pub fn Mind.pick_up(mut mind: Mind, person: Passer, now: i64) -> bool {
+    if !mind.is_in_reach(person, now) { return false }
+    mind.carrier = .Some(person.who)
+    mind.haunt = .None
+    mind.petters = []
+    let calm = mind.between(CALM_IN_ARMS)
+    mind.feel(.Content, now, calm)
+    true
+}
+
+pub fn Mind.put_down(mut mind: Mind, person: Passer, now: i64, is_clear: (Point, Point) -> bool) {
+    let landing = person.at
+    for turn in LANDS_TOWARD {
+        let to = person.at.beside(person.turn + turn, 0, LEAPS_OFF)
+        if landing == person.at && is_clear(person.at, to) { landing = to }
+    }
+    let from = Spot { at: person.at.beside(person.turn, 0, HELD_AHEAD), up: HELD_UP, turn: person.turn + 1571, doing: .Held }
+    mind.set_out(now, from, [landing], .Walk, Spot { at: landing, turn: person.turn, doing: .Sit }, LINGERS_MS)
+    mind.calm_until = mind.plan.arrives() + CALM_MS
+}
+
+fn Mind.feel(mut mind: Mind, mood: Mood, now: i64, lasts: i64) {
+    mind.mood = mood
+    mind.mood_since = now
+    mind.rests_until = now + lasts
+}
+
+fn Mind.set_out(mut mind: Mind, now: i64, from: Spot, path: Vec<Point>, pace: Pace, spot: Spot, rests: i64) {
+    mind.plan = Plan { starts: now, from, path: path.clone(), pace, speed: mind.kind.speed(pace), spot }
+    mind.petters = []
+    mind.carrier = .None
+    mind.mood = .Content
+    mind.rests_until = mind.plan.arrives() + rests
+}
+
+fn Mind.stands_at(mind: Mind, now: i64) -> Spot {
+    if mind.plan.is_resting(now) { return mind.plan.spot }
+    let (here, soon) = (mind.plan.ground(now), mind.plan.ground(now + LOOK_MS))
+    Spot { at: here, turn: if here == soon { mind.plan.spot.turn } else { here.turn_to(soon) }, doing: .Stand }
+}
+
+pub fn Mind.tick(mut mind: Mind, now: i64, haunts: [Haunt], passers: [Passer], is_sunny: bool, way: (Point, Point) -> Vec<Point>, is_clear: (Point, Point) -> bool) {
+    if mind.carrier is .Some(who) {
+        mind.ride_along(who, passers, now, is_clear)
+        return
+    }
+    for passer in passers { if mind.petters.contains(passer.who) && !mind.is_in_reach(passer, now, PETTING_SLACK) { mind.forget(passer.who, now) } }
+    for passer in passers {
+        if mind.dodges(passer, now) is .Some(aside) && mind.steps_aside(aside, now, is_clear) { return }
+        if mind.friend == .Some(passer.who) && mind.follows(passer, now, way) { return }
+    }
+    let is_called = is_sunny && !mind.had_sun && mind.petters.is_empty() && mind.chance(SUN_CALLS)
+    mind.had_sun = is_sunny
+    let open = [haunt.clone() for haunt in haunts if is_free(haunt, passers) && (is_sunny || !haunt.is_sunny)]
+    if !is_called && now < mind.rests_until && mind.still_has_place(open) { return }
+    mind.move_on(open, now, way)
+}
+
+fn is_free(haunt: Haunt, passers: [Passer]) -> bool { [passer for passer in passers if passer.is_seated && passer.at.away(haunt.at) <= ELBOW_ROOM].is_empty() }
+
+fn Mind.still_has_place(mind: Mind, haunts: [Haunt]) -> bool {
+    if mind.haunt is .Some(mine) { ![haunt.who for haunt in haunts if haunt == mine].is_empty() } else { true }
+}
+
+fn Mind.ride_along(mut mind: Mind, who: u64, passers: [Passer], now: i64, is_clear: (Point, Point) -> bool) {
+    for person in passers {
+        if person.who != who { continue }
+        if now < mind.rests_until { return }
+        if mind.mood == .Restless { mind.put_down(person, now, is_clear) } else if mind.mood == .Content && mind.chance(DOZES_IN_ARMS) {
+            let sleeps = mind.between(mind.kind.rests(.Curl))
+            mind.feel(.Asleep, now, sleeps)
+        } else { mind.feel(.Restless, now, WRIGGLES_MS) }
+        return
+    }
+    let at = mind.plan.spot.at
+    mind.set_out(now, Spot { at, doing: .Sit }, [at], .Walk, Spot { at, doing: .Sit }, LINGERS_MS)
+}
+
+fn Mind.dodges(mind: Mind, passer: Passer, now: i64) -> Option<Point> {
+    let speed = passer.speed()
+    let stage = mind.plan.stage(now)
+    let is_resting = stage is .Resting(_)
+    if now < mind.calm_until || speed < SLOWEST_FEET || mind.petters.contains(passer.who) { return .None }
+    if !(stage is .Walking(_)) && (!is_resting || mind.plan.spot.up > 0) { return .None }
+    let here = mind.plan.ground(now)
+    for look in 0..if is_resting { 1i64 } else { LOOKS_AHEAD } {
+        let feet = Point { x: passer.at.x + passer.pace.x * look * LOOK_MS / 1000, z: passer.at.z + passer.pace.z * look * LOOK_MS / 1000 }
+        if mind.plan.ground(now + look * LOOK_MS).away(feet) > if is_resting { TREADS_WITHIN } else { PASSES_WITHIN } { continue }
+        let side = if (here.x - passer.at.x) * passer.pace.z > (here.z - passer.at.z) * passer.pace.x { 1i64 } else { -1i64 }
+        return .Some(Point { x: passer.pace.z * side * 1000 / speed, z: -passer.pace.x * side * 1000 / speed })
+    }
+    .None
+}
+
+fn Mind.steps_aside(mut mind: Mind, aside: Point, now: i64, is_clear: (Point, Point) -> bool) -> bool {
+    let here = mind.plan.ground(now)
+    for step in STEPS_ASIDE {
+        let to = Point { x: here.x + aside.x * step / 1000, z: here.z + aside.z * step / 1000 }
+        if !is_clear(here, to) { continue }
+        if mind.haunt is .Some(haunt) { mind.goes_back = .Some(haunt.at) }
+        mind.haunt = .None
+        mind.set_out(now, mind.stands_at(now), [here, to], .Trot, Spot { at: to, turn: here.turn_to(to), doing: .Stand }, STANDS_ASIDE_MS)
+        mind.calm_until = mind.plan.arrives() + CALM_MS
+        return true
+    }
+    false
+}
+
+fn Mind.follows(mut mind: Mind, friend: Passer, now: i64, way: (Point, Point) -> Vec<Point>) -> bool {
+    let is_resting = mind.plan.is_resting(now)
+    if friend.at.away(if is_resting { mind.plan.spot.at } else { mind.plan.path[mind.plan.path.len() - 1] }) < HEELS.0 { return false }
+    let here = mind.plan.ground(now)
+    let toward = friend.at.beside(friend.at.turn_to(here), 0, HEELS.1)
+    let path = way(here, toward)
+    let end = path[path.len() - 1]
+    if end.away(toward) > DOORSTEP_REACH { return false }
+    mind.haunt = .None
+    let rests = mind.between(FRIEND_RESTS)
+    mind.set_out(now, mind.stands_at(now), path, if here.away(end) > KEEPS_UP { .Trot } else { .Walk }, Spot { at: end, turn: end.turn_to(friend.at), doing: .Sit }, rests)
+    true
+}
+
+fn Mind.move_on(mut mind: Mind, haunts: Vec<Haunt>, now: i64, way: (Point, Point) -> Vec<Point>) {
+    let from = mind.stands_at(now)
+    let start = mind.plan.ground(now)
+    let untried = [haunt.clone() for haunt in haunts if mind.haunt is .None || !(mind.haunt is .Some(mine) && mine.who == haunt.who)]
+    let wanted = [i for i in 0..untried.len() if mind.goes_back == .Some(untried[i].at)]
+    if wanted.is_empty() && mind.chance(SUN_TEMPTS) { wanted = [i for i in 0..untried.len() if untried[i].is_sunny] }
+    mind.goes_back = .None
+    let tried: Vec<u64> = []
+    while tried.len() < untried.len() {
+        let left = [i for i in 0..untried.len() if !tried.contains(i)]
+        let choice = if wanted.is_empty() { left[mind.one_of(left.len())] } else { wanted[0] }
+        let haunt = untried[choice].clone()
+        tried.push(choice)
+        wanted = []
+        let path = way(start, haunt.doorstep)
+        let end = path[path.len() - 1]
+        if end.away(haunt.doorstep) > DOORSTEP_REACH { continue }
+        let doing = haunt.doings[mind.one_of(haunt.doings.len())]
+        let (pace, rests) = (if mind.chance(TROTS) { Pace.Trot } else { Pace.Walk }, mind.between(mind.kind.rests(doing)))
+        mind.set_out(now, from, path, pace, Spot { at: if haunt.up == 0 { end } else { haunt.at }, up: haunt.up, turn: haunt.turn, doing }, rests)
+        mind.haunt = .Some(haunt)
+        return
+    }
+    if mind.haunt is .Some(_) { mind.set_out(now, from, [start], .Walk, Spot { at: start, turn: from.turn, doing: .Sit }, MINUTE) } else { mind.rests_until = now + MINUTE }
+    mind.haunt = .None
+}

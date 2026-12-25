@@ -1,0 +1,147 @@
+namespace motion
+
+pub const DAY_MS: i64 = 240000
+const RAINY_DAYS: u64 = 1 << 29
+const RAIN_FROM: i64 = DAY_MS * 62 / 100
+const POURS: i64 = 76000
+const FADES: i64 = 8000
+const SUNNY_RAIN: (i64, i64) = (34000, 220)
+const DRIES_IN: i64 = 60000
+const RAINBOW: (i64, i64) = (60000, 10000)
+
+@derive(Copy, Eq, Show) pub struct Weather { pub rain: i64 = 0, pub wet: i64 = 0, pub rainbow: i64 = 0 }
+
+fn luck_of(day: i64, seed: u64) -> u64 { scrambled((((day + (1 << 32)).to_u64() ^ ((seed & LOW_WORD) * 0x9e3779b1)) & LOW_WORD) ^ 0x45d9f3b) }
+
+fn permille(value: i64, whole: i64) -> i64 { std.num.max(0, std.num.min(1000, value * 1000 / whole)) }
+
+pub fn weather_at(now: i64, seed: u64) -> Weather {
+    let day = (now - RAIN_FROM + DAY_MS) / DAY_MS - 1
+    let luck = luck_of(day, seed)
+    if luck >= RAINY_DAYS { return Weather {} }
+    let since = now - RAIN_FROM - day * DAY_MS
+    let sunny = since - POURS
+    let after = sunny - SUNNY_RAIN.0
+    let strength = 720 + (luck * 280 / RAINY_DAYS).to_i64()
+    Weather {
+        rain: std.num.max(strength * permille(std.num.min(since, -sunny), FADES), SUNNY_RAIN.1 * permille(std.num.min(since, -after), FADES)) / 1000,
+        wet: std.num.min(permille(since, FADES), permille(DRIES_IN - after, DRIES_IN)), rainbow: permille(std.num.min(sunny, RAINBOW.0 - sunny), RAINBOW.1),
+    }
+}
+
+pub fn daylight(now: i64) -> f64 { 0.5 + 0.5 * ((now % DAY_MS).to_f64() / DAY_MS.to_f64() * people.TAU).cos() }
+
+@derive(Copy) pub struct Canopy { pub at: people.V3, pub radius: f64, pub rim: f64 }
+
+pub const ROOFS: [(str, f64, f64); 4] = [("parasol", 1.44, 2.05), ("bus_stop", 1.6, 2.4), ("bandstand", 2.76, 2.7), ("stall", 1.4, 1.8)]
+
+pub fn canopy(kind: str, at: people.V3) -> Option<Canopy> {
+    for (name, radius, rim) in ROOFS { if name == kind { return .Some(Canopy { at, radius, rim: at.y + rim }) } }
+    .None
+}
+
+pub fn Canopy.covers(canopy: Canopy, at: people.V3) -> bool { at.y < canopy.rim && (at.x - canopy.at.x).hypot(at.z - canopy.at.z) < canopy.radius }
+
+@derive(Copy, Eq, Show) pub enum Cover { Sky, Awning, Room }
+
+pub fn cover_of(at: people.V3, canopies: [Canopy], is_indoors: bool) -> Cover {
+    if is_indoors { return .Room }
+    for canopy in canopies { if canopy.covers(at) { return .Awning } }
+    .Sky
+}
+
+const PERSON_ROOM: f64 = 0.55
+
+pub fn Canopy.places(canopy: Canopy) -> Vec<people.Place> {
+    let reach = canopy.radius - PERSON_ROOM * 0.75
+    let count = std.num.max(1, (reach * people.TAU / (PERSON_ROOM * 1.5)).to_u64())
+    [people.Place { at: canopy.at.plus(v((i.to_f64() / count.to_f64() * people.TAU).sin() * reach, 0.0, (i.to_f64() / count.to_f64() * people.TAU).cos() * reach)), yaw: i.to_f64() / count.to_f64() * people.TAU } for i in 0..count]
+}
+
+pub fn runs_under(from: people.V3, canopies: [Canopy], taken: [people.V3]) -> Option<people.Place> {
+    let (best, least): (Option<people.Place>, f64) = (.None, std.f64.INFINITY)
+    for canopy in canopies {
+        for place in canopy.places() {
+            let away = place.at.minus(from).size()
+            if away < least && [at for at in taken if at.minus(place.at).size() < PERSON_ROOM].is_empty() {
+                best = .Some(place)
+                least = away
+            }
+        }
+    }
+    best
+}
+
+pub fn gaze_in_rain(rain: i64, cover: Cover, seed: u64, now: i64) -> people.V3 {
+    let strength = rain.to_f64() / 1000.0
+    if cover == .Room { return people.ORIGIN }
+    if cover == .Sky { return v(0.3 * strength, 0.0, 0.0) }
+    let phase = (now.to_f64() / 9000.0 + (seed % 100).to_f64() / 100.0) * people.TAU
+    let share = people.most(0.0, phase.sin()) * strength
+    v(-0.36 * share, (phase / 2.0).sin() * 0.4 * share, 0.0)
+}
+
+pub struct Streak { pub from: people.V3, pub to: people.V3 }
+
+pub const STREAKS: u64 = 1400
+pub const DRIPS: u64 = 16
+const SKY: f64 = 13.0
+const FALLS_AT: f64 = 22.0
+const DRIFTS: people.V3 = v(-3.0, 0.0, 1.2)
+const STREAK: people.V3 = v(0.08, 0.68, -0.04)
+const DRIP_EVERY: f64 = 0.9
+const DRIP_LENGTH: f64 = 0.13
+
+fn spread(numbers: [u64]) -> f64 {
+    let state: u64 = 0x45d9f3b
+    for number in numbers { state = scrambled(state ^ (number & LOW_WORD)) }
+    state.to_f64() / 4294967296.0
+}
+
+pub fn streak(i: u64, now: i64, middle: people.V3, around: f64, canopies: [Canopy]) -> Option<Streak> {
+    let time = now.to_f64() / 1000.0 * FALLS_AT / SKY + spread([i])
+    let drop = time.floor()
+    let fallen = (time - drop) * SKY
+    let start = v(middle.x + (spread([i, drop.to_i64().to_u64(), 1]) - 0.5) * around, middle.y + SKY - fallen, middle.z + (spread([i, drop.to_i64().to_u64(), 2]) - 0.5) * around)
+    let from = start.along(DRIFTS, fallen / FALLS_AT)
+    for canopy in canopies { if canopy.covers(from) { return .None } }
+    .Some(Streak { from, to: from.plus(STREAK) })
+}
+
+pub fn Canopy.drip(canopy: Canopy, i: u64, now: i64) -> Option<Streak> {
+    let time = now.to_f64() / 1000.0 / DRIP_EVERY + i.to_f64() * 0.618
+    let seconds = (time - time.floor()) * DRIP_EVERY
+    let up = canopy.rim - seconds * seconds * 4.9
+    if up < canopy.at.y { return .None }
+    let turn = i.to_f64() / DRIPS.to_f64() * people.TAU
+    let from = v(canopy.at.x + turn.cos() * canopy.radius, up, canopy.at.z + turn.sin() * canopy.radius)
+    .Some(Streak { from, to: from.along(people.UP, DRIP_LENGTH) })
+}
+
+pub struct Puddle { pub at: people.V3, pub radius: f64, pub stretch: f64, pub turn: f64 }
+
+pub struct Ripple { pub at: people.V3, pub radius: f64, pub strength: f64 }
+
+const RIPPLE_MS: i64 = 900
+
+pub fn puddle(i: u64, seed: u64, middle: people.V3, half_wide: f64, half_long: f64, wet: i64) -> Option<Puddle> {
+    let (needs, full) = ((spread([seed, i, 3]) * 500.0).to_i64(), 0.25 + spread([seed, i, 4]) * 0.65)
+    if wet <= needs { return .None }
+    .Some(Puddle {
+        at: middle.plus(v((spread([seed, i, 1]) * 2.0 - 1.0) * half_wide, 0.0, (spread([seed, i, 2]) * 2.0 - 1.0) * half_long)),
+        radius: full * people.smooth(needs.to_f64(), 1000.0, wet.to_f64()).sqrt(), stretch: 0.55 + spread([seed, i, 5]) * 0.4, turn: spread([seed, i, 6]) * people.PI,
+    })
+}
+
+pub fn Puddle.ripple(puddle: Puddle, i: u64, rain: i64, now: i64) -> Option<Ripple> {
+    let time = now + (i * 367).to_i64()
+    let (round, since) = ((time / RIPPLE_MS).to_u64(), time % RIPPLE_MS)
+    if chance([i, round, 7]) >= rain { return .None }
+    let (turn, out, share) = (spread([i, round, 8]) * people.TAU, spread([i, round, 9]).sqrt() * puddle.radius * 0.7, since.to_f64() / RIPPLE_MS.to_f64())
+    .Some(Ripple { at: puddle.at.plus(people.Turn.about(people.UP, puddle.turn).apply(v(turn.cos() * out, 0.0, turn.sin() * out * puddle.stretch))), radius: 0.02 + share * 0.13, strength: 1.0 - share })
+}
+
+pub fn Puddle.is_stepped_in(puddle: Puddle, at: people.V3) -> bool {
+    let away = people.Turn.about(people.UP, -puddle.turn).apply(at.minus(puddle.at))
+    away.x.hypot(away.z / puddle.stretch) < puddle.radius
+}

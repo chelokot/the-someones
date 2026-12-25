@@ -1,0 +1,91 @@
+namespace animals
+
+@derive(Copy, Eq, Show) pub enum Pace { Walk, Trot }
+
+@derive(Copy) pub struct Gait { pub stride: f64, pub duty: f64, pub lift: f64, pub bob: f64, pub crouch: f64, pub starts: [f64; 4], pub tail: [(f64, f64); 5] }
+
+@derive(Copy) pub struct Heading { pub at: people.V3, pub yaw: f64 }
+
+pub struct Track { points: Vec<people.V3>, passed: Vec<f64> }
+
+const CORNER: f64 = 0.16
+const NARROW: f64 = 0.72
+const SOLE_ABOVE: f64 = 0.002
+const HEELS_RISE: [f64; 2] = [0.95, 1.0]
+const TURNING: f64 = 0.07
+
+pub fn Track.through(points: Vec<people.V3>) -> Track {
+    let passed: Vec<f64> = [0.0]
+    for i in 1..points.len() { passed.push(passed[i - 1] + points[i].minus(points[i - 1]).size()) }
+    Track { points: points.clone(), passed }
+}
+
+pub fn Track.length(track: Track) -> f64 { track.passed[track.passed.len() - 1] }
+
+fn Track.spot(track: Track, way: f64) -> people.V3 {
+    let leg: u64 = 1
+    while leg + 1 < track.points.len() && way > track.passed[leg] { leg += 1 }
+    let (from, to) = (track.points[leg - 1], track.points[leg])
+    from.along(to.minus(from).unit(), way - track.passed[leg - 1])
+}
+
+pub fn Track.at(track: Track, way: f64) -> Heading {
+    let (behind, before) = (track.spot(way - CORNER), track.spot(way + CORNER))
+    Heading { at: behind.toward(before, 0.5), yaw: (before.x - behind.x).atan2(before.z - behind.z) }
+}
+
+fn Heading.ahead(from: Heading, aside: f64, ahead: f64) -> people.V3 { from.at.plus(people.v3(from.yaw.sin() * ahead + from.yaw.cos() * aside, 0.0, from.yaw.cos() * ahead - from.yaw.sin() * aside)) }
+
+fn Heading.inside(from: Heading, at: people.V3) -> people.V3 {
+    let away = at.minus(from.at)
+    people.v3(away.x * from.yaw.cos() - away.z * from.yaw.sin(), 0.0, away.x * from.yaw.sin() + away.z * from.yaw.cos())
+}
+
+fn Heading.step_on(here: Heading, track: Track, way: f64, aside: f64, ahead: f64) -> (people.V3, f64) {
+    let landed = track.at(people.held(way, 0.0, track.length()))
+    (here.inside(landed.ahead(aside, ahead)), people.turn_between(here.yaw, landed.yaw))
+}
+
+pub fn Gait.stride(gait: Gait, anatomy: Anatomy, stand: Pose, track: Track, way: f64, effort: f64) -> Pose {
+    let (here, long) = (track.at(way), track.length())
+    let feet = stand.feet
+    for i in 0..4 {
+        let (sole, rises) = (if i < 2 { anatomy.fore } else { anatomy.hind }, HEELS_RISE[i / 2] * effort)
+        let aside = SIDES[i % 2] * sole.x * NARROW
+        let phase = way / gait.stride + gait.starts[i]
+        let cycle = phase.floor()
+        let share = phase - cycle
+        let lands_at = (cycle + gait.duty / 2.0 - gait.starts[i]) * gait.stride
+        let (from, from_turn) = here.step_on(track, lands_at, aside, sole.z)
+        if share < gait.duty {
+            let lean = people.smooth(gait.duty * 0.45, gait.duty, share) * rises * 0.55
+            feet[i] = Foot { at: people.v3(from.x, SOLE_ABOVE, from.z), lean, turn: from_turn }
+            continue
+        }
+        let (to, to_turn) = here.step_on(track, lands_at + gait.stride, aside, sole.z)
+        let swing = (share - gait.duty) / (1.0 - gait.duty)
+        let moved = people.smooth(0.0, 1.0, swing)
+        let raised = (people.PI * swing.pow(0.8)).sin() * gait.lift * effort
+        feet[i] = Foot {
+            at: people.v3(people.mix(from.x, to.x, moved), SOLE_ABOVE + raised, people.mix(from.z, to.z, moved)),
+            lean: 0.52 * effort * (1.0 - moved) + (people.PI * people.least(1.0, swing * 1.15)).sin() * rises, turn: people.mix(from_turn, to_turn, moved),
+        }
+    }
+    let beat = way / gait.stride * people.TAU
+    let (roll, nod) = ((beat - 0.6).sin() * effort, (beat * 2.0 + 0.7).cos() * effort)
+    let bends = people.turn_between(track.at(people.most(0.0, way - anatomy.half_body)).yaw, track.at(people.least(long, way + anatomy.half_body)).yaw)
+    let tail = gait.tail
+    for i in 0..TAIL_LINKS {
+        let link = i.to_f64()
+        tail[i] = (gait.tail[i].0 + nod * 0.02, gait.tail[i].1 + bends * 0.4 + (beat - 0.9 - link * 0.55).sin() * TURNING * (link + 1.0) * effort)
+    }
+    Pose {
+        at: people.v3(stand.at.x + roll * 0.004, stand.at.y - gait.crouch * effort + nod * gait.bob, stand.at.z),
+        pelvis: people.v3(0.01 * nod, -bends * 0.5 + roll * 0.05, -roll * 0.05),
+        loin: people.v3(0.0, bends * 0.35 - roll * 0.05, roll * 0.03),
+        chest: people.v3(-0.015 * nod, bends * 0.35 - roll * 0.045, roll * 0.05),
+        neck: stand.neck.plus(people.v3(0.05 * effort - 0.02 * nod, bends * 0.3 + roll * 0.02, -roll * 0.02)),
+        head: stand.head.plus(people.v3(-0.05 * effort + 0.02 * nod, bends * 0.35 + roll * 0.02, -roll * 0.012)),
+        feet, tail, ..stand
+    }
+}

@@ -1,0 +1,60 @@
+namespace motion
+
+const STANDS_FOR: f64 = 0.95
+const BENDS_BY: f64 = 0.64
+const BENDS: (f64, f64) = (0.75, 1.25)
+const REACHES: (f64, f64) = (0.58, 0.73)
+const SHUFFLES_BACK: f64 = 0.11
+const STROKES_MS: i64 = 1250
+const RETURNS_MS: i64 = 550
+const HAND_LIFTS: f64 = 0.07
+const CROWN_FACING: f64 = 0.5
+const TAKES_MS: i64 = 1000
+const HAS_IT: f64 = 0.42
+const LIES_AT: people.V3 = v(0.025, 1.02, 0.19)
+
+pub struct Fur { pub frame: people.Frame, pub back: [people.V3; 3], pub crown: [people.V3; 3] }
+
+fn low_of(spot: people.V3) -> f64 { people.held(1.0 - spot.y / STANDS_FOR, 0.0, 1.0) }
+
+pub fn step_toward(at: people.V3, spot: people.V3, share: f64) -> people.V3 {
+    let (way, low) = (v(spot.x - at.x, 0.0, spot.z - at.z), low_of(spot))
+    at.along(way.unit(), people.most(-SHUFFLES_BACK, way.size() - people.mix(REACHES.0, REACHES.1, low)) * share)
+}
+
+pub fn bend_to(spot: people.V3) -> Attitude {
+    let low = low_of(spot)
+    Attitude { drop: BENDS_BY * low, lean: people.mix(BENDS.0, BENDS.1, low) * 0.62, bend: v(people.mix(BENDS.0, BENDS.1, low) * 0.38, 0.0, 0.0), neck: v(-0.25, 0.0, 0.0), face: Face { smile: 0.8 } }
+}
+
+fn Fur.stroked(fur: Fur, at: people.V3) -> [people.V3; 3] {
+    let seen = fur.frame.inside(at)
+    if seen.z > seen.x.hypot(seen.z) * CROWN_FACING { fur.crown } else { fur.back }
+}
+
+pub fn Fur.steps_up(fur: Fur, at: people.V3, share: f64) -> people.V3 { step_toward(at, fur.frame.point(fur.stroked(at)[1]), share) }
+
+pub fn Fur.pet(fur: Fur, mut skeleton: people.Skeleton, feet: people.V3, since: i64, share: f64) {
+    let line = fur.stroked(feet)
+    bend_to(fur.frame.point(line[1])).settle(mut skeleton, share)
+    let beat = since % (STROKES_MS + RETURNS_MS)
+    let is_stroking = beat < STROKES_MS
+    let way = if is_stroking { people.smooth(0.0, STROKES_MS.to_f64(), beat.to_f64()) } else { people.smooth((STROKES_MS + RETURNS_MS).to_f64(), STROKES_MS.to_f64(), beat.to_f64()) }
+    let spot = if way < 0.5 { line[0].toward(line[1], way * 2.0) } else { line[1].toward(line[2], way * 2.0 - 1.0) }
+    let lift = if is_stroking { 0.0 } else { ((beat - STROKES_MS).to_f64() / RETURNS_MS.to_f64() * people.PI).sin() * HAND_LIFTS }
+    let slope = line[2].minus(line[0]).unit()
+    hand_goes(mut skeleton, feet, -1.0, on(.Between, spot.along(people.UP, lift + 0.012), DOWN.along(slope, slope.y).unit(), 0.4, 0.12), fur.frame, share)
+}
+
+pub fn cradle(mut skeleton: people.Skeleton, feet: people.V3, bed: people.Frame, since: i64, asleep: f64) -> people.Frame {
+    let taken = people.least(1.0, since.to_f64() / TAKES_MS.to_f64())
+    let (reached, lifted) = (people.smooth(0.0, HAS_IT, taken), people.smooth(HAS_IT, 1.0, taken))
+    bend_to(bed.at).settle(mut skeleton, reached * (1.0 - lifted))
+    let spine = spine_of(skeleton, feet)
+    let lies = skeleton.girth.make_room(LIES_AT)
+    let held = people.Frame { right: spine.ahead.unit().times(-1.0), up: spine.up.unit(), ahead: spine.right.unit(), at: spine.point(lies).along(people.UP, -0.02 * asleep) }
+    let place = people.Frame { right: bed.right.toward(held.right, lifted).unit(), up: bed.up.toward(held.up, lifted).unit(), ahead: bed.ahead.toward(held.ahead, lifted).unit(), at: bed.at.toward(held.at, lifted) }
+    let grips = [on(.Between, v(-0.03, 0.14, 0.093), v(1.0, -1.24, -0.39).unit(), 0.35, 0.15), on(.Between, v(-0.087, -0.007, -0.036), v(0.77, 1.0, -0.5).unit(), 0.35, 0.35)]
+    for i in 0..2 { hand_goes(mut skeleton, feet, people.SIDES[i], grips[i], place, reached) }
+    place
+}

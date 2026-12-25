@@ -1,0 +1,109 @@
+namespace motion
+
+const SETTLES_AFTER: i64 = 1500
+const JOINS_WITHIN: f64 = 1.9
+const HEARS_WITHIN: f64 = 3.2
+const SURROUNDED: f64 = 0.35
+const KEEPS_THE_FLOOR: i64 = 1400
+const WELCOMED_FOR: i64 = 2000
+const NODS_EVERY: i64 = 4600
+const NOD_MS: i64 = 1050
+const NODS: i64 = 550
+const NOD: f64 = 0.13
+const SHOULDER_ROOM: f64 = 0.82
+const ROW_APART: f64 = 0.95
+
+@derive(Copy) pub struct Stander { pub who: u64, pub at: people.V3, pub still_since: i64, pub spoke: Option<i64> = .None }
+
+pub struct Attending { pub yaw: f64, pub to: u64, pub nod: f64 }
+
+fn gap(a: Stander, b: Stander) -> f64 { (a.at.x - b.at.x).hypot(a.at.z - b.at.z) }
+
+fn Stander.is_settled(stander: Stander, now: i64) -> bool { now - stander.still_since >= SETTLES_AFTER }
+
+pub fn circle_of(standers: [Stander], who: u64, now: i64) -> Vec<Stander> {
+    let circle = [stander for stander in standers if stander.who == who && stander.is_settled(now)]
+    let reached: u64 = 0
+    while reached < circle.len() {
+        let from = circle[reached]
+        for other in standers { if other.is_settled(now) && gap(from, other) < JOINS_WITHIN && [each.who for each in circle if each.who == other.who].is_empty() { circle.push(other) } }
+        reached += 1
+    }
+    if circle.is_empty() { return [] }
+    let mine = circle[0]
+    let others = [other for other in circle if other.who != who && gap(mine, other) < HEARS_WITHIN]
+    others.sort_by { a, b => a.who.cmp(b.who) }
+    others
+}
+
+pub fn attends(standers: [Stander], who: u64, now: i64) -> Option<Attending> {
+    let others = circle_of(standers, who, now)
+    if others.is_empty() { return .None }
+    let mine = [stander for stander in standers if stander.who == who][0]
+    let (middle, nearest) = (people.ORIGIN, others[0])
+    for other in others {
+        middle = middle.along(other.at, 1.0 / others.len().to_f64())
+        if gap(mine, other) < gap(mine, nearest) { nearest = other }
+    }
+    let toward = if (middle.x - mine.at.x).hypot(middle.z - mine.at.z) > SURROUNDED { middle } else { nearest.at }
+    let (speaker, newcomer): (Option<Stander>, Option<Stander>) = (.None, .None)
+    for other in others {
+        if other.spoke is .Some(at) && now - at < KEEPS_THE_FLOOR && (speaker is .None || speaker is .Some(last) && at > (last.spoke ?? 0)) { speaker = .Some(other) }
+        if now - other.still_since < SETTLES_AFTER + WELCOMED_FOR && (newcomer is .None || newcomer is .Some(last) && other.still_since > last.still_since) { newcomer = .Some(other) }
+    }
+    let is_quiet = if mine.spoke is .Some(at) { now - at > KEEPS_THE_FLOOR } else { true }
+    let glanced = others[(chance([who, (now / (2600 + (who % 7).to_i64() * 340)).to_u64()]).to_u64() * others.len()) / 1000]
+    let to = speaker ?? newcomer ?? glanced
+    .Some(Attending { yaw: toward_from(mine.at, toward), to: to.who, nod: if speaker is .Some(_) && is_quiet { nod_of(who, now) } else { 0.0 } })
+}
+
+fn nod_of(who: u64, now: i64) -> f64 {
+    let time = now + (who * 733 % 4600).to_i64()
+    let since = time % NODS_EVERY
+    if since > NOD_MS || chance([who, 17, (time / NODS_EVERY).to_u64()]) > NODS { return 0.0 }
+    let share = since.to_f64() / NOD_MS.to_f64()
+    let dip = (share * people.TAU).sin()
+    NOD * dip * dip * (1.0 - people.smooth(0.4, 1.0, share) * 0.5)
+}
+
+pub fn circle_places(middle: people.V3, count: u64) -> Vec<people.Place> {
+    let radius = people.most(SHOULDER_ROOM * 0.55, SHOULDER_ROOM * 0.5 / (people.PI / people.most(2.0, count.to_f64())).sin())
+    [{
+        let turn = i.to_f64() / count.to_f64() * people.TAU
+        people.Place { at: middle.plus(v(turn.sin() * radius, 0.0, turn.cos() * radius)), yaw: turn + people.PI }
+    } for i in 0..count]
+}
+
+pub fn joins_at(circle: [people.V3], from: people.V3) -> people.Place {
+    let (middle, radius) = (people.ORIGIN, SHOULDER_ROOM * 0.6)
+    for at in circle { middle = middle.along(at, 1.0 / circle.len().to_f64()) }
+    for at in circle { radius = people.most(radius, at.minus(middle).size()) }
+    let turns = [toward_from(middle, at) for at in circle]
+    turns.sort_by { a, b => a.cmp(b) }
+    let (best, cost) = (toward_from(middle, from), std.f64.INFINITY)
+    for i in 0..turns.len() {
+        let next = if i + 1 < turns.len() { turns[i + 1] } else { turns[0] + people.TAU }
+        let turn = (turns[i] + next) / 2.0
+        let price = people.turn_between(toward_from(middle, from), turn).abs() - (next - turns[i]) * 1.6
+        if price < cost {
+            best = turn
+            cost = price
+        }
+    }
+    people.Place { at: middle.plus(v(best.sin() * radius, 0.0, best.cos() * radius)), yaw: best + people.PI }
+}
+
+pub fn audience(stage: people.Place, away: f64, count: u64) -> Vec<people.Place> {
+    let all: Vec<people.Place> = []
+    let row: u64 = 0
+    while all.len() < count {
+        let reach = away + row.to_f64() * ROW_APART
+        let seats = std.num.min(std.num.max(1, (reach * 2.0 / SHOULDER_ROOM).to_u64()), count - all.len())
+        for i in 0..seats {
+            let turn = stage.yaw + (i.to_f64() - (seats - 1).to_f64() / 2.0) * SHOULDER_ROOM / reach + if row % 2 == 1 { SHOULDER_ROOM / reach / 2.0 } else { 0.0 }
+            all.push(people.Place { at: stage.at.plus(v(turn.sin() * reach, 0.0, turn.cos() * reach)), yaw: turn + people.PI })
+        }
+        row += 1
+    }
+    all
+}

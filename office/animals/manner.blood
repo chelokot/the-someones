@@ -1,0 +1,99 @@
+namespace animals
+
+pub const NEVER: i64 = 1 << 60
+
+const BREATH: (f64, f64) = (2.6, 4.2)
+const SWELL: f64 = 0.022
+const BLINKS_EVERY: f64 = 5.3
+const BLINK: f64 = 0.16
+const SLOW_BLINK: (f64, f64, f64, f64, f64) = (3.2, 8.5, 0.9, 1.5, 2.6)
+const PEEKS: f64 = 0.15
+const BLISS_LIDS: f64 = 0.86
+const BLISS_LIFTS: f64 = 0.2
+const BLISS_RUBS: f64 = 0.16
+const RUBS_EVERY: f64 = 3.6
+const PUPIL_RANGE: f64 = 0.3
+const WIDEST: f64 = 0.88
+const REMEMBERS: i64 = 2200
+const SECOND_EAR: i64 = 400
+const HEAD_AFTER: i64 = 900
+const EAR_OUT: f64 = 1.1
+const EAR_IN: f64 = 0.45
+const HEAD_FOLLOWS: f64 = 0.4
+const HEAD_TURNS: f64 = 0.55
+const TIP_EVERY: f64 = 2.3
+const WAGS: f64 = 2.4
+const PANTS: f64 = 3.1
+const KICKS: f64 = 8.5
+
+pub struct Senses {
+    pub dark: f64 = 0.5
+    pub watched_from: i64 = NEVER
+    pub petted_from: i64 = NEVER
+    pub petted_till: i64 = NEVER
+    pub friend_from: i64 = NEVER
+    pub friend_till: i64 = NEVER
+    pub voice: f64 = 0.0
+    pub heard_from: i64 = NEVER
+    pub heard_till: i64 = NEVER
+}
+
+fn eased(now: i64, from: i64, pace: f64) -> f64 { if now <= from { 0.0 } else { 1.0 - (-pace * thousandth(now - from)).exp() } }
+
+fn felt(now: i64, from: i64, till: i64, pace: f64) -> f64 { eased(now, from, pace) * (1.0 - eased(now, till, pace)) }
+
+fn lids(clock: f64, watched: f64) -> f64 {
+    let (after, every, closes, rests, opens) = SLOW_BLINK
+    let slow = (watched - after) % every
+    let content = if watched < after { 0.0 } else { people.smooth(0.0, closes, slow) * people.smooth(opens, rests, slow) }
+    let quick = clock % BLINKS_EVERY
+    people.most(content, if quick < BLINK { (quick / BLINK * people.PI).sin() } else { 0.0 })
+}
+
+pub fn Kind.enliven(kind: Kind, pose: Pose, senses: Senses, seed: u64, now: i64) -> Pose {
+    let clock = thousandth(now) + (seed % 977).to_f64() * 0.37
+    let (asleep, watched) = (people.smooth(0.85, 1.0, pose.shut), thousandth(std.num.max(0, now - senses.watched_from)))
+    let awake = 1.0 - asleep
+    let swell = (1.0 + people.mix((clock / BREATH.0 * people.TAU).sin(), (clock / BREATH.1 * people.TAU).sin(), asleep)) * 0.5 * SWELL
+    let bliss = felt(now, senses.petted_from, senses.petted_till, 1.8) * awake
+    let peek = eased(now, senses.watched_from + 600, 3.0) * awake
+    let hush = senses.heard_till + REMEMBERS
+    let joy = if kind == .Dog { people.most(bliss, felt(now, senses.friend_from, senses.friend_till, 2.5) * awake) } else { 0.0 }
+    let tail = pose.tail
+    let tip = (clock / TIP_EVERY * people.TAU).sin() * 0.3 * awake * people.smooth(0.0, 1.0, (clock / 17.0).sin() * 2.0)
+    for i in 0..TAIL_LINKS {
+        let link = i.to_f64()
+        tail[i] = (pose.tail[i].0, pose.tail[i].1 + (clock * WAGS * people.TAU - link * 0.55).sin() * joy * (0.3 + link * 0.12) + tip * people.most(0.0, link - 2.0) * 0.5)
+    }
+    let ears = pose.ears
+    for i in 0..2 {
+        let (side, is_near) = (SIDES[i], senses.voice * SIDES[i] > 0.0)
+        let turned = people.held(senses.voice * side, -EAR_IN, EAR_OUT) * felt(now, if is_near { senses.heard_from } else { senses.heard_from + SECOND_EAR }, hush, 14.0)
+        ears[i] = pose.ears[i].plus(spot(-turned.abs() * 0.12 - joy * 0.35, turned * side, 0.0))
+    }
+    let looks = people.held(senses.voice * HEAD_FOLLOWS, -HEAD_TURNS, HEAD_TURNS) * felt(now, senses.heard_from + HEAD_AFTER, hush, 3.5) * awake
+    let shut = people.most(people.most(people.mix(pose.shut, people.least(pose.shut, PEEKS), peek), if asleep > 0.0 { pose.shut } else { lids(clock, watched) }), BLISS_LIDS * bliss)
+    Pose {
+        girth: spot(pose.girth.x * (1.0 + swell), pose.girth.y * (1.0 + swell * 0.4), pose.girth.z), bun: pose.bun * (1.0 + swell * 0.7),
+        head: pose.head.plus(spot(-BLISS_LIFTS * bliss, looks, (clock / RUBS_EVERY * people.TAU).sin() * BLISS_RUBS * bliss)),
+        pelvis: pose.pelvis.plus(spot(0.0, (clock * WAGS * people.TAU + 0.6).sin() * 0.05 * joy, 0.0)),
+        shut, yawn: people.most(pose.yawn, joy * (0.35 + 0.12 * (clock * PANTS * people.TAU).sin())), wide: people.held(pose.wide + (senses.dark - 0.5) * PUPIL_RANGE, 0.0, WIDEST), ears, tail, ..pose
+    }
+}
+
+pub fn Kind.in_arms(kind: Kind, lifted: f64, asleep: f64, restless: f64, lying: Pose, now: i64) -> Pose {
+    let (clock, held) = (thousandth(now), kind.pose(.Held).toward(kind.pose(.Slumped), asleep))
+    let (feet, tail, tip) = (held.feet, held.tail, (clock / TIP_EVERY * people.TAU).sin() * 0.45 * (1.0 - asleep))
+    for (foot, lift, up, push, ahead) in [(0u64, 0.03f64, 0.0f64, 0.02f64, 1.6f64), (1, 0.03, 2.4, 0.02, 4.0), (3, 0.035, 1.2, 0.045, 2.8)] {
+        feet[foot].at = feet[foot].at.plus(spot(0.0, lift * (1.0 + kick(clock, up)) * restless, push * kick(clock, ahead) * restless))
+        if foot < 2 { feet[foot].lean -= 0.5 * restless }
+    }
+    for (link, sway, phase) in [(2u64, 0.35f64, 2.0f64), (3, 0.5, 1.4), (4, 0.6, 0.8)] { tail[link] = (tail[link].0, tail[link].1 + tip * people.most(0.0, link.to_f64() - 2.0) * 0.5 + sway * kick(clock, phase) * restless) }
+    let ears = [ear.plus(spot(-0.4 * restless, 0.0, 0.0)) for ear in held.ears]
+    lying.toward(Pose {
+        chest: held.chest.plus(spot(0.0, 0.09 * kick(clock, 0.0) * restless, 0.08 * kick(clock, 1.0) * restless)), head: held.head.plus(spot(-0.25 * restless, 0.3 * kick(clock, 0.6) * restless, 0.0)),
+        feet, tail, ears: [ears[0].plus(spot(0.0, 0.5 * restless, 0.0)), ears[1].plus(spot(0.0, -0.5 * restless, 0.0))], shut: held.shut - 0.35 * restless, ..held
+    }, lifted)
+}
+
+fn kick(clock: f64, phase: f64) -> f64 { (clock * KICKS + phase).sin() }

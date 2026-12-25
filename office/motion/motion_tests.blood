@@ -1,0 +1,242 @@
+namespace motion
+
+const FRAME_MS: i64 = 16
+const NOON: people.Place = people.Place { at: people.ORIGIN, yaw: 0.0 }
+
+fn somebody(who: str, place: people.Place, age: f64 = 30.0) -> people.Skeleton {
+    let skeleton = people.Skeleton.fit(people.Look.of(who), people.stature(age))
+    skeleton.joints[people.Bone.Body.slot()].turn = people.Turn.about(people.UP, place.yaw)
+    skeleton
+}
+
+fn grip(skeleton: people.Skeleton, feet: people.V3, i: u64) -> people.V3 { skeleton.frames(feet)[people.wrist_of(people.SIDES[i]).slot()].point(skeleton.grips[i]) }
+
+fn lowest_ankle(skeleton: people.Skeleton) -> f64 {
+    let body = skeleton.body_frame(people.ORIGIN)
+    people.least(skeleton.ankle_at(body, -1.0).y, skeleton.ankle_at(body, 1.0).y) / skeleton.scale
+}
+
+fn named(name: str) -> Gesture {
+    for each in gestures() { if each.name == name { return each.clone() } }
+    gestures()[0].clone()
+}
+
+fn acted(gesture: Gesture, now: i64) -> Vec<people.V3> {
+    let doing = Doing { began: 0 }
+    if gesture.people == 1 {
+        let one = somebody("mira", NOON)
+        gesture.pose(doing, now, mut one, NOON.at)
+        return [grip(one, NOON.at, 0), grip(one, NOON.at, 1), one.frames(NOON.at)[people.Bone.Head.slot()].at]
+    }
+    let (first, second) = gesture.meet(spot(-0.5), spot(0.5))
+    let (one, two) = (somebody("mira", first), somebody("tomas", second))
+    gesture.pose_both(doing, now, mut one, first, mut two, second)
+    [grip(one, first.at, 0), grip(one, first.at, 1), grip(two, second.at, 0), grip(two, second.at, 1)]
+}
+
+fn spot(x: f64) -> people.V3 { v(x, 0.0, 0.0) }
+
+test "gestures have their own names, and moods and bonds only use real ones" {
+    let names = [gesture.name.clone() for gesture in gestures()]
+    for i in 0..names.len() { for j in 0..i { assert names[i] != names[j] } }
+    for mood in MOODS { for habit in mood.habits { assert named(habit).name == habit && named(habit).people == 1 } }
+    for bond in BONDS {
+        assert named(bond.greets).name == bond.greets && named(bond.parts).name == bond.parts
+        for name in bond.shares { assert named(name).name == name }
+        if bond.walks is .Some(name) { assert named(name).name == name && named(name).is_beside }
+    }
+}
+
+test "every gesture comes in softly, ends, and leaves the body as it was" {
+    for gesture in gestures() {
+        let doing = Doing { began: 1000, let_go: .Some(9000) }
+        let end = gesture.ends(doing) ?? 0
+        assert end > 1000 && end <= 1000 + std.num.max(gesture.lasts, 8000 + gesture.moves_out)
+        assert gesture.is_over(doing, end) && !gesture.is_over(doing, end - 1)
+        assert gesture.share(doing, 1000) == 0.0 && gesture.share(doing, end) == 0.0 && gesture.share(doing, (1000 + end) / 2) > 0.9
+        assert gesture.is_held == gesture.ends(Doing { began: 1000 }).is_none()
+    }
+}
+
+test "touches are counted the same however time is cut" {
+    let doing = Doing { began: 500 }
+    for gesture in gestures() {
+        let whole = gesture.touches_between(doing, 0, 9000)
+        let cut: i64 = 0
+        let at: i64 = 0
+        while at < 9000 {
+            let next = std.num.min(9000, at + 7 + at % 90)
+            cut += gesture.touches_between(doing, at, next)
+            at = next
+        }
+        assert cut == whole
+        assert (whole > 0) == gesture.touches.is_some()
+    }
+}
+
+test "bodies move without jumps and never through the floor" {
+    for gesture in gestures() {
+        let (was, now) = (acted(gesture, 0), 0i64)
+        while now < std.num.min(gesture.lasts, 5000) {
+            now += FRAME_MS
+            let next = acted(gesture, now)
+            for i in 0..next.len() {
+                if next[i].minus(was[i]).size() > 0.24 || next[i].y < -0.02 { std.test.assert_eq("${gesture.name} at $now, point $i", next[i].minus(was[i]).size(), next[i].y) }
+            }
+            was = next
+        }
+        if gesture.people == 1 {
+            let one = somebody("olga", NOON)
+            gesture.pose(Doing { began: 0 }, gesture.lasts / 2, mut one, NOON.at)
+            if lowest_ankle(one) < 0.04 { std.test.assert_eq(gesture.name, lowest_ankle(one), SOLE_BELOW) }
+        }
+    }
+}
+
+test "hands meet when two people touch hands" {
+    for name in ["high five", "bump fists", "shake hands", "hold hands", "clap hands in a rhyme", "hand over", "help up"] {
+        let gesture = named(name)
+        let moment = if gesture.touches is .Some(touch) { touch.first } else { gesture.lasts * 2 / 5 }
+        let hands = acted(gesture, moment)
+        let gap: f64 = 9.0
+        for mine in [hands[0], hands[1]] { for theirs in [hands[2], hands[3]] { gap = people.least(gap, mine.minus(theirs).size()) } }
+        if gap > 0.13 { std.test.assert_eq("$name leaves ${(gap * 1000.0).to_i64()} mm", gap, 0.0) }
+    }
+}
+
+test "partners stand where the gesture wants them" {
+    for gesture in gestures() {
+        if gesture.people == 1 { continue }
+        let (first, second) = gesture.meet(v(1.0, 0.0, 2.0), v(3.0, 0.0, 1.0))
+        assert (first.at.minus(second.at).size() - gesture.apart.hypot(gesture.aside)).abs() < 0.000001
+        assert first.at.toward(second.at, 0.5).minus(v(2.0, 0.0, 1.5)).size() < 0.000001
+        let turned = people.turn_between(first.yaw, second.yaw).abs()
+        assert (turned - if gesture.is_beside { 0.0 } else { people.PI }).abs() < 0.000001
+    }
+}
+
+test "whoever falls lands, lies, gets up with both feet on the floor and faces the same way" {
+    for facing in [0i64, 1200, 2500, 3142, -900] {
+        let fall = Fall { hit: 0, lies: 1500, toward: 0, was_facing: facing }
+        let place = people.Place { at: people.ORIGIN, yaw: facing.to_f64() / 1000.0 }
+        let was = somebody("jun", place)
+        fall.pose(0, mut was)
+        for tick in 1..=(FALLS_MS + 1500 + RECOVERS_MS - 1) / 10 {
+            let now = tick * 10
+            let body = somebody("jun", place)
+            fall.pose(now, mut body)
+            assert lowest_ankle(body) > SOLE_BELOW - 0.008
+            let (head, before) = (body.frames(people.ORIGIN)[people.Bone.Head.slot()].at, was.frames(people.ORIGIN)[people.Bone.Head.slot()].at)
+            assert head.minus(before).size() < 0.12
+            if fall.stage(now) == .Lying { assert head.y < 0.45 }
+            was = body
+        }
+        let ahead = was.joints[people.Bone.Body.slot()].turn.apply(people.AHEAD)
+        assert ahead.minus(people.Turn.about(people.UP, place.yaw).apply(people.AHEAD)).size() < 0.03
+        assert fall.stage(FALLS_MS + 1500 + RECOVERS_MS) == .Standing
+    }
+}
+
+test "a bearer holds the one who is carried" {
+    for carrying in [Carrying.InArms, .OverTheShoulder] {
+        for age in [8.0f64, 30.0] {
+            let (bearer, carried) = (somebody("tomas", NOON), somebody("leo", NOON, age))
+            carrying.pose(mut bearer, NOON, mut carried, 300, 0.0)
+            let frames = carried.frames(NOON.at)
+            assert frames[people.Bone.Body.slot()].point(v(0.0, people.HIP_HEIGHT, 0.0)).y > 0.8
+            let near: f64 = 9.0
+            for bone in [people.Bone.RightKnee, .LeftKnee, .RightElbow, .Spine] { near = people.least(near, frames[bone.slot()].at.minus(grip(bearer, NOON.at, 0)).size()) }
+            assert near < 0.35
+        }
+    }
+}
+
+test "a stroking hand stays on the fur and an animal is lifted without a jump" {
+    let fur = Fur { frame: people.Frame.of(v(0.0, 0.0, 0.0), people.UNTURNED, people.ONE), back: [v(0.0, 0.312, 0.08), v(0.0, 0.314, -0.03), v(0.0, 0.305, -0.17)], crown: [v(0.0, 0.403, 0.22), v(0.0, 0.402, 0.18), v(0.0, 0.398, 0.16)] }
+    for from in [spot(1.2), spot(-1.0), v(0.1, 0.0, 1.4)] {
+        let feet = fur.steps_up(from, 1.0)
+        let line = fur.stroked(feet)
+        for tick in 0..=10i64 {
+            let one = somebody("petra", people.Place { at: feet, yaw: toward_from(feet, line[1]) })
+            fur.pet(mut one, feet, tick * STROKES_MS / 10, 1.0)
+            let hand = grip(one, feet, 0)
+            let near = people.least(hand.minus(line[0]).size(), people.least(hand.minus(line[1]).size(), hand.minus(line[2]).size()))
+            assert near < 0.12
+        }
+    }
+    let bed = people.Frame.of(v(0.0, 0.0, 0.6), people.Turn.about(people.UP, 1.2), people.ONE)
+    let was = bed.at
+    for tick in 0..=70i64 {
+        let one = somebody("sasha", NOON)
+        let place = cradle(mut one, NOON.at, bed, tick * FRAME_MS, 0.0)
+        assert place.at.minus(was).size() < 0.09
+        was = place.at
+    }
+    assert was.y > 0.8
+}
+
+fn stander(who: u64, x: f64, z: f64, still_since: i64 = 0) -> Stander { Stander { who, at: v(x, 0.0, z), still_since } }
+
+test "people in a circle look at who speaks, welcome who comes and leave strangers out" {
+    let circle = [stander(1, 0.0, 0.0), stander(2, 1.2, 0.0), stander(3, 0.6, 1.0), stander(9, 7.0, 0.0)]
+    assert [other.who for other in circle_of(circle, 1, 5000)] == [2, 3]
+    assert attends(circle, 9, 5000).is_none() && attends(circle, 1, 1000).is_none()
+    let talking = [circle[0], circle[1], Stander { spoke: .Some(9000), ..circle[2] }]
+    for who in [1u64, 2] { if attends(talking, who, 9500) is .Some(seen) { assert seen.to == 3 && seen.nod >= 0.0 && seen.nod <= NOD } }
+    let joined = [circle[0], circle[1], stander(3, 0.6, 1.0, 8000)]
+    for who in [1u64, 2] { if attends(joined, who, 10000) is .Some(seen) { assert seen.to == 3 } }
+    let looked: Vec<u64> = []
+    for second in 5..60i64 { if attends(circle, 1, second * 1000) is .Some(seen) { if !looked.contains(seen.to) { looked.push(seen.to) } } }
+    assert looked.len() == 2
+}
+
+test "places in circles and audiences do not overlap and face the middle" {
+    for count in 2..9u64 {
+        let places = circle_places(v(3.0, 0.0, -2.0), count)
+        for i in 0..count {
+            for j in 0..i { assert places[i].at.minus(places[j].at).size() > 0.7 }
+            assert ahead_of(places[i], 0.0, v(3.0, 0.0, -2.0).minus(places[i].at).size()).minus(v(3.0, 0.0, -2.0)).size() < 0.000001
+        }
+        let comer = joins_at([place.at for place in places], v(9.0, 0.0, -2.0))
+        for place in places { assert comer.at.minus(place.at).size() > 0.35 }
+    }
+    let rows = audience(NOON, 2.0, 25)
+    assert rows.len() == 25
+    for i in 0..rows.len() { for j in 0..i { assert rows[i].at.minus(rows[j].at).size() > 0.6 } }
+}
+
+test "one day in eight is rainy, and rain wets before it dries" {
+    for seed in [0u64, 7, 0xffffffffffff] {
+        let rainy = [day for day in 0..4000i64 if weather_at(day * DAY_MS + RAIN_FROM + 20000, seed).rain > 0].len()
+        assert rainy > 400 && rainy < 600
+        for second in 0..20000i64 {
+            let weather = weather_at(second * 1000, seed)
+            assert weather.rain >= 0 && weather.rain <= 1000 && weather.wet >= weather.rain && weather.rainbow <= 1000
+        }
+    }
+}
+
+test "people run under a canopy to places of their own and stay dry there" {
+    let canopies = [canopy("parasol", spot(5.0)) ?? Canopy { at: people.ORIGIN, radius: 0.0, rim: 0.0 }, canopy("bandstand", spot(-9.0)) ?? Canopy { at: people.ORIGIN, radius: 0.0, rim: 0.0 }]
+    let taken: Vec<people.V3> = []
+    for _ in 0..8u64 {
+        let .Some(place) = runs_under(people.ORIGIN, canopies, taken) else { break }
+        for at in taken { assert at.minus(place.at).size() >= PERSON_ROOM }
+        assert cover_of(place.at, canopies, false) == .Awning
+        taken.push(place.at)
+    }
+    assert taken.len() == 8
+    assert canopy("tree", people.ORIGIN).is_none() && cover_of(spot(0.0), canopies, false) == .Sky && cover_of(spot(0.0), canopies, true) == .Room
+    for i in 0..STREAKS { if streak(i, 12345, spot(5.0), 15.0, canopies) is .Some(drop) { assert !canopies[0].covers(drop.from) && drop.from.y >= 0.0 && drop.from.y <= SKY } }
+}
+
+test "puddles grow with the wet and ripples stay inside them" {
+    for i in 0..30u64 {
+        let (damp, soaked) = (puddle(i, 5, people.ORIGIN, 8.0, 4.0, 500), puddle(i, 5, people.ORIGIN, 8.0, 4.0, 1000))
+        assert puddle(i, 5, people.ORIGIN, 8.0, 4.0, 0).is_none()
+        if soaked is .Some(pool) {
+            if damp is .Some(small) { assert small.radius < pool.radius && small.at.minus(pool.at).size() == 0.0 }
+            for ms in 0..50i64 { if pool.ripple(i, 1000, ms * 130) is .Some(ripple) { assert pool.is_stepped_in(ripple.at) } }
+        } else { assert false }
+    }
+}

@@ -1,0 +1,159 @@
+namespace animals
+
+const INK: u32 = 0x1c171c
+const RIM: u32 = 0x33262a
+const LID_SHADE: u32 = 0x4a3440
+const NOSE_PINK: u32 = 0xd98d86
+const NOSTRIL: u32 = 0x5a3234
+const LIPS: u32 = 0x7d5f59
+const WHISKER: u32 = 0xffffff
+const PAD: u32 = 0xdc9a92
+const EAR_PINK: u32 = 0xe3ab9f
+const EAR_DEEP: u32 = 0xb97f78
+const PUPIL_EDGE: f64 = 0.46
+const IRIS_SIDES: u64 = 26
+const EYE_RINGS: [f64; 11] = [0.0, 0.3, PUPIL_EDGE, 0.5, 0.6, 0.74, 0.88, 0.96, 1.04, 1.5, 2.0]
+const LID_COLUMNS: u64 = 17
+const LID_REACH: f64 = 1.27
+const UPPER_LID: [(f64, f64); 10] = [(0.99, -0.02), (1.03, -0.03), (1.036, 0.02), (1.036, 0.06), (1.036, 0.4), (1.036, 0.7), (1.036, 1.0), (1.036, 1.4), (1.036, 1.9), (1.036, 2.5)]
+const LOWER_LID: [(f64, f64); 6] = [(0.99, 0.03), (1.045, 0.02), (1.055, -0.07), (1.05, -0.13), (1.03, -0.5), (0.98, -1.1)]
+const EAR_SHARES: [f64; 7] = [0.0, 0.2, 0.42, 0.62, 0.79, 0.91, 0.985]
+const EAR_COLUMNS: u64 = 9
+
+fn sided(at: people.V3, side: f64) -> people.V3 { if side > 0.0 { at } else { flipped(at) } }
+
+struct Iris { core: u32, middle: u32, edge: u32, lit: u32, dark: u32 }
+
+struct Face { coat: Coat, eye: people.V3, radius: f64, iris: Iris, ear: people.V3, ear_size: people.V3, ear_splay: f64, ear_down: u32 }
+
+fn Iris.color(iris: Iris, ring: u64, turn: f64) -> u32 {
+    let angle = EYE_RINGS[ring]
+    if angle <= PUPIL_EDGE || angle > 1.0 { return INK }
+    let (share, height) = ((angle - PUPIL_EDGE) / (1.0 - PUPIL_EDGE), turn.sin())
+    let body = if share < 0.35 { people.blend(iris.core, iris.middle, share / 0.35) } else { people.blend(iris.middle, iris.edge, (share - 0.35) / 0.65) }
+    let lit = people.blend(body, iris.lit, people.most(0.0, 0.25 - height) * 0.62 * people.most(0.0, (share * people.PI).sin()).pow(0.6))
+    let fibre = (turn * 53.75).sin() * 0.5 + 0.5
+    people.blend(lit, iris.dark, people.least(1.0, people.most(0.0, height - 0.1) * 0.5 + fibre * 0.16 + if share > 0.85 { 0.55 } else { 0.0 }))
+}
+
+fn on_ball(eye: people.Frame, radius: f64, angle: f64, turn: f64) -> people.V3 { eye.point(spot(turn.cos() * angle.sin(), turn.sin() * angle.sin(), angle.cos()).times(radius)) }
+
+fn on_ear(ear: people.Frame, share: f64, around: f64, thick: f64) -> people.V3 {
+    let half = 0.0285 * (1.0 - share.pow(1.55)).pow(0.9) * (1.0 + 0.05 * (share * people.PI).sin())
+    let reach = around * people.HALF_PI
+    ear.point(spot(reach.sin() * half, people.mix(-0.016, 0.05, share), 0.014 - reach.cos() * half * 0.78 * (1.0 - share * 0.35) + thick - share * 0.007))
+}
+
+fn lid_line(across: f64, arch: f64) -> f64 { people.mix(-0.28, 0.12, (across + 1.0) / 2.0) + arch * (1.0 - across * across).pow(0.65) }
+
+fn Hide.eye(mut hide: Hide, face: Face, side: f64) {
+    let (middle, radius) = (sided(face.eye, side), face.radius)
+    let gaze = spot(side * 0.2, 0.0, 1.0).unit()
+    let right = people.UP.cross(gaze).unit()
+    let eye = people.Frame { right, up: gaze.cross(right), ahead: gaze, at: middle }
+    let (ball, turns) = (people.Rings.new(), people.turns(hide.fewer(IRIS_SIDES)))
+    for angle in EYE_RINGS { ball.add(turns) { turn => on_ball(eye, radius * (1.0 + 0.018 * people.most(0.0, 1.0 - angle)), angle, turn) } }
+    let edge = (0.5f64).cos() * radius
+    hide.sheet(ball, Cloth { fabric: .Gloss }, { ring, column => face.iris.color(ring, turns[column]) }) { at => Bind { from: EYES, to: on_side(PUPIL, side), share: people.held((at.minus(middle).dot(gaze) - edge * 0.93) / (edge * 0.08), 0.0, 1.0) } }
+    for (aside, tall, size, color) in [(0.24f64, 0.24f64, 0.15f64, 0xffffffu32), (-0.26, -0.26, 0.07, 0xf6f3d6)] {
+        let toward = people.Frame { ahead: spot(gaze.x + aside, tall, 1.0).unit(), ..eye }
+        let glint = people.Rings.new()
+        for share in [0.0f64, 0.6, 1.0] { glint.add(people.turns(8)) { turn => on_ball(toward, radius * 1.024, size * share, turn) } }
+        hide.sheet(glint, Cloth { fabric: .Glow }, { _, _ => color }) { _ => on_bone(EYES) }
+    }
+    hide.lid(face, side, gaze, 0.92, UPPER_LID, LIDS)
+    hide.lid(face, side, gaze, -0.5, LOWER_LID, HEAD)
+}
+
+fn Hide.lid(mut hide: Hide, face: Face, side: f64, gaze: people.V3, arch: f64, rows: [(f64, f64)], bone: u64) {
+    let middle = sided(face.eye, side)
+    let rings = people.Rings.new()
+    for (size, lift) in rows {
+        rings.add(people.spread(-1.0, 1.0, hide.fewer(LID_COLUMNS))) { across =>
+            let (around, up) = (across * LID_REACH, lid_line(across, arch) + lift)
+            middle.along(spot(side * around.sin(), around.cos() * up.sin(), around.cos() * up.cos()), face.radius * size)
+        }
+    }
+    let tones = [people.blend(face.coat.color(at, gaze), LID_SHADE, 0.12) for at in rings.ring(3)]
+    hide.sheet(rings, Cloth { fabric: .Hair, is_open: true }, { ring, column => if ring < 3 { RIM } else { tones[column] } }) { _ => on_bone(bone) }
+}
+
+fn Hide.cat_nose(mut hide: Hide) {
+    hide.ball(on_skull(0.0, 0.0212, 0.1075), spot(0.0112, 0.0078, 0.0085), 7, 14, NOSE_PINK, .Gloss, HEAD) { way =>
+        1.0 - 0.55 * people.most(0.0, 0.35 - way.y).pow(0.8) * way.x.abs() - 0.1 * people.most(0.0, way.y)
+    }
+    for side in SIDES {
+        let nostril = on_skull(side * 0.0052, 0.0188, 0.1145)
+        hide.tube([nostril.along(spot(side, 0.35, -0.5), -0.0016), nostril, nostril.along(spot(side, 0.7, -0.9), 0.0022)], [0.0008, 0.0012, 0.0004], 5, NOSTRIL, .Cloth, HEAD)
+    }
+}
+
+fn Hide.line_on(mut hide: Hide, lumps: [Lump], spots: [people.V3], radii: [f64], color: u32) {
+    let hits = [settle(lumps, at, 0.0001) for at in spots]
+    hide.tube([at for (at, _) in hits], radii, 4, color, .Cloth, HEAD, 0.6, [out for (_, out) in hits])
+}
+
+fn Hide.hair(mut hide: Hide, lumps: [Lump], root: people.V3, toward: people.V3, long: f64, thick: f64) {
+    if hide.is_far() { return }
+    let (at, out) = settle(lumps, root, -0.0006)
+    let way = toward.along(out, 0.45).unit()
+    let path = [at.along(way, long * share).along(spot(0.0, 1.0, 0.4), -0.2 * long * share * share) for share in [0.0f64, 0.35, 0.7, 1.0]]
+    hide.tube(path, [thick, thick * 0.85, thick * 0.6, thick * 0.25], 3, WHISKER, .Cloth, HEAD)
+}
+
+fn Hide.cat_mouth(mut hide: Hide, lumps: [Lump]) {
+    hide.line_on(lumps, [on_skull(0.0, 0.0155, 0.115), on_skull(0.0, 0.0105, 0.115), on_skull(0.0, 0.0045, 0.112)], [0.0006, 0.0007, 0.0007], LIPS)
+    for side in SIDES {
+        hide.line_on(lumps, [on_skull(0.0, 0.0045, 0.112), on_skull(side * 0.005, 0.0002, 0.112), on_skull(side * 0.011, -0.0022, 0.109), on_skull(side * 0.0175, -0.0024, 0.103), on_skull(side * 0.0235, 0.0002, 0.096)], [0.0007, 0.0008, 0.0007, 0.0006, 0.0002], LIPS)
+        for (row, (rise, sweep)) in carving.numbered([(0.34f64, 0.1f64), (0.12, 0.02), (-0.1, -0.06), (-0.3, -0.14)]) {
+            for (column, long) in carving.numbered([0.072f64, 0.056]) {
+                if column == 1 && (row == 0 || row == 3) { continue }
+                let (down, back) = (row.to_f64(), column.to_f64())
+                hide.hair(lumps, on_skull(side * (0.018 + back * 0.0055 - down * 0.0008), 0.0165 - down * 0.0036, 0.108 - back * 0.004), spot(side, rise, sweep - back * 0.2), long * (1.0 - (down - 1.3).abs() * 0.1), 0.00055)
+            }
+        }
+        for (aside, rise, long) in [(0.02f64, 0.9f64, 0.034f64), (0.03, 0.6, 0.028)] { hide.hair(lumps, on_skull(side * aside, 0.054, 0.08), spot(side * 0.3, rise * 0.7, 0.0), long, 0.0004) }
+    }
+}
+
+fn Hide.ear(mut hide: Hide, face: Face, side: f64) {
+    let (bone, base, size) = (on_side(EAR, side), sided(face.ear, side), face.ear_size)
+    let rise = spot(side * face.ear_splay, 1.0, -0.04).unit()
+    let wide = rise.cross(spot(side * 0.42, 0.05, 1.0)).unit()
+    let ear = people.Frame { right: wide.times(size.x), up: rise.times(size.y), ahead: wide.cross(rise).times(size.z), at: base }
+    let rings = people.Rings.new()
+    let columns = EAR_COLUMNS * 2
+    for share in EAR_SHARES {
+        rings.add_ring([{
+            let across = (i % EAR_COLUMNS).to_f64() / (EAR_COLUMNS - 1).to_f64()
+            let inner = people.mix(0.9, -0.9, across)
+            if i < EAR_COLUMNS { on_ear(ear, share, people.mix(-1.0, 1.0, across), 0.0) } else { on_ear(ear, share, inner,0.005 * (1.0 - share * 0.55) * (inner * 1.3).cos()) }
+        } for i in 0..columns])
+    }
+    let tones = [{
+        let (ring, column, point) = (i / columns, i % columns, rings.points[i])
+        let outside = face.coat.color(spot(point.x, people.least(point.y, base.y + 0.02), point.z), people.UP)
+        if column < EAR_COLUMNS { outside } else {
+            let edge = ((column - EAR_COLUMNS).to_f64() / (EAR_COLUMNS - 1).to_f64() - 0.5).abs() * 2.0
+            people.blend(people.blend(EAR_DEEP, EAR_PINK, people.smooth(0.15, 0.7, EAR_SHARES[ring]) * 0.7 + edge * 0.3), outside, people.smooth(0.8, 1.0, edge))
+        }
+    } for i in 0..rings.points.len()]
+    rings.close_high()
+    hide.sheet(rings, Cloth { fabric: .Hair }, { ring, column => tones[std.num.min(ring, EAR_SHARES.len() - 1) * columns + column] }) { point =>
+        Bind { from: HEAD, to: bone, share: people.smooth(base.y - 0.009, base.y + 0.008, point.y) }
+    }
+    if hide.is_far() { return }
+    for (from, to, share, long) in [(0.96f64, 0.25f64, 0.16f64, 0.3f64), (0.94, 0.3, 0.27, 0.32), (0.92, 0.35, 0.38, 0.3), (0.9, 0.4, 0.49, 0.26)] {
+        let path = [on_ear(ear, share + long * step, -side * people.mix(from, to, step), 0.0035 + 0.006 * (step * 2.6).sin()) for step in [0.0f64, 0.3, 0.65, 1.0]]
+        hide.tube(path, [radius * size.x for radius in [0.0006f64, 0.0042, 0.003, 0.0002]], 6, face.ear_down, .Hair, bone, 0.3, [ear.ahead.unit(); 4])
+    }
+}
+
+fn Hide.pads(mut hide: Hide, side: f64, fore: people.V3, hind: people.V3, size: f64, color: u32) {
+    if hide.is_far() { return }
+    for (sole, bone) in [(fore, PAW), (hind, TOES)] {
+        let (own, under) = (on_side(bone, side), sided(sole, side))
+        hide.ball(under.along(spot(0.0, 0.0032, -0.005), size), spot(0.0088, 0.0028, 0.007).times(size), 4, 9, color, .Cloth, own, round)
+        for (aside, ahead) in TOE_SPREAD { hide.ball(under.along(spot(aside, 0.0032, ahead + 0.0005), size), spot(0.0038, 0.0024, 0.0046).times(size), 3, 6, color, .Cloth, own, round) }
+    }
+}

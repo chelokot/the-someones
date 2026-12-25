@@ -1,0 +1,218 @@
+namespace animals
+
+pub const CRUMBS_A_TOSS: u64 = 7
+const MOST_CRUMBS: u64 = CRUMBS_A_TOSS * 6
+const CRUMB_FLIES: i64 = 500
+const CRUMB_LIES: i64 = 90000
+const PECK_MS: i64 = 420
+const AT_CRUMB: i64 = 190
+const PACES: (i64, i64) = (420, 1500)
+const WALKS_WITHIN: i64 = 5000
+const RIVAL_COSTS: i64 = 600
+const FOWL_ROOM: i64 = 290
+const SCARED_AT_ONCE: i64 = 420
+const SCARED_OF_RUNNER: (i64, i64) = (1700, 3000)
+const MINDS: (i64, i64) = (1050, 700)
+const FLIES_AT: i64 = 8500
+const TAKES_OFF_MS: i64 = 550
+const STEP_LENGTH: f64 = 0.11
+const NODDING: f64 = 0.028
+const FLAPS: f64 = 6.5
+const FAR_AWAY: i64 = 1 << 40
+
+@derive(Copy, Eq, Show) pub struct Ground { pub at: Point, pub up: i64 }
+
+@derive(Copy, Eq, Show) pub enum Errand { Stand, Peck(Option<u64>), Walk, Fly }
+
+@derive(Copy, Eq) pub struct Fowl { pub errand: Errand, pub from: Ground, pub to: Ground, pub was_facing: i64, pub facing: i64, pub starts: i64, pub ends: i64, pub nerve: i64 }
+
+@derive(Copy, Eq) pub struct Crumb { pub id: u64, pub from: Ground, pub to: Ground, pub starts: i64 }
+
+pub struct Flock { pub fowls: Vec<Fowl>, pub crumbs: Vec<Crumb>, home: Point, nearest: i64, furthest: i64, tossed: u64, dice: carving.Dice }
+
+fn roll_between(mut dice: carving.Dice, low: i64, high: i64) -> i64 { low + (dice.roll() * (high - low).to_f64()).to_i64() }
+
+pub fn Flock.new(count: u64, home: Point, nearest: i64, furthest: i64, seed: u64, now: i64, land: Point -> Option<i64>) -> Flock {
+    let flock = Flock { fowls: [], crumbs: [], home, nearest, furthest, tossed: 0, dice: carving.Dice.new(seed * 7919 + 104729) }
+    for _ in 0..count {
+        let at = flock.free_spot(home, nearest, furthest, count, land) ?? Ground { at: home, up: 0 }
+        let (facing, wait, nerve) = (roll_between(mut flock.dice, 0, 6283), roll_between(mut flock.dice, 0, 3000), roll_between(mut flock.dice, 800, 1300))
+        flock.fowls.push(Fowl { errand: .Stand, from: at, to: at, was_facing: facing, facing, starts: now, ends: now + wait, nerve })
+    }
+    flock
+}
+
+pub fn Flock.scatter(mut flock: Flock, hand: Ground, turn: i64, now: i64, land: Point -> Option<i64>) {
+    for _ in 0..CRUMBS_A_TOSS {
+        let (aside, ahead, late) = (roll_between(mut flock.dice, -550, 550), roll_between(mut flock.dice, 700, 2200), roll_between(mut flock.dice, 0, 120))
+        let at = hand.at.beside(turn + aside, 0, ahead)
+        flock.tossed += 1
+        if land(at) is .Some(up) { flock.crumbs.push(Crumb { id: flock.tossed, from: hand, to: Ground { at, up }, starts: now + late }) }
+    }
+    let first = flock.crumbs.len() - std.num.min(MOST_CRUMBS, flock.crumbs.len())
+    flock.crumbs = [flock.crumbs[i] for i in first..flock.crumbs.len()]
+}
+
+pub fn Crumb.spot(crumb: Crumb, now: i64) -> people.V3 {
+    let share = people.held((now - crumb.starts).to_f64() / CRUMB_FLIES.to_f64(), 0.0, 1.0)
+    crumb.from.spot().toward(crumb.to.spot(), share).along(people.UP, (share * people.PI).sin() * 0.35)
+}
+
+fn Ground.spot(ground: Ground) -> people.V3 { ground.at.spot(ground.up) }
+
+pub fn Flock.tick(mut flock: Flock, now: i64, crowd: [Passer], land: Point -> Option<i64>) {
+    flock.crumbs = [crumb for crumb in flock.crumbs if now - crumb.starts < CRUMB_LIES]
+    for i in 0..flock.fowls.len() {
+        let fowl = flock.fowls[i]
+        if fowl.errand == .Fly && now < fowl.ends { continue }
+        let here = fowl.stands(now)
+        if threat(here.at, fowl.nerve, crowd) is .Some(from) {
+            let away = here.at.beside(from.turn_to(here.at), 0, roll_between(mut flock.dice, 5000, 8000))
+            let refuge = flock.free_spot(away, 0, 2500, i, land) ?? Ground { at: flock.home, up: land(flock.home) ?? here.up }
+            flock.fly(i, here, refuge, now)
+        } else if fowl.errand != .Walk && passing(here.at, crowd) is .Some(from) {
+            if !flock.walk(i, here, here.at.beside(from.turn_to(here.at), 0, 1400), PACES.1, now, land) && now >= fowl.ends { flock.decide(i, here, now, land) }
+        } else if now >= fowl.ends { flock.decide(i, here, now, land) }
+    }
+}
+
+fn threat(at: Point, nerve: i64, crowd: [Passer]) -> Option<Point> {
+    for passer in crowd {
+        let gap = passer.at.away(at) * nerve / 1000
+        if gap < SCARED_AT_ONCE || (gap < SCARED_OF_RUNNER.0 && passer.speed() > SCARED_OF_RUNNER.1) { return .Some(passer.at) }
+    }
+    .None
+}
+
+fn passing(at: Point, crowd: [Passer]) -> Option<Point> {
+    for passer in crowd { if passer.speed() > MINDS.1 && passer.at.away(at) < MINDS.0 { return .Some(passer.at) } }
+    .None
+}
+
+fn Flock.free_spot(mut flock: Flock, middle: Point, nearest: i64, furthest: i64, own: u64, land: Point -> Option<i64>) -> Option<Ground> {
+    for _ in 0..12 {
+        let at = middle.beside(roll_between(mut flock.dice, 0, 6283), 0, roll_between(mut flock.dice, nearest, furthest))
+        if land(at) is .Some(up) && !flock.is_crowded(at, own) { return .Some(Ground { at, up }) }
+    }
+    .None
+}
+
+fn Flock.is_crowded(flock: Flock, at: Point, own: u64) -> bool { ![i for i in 0..flock.fowls.len() if i != own && flock.fowls[i].to.at.away(at) < FOWL_ROOM].is_empty() }
+
+fn Flock.sends(mut flock: Flock, i: u64, errand: Errand, from: Ground, to: Ground, facing: i64, now: i64, lasts: i64) {
+    flock.fowls[i] = Fowl { errand, from, to, was_facing: millis(flock.fowls[i].heading(now)), facing, starts: now, ends: now + lasts, nerve: flock.fowls[i].nerve }
+}
+
+fn Flock.fly(mut flock: Flock, i: u64, from: Ground, to: Ground, now: i64) { flock.sends(i, .Fly, from, to, from.at.turn_to(to.at), now, TAKES_OFF_MS + from.at.away(to.at) * 1000 / FLIES_AT) }
+
+fn Flock.walk(mut flock: Flock, i: u64, from: Ground, to: Point, pace: i64, now: i64, land: Point -> Option<i64>) -> bool {
+    let (far, steps) = (from.at.away(to), from.at.away(to) / 200 + 1)
+    for step in 1..=steps { if land(Point { x: from.at.x + (to.x - from.at.x) * step / steps, z: from.at.z + (to.z - from.at.z) * step / steps }) is .None { return false } }
+    if far == 0 || flock.is_crowded(to, i) { return false }
+    flock.sends(i, .Walk, from, Ground { at: to, up: land(to) ?? from.up }, from.at.turn_to(to), now, far * 1000 / pace)
+    true
+}
+
+fn Flock.decide(mut flock: Flock, i: u64, here: Ground, now: i64, land: Point -> Option<i64>) {
+    if flock.fowls[i].errand is .Peck(.Some(eaten)) { flock.crumbs = [crumb for crumb in flock.crumbs if crumb.id != eaten] }
+    if flock.crumb_for(i, here.at, now) is .Some(crumb) {
+        flock.go_for(i, here, crumb, now, land)
+        return
+    }
+    let is_astray = here.at.away(flock.home) > flock.furthest
+    let whim = flock.dice.roll()
+    if is_astray && whim < 0.12 { if flock.free_spot(flock.home, flock.nearest, flock.furthest, i, land) is .Some(home) {
+        flock.fly(i, here, home, now)
+        return
+    } }
+    let choice = flock.dice.roll()
+    let facing = flock.fowls[i].facing
+    if choice < 0.35 {
+        flock.sends(i, .Peck(.None), here, here, facing, now, PECK_MS * roll_between(mut flock.dice, 1, 4))
+        return
+    }
+    if choice < 0.72 && flock.free_spot(here.at, 400, 2200, i, land) is .Some(to) && (is_astray || to.at.away(flock.home) < flock.furthest) && flock.walk(i, here, to.at, PACES.0, now, land) { return }
+    flock.sends(i, .Stand, here, here, facing, now, roll_between(mut flock.dice, 400, 2800))
+}
+
+fn Flock.crumb_for(flock: Flock, i: u64, at: Point, now: i64) -> Option<Crumb> {
+    let (best, least): (Option<Crumb>, i64) = (.None, FAR_AWAY)
+    for crumb in flock.crumbs {
+        if now - crumb.starts < CRUMB_FLIES || ![fowl.nerve for fowl in flock.fowls if fowl.errand == .Peck(.Some(crumb.id))].is_empty() { continue }
+        let far = at.away(crumb.to.at)
+        let rivals = [k for k in 0..flock.fowls.len() if k != i && flock.fowls[k].to.at.away(crumb.to.at) < far].len().to_i64()
+        if far + rivals * RIVAL_COSTS < least {
+            best = .Some(crumb)
+            least = far + rivals * RIVAL_COSTS
+        }
+    }
+    best
+}
+
+fn Flock.go_for(mut flock: Flock, i: u64, here: Ground, crumb: Crumb, now: i64, land: Point -> Option<i64>) {
+    let far = here.at.away(crumb.to.at)
+    if far <= AT_CRUMB + 30 {
+        flock.sends(i, .Peck(.Some(crumb.id)), here, here, here.at.turn_to(crumb.to.at), now, PECK_MS * 2)
+        return
+    }
+    let beside = crumb.to.at.beside(crumb.to.at.turn_to(here.at), 0, AT_CRUMB)
+    let reach = std.num.min(far - AT_CRUMB, 800)
+    let toward = if reach == far - AT_CRUMB { beside } else { here.at.beside(here.at.turn_to(beside), 0, reach) }
+    if far < WALKS_WITHIN && flock.walk(i, here, toward, PACES.1, now, land) { return }
+    if far >= WALKS_WITHIN && flock.free_spot(crumb.to.at, 500, 1700, i, land) is .Some(spot) { flock.fly(i, here, spot, now) } else {
+        flock.sends(i, .Stand, here, here, here.at.turn_to(crumb.to.at), now, roll_between(mut flock.dice, 300, 900))
+    }
+}
+
+fn Fowl.share(fowl: Fowl, now: i64) -> f64 { if now >= fowl.ends { 1.0 } else { (now - fowl.starts).to_f64() / (fowl.ends - fowl.starts).to_f64() } }
+
+fn Fowl.stands(fowl: Fowl, now: i64) -> Ground {
+    if now >= fowl.ends { return fowl.to }
+    let (from, to, spent, lasts) = (fowl.from, fowl.to, now - fowl.starts, fowl.ends - fowl.starts)
+    Ground { at: Point { x: from.at.x + (to.at.x - from.at.x) * spent / lasts, z: from.at.z + (to.at.z - from.at.z) * spent / lasts }, up: from.up + (to.up - from.up) * spent / lasts }
+}
+
+fn Fowl.heading(fowl: Fowl, now: i64) -> f64 {
+    let was = thousandth(fowl.was_facing)
+    was + people.turn_between(was, thousandth(fowl.facing)) * people.smooth(0.0, 0.25, thousandth(now - fowl.starts))
+}
+
+pub fn Fowl.frame(fowl: Fowl, now: i64) -> people.Frame {
+    let share = fowl.share(now)
+    let at = if fowl.errand == .Fly {
+        let height = people.least(7.0, 0.5 + thousandth(fowl.from.at.away(fowl.to.at)) * 0.16) * thousandth(fowl.nerve)
+        fowl.from.spot().toward(fowl.to.spot(), people.smooth(0.0, 1.0, share)).along(people.UP, (people.least(1.0, share * 1.08) * people.PI).sin().pow(0.8) * height)
+    } else { fowl.from.spot().toward(fowl.to.spot(), share) }
+    people.Frame.of(at, people.Turn.about(people.UP, fowl.heading(now)), people.ONE)
+}
+
+pub fn Fowl.pose(fowl: Fowl, now: i64) -> BirdPose {
+    let (share, clock) = (fowl.share(now), thousandth(now - fowl.starts))
+    match fowl.errand {
+        .Fly => wingbeat(share, clock),
+        .Walk => strut(thousandth(fowl.from.at.away(fowl.to.at)) * share, STEP_LENGTH),
+        .Peck(_) => {
+            let peck = people.most(0.0, 0.5 - 0.5 * (clock / thousandth(PECK_MS) * people.TAU).cos()) * if share < 1.0 { 1.0 } else { 0.0 }
+            BirdPose { pitch: peck * 0.42, neck: peck * 1.35, nod: peck * 0.012 }
+        },
+        .Stand => BirdPose { glance: people.sign((thousandth(fowl.starts) * 7.0).sin()) * people.least(1.0, clock * 8.0) * 0.6 },
+    }
+}
+
+pub fn wingbeat(share: f64, clock: f64) -> BirdPose {
+    let beat = (clock * FLAPS * people.TAU).sin()
+    let (rising, landing) = (1.0 - share, people.most(0.0, share - 0.72))
+    let open = people.smooth(0.0, 0.05, share) * people.smooth(1.0, 0.97, share)
+    BirdPose {
+        pitch: (-0.75 * rising * rising - 0.9 * landing) * open, neck: 0.55 * open, open, beat: beat * (if share > 0.85 { 0.5 } else { 0.95 }) + 0.25,
+        hand: (clock * FLAPS * people.TAU - 0.9).sin() * 0.45 - 0.1, legs: [1.1 * open, 1.1 * open], fan: landing * 1.5,
+    }
+}
+
+pub fn strut(walked: f64, step: f64) -> BirdPose {
+    let stride = walked / step * people.PI
+    let (sway, swing) = (stride.sin(), stride.cos() * 0.55)
+    BirdPose { roll: sway * 0.05, nod: sway.abs() * NODDING - NODDING / 2.0, legs: [swing, -swing] }
+}
+
+fn Passer.speed(passer: Passer) -> i64 { Point { x: 0, z: 0 }.away(passer.pace) }
