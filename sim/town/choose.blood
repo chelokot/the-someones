@@ -18,6 +18,8 @@ pub enum Act {
     Extort { who: Who, fact: Fact },
     Play { spot: Spot, craft: u64 },
     Teach { who: Who, craft: u64 },
+    Talk { who: Who },
+    Court { who: Who },
 }
 
 @derive(Copy)
@@ -51,7 +53,7 @@ pub fn World.server(w: World, spot: Spot) -> Option<Who> {
     .None
 }
 
-priv fn World.scruple(w: World, who: Who, verb: Verb, toward: Who, spot: Spot) -> i64 {
+pub fn World.scruple(w: World, who: Who, verb: Verb, toward: Who, spot: Spot) -> i64 {
     if !w.has(.Norm) { return 0 }
     let worst = 0
     for norm in w.norms {
@@ -81,6 +83,12 @@ pub fn World.choose(mut w: World, who: Who) -> Act {
     best.act
 }
 
+pub fn World.meal(mut w: World, who: Who) -> Option<Act> {
+    let best = Best { act: .Stay, worth: -FULL }
+    w.choose_food(who, mut best)
+    if best.act is .Eat { .. } | .Buy { .. } { .Some(best.act) } else { .None }
+}
+
 priv fn World.choose_food(mut w: World, who: Who, mut best: Best) {
     let hunger = w.lack(who, .Food)
     let purse = w.souls[who.n].purse
@@ -90,7 +98,7 @@ priv fn World.choose_food(mut w: World, who: Who, mut best: Best) {
         let relief = w.relief(who, thing.kind)
         if relief < 20 { continue }
         let item = Item { n: i }
-        if thing.owner == who && spot == w.souls[who.n].home {
+        if w.family(thing.owner) == w.family(who) && spot == w.souls[who.n].home {
             best.weigh(.Eat { item }, relief + 30)
             continue
         }
@@ -231,8 +239,9 @@ priv fn World.choose_wishes(mut w: World, who: Who, mut best: Best) {
     if nature.conscience > 380 { return }
     for belief in w.souls[who.n].beliefs.clone() {
         let .Did { who: doer, fact } = belief.claim else { continue }
-        if doer == who || !w.is_person(doer) || belief.sure < 500 || w.breach(fact) < 200 || w.sworn(who, fact) { continue }
-        if w.souls[doer.n].purse < 60 || w.deeds[fact.n].to == .Some(who) || w.public(fact) { continue }
+        if doer == who || !w.is_person(doer) || belief.sure < 500 || belief.weight < 200 || w.now - belief.at > HOURS_A_DAY * 20 { continue }
+        if w.souls[doer.n].purse < 60 || w.deeds[fact.n].to == .Some(who) || w.family(doer) == w.family(who) { continue }
+        if w.breach(fact) < 200 || w.sworn(who, fact) || w.public(fact) { continue }
         best.weigh(.Extort { who: doer, fact }, 420 - nature.conscience + (200 - std.num.min(w.souls[who.n].purse, 200)))
     }
 }

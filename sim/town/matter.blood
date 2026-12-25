@@ -144,8 +144,21 @@ pub fn World.pass_flows(mut w: World) {
 priv fn World.deliver(mut w: World, spot: Spot, kind: Kind, count: u64, cost: i64) {
     let owner = w.sites[spot.n].owner
     if !w.is_person(owner) { return }
-    let stock = w.stock(spot, kind)
-    if stock >= count * 2 { return }
+    if !w.sites[spot.n].dwelling {
+        if w.stock(spot, kind) < count * 2 { w.delivers_batch(spot, owner, kind, count, cost) }
+        return
+    }
+    let payer = owner
+    let mouths: u64 = 0
+    for who in w.residents(spot) {
+        mouths += if w.is_adult(who) { 1 } else { 2 }
+        if w.family(who) == w.family(owner) && w.souls[who.n].purse > w.souls[payer.n].purse { payer = who }
+    }
+    if w.stock(spot, kind) >= count * mouths * 2 { return }
+    for _ in 0..mouths { w.delivers_batch(spot, payer, kind, count, cost) }
+}
+
+priv fn World.delivers_batch(mut w: World, spot: Spot, owner: Who, kind: Kind, count: u64, cost: i64) {
     if w.souls[owner.n].purse < cost {
         let causes: Vec<Because> = []
         because(mut causes, w.souls[owner.n].purse_because, .Flow)
@@ -225,9 +238,12 @@ pub fn World.pass_growth(mut w: World) {
             w.taint(Spot { n: i }, .Broken, FULL, .Some(broke))
         }
     }
-    for soul in mut w.souls {
-        soul.age += 1
-        for craft in mut soul.crafts { craft.skill = std.num.max(craft.skill - 1, 50) }
+    for who in w.people() {
+        if w.keeping(who) != .Left {
+            w.souls[who.n].age += 1
+            w.comes_of_age(who)
+        }
+        for craft in mut w.souls[who.n].crafts { craft.skill = std.num.max(craft.skill - 1, 50) }
     }
     w.things.retain { thing => thing.place is .Lying(_) }
 }

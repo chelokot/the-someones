@@ -1,0 +1,147 @@
+namespace town
+
+const PATIENCE: u64 = 24
+const WILLING: i64 = 520
+
+pub fn World.order(mut w: World, who: Who, command: Command) -> Fact {
+    let urged = w.record(.None, .Urged, .Some(who), .None, w.souls[who.n].at, [])
+    w.souls[who.n].orders.push(Order { command, because: urged })
+    urged
+}
+
+pub fn World.forget_orders(mut w: World, who: Who) { w.souls[who.n].orders.clear() }
+
+pub fn World.possess(mut w: World, who: Who, possessed: bool) {
+    w.souls[who.n].possessed = possessed
+    w.forget_orders(who)
+}
+
+pub fn World.takes_turn(mut w: World, who: Who) {
+    let now = w.now
+    let fresh = [order for order in w.souls[who.n].orders if w.deeds[order.because.n].at + PATIENCE > now]
+    w.souls[who.n].orders = move fresh
+    let possessed = w.souls[who.n].possessed
+    let desperate = w.lack(who, .Food) > 930 || w.lack(who, .Rest) > 950
+    if !w.souls[who.n].orders.is_empty() && (possessed || !desperate) {
+        let order = w.souls[who.n].orders[0]
+        if w.means(who, order.command) is .Some(act) {
+            w.souls[who.n].orders.retain { other => other.because != order.because }
+            if possessed || w.is_willing(who, act, order.because) { w.obeys(who, act, order.because) }
+            return
+        }
+    }
+    if possessed {
+        w.souls[who.n].asleep = false
+        return
+    }
+    let act = w.choose(who)
+    w.perform(who, act)
+}
+
+priv fn World.obeys(mut w: World, who: Who, act: Act, urged: Fact) {
+    let before = w.deeds.len()
+    w.perform(who, act)
+    for i in before..w.deeds.len() {
+        if w.deeds[i].who == .Some(who) { w.deeds[i].because.push(Because { fact: urged, through: .Desire }) }
+    }
+}
+
+priv fn World.means(mut w: World, who: Who, command: Command) -> Option<Act> {
+    match command {
+        .Rest => .Some(.Sleep),
+        .Eat => w.meal(who),
+        .Work => w.shift(who),
+        .Go(spot) => .Some(.Visit(spot)),
+        .Talk(other) => if w.is_person(other) { .Some(.Talk { who: other }) } else { .None },
+        .Court(other) => if w.is_person(other) { .Some(.Court { who: other }) } else { .None },
+        .Give(other) => if w.is_person(other) && w.souls[who.n].purse >= 20 { .Some(.Repay { who: other }) } else { .None },
+        .Teach(other) => w.lesson(who, other),
+        .Accuse(other) => w.grievance(who, other),
+        .Wreck(other) => if w.is_person(other) { .Some(.Hurt { who: other }) } else { .None },
+        .Steal(spot) => w.loot(who, spot),
+        .Mend(spot) => w.repair(who, spot),
+        .Play(spot) => w.concert(who, spot),
+    }
+}
+
+priv fn World.shift(w: World, who: Who) -> Option<Act> {
+    for i in 0..w.promises.len() {
+        let vow = w.promises[i]
+        if vow.live && vow.from == who && vow.duty is .Work { from, to, .. } && w.hour() >= from && w.hour() < to { return .Some(.Work { vow: Vow { n: i } }) }
+    }
+    .None
+}
+
+priv fn World.lesson(w: World, who: Who, pupil: Who) -> Option<Act> {
+    for c in 0..w.souls[who.n].crafts.len() {
+        if w.is_person(pupil) && !w.crafty(pupil, w.souls[who.n].crafts[c].recipe) { return .Some(.Teach { who: pupil, craft: c }) }
+    }
+    .None
+}
+
+priv fn World.grievance(w: World, who: Who, other: Who) -> Option<Act> {
+    let best: Option<Act> = .None
+    let most: i64 = 0
+    for belief in w.souls[who.n].beliefs {
+        if belief.claim is .Did { who: doer, fact } && doer == other && w.is_person(other) && w.deeds[fact.n].verb.harm() > most {
+            best = .Some(.Answer { who: other, fact })
+            most = w.deeds[fact.n].verb.harm()
+        }
+    }
+    best
+}
+
+priv fn World.loot(w: World, who: Who, spot: Spot) -> Option<Act> {
+    for i in 0..w.things.len() {
+        let item = Item { n: i }
+        if w.lies_at(item, spot) && w.things[i].says.is_none() && w.family(w.things[i].owner) != w.family(who) { return .Some(.Steal { item }) }
+    }
+    .None
+}
+
+priv fn World.repair(w: World, who: Who, spot: Spot) -> Option<Act> {
+    for c in 0..w.souls[who.n].crafts.len() {
+        if w.recipes[w.souls[who.n].crafts[c].recipe].outcome is .Mends { which, .. } && w.sites[spot.n].traits[which.slot()] > 0 { return .Some(.Mend { spot, craft: c }) }
+    }
+    .None
+}
+
+priv fn World.concert(w: World, who: Who, spot: Spot) -> Option<Act> {
+    for c in 0..w.souls[who.n].crafts.len() {
+        if w.recipes[w.souls[who.n].crafts[c].recipe].outcome is .Plays { .. } { return .Some(.Play { spot, craft: c }) }
+    }
+    .None
+}
+
+priv fn World.touches(w: World, act: Act) -> Option<(Verb, Who)> {
+    match act {
+        .Steal(item) => .Some((.Stole, w.things[item.n].owner)),
+        .Hurt(who) => .Some((.Wrecked, who)),
+        .Answer { who, .. } => .Some((.Accused, who)),
+        .Repay(who) => .Some((.Gave, who)),
+        .Teach { who, .. } => .Some((.Taught, who)),
+        .Court(who) => .Some((.Courted, who)),
+        .Talk(who) => .Some((.Told, who)),
+        .Mend { spot, .. } => .Some((.Mended, w.sites[spot.n].owner)),
+        .Work(vow) => .Some((.Worked, w.promises[vow.n].to)),
+        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Extort { .. } | .Play { .. } => .None,
+    }
+}
+
+pub fn World.reluctance(w: World, who: Who, act: Act) -> i64 {
+    let .Some(touch) = w.touches(act) else { return 0 }
+    let warmth = w.bond(who, touch.1).warmth
+    let tired = (pressure(w.lack(who, .Rest)) + pressure(w.lack(who, .Health))) / 3
+    if touch.0.harm() == 0 { return tired + std.num.max(-warmth, 0) * 8 / 10 }
+    let meek = (FULL - w.souls[who.n].nature.temper) * touch.0.harm() / 3000
+    tired + meek + w.scruple(who, touch.0, touch.1, w.souls[touch.1.n].home) + std.num.max(warmth, 0) * 6 / 10 - w.mood(who, .Anger, .Some(touch.1)) / 2
+}
+
+priv fn World.is_willing(mut w: World, who: Who, act: Act, urged: Fact) -> bool {
+    if w.reluctance(who, act) <= WILLING { return true }
+    let target = match w.touches(act) { .Some(touch) => touch.1, .None => return true }
+    let causes: Vec<Because> = [Because { fact: urged, through: .Desire }]
+    because(mut causes, w.bond(who, target).because, .Relationship)
+    let _ = w.record(.Some(who), .Balked, .Some(target), .None, w.souls[who.n].at, move causes)
+    false
+}

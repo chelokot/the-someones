@@ -1,0 +1,149 @@
+namespace lobby
+
+const KENJI: town.Who = town.Who { n: 1 }
+
+fn named(l: Lobby, name: str) -> town.Who {
+    for who in l.town.people() {
+        if l.town.souls[who.n].name == name { return who }
+    }
+    town.EVERYONE
+}
+
+fn party(seed: u64) -> (Lobby, Player) {
+    let l = Lobby.open(yard.furnish(seed, yard.everything()))
+    let ann = l.council.joins(.Member)
+    (l, ann)
+}
+
+fn days(count: u64) -> u64 { count * town.HOURS_A_DAY * HOUR_LASTS_MS }
+
+fn happened(l: Lobby, verb: town.Verb, who: town.Who) -> u64 {
+    let count: u64 = 0
+    for deed in l.town.deeds {
+        if deed.verb == verb && deed.who == .Some(who) { count += 1 }
+    }
+    count
+}
+
+test "only the player who holds a family commands it" {
+    let (l, ann) = party(1)
+    let mika = named(l, "Mika")
+    assert (try l.orders(ann, mika, .Rest, .Now)) == .Err(Denied.NoRight)
+    assert (try l.grant(ann, ann, l.town.family(mika))) == .Err(Denied.NoRight)
+    l.grant(HOST, ann, l.town.family(mika))?
+    l.orders(ann, mika, .Rest, .Now)?
+    assert (try l.orders(HOST, mika, .Rest, .Now)) == .Err(Denied.NoRight)
+}
+
+test "two players may hold one family and the later order wins" {
+    let (l, ann) = party(1)
+    let mika = named(l, "Mika")
+    for player in [HOST, ann] { l.grant(HOST, player, l.town.family(mika))? }
+    l.orders(ann, mika, .Rest, .Now)?
+    l.orders(HOST, mika, .Go(l.town.yard), .Now)?
+    assert l.town.souls[mika.n].orders.len() == 1
+    l.orders(ann, mika, .Rest, .Later)?
+    assert l.town.souls[mika.n].orders.len() == 2
+    l.passes(HOUR_LASTS_MS)
+    assert l.town.souls[mika.n].at == l.town.yard
+}
+
+test "an order is done and remembered as the reason" {
+    let (l, ann) = party(1)
+    let mika = named(l, "Mika")
+    let tomo = named(l, "Tomo")
+    l.grant(HOST, ann, l.town.family(mika))?
+    l.orders(ann, mika, .Give(tomo), .Now)?
+    l.passes(HOUR_LASTS_MS)
+    let is_explained = false
+    for deed in l.town.deeds {
+        if deed.verb == .Gave && deed.who == .Some(mika) {
+            for cause in deed.because {
+                if l.town.deeds[cause.fact.n].verb == .Urged { is_explained = true }
+            }
+        }
+    }
+    assert is_explained
+}
+
+test "nobody wrecks the home of a dear friend because a player says so" {
+    let (l, _) = party(1)
+    let kenji = named(l, "Kenji")
+    let ada = named(l, "Ada")
+    l.town.souls[kenji.n].bonds[ada.n].warmth = 800
+    l.grant(HOST, HOST, l.town.family(kenji))?
+    l.orders(HOST, kenji, .Wreck(ada), .Now)?
+    l.passes(HOUR_LASTS_MS)
+    assert happened(l, .Balked, kenji) == 1
+    assert happened(l, .Wrecked, kenji) == 0
+}
+
+test "but a player inside does it, and the town reacts" {
+    let (l, _) = party(1)
+    let kenji = named(l, "Kenji")
+    let ada = named(l, "Ada")
+    l.town.souls[kenji.n].bonds[ada.n].warmth = 800
+    l.grant(HOST, HOST, l.town.family(kenji))?
+    l.enters(HOST, kenji)?
+    l.orders(HOST, kenji, .Wreck(ada), .Now)?
+    l.passes(HOUR_LASTS_MS)
+    assert happened(l, .Wrecked, kenji) == 1
+    assert l.town.mood(kenji, .Shame, .None) > 0
+}
+
+test "a body somebody is in waits for them, and wakes to its own will when they step out" {
+    let (l, ann) = party(3)
+    let tomo = named(l, "Tomo")
+    for player in [HOST, ann] { l.grant(HOST, player, l.town.family(tomo))? }
+    l.enters(ann, tomo)?
+    assert (try l.enters(HOST, tomo)) == .Err(Denied.NoRight)
+    assert (try l.orders(HOST, tomo, .Rest, .Now)) == .Err(Denied.NoRight)
+    let spot = l.town.souls[tomo.n].at
+    l.passes(HOUR_LASTS_MS * 12)
+    assert l.town.souls[tomo.n].at == spot && happened(l, .Played, tomo) == 0
+    l.leaves(ann)
+    l.passes(days(5))
+    assert happened(l, .Played, tomo) > 0
+}
+
+test "while its players are away a family neither dies, weds, parts nor ages" (seed: u64) {
+    let (l, ann) = party(seed)
+    let ada = named(l, "Ada")
+    l.grant(HOST, ann, l.town.family(ada))?
+    l.leaves(ann)
+    let age = l.town.souls[ada.n].age
+    l.passes(days(600))
+    assert l.town.is_person(ada)
+    assert l.town.souls[ada.n].age == age
+    for verb in [town.Verb.Married, town.Verb.Divorced, town.Verb.LeftHome] { assert happened(l, verb, ada) == 0 }
+    l.returns(ann)
+    l.passes(days(600))
+    assert l.town.souls[ada.n].age > age
+}
+
+test "whoever joins a family obeys its players" {
+    let (l, ann) = party(1)
+    let mika = named(l, "Mika")
+    let tomo = named(l, "Tomo")
+    l.grant(HOST, ann, l.town.family(mika))?
+    assert !l.controls(ann, tomo)
+    l.town.weds(tomo, mika)
+    assert l.controls(ann, tomo)
+    l.orders(ann, tomo, .Rest, .Now)?
+}
+
+test "one clock for everybody" {
+    let (l, ann) = party(1)
+    l.passes(HOUR_LASTS_MS)
+    assert l.town.now == 1
+    l.council.asks_speed(HOST, .Paused, l.clock_ms)?
+    l.passes(HOUR_LASTS_MS * 10)
+    assert l.town.now == 1
+    l.council.asks_speed(HOST, .Fast, l.clock_ms)?
+    l.passes(HOUR_LASTS_MS)
+    assert l.town.now == 5
+    l.leaves(HOST)
+    l.leaves(ann)
+    l.passes(HOUR_LASTS_MS)
+    assert l.town.now == 6
+}

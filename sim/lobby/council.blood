@@ -1,0 +1,130 @@
+namespace lobby
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Player { pub n: u64 }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Role { Guest, Member, Admin }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Speed { Paused, Normal, Fast, Fastest }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum TimeRule { AdminsOnly, Majority, Unanimous }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Decision {
+    Opening,
+    ByAdmin { player: Player },
+    ByVote { yes: u64, voters: u64, rule: TimeRule },
+    EveryoneLeft,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Seat { pub role: Role, pub present: bool, pub vote: Option<bool> }
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Ballot { pub speed: Speed, pub by: Player, pub closes_at: u64 }
+
+@derive(Eq, Hash, Show)
+pub struct Council {
+    pub seats: Vec<Seat>
+    pub speed: Speed
+    pub rule: TimeRule
+    pub ballot: Option<Ballot>
+    pub decided: Decision
+}
+
+@derive(Copy, Eq, Show)
+pub enum Denied { NoRight, NotHere, AlreadySo, AnotherVote, NoVote, LastAdmin }
+
+pub const VOTE_LASTS_MS: u64 = 30000
+
+pub fn Council.new() -> Council {
+    Council { seats: [Seat { role: .Admin, present: true, vote: .None }], speed: .Normal, rule: .Majority, ballot: .None, decided: .Opening }
+}
+
+pub fn Council.joins(mut c: Council, role: Role) -> Player {
+    c.seats.push(Seat { role, present: true, vote: .None })
+    Player { n: c.seats.len() - 1 }
+}
+
+pub fn Council.returns(mut c: Council, player: Player) { c.seats[player.n].present = true }
+
+pub fn Council.leaves(mut c: Council, player: Player) {
+    c.seats[player.n].present = false
+    c.seats[player.n].vote = .None
+    c.counts()
+    if c.seats.any({ seat => seat.present }) { return }
+    if c.speed is .Fast | .Fastest {
+        c.speed = .Normal
+        c.decided = .EveryoneLeft
+    }
+}
+
+pub fn Council.is_admin(c: Council, player: Player) -> bool { c.seats[player.n].present && c.seats[player.n].role == .Admin }
+
+pub fn Seat.may_vote(seat: Seat) -> bool { seat.present && seat.role != .Guest }
+
+pub fn Council.asks_speed(mut c: Council, player: Player, speed: Speed, now_ms: u64) fails { Denied } {
+    if !c.seats[player.n].present { fail Denied.NotHere }
+    if c.speed == speed { fail Denied.AlreadySo }
+    if c.is_admin(player) {
+        c.closes_ballot()
+        c.speed = speed
+        c.decided = .ByAdmin(player)
+        return
+    }
+    if !c.seats[player.n].may_vote() || c.rule == .AdminsOnly { fail Denied.NoRight }
+    if c.ballot.is_some() { fail Denied.AnotherVote }
+    c.ballot = .Some(Ballot { speed, by: player, closes_at: now_ms + VOTE_LASTS_MS })
+    c.seats[player.n].vote = .Some(true)
+    c.counts()
+}
+
+pub fn Council.votes(mut c: Council, player: Player, yes: bool) fails { Denied } {
+    if !c.seats[player.n].present { fail Denied.NotHere }
+    if !c.seats[player.n].may_vote() { fail Denied.NoRight }
+    if c.ballot.is_none() { fail Denied.NoVote }
+    c.seats[player.n].vote = .Some(yes)
+    c.counts()
+}
+
+pub fn Council.passes_time(mut c: Council, now_ms: u64) {
+    if c.ballot is .Some(ballot) && now_ms >= ballot.closes_at { c.closes_ballot() }
+}
+
+pub fn Council.sets_rule(mut c: Council, admin: Player, rule: TimeRule) fails { Denied } {
+    if !c.is_admin(admin) { fail Denied.NoRight }
+    c.rule = rule
+    if rule == .AdminsOnly { c.closes_ballot() }
+    c.counts()
+}
+
+pub fn Council.sets_role(mut c: Council, admin: Player, player: Player, role: Role) fails { Denied } {
+    if !c.is_admin(admin) { fail Denied.NoRight }
+    let admins = c.seats.count({ seat => seat.role == .Admin })
+    if c.seats[player.n].role == .Admin && role != .Admin && admins == 1 { fail Denied.LastAdmin }
+    c.seats[player.n].role = role
+    if role == .Guest { c.seats[player.n].vote = .None }
+    c.counts()
+}
+
+priv fn Council.counts(mut c: Council) {
+    let .Some(ballot) = c.ballot else { return }
+    let voters = c.seats.count({ seat => seat.may_vote() })
+    let yes = c.seats.count({ seat => seat.vote == .Some(true) })
+    let no = c.seats.count({ seat => seat.vote == .Some(false) })
+    let passed = match c.rule { .AdminsOnly => false, .Majority => yes * 2 > voters, .Unanimous => yes == voters && voters > 0 }
+    let hopeless = match c.rule { .AdminsOnly => true, .Majority => no * 2 >= voters, .Unanimous => no > 0 || voters == 0 }
+    if passed {
+        c.speed = ballot.speed
+        c.decided = .ByVote { yes, voters, rule: c.rule }
+    }
+    if passed || hopeless { c.closes_ballot() }
+}
+
+priv fn Council.closes_ballot(mut c: Council) {
+    c.ballot = .None
+    for seat in mut c.seats { seat.vote = .None }
+}

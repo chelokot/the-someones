@@ -1,0 +1,107 @@
+namespace lobby
+
+pub const HOUR_LASTS_MS: u64 = 60000
+
+@derive(Copy, Eq, Show)
+pub enum When { Now, Later }
+
+pub struct Lobby {
+    pub town: town.World
+    pub council: Council
+    pub grants: Vec<(Player, town.Who)>
+    pub inside: Vec<(Player, town.Who)>
+    pub clock_ms: u64
+    pub owed_ms: u64
+}
+
+pub fn Speed.pace(speed: Speed) -> u64 {
+    match speed { .Paused => 0, .Normal => 1, .Fast => 4, .Fastest => 15 }
+}
+
+pub fn Lobby.open(move world: town.World) -> Lobby {
+    Lobby { town: world, council: Council.new(), grants: [], inside: [], clock_ms: 0, owed_ms: 0 }
+}
+
+pub const HOST: Player = Player { n: 0 }
+
+pub fn Lobby.grant(mut l: Lobby, admin: Player, player: Player, family: town.Who) fails { Denied } {
+    if !l.council.is_admin(admin) { fail Denied.NoRight }
+    if !l.grants.contains((player, family)) { l.grants.push((player, family)) }
+    l.watches()
+}
+
+pub fn Lobby.withdraw(mut l: Lobby, admin: Player, player: Player, family: town.Who) fails { Denied } {
+    if !l.council.is_admin(admin) { fail Denied.NoRight }
+    l.grants.retain { grant => grant != (player, family) }
+    l.frees_strangers()
+    l.watches()
+}
+
+pub fn Lobby.controls(l: Lobby, player: Player, who: town.Who) -> bool {
+    l.council.seats[player.n].present && l.town.is_person(who) && l.grants.contains((player, l.town.family(who)))
+}
+
+pub fn Lobby.inside_of(l: Lobby, who: town.Who) -> Option<Player> {
+    for pair in l.inside {
+        if pair.1 == who { return .Some(pair.0) }
+    }
+    .None
+}
+
+pub fn Lobby.orders(mut l: Lobby, player: Player, who: town.Who, command: town.Command, when: When) fails { Denied } {
+    if !l.controls(player, who) { fail Denied.NoRight }
+    if l.inside_of(who) is .Some(driver) && driver != player { fail Denied.NoRight }
+    if when == .Now { l.town.forget_orders(who) }
+    let _ = l.town.order(who, command)
+}
+
+pub fn Lobby.enters(mut l: Lobby, player: Player, who: town.Who) fails { Denied } {
+    if !l.controls(player, who) || l.inside_of(who).is_some() { fail Denied.NoRight }
+    l.steps_out(player)
+    l.inside.push((player, who))
+    l.town.possess(who, true)
+}
+
+pub fn Lobby.steps_out(mut l: Lobby, player: Player) {
+    for pair in l.inside {
+        if pair.0 == player { l.town.possess(pair.1, false) }
+    }
+    l.inside.retain { pair => pair.0 != player }
+}
+
+pub fn Lobby.leaves(mut l: Lobby, player: Player) {
+    l.steps_out(player)
+    l.council.leaves(player)
+    l.watches()
+}
+
+pub fn Lobby.returns(mut l: Lobby, player: Player) {
+    l.council.returns(player)
+    l.watches()
+}
+
+pub fn Lobby.passes(mut l: Lobby, elapsed_ms: u64) {
+    l.clock_ms += elapsed_ms
+    l.council.passes_time(l.clock_ms)
+    l.owed_ms += elapsed_ms * l.council.speed.pace()
+    while l.owed_ms >= HOUR_LASTS_MS {
+        l.owed_ms -= HOUR_LASTS_MS
+        l.town.pass()
+        l.frees_strangers()
+        l.watches()
+    }
+}
+
+priv fn Lobby.frees_strangers(mut l: Lobby) {
+    for pair in l.inside.clone() {
+        if !l.controls(pair.0, pair.1) { l.steps_out(pair.0) }
+    }
+}
+
+priv fn Lobby.watches(mut l: Lobby) {
+    for family in l.town.families() {
+        let held = l.grants.any({ grant => grant.1 == family })
+        let watched = l.grants.any({ grant => grant.1 == family && l.council.seats[grant.0.n].present })
+        l.town.souls[family.n].keeping = if watched { .Watched } else if held { .Left } else { .Free }
+    }
+}

@@ -1,0 +1,222 @@
+namespace town
+
+const ADULT_AT: u64 = 18
+const ODD_JOBS: i64 = 25
+const MOST_CHILDREN: u64 = 3
+
+pub fn World.years(w: World, who: Who) -> u64 { w.souls[who.n].age / DAYS_A_YEAR }
+
+pub fn World.is_adult(w: World, who: Who) -> bool { w.years(who) >= ADULT_AT }
+
+pub fn World.family(w: World, who: Who) -> Who { w.souls[who.n].family }
+
+pub fn World.keeping(w: World, who: Who) -> Keeping { w.souls[w.family(who).n].keeping }
+
+pub fn World.families(w: World) -> Vec<Who> {
+    let found: Vec<Who> = []
+    for who in w.people() {
+        if !found.contains(w.family(who)) { found.push(w.family(who)) }
+    }
+    found
+}
+
+pub fn World.residents(w: World, spot: Spot) -> Vec<Who> { [who for who in w.people() if w.souls[who.n].home == spot] }
+
+pub fn World.spouse(w: World, who: Who) -> Option<Who> {
+    for vow in w.promises {
+        if vow.live && vow.from == who && vow.duty == .Marriage { return .Some(vow.to) }
+    }
+    .None
+}
+
+pub fn World.is_kin(w: World, a: Who, b: Who) -> bool {
+    let older = w.souls[a.n].parents
+    let younger = w.souls[b.n].parents
+    if w.is_parent(a, b) || w.is_parent(b, a) { return true }
+    older.is_some() && older == younger
+}
+
+pub fn World.is_parent(w: World, elder: Who, child: Who) -> bool {
+    w.souls[child.n].parents is .Some(pair) && (pair.0 == elder || pair.1 == elder)
+}
+
+pub fn World.may_wed(w: World, a: Who, b: Who) -> bool {
+    a != b && w.is_adult(a) && w.is_adult(b) && !w.is_kin(a, b) && w.spouse(a).is_none() && w.spouse(b).is_none()
+}
+
+pub fn World.founds_family(mut w: World, who: Who) {
+    let family = w.new_family(who)
+    w.souls[family.n].members = [who]
+    w.souls[who.n].family = family
+}
+
+priv fn World.new_family(mut w: World, who: Who) -> Who {
+    let name = "the family of ${w.souls[who.n].name}"
+    w.settle_as(name, w.yard, w.souls[who.n].nature)
+}
+
+pub fn World.joins_family(mut w: World, who: Who, family: Who, home: Spot) {
+    let old = w.family(who)
+    let left = w.souls[who.n].home
+    if old != family {
+        w.souls[old.n].members.retain { member => member != who }
+        w.souls[family.n].members.push(who)
+        w.souls[who.n].family = family
+        if w.souls[old.n].members.is_empty() { w.souls[old.n].alive = false }
+    }
+    w.souls[who.n].home = home
+    w.souls[who.n].at = home
+    for thing in mut w.things {
+        if thing.owner == who && thing.place is .Lying(spot) && spot == left { thing.place = .Lying(home) }
+    }
+}
+
+pub fn World.weds(mut w: World, a: Who, b: Who) {
+    let spot = w.souls[a.n].at
+    let causes: Vec<Because> = []
+    because(mut causes, w.bond(a, b).because, .Relationship)
+    because(mut causes, w.bond(b, a).because, .Relationship)
+    let married = w.record(.Some(a), .Married, .Some(b), .None, spot, move causes)
+    let _ = w.promise(a, b, .Marriage, 0, .Always, .Some(married))
+    let _ = w.promise(b, a, .Marriage, 0, .Always, .Some(married))
+    let stays = if w.keeping(b) != .Free && w.keeping(a) == .Free { b } else { a }
+    let moves = if stays == a { b } else { a }
+    let old = w.family(moves)
+    let family = w.family(stays)
+    let home = w.souls[stays.n].home
+    for member in w.souls[old.n].members.clone() {
+        if member == moves || w.is_parent(moves, member) && !w.is_adult(member) { w.joins_family(member, family, home) }
+    }
+    w.felt(married)
+}
+
+pub fn World.pass_families(mut w: World) {
+    if w.hour() != 17 || !w.has(.Group) || !w.has(.Growth) { return }
+    let people = w.people()
+    for i in 0..people.len() {
+        for j in (i + 1)..people.len() { w.considers_wedding(people[i], people[j]) }
+    }
+    for who in people {
+        if w.spouse(who) is .Some(other) && who.n < other.n {
+            w.considers_parting(who, other)
+            w.considers_child(who, other)
+        }
+        if w.is_adult(who) { w.considers_leaving(who) } else { w.needs_grown_ups(who) }
+    }
+}
+
+priv fn World.considers_wedding(mut w: World, a: Who, b: Who) {
+    if !w.may_wed(a, b) || w.keeping(a) == .Left || w.keeping(b) == .Left { return }
+    if w.keeping(a) == .Watched && w.keeping(b) == .Watched { return }
+    if w.bond(a, b).warmth < 360 || w.bond(b, a).warmth < 360 || !w.chance(40) { return }
+    w.weds(a, b)
+}
+
+priv fn World.considers_parting(mut w: World, a: Who, b: Who) {
+    if w.keeping(a) == .Left || w.bond(a, b).warmth > -150 && w.bond(b, a).warmth > -150 { return }
+    let leaver = if w.bond(a, b).warmth < w.bond(b, a).warmth { a } else { b }
+    let other = if leaver == a { b } else { a }
+    for vow in mut w.promises {
+        if vow.duty == .Marriage && (vow.from == a && vow.to == b || vow.from == b && vow.to == a) { vow.live = false }
+    }
+    let causes: Vec<Because> = []
+    because(mut causes, w.bond(leaver, other).because, .Relationship)
+    let divorced = w.record(.Some(leaver), .Divorced, .Some(other), .None, w.souls[leaver.n].home, move causes)
+    w.felt(divorced)
+    if w.empty_home() is .Some(home) { w.moves_out(leaver, home) }
+}
+
+priv fn World.considers_child(mut w: World, a: Who, b: Who) {
+    if w.spouse(a) != .Some(b) || w.souls[a.n].home != w.souls[b.n].home || w.keeping(a) == .Left { return }
+    if std.num.max(w.years(a), w.years(b)) > 48 || w.lack(a, .Food) > 600 || w.lack(b, .Food) > 600 { return }
+    let children: u64 = 0
+    for who in w.people() {
+        if w.is_parent(a, who) || w.is_parent(b, who) { children += 1 }
+    }
+    if children >= MOST_CHILDREN || !w.chance(25) { return }
+    let home = w.souls[a.n].home
+    let mother = w.souls[a.n].nature
+    let father = w.souls[b.n].nature
+    let nature = Nature {
+        temper: w.varied((mother.temper + father.temper) / 2), honesty: w.varied((mother.honesty + father.honesty) / 2),
+        conscience: w.varied((mother.conscience + father.conscience) / 2), diligence: w.varied((mother.diligence + father.diligence) / 2),
+        openness: w.varied((mother.openness + father.openness) / 2),
+    }
+    let taste = w.varied((w.souls[a.n].taste + w.souls[b.n].taste) / 2)
+    let child = w.settle_as(w.fresh_name(), home, nature)
+    let causes: Vec<Because> = []
+    for vow in w.promises {
+        if vow.live && vow.duty == .Marriage && vow.from == a { because(mut causes, vow.because, .Inheritance) }
+    }
+    let born = w.record(.Some(child), .Born, .Some(a), .None, home, move causes)
+    w.souls[child.n].age = 0
+    w.souls[child.n].taste = taste
+    w.souls[child.n].parents = .Some((a, b))
+    w.souls[child.n].family = w.family(a)
+    w.souls[w.family(a).n].members.push(child)
+    for parent in [a, b] {
+        w.tie(parent, child, 700, 500, born)
+        w.tie(child, parent, 700, 500, born)
+        w.feel(parent, .Joy, 600, .Some(child), born)
+    }
+}
+
+priv fn World.considers_leaving(mut w: World, who: Who) {
+    if w.years(who) < ADULT_AT + 2 || w.keeping(who) == .Left || w.spouse(who).is_some() || w.souls[who.n].parents.is_none() { return }
+    if w.residents(w.souls[who.n].home).len() < 2 || !w.chance(60) { return }
+    if w.empty_home() is .Some(home) { w.moves_out(who, home) }
+}
+
+priv fn World.moves_out(mut w: World, who: Who, home: Spot) {
+    let old = w.family(who)
+    let elder = w.souls[old.n].members[0]
+    let causes: Vec<Because> = []
+    because(mut causes, w.bond(who, elder).because, .Relationship)
+    let left = w.record(.Some(who), .LeftHome, .Some(if elder == who { old } else { elder }), .None, w.souls[who.n].home, move causes)
+    w.joins_family(who, w.new_family(who), home)
+    w.takes_home(who, home)
+    w.souls[who.n].purse_because = .Some(left)
+}
+
+pub fn World.takes_home(mut w: World, who: Who, home: Spot) {
+    w.sites[home.n].owner = who
+    for right in mut w.rights {
+        if right.spot == home { right.who = who }
+    }
+}
+
+priv fn World.needs_grown_ups(mut w: World, child: Who) {
+    for member in w.souls[w.family(child).n].members {
+        if w.is_person(member) && w.is_adult(member) { return }
+    }
+    let best: Option<Who> = .None
+    let most: i64 = -2000
+    for other in w.people() {
+        let warmth = w.bond(other, child).warmth + if w.is_kin(other, child) { 1000 } else { 0 }
+        if w.is_adult(other) && warmth > most {
+            best = .Some(other)
+            most = warmth
+        }
+    }
+    let .Some(guardian) = best else { return }
+    let causes: Vec<Because> = []
+    because(mut causes, w.latest(.Died, w.souls[child.n].home, HOURS_A_DAY * 30), .Group)
+    let took = w.record(.Some(guardian), .TookIn, .Some(child), .None, w.souls[child.n].home, move causes)
+    w.joins_family(child, w.family(guardian), w.souls[guardian.n].home)
+    w.felt(took)
+}
+
+pub fn World.empty_home(w: World) -> Option<Spot> {
+    for i in 0..w.sites.len() {
+        if w.sites[i].dwelling && w.residents(Spot { n: i }).is_empty() { return .Some(Spot { n: i }) }
+    }
+    .None
+}
+
+pub fn World.comes_of_age(mut w: World, who: Who) {
+    if w.souls[who.n].age == ADULT_AT * DAYS_A_YEAR { w.odd_jobs(who) }
+}
+
+pub fn World.odd_jobs(mut w: World, who: Who) {
+    w.flows.push(Flow { cargo: .Coins { amount: ODD_JOBS }, target: .To { who }, every: 7, hour: 8, because: .None })
+}

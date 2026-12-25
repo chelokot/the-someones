@@ -1,0 +1,153 @@
+namespace lobby
+
+@derive(Copy, Eq, Hash, Show)
+enum Move {
+    Ask { player: Player, speed: Speed },
+    Vote { player: Player, yes: bool },
+    Leave { player: Player },
+    Return { player: Player },
+    SetRole { admin: Player, player: Player, role: Role },
+    SetRule { admin: Player, rule: TimeRule },
+    TimeRunsOut,
+}
+
+@derive(Eq, Hash, Show)
+struct Room { council: Council, is_just: bool }
+
+@derive(Copy)
+struct Rooms {}
+
+const TRIO: [Player; 3] = [Player { n: 0 }, Player { n: 1 }, Player { n: 2 }]
+const SPEEDS: [Speed; 3] = [.Paused, .Normal, .Fast]
+const RULES: [TimeRule; 3] = [.AdminsOnly, .Majority, .Unanimous]
+
+fn play(c: Council, move_: Move) -> Council {
+    let next = c.clone()
+    match move_ {
+        .Ask { player, speed } => next.asks_speed(player, speed, 0) ?? (),
+        .Vote { player, yes } => next.votes(player, yes) ?? (),
+        .Leave(player) => next.leaves(player),
+        .Return(player) => next.returns(player),
+        .SetRole { admin, player, role } => next.sets_role(admin, player, role) ?? (),
+        .SetRule { admin, rule } => next.sets_rule(admin, rule) ?? (),
+        .TimeRunsOut => next.passes_time(VOTE_LASTS_MS),
+    }
+    next.decided = .Opening
+    next
+}
+
+fn enough(seats: Vec<Seat>, rule: TimeRule) -> bool {
+    let voters: u64 = 0
+    let yes: u64 = 0
+    for seat in seats {
+        if !seat.present || seat.role == .Guest { continue }
+        voters += 1
+        if seat.vote == .Some(true) { yes += 1 }
+    }
+    match rule { .AdminsOnly => false, .Majority => yes > voters - yes, .Unanimous => voters > 0 && yes == voters }
+}
+
+fn is_just(before: Council, move_: Move, after: Council) -> bool {
+    if before.speed == after.speed { return true }
+    let seats = before.seats.clone()
+    let rule = before.rule
+    match move_ {
+        .Ask { player, speed } => {
+            let seat = seats[player.n]
+            if !seat.present || after.speed != speed { return false }
+            if seat.role == .Admin { return true }
+            if seat.role == .Guest || before.ballot.is_some() { return false }
+            seats[player.n].vote = .Some(true)
+            return enough(seats, rule)
+        }
+        .Leave(player) => {
+            seats[player.n].present = false
+            let is_empty = seats.all({ seat => !seat.present })
+            if is_empty { return before.speed == .Fast && after.speed == .Normal }
+        }
+        .Vote { player, yes } => {
+            if !seats[player.n].present || seats[player.n].role == .Guest { return false }
+            seats[player.n].vote = .Some(yes)
+        }
+        .SetRole { admin, player, role } => {
+            if !seats[admin.n].present || seats[admin.n].role != .Admin { return false }
+            seats[player.n].role = role
+        }
+        .SetRule { admin, rule: chosen } => {
+            if !seats[admin.n].present || seats[admin.n].role != .Admin { return false }
+            rule = chosen
+        }
+        .Return(_) | .TimeRunsOut => return false,
+    }
+    before.ballot is .Some(ballot) && after.speed == ballot.speed && enough(seats, rule)
+}
+
+impl verify.Model<Room, Move> for Rooms {
+    fn init(_m: Self, mut out: Vec<Room>) {
+        let council = Council.new()
+        let _ = council.joins(.Member)
+        let _ = council.joins(.Member)
+        out.push(Room { council, is_just: true })
+    }
+
+    fn actions(_m: Self, _s: Room, mut out: Vec<Move>) {
+        for player in TRIO {
+            for speed in SPEEDS { out.push(.Ask { player, speed }) }
+            for yes in [true, false] { out.push(.Vote { player, yes }) }
+            out.push(.Leave(player))
+            out.push(.Return(player))
+            for rule in RULES { out.push(.SetRule { admin: player, rule }) }
+            for other in TRIO {
+                for role in [Role.Guest, Role.Member, Role.Admin] { out.push(.SetRole { admin: player, player: other, role }) }
+            }
+        }
+        out.push(.TimeRunsOut)
+    }
+
+    fn step(_m: Self, s: Room, a: Move) -> Option<Room> {
+        let next = play(s.council, a)
+        let just = is_just(s.council, a, next)
+        .Some(Room { council: next, is_just: just })
+    }
+
+    fn check(_m: Self, s: Room, mut broken: Vec<verify.FailureId>) {
+        let c = s.council
+        if !s.is_just { broken.push(verify.FailureId.invariant("speed", .Custom("changed without a right"))) }
+        if !c.seats.any({ seat => seat.role == .Admin }) { broken.push(verify.FailureId.invariant("roles", .Custom("no admin left"))) }
+        for seat in c.seats {
+            if seat.vote.is_some() && (!seat.present || seat.role == .Guest) { broken.push(verify.FailureId.invariant("vote", .Custom("by somebody who may not"))) }
+            if seat.vote.is_some() && c.ballot.is_none() { broken.push(verify.FailureId.invariant("vote", .Custom("without a ballot"))) }
+        }
+        if c.ballot.is_some() && (c.rule == .AdminsOnly || enough(c.seats, c.rule)) { broken.push(verify.FailureId.invariant("ballot", .Custom("still open though decided"))) }
+    }
+}
+
+test "in every reachable lobby of three, time changes only by right" {
+    let space = verify.spec<Rooms, Room, Move>(Rooms {}).explore(.{ name: "council" })
+    assert space.is_exhausted()
+    assert space.states_len() > 1000
+}
+
+test "an admin changes the speed alone, a guest never" {
+    let c = Council.new()
+    let guest = c.joins(.Guest)
+    assert (try c.asks_speed(guest, .Fast, 0)) == .Err(Denied.NoRight)
+    c.asks_speed(HOST, .Fast, 0)?
+    assert c.speed == .Fast && c.decided == .ByAdmin(HOST)
+}
+
+test "two of three carry a majority vote, unanimity needs all" {
+    let c = Council.new()
+    let ann = c.joins(.Member)
+    let bo = c.joins(.Member)
+    c.asks_speed(ann, .Paused, 0)?
+    assert c.speed == .Normal
+    c.votes(bo, true)?
+    assert c.speed == .Paused
+    c.sets_rule(HOST, .Unanimous)?
+    c.asks_speed(ann, .Fast, 0)?
+    c.votes(bo, true)?
+    assert c.speed == .Paused
+    c.votes(HOST, true)?
+    assert c.speed == .Fast
+}
