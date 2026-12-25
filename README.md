@@ -1,16 +1,19 @@
 # The Someones
 
-![The yard in the evening](docs/yard.png)
+![The yard in the morning](docs/yard.jpg)
 
 A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
 ## Play
 
-You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM.
+You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of its own also needs SDL3 and OpenGL ES 3, and runs on Linux so far.
 
 ```sh
-./play.sh                     # http://localhost:8080
+./play.sh                     # the server, and the game at http://localhost:8080
 ./play.sh 9000 my-yard.txt
+./window.sh                   # the same game in its own window, without a browser
+./window.sh localhost:9000
+./look.sh out=look.png        # a picture of the yard and what each part of it costs the card
 ```
 
 - **Camera:** drag with the left button to move, with the right button to turn, scroll to come closer. WASD, Q and E do the same.
@@ -22,7 +25,7 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM.
 
 The server listens on your own computer only. To invite friends, put a tunnel or a proxy in front of it.
 
-![Boris blackmails Tomo](docs/blackmail.png)
+![Boris blackmails Tomo](docs/blackmail.jpg)
 
 ## How it is built
 
@@ -33,7 +36,8 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 - `wire` is the language between players and the server, `server` is the server.
 - `people`, `carving`, `houses` and `nature` are the looks of the world: bodies and their motion, furniture, houses, plants and sky.
 - `office/*` is what came from [T3 Office](https://github.com/Chipi-Chapa-Corp/t3-office), rewritten in Blood: models, layouts and first interactions. The game does not use them yet. They wait to be tied to the twenty words with care.
-- `client` draws the yard and runs the interface.
+- `client` draws the yard and runs the interface. It knows nothing about browsers or windows: `stage` lists what it needs from a machine, and `letters` turns a font into shapes it can draw.
+- `web`, `desk` and `eye` are the machines: a browser page, a window, and a painter of single pictures for tests and for agents. The last two share `glass`, which speaks OpenGL ES.
 
 **Time is continuous.** Everything people do has a start and a length: they walk the path at 1.4 m/s, sit down, eat for 12 to 22 minutes, talk to a neighbour who listens all that while. An hour of the yard takes a minute.
 
@@ -85,7 +89,7 @@ day 0 18:23, the ramen bar: Boris lied to Ada [desire, norm]
   because day 0 0:00, the home of Kenji: Tomo stole bread of Kenji
 ```
 
-![Tomo through the eyes of Boris](docs/inside.png)
+![The ramen bar through the eyes of Mika](docs/inside.jpg)
 
 ## What the measurements say
 
