@@ -1,0 +1,108 @@
+namespace people
+
+@derive(Copy, Eq) enum Habit { LookAround, ShiftWeight, Pockets, Straps, Glasses, Hat, Stretch }
+
+const LATEST_START: f64 = 6.0
+const STILL_BEFORE: f64 = 2.0
+const STRETCHES: f64 = 0.12
+const STRETCHES_AFTER: f64 = 60.0
+const HABIT_MOVES: f64 = 0.6
+
+fn Habit.lasts(habit: Habit) -> f64 {
+    match habit { .LookAround => 4.2, .ShiftWeight => 10.0, .Pockets => 10.0, .Straps => 8.0, .Glasses => 1.7, .Hat => 1.9, .Stretch => 3.4 }
+}
+
+fn Look.habits(look: Look) -> Vec<Habit> {
+    let habits: Vec<Habit> = [.LookAround, .ShiftWeight]
+    if look.outer != .Apron { habits.push(.Pockets) }
+    if look.bag == .Backpack { habits.push(.Straps) }
+    if look.glasses != .Without { habits.push(.Glasses) }
+    if look.hat != .Without { habits.push(.Hat) }
+    habits
+}
+
+@derive(Copy) struct Moment { habit: Habit, side: f64, since: f64 }
+
+fn moment_of(identity: str, look: Look, now: f64) -> Option<Moment> {
+    let person = Dice.of(identity)
+    let period = 22.0 + person.roll() * 11.0
+    let time = now + person.roll() * period
+    let turn = (time / period).floor()
+    let chance = Dice.of("$identity ${turn.to_i64()}")
+    let since = time - turn * period - chance.roll() * LATEST_START
+    let usual = chance.pick(look.habits())
+    let habit = if chance.roll() < STRETCHES { Habit.Stretch } else { usual }
+    if since < 0.0 || since > habit.lasts() { return .None }
+    .Some(Moment { habit, side: if chance.roll() < 0.5 { -1.0 } else { 1.0 }, since })
+}
+
+fn Hat.edge(hat: Hat) -> V3 {
+    match hat {
+        .Without => ORIGIN,
+        .Beanie => v3(0.128, 0.15, 0.1),
+        .Cap => v3(0.084, 0.168, 0.212),
+        .Bucket => v3(0.134, 0.13, 0.13),
+        .Straw => v3(0.155, 0.15, 0.165),
+    }
+}
+
+fn Moment.arm(moment: Moment, body: Body, arm: f64) -> Option<ArmPose> {
+    let Moment { habit, side, since } = moment
+    let cloth = if body.look.outer == .Without { 0.02 } else { 0.034 }
+    let nudge = 0.008 * (since * 7.0).sin()
+    let edge = body.look.hat.edge()
+    match habit {
+        .Pockets => .Some(ArmPose { at: body.torso(0.905, cloth - 0.028, arm * 0.72), elbow_out: 0.35 }),
+        .Straps => .Some(ArmPose { at: body.torso(1.13, cloth + 0.03, arm * 0.62), elbow_out: 0.35, fold: 0.8 }),
+        .Stretch => .Some(ArmPose { at: v3(arm * 0.13, 1.86, -0.05), elbow_out: 0.35 }),
+        .Glasses if arm == side => .Some(ArmPose { at: v3(arm * 0.112, EYE_HEIGHT - 0.04 + nudge, 0.142), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
+        .Hat if arm == side => .Some(ArmPose { at: v3(arm * edge.x, edge.y + nudge, edge.z), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
+        .Glasses | .Hat | .LookAround | .ShiftWeight => .None,
+    }
+}
+
+struct Idle { busy_at: f64, progress: f64, moment: Option<Moment> }
+
+fn Idle.new() -> Idle { Idle { busy_at: std.f64.INFINITY, progress: 0.0, moment: .None } }
+
+fn Idle.step(mut idle: Idle, identity: str, look: Look, now: f64, is_at_ease: bool, dt: f64) {
+    if !is_at_ease || idle.busy_at > now { idle.busy_at = now }
+    let wanted: f64 = -1.0
+    if moment_of(identity, look, now) is .Some(moment) {
+        if now - idle.busy_at > moment.since + if moment.habit == .Stretch { STRETCHES_AFTER } else { STILL_BEFORE } {
+            idle.moment = .Some(moment)
+            if moment.since < moment.habit.lasts() - HABIT_MOVES { wanted = 1.0 }
+        }
+    }
+    idle.progress = held(idle.progress + wanted * dt / HABIT_MOVES, 0.0, 1.0)
+    if idle.progress == 0.0 { idle.moment = .None }
+}
+
+fn Idle.share(idle: Idle) -> f64 { smooth(0.0, 1.0, idle.progress) }
+
+fn Idle.posture(idle: Idle) -> Posture {
+    let share = idle.share()
+    match idle.moment {
+        .Some(moment) => Posture { aside: if moment.habit == .ShiftWeight { moment.side * share } else { 0.0 }, arch: if moment.habit == .Stretch { share } else { 0.0 } },
+        .None => Posture { aside: 0.0, arch: 0.0 },
+    }
+}
+
+fn Idle.glance(idle: Idle) -> Glance {
+    let share = idle.share()
+    match idle.moment {
+        .Some(moment) => Glance {
+            turn: if moment.habit == .LookAround { moment.side * (moment.since / Habit.LookAround.lasts() * TAU).sin() * 0.85 * share } else { 0.0 },
+            tilt: if moment.habit == .Stretch { -0.3 * share } else { 0.0 },
+        },
+        .None => AHEAD_OF_ONESELF,
+    }
+}
+
+fn Idle.reach(idle: Idle, mut skeleton: Skeleton) {
+    if idle.moment is .Some(moment) {
+        for side in SIDES {
+            if moment.arm(skeleton.rest, side) is .Some(pose) { skeleton.pose_arm(side, pose, idle.share()) }
+        }
+    }
+}

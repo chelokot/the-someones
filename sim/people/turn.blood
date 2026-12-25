@@ -1,0 +1,98 @@
+namespace people
+
+@derive(Copy) struct Turn { x: f64, y: f64, z: f64, w: f64 }
+
+const UNTURNED: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+const UP: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+const RIGHT: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }
+const AHEAD: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
+
+fn Turn.about(axis: V3, angle: f64) -> Turn {
+    let part = axis.times((angle / 2.0).sin())
+    Turn { x: part.x, y: part.y, z: part.z, w: (angle / 2.0).cos() }
+}
+
+fn Turn.times(a: Turn, b: Turn) -> Turn {
+    Turn {
+        x: a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y,
+        y: a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z,
+        z: a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+fn Turn.xyz(x: f64, y: f64, z: f64) -> Turn { Turn.about(RIGHT, x).times(Turn.about(UP, y)).times(Turn.about(AHEAD, z)) }
+
+fn Turn.yxz(x: f64, y: f64, z: f64) -> Turn { Turn.about(UP, y).times(Turn.about(RIGHT, x)).times(Turn.about(AHEAD, z)) }
+
+fn Turn.unit(a: Turn) -> Turn {
+    let size = (a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w).sqrt()
+    Turn { x: a.x / size, y: a.y / size, z: a.z / size, w: a.w / size }
+}
+
+fn Turn.between(from: V3, to: V3) -> Turn {
+    let together = from.dot(to) + 1.0
+    if together < 0.00000001 {
+        return if from.x.abs() > from.z.abs() { Turn { x: -from.y, y: from.x, z: 0.0, w: 0.0 } } else { Turn { x: 0.0, y: -from.z, z: from.y, w: 0.0 } }.unit()
+    }
+    let axis = from.cross(to)
+    Turn { x: axis.x, y: axis.y, z: axis.z, w: together }.unit()
+}
+
+fn Turn.back(a: Turn) -> Turn { Turn { x: -a.x, y: -a.y, z: -a.z, w: a.w } }
+
+fn Turn.apply(a: Turn, point: V3) -> V3 {
+    let axis = v3(a.x, a.y, a.z)
+    let twice = axis.cross(point).times(2.0)
+    point.along(twice, a.w).plus(axis.cross(twice))
+}
+
+fn Turn.toward(a: Turn, b: Turn, share: f64) -> Turn {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let near = if dot < 0.0 { -1.0 } else { 1.0 }
+    let (own, other) = if dot.abs() < 0.9995 {
+        let angle = dot.abs().acos()
+        (((1.0 - share) * angle).sin() / angle.sin(), (share * angle).sin() / angle.sin() * near)
+    } else { (1.0 - share, share * near) }
+    Turn { x: a.x * own + b.x * other, y: a.y * own + b.y * other, z: a.z * own + b.z * other, w: a.w * own + b.w * other }.unit()
+}
+
+fn Turn.angles(a: Turn) -> V3 {
+    let (right, up, ahead) = (a.apply(RIGHT), a.apply(UP), a.apply(AHEAD))
+    let y = held(ahead.x, -1.0, 1.0).asin()
+    if ahead.x.abs() < 0.9999999 { v3((-ahead.y).atan2(ahead.z), y, (-up.x).atan2(right.x)) } else { v3(up.z.atan2(up.y), y, 0.0) }
+}
+
+fn Turn.pitch(a: Turn) -> f64 { (-held(a.apply(AHEAD).y, -1.0, 1.0)).asin() }
+
+@derive(Copy) struct Frame { right: V3, up: V3, ahead: V3, at: V3 }
+
+fn Frame.of(at: V3, turn: Turn, scale: V3) -> Frame {
+    Frame { right: turn.apply(RIGHT).times(scale.x), up: turn.apply(UP).times(scale.y), ahead: turn.apply(AHEAD).times(scale.z), at }
+}
+
+fn Frame.way(frame: Frame, way: V3) -> V3 { frame.right.times(way.x).along(frame.up, way.y).along(frame.ahead, way.z) }
+
+fn Frame.point(frame: Frame, point: V3) -> V3 { frame.at.plus(frame.way(point)) }
+
+fn Frame.times(a: Frame, b: Frame) -> Frame { Frame { right: a.way(b.right), up: a.way(b.up), ahead: a.way(b.ahead), at: a.point(b.at) } }
+
+fn Frame.inside(frame: Frame, point: V3) -> V3 {
+    let away = point.minus(frame.at)
+    let volume = frame.right.dot(frame.up.cross(frame.ahead))
+    v3(
+        away.dot(frame.up.cross(frame.ahead)) / volume,
+        away.dot(frame.ahead.cross(frame.right)) / volume,
+        away.dot(frame.right.cross(frame.up)) / volume,
+    )
+}
+
+fn turn_between(from: f64, to: f64) -> f64 { (to - from).sin().atan2((to - from).cos()) }
+
+const TURN_RATE: f64 = 12.0
+const FASTEST_TURN: f64 = 14.0
+
+fn turn_toward(from: f64, to: f64, dt: f64) -> f64 {
+    let step = turn_between(from, to) * least(1.0, dt * TURN_RATE)
+    from + held(step, -FASTEST_TURN * dt, FASTEST_TURN * dt)
+}

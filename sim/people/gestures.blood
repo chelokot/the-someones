@@ -1,0 +1,70 @@
+namespace people
+
+@derive(Copy, Eq, Show) pub enum Gesture { Wave, Clap, ThumbsUp }
+
+const GESTURE_MOVES: f64 = 0.28
+const CLAPS_PER_SECOND: f64 = 4.2
+const HALF_A_PALM: f64 = 0.016
+const COUNTER: f64 = 0.95
+const PHRASE: f64 = 2.6
+
+fn Gesture.lasts(gesture: Gesture) -> f64 { match gesture { .Wave | .ThumbsUp => 2.4, .Clap => 2.6 } }
+
+fn Gesture.share(gesture: Gesture, age: f64) -> f64 {
+    let lasts = gesture.lasts()
+    smooth(0.0, GESTURE_MOVES, age) * smooth(lasts, lasts - GESTURE_MOVES, age)
+}
+
+fn Gesture.arm(gesture: Gesture, side: f64, age: f64) -> Option<ArmPose> {
+    if gesture != .Clap && side > 0.0 { return .None }
+    .Some(match gesture {
+        .Wave => {
+            let swing = (age * 10.0).sin()
+            ArmPose { at: v3(side * (0.34 + swing * 0.1), 1.66 - swing.abs() * 0.012, 0.13), elbow_out: 0.7, palm: .Faces(AHEAD) }
+        },
+        .ThumbsUp => {
+            let push = (-age * 4.0).exp() * (age * 14.0).sin()
+            ArmPose { at: v3(side * 0.17, 1.17 + push * 0.03, 0.38 + push * 0.04), elbow_out: 1.1, palm: .Faces(v3(-side * 0.4, 0.0, -1.0)), fold: 1.0, thumb: 1.0 }
+        },
+        .Clap => {
+            let apart = (age * CLAPS_PER_SECOND * PI).sin().abs()
+            ArmPose { at: v3(side * (HALF_A_PALM + apart * 0.1), 1.23, 0.4), elbow_out: 0.12, palm: .Faces(v3(-side, 0.0, 0.0)) }
+        },
+    })
+}
+
+fn talking_arm(identity: str, side: f64, now: f64) -> ArmPose {
+    let phrase = (now / PHRASE).floor()
+    let dice = Dice.of("$identity says ${phrase.to_i64()}")
+    let since = now - phrase * PHRASE
+    let share = smooth(0.0, 0.5, since) * smooth(PHRASE, PHRASE - 0.5, since)
+    let leading = if dice.roll() < 0.5 { -1.0 } else { 1.0 }
+    let raised = if side == leading { 0.07 + 0.09 * dice.roll() } else if dice.roll() < 0.45 { 0.06 } else { -0.03 }
+    let beat = (since * mix(5.5, 8.0, dice.roll())).sin()
+    ArmPose {
+        at: v3(side * (0.17 + (0.05 + 0.02 * beat) * share), 1.02 + (raised + 0.025 * beat) * share, 0.27 + 0.07 * share),
+        elbow_out: 0.3, palm: .Faces(v3(-side * 0.7, 0.75 * share, -0.3)), fold: 0.25 - 0.15 * share,
+    }
+}
+
+fn voice_of(identity: str, now: f64) -> f64 {
+    let since = now - (now / PHRASE).floor() * PHRASE
+    let dice = Dice.of(identity)
+    let tempo = 10.0 + dice.roll() * 3.0
+    let syllable = (now * tempo).sin() * 0.6 + (now * tempo * 0.63 + 1.0).sin() * 0.4
+    held(0.35 + 0.6 * syllable, 0.0, 1.0) * smooth(PHRASE, PHRASE - 0.35, since) * smooth(0.0, 0.15, since)
+}
+
+fn working_arm(side: f64, now: f64, scale: f64) -> ArmPose {
+    let round = now * if side > 0.0 { 4.6 } else { 1.7 }
+    let reach = if side > 0.0 { 0.06 } else { 0.025 }
+    let lifted = most(0.0, (now * 2.3).sin()) * if side > 0.0 { 0.035 } else { 0.01 }
+    ArmPose {
+        at: v3(side * 0.13 + round.sin() * reach, (COUNTER + 0.03) / scale + lifted, 0.37 + round.cos() * reach * 0.7),
+        elbow_out: 0.4, palm: .Faces(v3(0.0, -1.0, 0.0)), fold: 0.35,
+    }
+}
+
+fn resting_arm(side: f64, now: f64) -> ArmPose {
+    ArmPose { at: v3(side * 0.075, 1.04 + side * 0.025, 0.155 + 0.006 * (now * 1.55).sin()), elbow_out: 0.25, palm: .Faces(v3(0.0, 0.0, -1.0)), fold: 0.15 }
+}

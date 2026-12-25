@@ -1,0 +1,438 @@
+namespace people
+
+const GRAVITY: f64 = 9.8
+const STRIDE_FACTOR: f64 = 2.3
+const STRIDE_EXPONENT: f64 = 0.6
+const SLOWEST: f64 = 0.12
+const STILL_SPEED: f64 = 0.08
+const SPEED_SECONDS: f64 = 0.1
+const SETTLE_SECONDS: f64 = 0.2
+const SETTLE_LIFT: f64 = 0.09
+const SETTLE_DRIFT: f64 = 0.14
+const SETTLE_TURN: f64 = 0.5
+const LONGEST_REACH: f64 = 0.995
+const FURTHEST_CONTACT: f64 = 0.8
+const CLEARANCE: f64 = 0.03
+const SCRAPING: f64 = 0.013
+const CLEAR: f64 = 0.045
+const LOWERED_AT: f64 = 0.7
+const LONGEST_SIDESTEP: f64 = 0.2
+const WIDEST_CONTACT: f64 = 0.2
+const DEEPEST_TWIST: f64 = 0.6
+const REALIGN_SECONDS: f64 = 0.1
+const SNATCH_SECONDS: f64 = 0.04
+const SNATCH_LIFT: f64 = 0.18
+const NARROW_TRACK: f64 = 0.3
+const SKIP_SECONDS: f64 = 0.12
+const FIRST_PUSH: f64 = 0.3
+const HIGHEST_HEEL: f64 = 1.1
+const DEEPEST_SAG: f64 = 0.08
+const SAG_SECONDS: f64 = 0.08
+const BOUNCE: f64 = 1.5
+const VAULT: f64 = 0.8
+const DEEPEST_KNEE: f64 = 2.4
+const LOWEST_ROLL: f64 = 0.5
+const TELEPORT_SPEED: f64 = 60.0
+
+@derive(Copy, Eq) enum Footing { Planted, Swinging, Settling }
+
+@derive(Copy)
+struct Foot {
+    side: f64,
+    phase_shift: f64,
+    contact: V3,
+    lifted_from: V3,
+    landing: V3,
+    footing: Footing,
+    progress: f64,
+    lift_phase: f64,
+    lifted_tilt: f64,
+    tilt: f64,
+    yaw: f64,
+    lifted_yaw: f64,
+    lifted_twist: f64,
+    lifted_ahead: f64,
+    lifted_aside: f64,
+    landing_yaw: f64,
+    is_aimed: bool,
+    lift: f64,
+    airborne_seconds: f64,
+}
+
+fn Foot.new(side: f64, phase_shift: f64) -> Foot {
+    Foot {
+        side, phase_shift, contact: ORIGIN, lifted_from: ORIGIN, landing: ORIGIN, footing: .Planted, progress: 0.0, lift_phase: 0.0,
+        lifted_tilt: 0.0, tilt: 0.0, yaw: 0.0, lifted_yaw: 0.0, lifted_twist: 0.0, lifted_ahead: 0.0, lifted_aside: 0.0, landing_yaw: 0.0,
+        is_aimed: false, lift: 0.0, airborne_seconds: 0.0,
+    }
+}
+
+@derive(Copy)
+struct Style { running: f64, stride: f64, duty: f64, ahead: f64, lift: f64, push_off: f64, folded_tilt: f64, landing_tilt: f64, crouch: f64 }
+
+fn Style.at(pace: f64) -> Style {
+    let running = smooth(0.6, 1.1, pace)
+    let sprint = smooth(1.0, 4.2, pace)
+    let stride = STRIDE_FACTOR * pace.pow(STRIDE_EXPONENT)
+    let duty = mix(0.62, 0.36 / most(1.0, pace).pow(0.42), running)
+    let slowly = least(1.0, pace / 0.4)
+    Style {
+        running, stride, duty,
+        ahead: stride * duty * mix(0.44, 0.42, running),
+        lift: mix(0.045, mix(0.12, 0.32, sprint), running),
+        push_off: mix(0.5 * slowly, mix(0.75, 0.95, sprint), running),
+        folded_tilt: mix(0.45 * slowly, mix(1.1, 1.75, sprint), running),
+        landing_tilt: mix(-0.28 * slowly, -0.06, running),
+        crouch: mix(0.012, 0.055, running),
+    }
+}
+
+@derive(Copy)
+struct Gait {
+    leg_length: f64,
+    top_speed: f64,
+    feet: [Foot; 2],
+    last_root: V3,
+    root: V3,
+    velocity: V3,
+    heading: V3,
+    front: V3,
+    side: V3,
+    skipped_lead: f64,
+    skipped_stance: f64,
+    is_active: bool,
+    yaw: f64,
+    speed: f64,
+    effort: f64,
+    phase: f64,
+    sag: f64,
+    was_moving: bool,
+    sway: Sway,
+}
+
+@derive(Copy) struct Swing { left_lead: f64, running: f64 }
+
+const NO_SWING: Swing = Swing { left_lead: 0.0, running: 0.0 }
+
+fn wrap(phase: f64) -> f64 { phase - phase.floor() }
+
+fn swing_along(share: f64, from: f64, to: f64, travel: f64) -> f64 {
+    let rest = 1.0 - share
+    mix(from, to, smooth(0.0, 1.0, share)) + travel * (share.pow(4.0) * rest - share * rest.pow(6.0))
+}
+
+fn swing_height(share: f64) -> f64 { 2.8 * share.pow(0.8) * (1.0 - share).pow(0.9) * mix(1.0, 0.7, share) }
+
+fn Gait.new(skeleton: Skeleton) -> Gait {
+    let gait = Gait {
+        leg_length: 0.0, top_speed: 0.0, feet: [Foot.new(-1.0, 0.0), Foot.new(1.0, 0.5)],
+        last_root: ORIGIN, root: ORIGIN, velocity: ORIGIN, heading: AHEAD, front: AHEAD, side: RIGHT, skipped_lead: 0.0, skipped_stance: 0.0,
+        is_active: false, yaw: 0.0, speed: 0.0, effort: 0.0, phase: 0.0, sag: 0.0, was_moving: false, sway: LEVEL,
+    }
+    gait.measure(skeleton)
+    gait
+}
+
+fn Gait.measure(mut gait: Gait, skeleton: Skeleton) {
+    gait.leg_length = (skeleton.leg.thigh + skeleton.leg.shin + skeleton.leg.sole_height) * skeleton.scale
+    gait.top_speed = (GRAVITY * gait.leg_length).sqrt()
+}
+
+fn Gait.phase_of(gait: Gait, foot: u64) -> f64 { wrap(gait.phase + gait.feet[foot].phase_shift) }
+
+fn Gait.under(gait: Gait, foot: u64, skeleton: Skeleton) -> V3 { gait.root.along(gait.side, gait.feet[foot].side * HIP_ASIDE * skeleton.scale) }
+
+fn Gait.lead(gait: Gait) -> f64 { (TAU * (gait.phase + 0.02)).cos() }
+
+fn Gait.stance(gait: Gait, style: Style) -> f64 { (TAU * (gait.phase - style.duty / 2.0)).cos() }
+
+fn Gait.plant(mut gait: Gait, foot: u64) {
+    gait.feet[foot].footing = .Planted
+    gait.feet[foot].contact.y = gait.root.y
+}
+
+fn Gait.leave_ground(mut gait: Gait, foot: u64, footing: Footing, skeleton: Skeleton) {
+    let phase = gait.phase_of(foot)
+    let from_under = gait.feet[foot].contact.minus(gait.under(foot, skeleton))
+    let before = gait.feet[foot]
+    gait.feet[foot] = Foot {
+        footing, progress: 0.0, is_aimed: false, lift: 0.0, airborne_seconds: 0.0, lift_phase: phase,
+        lifted_from: before.contact, lifted_tilt: before.tilt, lifted_yaw: before.yaw, lifted_twist: turn_between(gait.yaw, before.yaw),
+        lifted_ahead: from_under.dot(gait.front), lifted_aside: from_under.dot(gait.side), ..before
+    }
+}
+
+fn Gait.step_off(mut gait: Gait, foot: u64, style: Style, skeleton: Skeleton) {
+    let (lead, stance) = (gait.lead(), gait.stance(style))
+    gait.phase = wrap(0.5 + FIRST_PUSH * style.duty - gait.feet[foot].phase_shift)
+    gait.skipped_lead += lead - gait.lead()
+    gait.skipped_stance += stance - gait.stance(style)
+    gait.leave_ground(foot, .Swinging, skeleton)
+}
+
+fn Gait.is_strained(gait: Gait, foot: u64, height: f64, skeleton: Skeleton, body: Frame) -> bool {
+    let from_under = gait.feet[foot].contact.minus(gait.under(foot, skeleton))
+    from_under.size() > FURTHEST_CONTACT * gait.leg_length
+        || from_under.dot(gait.side).abs() > WIDEST_CONTACT * gait.leg_length
+        || turn_between(gait.yaw, gait.feet[foot].yaw).abs() > DEEPEST_TWIST
+        || gait.sag_to_reach(foot, height, skeleton, body) > DEEPEST_SAG
+}
+
+fn Gait.swing(mut gait: Gait, n: u64, style: Style, phase_left: f64, dt: f64, skeleton: Skeleton) {
+    let leg_length = gait.leg_length
+    let foot = gait.feet[n]
+    let progress = foot.progress
+    let furthest_aside = LONGEST_SIDESTEP * leg_length
+    let reach = style.ahead * leg_length
+    let aim_ahead = reach * most(0.0, gait.heading.dot(gait.front))
+    let aim_aside = held(reach * gait.heading.dot(gait.side), -furthest_aside, furthest_aside) - NARROW_TRACK * style.running * foot.side * HIP_ASIDE * skeleton.scale
+    let under = gait.under(n, skeleton)
+    foot.lift = most(foot.lift, style.lift)
+    foot.airborne_seconds += dt
+    let left_behind = most(
+        turn_between(gait.yaw, foot.lifted_yaw).abs() / DEEPEST_TWIST,
+        foot.lifted_from.minus(under).dot(gait.side).abs() / (WIDEST_CONTACT * leg_length),
+    )
+    let snatch = SNATCH_LIFT * least(1.0, left_behind) * smooth(0.0, SNATCH_SECONDS, foot.airborne_seconds) * (1.0 - progress) * (1.0 - progress)
+    let raised = snatch * leg_length + (foot.lift * leg_length + CLEARANCE) * swing_height(progress) + (foot.lifted_from.y - gait.root.y) * (1.0 - smooth(0.0, 1.0, progress * 2.0))
+    let clear = smooth(SCRAPING, CLEAR, raised)
+    if !foot.is_aimed || progress < LOWERED_AT || clear == 1.0 {
+        foot.landing = under.along(gait.heading, phase_left * style.stride * leg_length).along(gait.front, aim_ahead).along(gait.side, aim_aside)
+        foot.landing_yaw = gait.yaw
+        foot.is_aimed = progress >= LOWERED_AT
+    }
+    let realigned = most(smooth(0.0, 1.0, progress * 1.6), smooth(0.0, REALIGN_SECONDS, foot.airborne_seconds))
+    let hold = if progress < 0.5 || progress >= LOWERED_AT { 1.0 - clear } else { 0.0 }
+    let travel = style.stride * (1.0 - foot.lift_phase) * leg_length
+    foot.contact = under
+        .along(gait.front, swing_along(progress, foot.lifted_ahead, aim_ahead, travel))
+        .along(gait.side, mix(foot.lifted_aside, aim_aside, realigned))
+        .toward(if progress < 0.5 { foot.lifted_from } else { foot.landing }, hold)
+    foot.contact.y = gait.root.y + raised
+    foot.tilt = if progress < 0.35 { mix(foot.lifted_tilt, style.folded_tilt, smooth(0.0, 0.35, progress)) } else { mix(style.folded_tilt, style.landing_tilt, smooth(0.0, 0.6, progress - 0.35)) }
+    foot.yaw = gait.yaw + foot.lifted_twist * (1.0 - realigned)
+    foot.yaw += turn_between(foot.yaw, if progress < 0.5 { foot.lifted_yaw } else { foot.landing_yaw }) * hold
+    gait.feet[n] = foot
+}
+
+fn Gait.settle(mut gait: Gait, n: u64, dt: f64, skeleton: Skeleton) {
+    let foot = gait.feet[n]
+    foot.progress = least(1.0, foot.progress + dt / SETTLE_SECONDS)
+    let share = smooth(0.0, 1.0, foot.progress)
+    foot.landing = gait.under(n, skeleton)
+    foot.contact = foot.lifted_from.toward(foot.landing, share)
+    foot.contact.y += (PI * foot.progress).sin() * SETTLE_LIFT * gait.leg_length
+    foot.tilt = foot.lifted_tilt * (1.0 - share)
+    foot.yaw = gait.yaw + foot.lifted_twist * (1.0 - share)
+    gait.feet[n] = foot
+    if foot.progress == 1.0 { gait.plant(n) }
+}
+
+fn Gait.stand(mut gait: Gait, n: u64, style: Style) {
+    let share = gait.phase_of(n) / style.duty
+    gait.feet[n].contact.y = gait.root.y
+    gait.feet[n].tilt = gait.effort * (style.push_off * smooth(0.0, 0.5, share - mix(0.6, 0.4, style.running)) + style.landing_tilt * (1.0 - smooth(0.0, 0.2, share)))
+}
+
+fn Gait.hip_height(gait: Gait, style: Style) -> f64 {
+    let Style { running, duty, ahead, crouch, .. } = style
+    let leg_length = gait.leg_length
+    let from_middle = (wrap(2.0 * (gait.phase - duty / 2.0) + 0.5) - 0.5).abs()
+    let reach = least(0.5, ahead)
+    let vault = VAULT * (1.0 - (1.0 - reach * reach).sqrt()) * smooth(0.0, 1.0, 2.0 * from_middle)
+    let stance = least(0.98, 2.0 * duty) / 2.0
+    let step_seconds = if gait.speed > 0.0 { Style.at(gait.speed / gait.top_speed).stride * leg_length / gait.speed / 2.0 } else { 0.0 }
+    let flight_seconds = step_seconds * (1.0 - stance * 2.0)
+    let rise = BOUNCE * GRAVITY * flight_seconds * flight_seconds / 8.0 / leg_length
+    let dip = rise * 8.0 * stance / (PI * (1.0 - 2.0 * stance))
+    let airborne = (from_middle - stance) / (1.0 - 2.0 * stance)
+    let bounce = if from_middle < stance { -dip * (PI * from_middle / (2.0 * stance)).cos() } else { rise * 4.0 * airborne * (1.0 - airborne) }
+    gait.effort * (mix(-vault, bounce, running) - crouch) - 0.004
+}
+
+fn Foot.ankle(foot: Foot, skeleton: Skeleton) -> V3 {
+    let (sin, cos) = (foot.tilt.sin(), foot.tilt.cos())
+    let height = -std.f64.INFINITY
+    let forward = 0.0
+    for SolePoint { z, y, rolled } in skeleton.leg.sole {
+        let above = z * sin - y * cos
+        if above <= height { continue }
+        height = above
+        forward = rolled - y * sin - z * cos
+    }
+    v3(
+        foot.contact.x + foot.yaw.sin() * forward * skeleton.scale,
+        foot.contact.y + height * skeleton.scale,
+        foot.contact.z + foot.yaw.cos() * forward * skeleton.scale,
+    )
+}
+
+fn hip_of(side: f64) -> V3 { v3(side * HIP_ASIDE, HIP_HEIGHT, 0.0) }
+
+fn Gait.sag_to_reach(gait: Gait, n: u64, height: f64, skeleton: Skeleton, body: Frame) -> f64 {
+    let foot = gait.feet[n]
+    let hip = body.point(hip_of(foot.side))
+    let ankle = foot.ankle(skeleton)
+    let aside = (ankle.x - hip.x).hypot(ankle.z - hip.z)
+    let reach = (skeleton.leg.thigh + skeleton.leg.shin) * LONGEST_REACH * skeleton.scale
+    if aside >= reach { return std.f64.INFINITY }
+    most(0.0, height + (hip.y - ankle.y - (reach * reach - aside * aside).sqrt()) / gait.leg_length)
+}
+
+fn Gait.stretch(mut gait: Gait, n: u64, height: f64, skeleton: Skeleton, body: Frame) {
+    let lowered = gait.feet[n].tilt
+    let heel = lowered
+    while heel < HIGHEST_HEEL && gait.sag_to_reach(n, height, skeleton, body) > 0.0 {
+        gait.feet[n].tilt = heel
+        heel += 0.05
+    }
+    if gait.sag_to_reach(n, height, skeleton, body) > DEEPEST_SAG { gait.feet[n].tilt = lowered }
+}
+
+fn Skeleton.bend_leg(mut skeleton: Skeleton, side: f64, target: V3, deepest: f64) {
+    let Leg { thigh, shin, shin_lean, .. } = skeleton.leg
+    let folded = (thigh * thigh + shin * shin + 2.0 * thigh * shin * deepest.cos()).sqrt()
+    let roll = target.x.atan2(most(-target.y, LOWEST_ROLL * (thigh + shin)))
+    let down = target.x * roll.sin() - target.y * roll.cos()
+    let distance = least((thigh + shin) * LONGEST_REACH, most(folded, down.hypot(target.z)))
+    let knee = ((thigh * thigh + shin * shin - distance * distance) / (2.0 * thigh * shin)).acos()
+    let pitch = -target.z.atan2(down) - least(1.0, shin * knee.sin() / distance).asin()
+    skeleton.joints[leg_of(side).slot()].turn = Turn.about(AHEAD, roll).times(Turn.about(RIGHT, pitch))
+    skeleton.joints[knee_of(side).slot()].turn = Turn.about(RIGHT, PI - knee + shin_lean)
+}
+
+fn Skeleton.leg_turn(skeleton: Skeleton, side: f64) -> Turn { skeleton.joints[leg_of(side).slot()].turn.times(skeleton.joints[knee_of(side).slot()].turn) }
+
+fn Gait.pose(gait: Gait, mut skeleton: Skeleton, height: f64) {
+    skeleton.joints[Bone.Body.slot()].at.y = height * (gait.leg_length / skeleton.scale)
+    let body = skeleton.body_frame(gait.root)
+    let turned = skeleton.joints[Bone.Body.slot()].turn
+    for foot in gait.feet {
+        skeleton.bend_leg(foot.side, body.inside(foot.ankle(skeleton)).minus(hip_of(foot.side)), DEEPEST_KNEE)
+        let sole = Turn.about(UP, foot.yaw).times(Turn.about(RIGHT, foot.tilt))
+        skeleton.joints[ankle_of(foot.side).slot()].turn = turned.times(skeleton.leg_turn(foot.side)).back().times(sole)
+    }
+}
+
+fn Gait.release(mut gait: Gait, mut skeleton: Skeleton) {
+    if !gait.is_active { return }
+    gait.is_active = false
+    gait.sway = LEVEL
+    skeleton.joints[Bone.Spine.slot()] = RESTING
+    skeleton.neck = RESTING
+    for side in SIDES {
+        for bone in [leg_of(side), knee_of(side), ankle_of(side)] { skeleton.joints[bone.slot()].turn = UNTURNED }
+    }
+}
+
+fn Gait.begin(mut gait: Gait, skeleton: Skeleton) {
+    gait.is_active = true
+    gait.speed = 0.0
+    gait.effort = 0.0
+    gait.velocity = ORIGIN
+    gait.last_root = gait.root
+    for foot in 0..2 {
+        gait.feet[foot].contact = gait.under(foot, skeleton)
+        gait.feet[foot].tilt = 0.0
+        gait.feet[foot].yaw = gait.yaw
+        gait.plant(foot)
+    }
+}
+
+fn Gait.move_foot(mut gait: Gait, n: u64, is_moving: bool, style: Style, height: f64, dt: f64, skeleton: Skeleton, body: Frame) {
+    let other = 1 - n
+    if !is_moving {
+        if gait.feet[n].footing == .Swinging { gait.leave_ground(n, .Settling, skeleton) }
+        let contact = gait.feet[n].contact
+        let drift = gait.under(n, skeleton).minus(v3(contact.x, gait.root.y, contact.z)).size()
+        let is_askew = drift > SETTLE_DRIFT * gait.leg_length || turn_between(gait.feet[n].yaw, gait.yaw).abs() > SETTLE_TURN
+        if gait.feet[n].footing == .Planted && gait.feet[other].footing == .Planted && is_askew { gait.leave_ground(n, .Settling, skeleton) }
+    } else if gait.feet[n].footing == .Planted {
+        if gait.phase_of(n) >= style.duty { gait.leave_ground(n, .Swinging, skeleton) } else if gait.is_strained(n, height, skeleton, body) {
+            if gait.feet[other].footing == .Planted { gait.step_off(n, style, skeleton) } else { gait.leave_ground(n, .Swinging, skeleton) }
+        }
+    } else if gait.feet[n].footing == .Settling { gait.leave_ground(n, .Swinging, skeleton) }
+
+    if gait.feet[n].footing == .Swinging {
+        let own = gait.phase_of(n)
+        let progress = (own - gait.feet[n].lift_phase) / (1.0 - gait.feet[n].lift_phase)
+        if progress < gait.feet[n].progress {
+            gait.feet[n].progress = 1.0
+            gait.swing(n, style, -own, dt, skeleton)
+            gait.plant(n)
+        } else {
+            gait.feet[n].progress = progress
+            gait.swing(n, style, 1.0 - own, dt, skeleton)
+        }
+    } else if gait.feet[n].footing == .Settling { gait.settle(n, dt, skeleton) }
+    if gait.feet[n].footing == .Planted {
+        gait.stand(n, style)
+        if gait.under(n, skeleton).minus(gait.feet[n].contact).dot(gait.heading) > 0.0 { gait.stretch(n, height, skeleton, body) }
+    }
+}
+
+fn Gait.step(mut gait: Gait, mut skeleton: Skeleton, root: V3, facing: f64, posture: Posture, dt: f64) -> Swing {
+    let last_yaw = gait.yaw
+    gait.root = root
+    gait.yaw = turn_between(0.0, facing)
+    gait.front = v3(gait.yaw.sin(), 0.0, gait.yaw.cos())
+    gait.side = v3(gait.front.z, 0.0, -gait.front.x)
+    if !gait.is_active || (root.x - gait.last_root.x).hypot(root.z - gait.last_root.z) > TELEPORT_SPEED * dt { gait.begin(skeleton) }
+    let went = v3(root.x - gait.last_root.x, 0.0, root.z - gait.last_root.z)
+    let distance = went.x.hypot(went.z)
+    let is_moving = distance > STILL_SPEED * dt
+    let catch_up = 1.0 - (-dt / SPEED_SECONDS).exp()
+    let was_still = gait.effort < 0.02
+    let velocity = went.times(1.0 / dt)
+    let surge = velocity.minus(gait.velocity).times(1.0 / SPEED_SECONDS)
+    let push = Push { forward: surge.dot(gait.front), sideways: surge.dot(gait.side), turning: turn_between(last_yaw, gait.yaw) / dt }
+    gait.velocity = gait.velocity.toward(velocity, catch_up)
+    if is_moving {
+        gait.speed = if was_still { distance / dt } else { mix(gait.speed, distance / dt, catch_up) }
+        gait.heading = if was_still { velocity } else { gait.velocity }.unit()
+    }
+    gait.effort = mix(gait.effort, if is_moving { 1.0 } else { 0.0 }, catch_up)
+    gait.last_root = root
+    let style = Style.at(most(SLOWEST, gait.speed / gait.top_speed))
+
+    let settle_beat = (-dt / SKIP_SECONDS).exp()
+    gait.skipped_lead *= settle_beat
+    gait.skipped_stance *= settle_beat
+    if is_moving && !gait.was_moving { gait.step_off(gait.first_to_leave(skeleton), style, skeleton) }
+    gait.was_moving = is_moving
+    if is_moving { gait.phase = wrap(gait.phase + distance / (style.stride * gait.leg_length)) }
+    let lead = gait.lead() + gait.skipped_lead
+    let stride = Stride { left_lead: lead, left_stance: gait.stance(style) + gait.skipped_stance, running: style.running, effort: gait.effort }
+    gait.sway.step(mut skeleton, facing, stride, push, posture, dt)
+
+    let body = skeleton.body_frame(root)
+    let height = gait.hip_height(style)
+    for foot in 0..2 { gait.move_foot(foot, is_moving, style, height, dt, skeleton, body) }
+    gait.sag *= (-dt / SAG_SECONDS).exp()
+    for foot in 0..2 {
+        if gait.feet[foot].footing == .Planted { gait.sag = most(gait.sag, least(DEEPEST_SAG, gait.sag_to_reach(foot, height, skeleton, body))) }
+    }
+    gait.pose(mut skeleton, height - gait.sag)
+    Swing { left_lead: lead * gait.effort, running: style.running * gait.effort }
+}
+
+fn Gait.first_to_leave(gait: Gait, skeleton: Skeleton) -> u64 {
+    for foot in 0..2 {
+        if gait.feet[foot].footing == .Settling { return foot }
+    }
+    let left = gait.under(0, skeleton).minus(gait.feet[0].contact).dot(gait.heading)
+    let right = gait.under(1, skeleton).minus(gait.feet[1].contact).dot(gait.heading)
+    if left > right { 0 } else { 1 }
+}
+
+@derive(Copy) struct ArmHang { arm: f64, spread: f64, elbow: f64 }
+
+fn swing_arm(lead: f64, running: f64) -> ArmHang {
+    let back = lead * mix(0.45, 0.8, running)
+    ArmHang { arm: back - 0.1 * running, spread: 0.0, elbow: -mix(0.2, 1.35, running) - most(0.0, -back) * 0.4 }
+}
+
+fn hang_arm(side: f64, seconds: f64) -> ArmHang {
+    let drift = (seconds * 0.7 + side).sin() * 0.03
+    ArmHang { arm: 0.1 + drift, spread: side * 0.075, elbow: -0.36 - side * 0.07 + drift }
+}

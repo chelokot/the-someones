@@ -1,0 +1,95 @@
+namespace server
+
+const LONGEST_NAME: u64 = 24
+
+pub struct Room {
+    seed: u64
+    table: wire.Table
+    keys: Vec<str>
+    lines: Vec<str>
+    opened_ms: u64
+    lived_ms: u64
+    here: Vec<(http.ConnId, lobby.Player)>
+}
+
+pub fn Room.open(seed: u64, now_ms: u64, lived_ms: u64) -> Room {
+    Room { seed, table: wire.Table.open(seed), keys: [], lines: [], opened_ms: now_ms, lived_ms, here: [] }
+}
+
+pub fn Room.clock(room: Room, now_ms: u64) -> u64 { now_ms - room.opened_ms + room.lived_ms }
+
+pub fn Room.player_of(room: Room, key: str) -> Option<lobby.Player> {
+    for i in 0..room.keys.len() {
+        if room.keys[i] == key { return .Some(lobby.Player { n: i }) }
+    }
+    .None
+}
+
+pub fn Room.says(mut room: Room, player: lobby.Player, say: wire.Say, now_ms: u64) -> Option<str> {
+    let line = wire.Line { clock_ms: room.clock(now_ms), player, say: say.clone() }
+    room.table.hears(line) catch { _ => return .None }
+    let text = line.write()
+    room.lines.push(text.clone())
+    .Some(text)
+}
+
+pub fn Room.comes(mut room: Room, key: str, name: str, conn: http.ConnId, now_ms: u64) -> (lobby.Player, Option<str>) {
+    let player = room.player_of(key) ?? room.sits_down(key)
+    let was_here = room.here.any({ guest => guest.1 == player })
+    room.here.push((conn, player))
+    let is_known = player.n < room.table.names.len() && room.table.names[player.n] == name
+    if was_here && is_known { return (player, .None) }
+    (player, room.says(player, .Come { name: name.clone() }, now_ms))
+}
+
+priv fn Room.sits_down(mut room: Room, key: str) -> lobby.Player {
+    room.keys.push(key.clone())
+    lobby.Player { n: room.keys.len() - 1 }
+}
+
+pub fn Room.goes(mut room: Room, conn: http.ConnId, now_ms: u64) -> Option<str> {
+    let gone = room.here.find({ guest => guest.0 == conn }) ?? return .None
+    room.here.retain { guest => guest.0 != conn }
+    if room.here.any({ guest => guest.1 == gone.1 }) { return .None }
+    room.says(gone.1, .Leave, now_ms)
+}
+
+pub fn Room.past(room: Room, player: lobby.Player, now_ms: u64) -> str {
+    let text = "${room.seed} ${player.n} ${room.clock(now_ms)}"
+    for line in room.lines { text.push("\n$line") }
+    text
+}
+
+pub fn Room.save(room: Room, now_ms: u64) -> str {
+    let text = "${room.seed} ${room.clock(now_ms)} ${room.keys.len()}"
+    for key in room.keys { text.push("\n$key") }
+    for line in room.lines { text.push("\n$line") }
+    text
+}
+
+pub fn Room.restore(text: str, now_ms: u64) -> Room fails { wire.Rubbish } {
+    let rows = text.split("\n")
+    let head = rows[0].split(" ")
+    if head.len() != 3 { fail wire.Rubbish {} }
+    let numbers = [std.num.parse_u64(word) ?? fail wire.Rubbish {} for word in head]
+    let keys = numbers[2]
+    if rows.len() < 1 + keys { fail wire.Rubbish {} }
+    let room = Room.open(numbers[0], now_ms, numbers[1])
+    for i in 0..keys { room.keys.push(rows[1 + i].clone()) }
+    for i in 1 + keys..rows.len() {
+        room.table.hears(wire.read_line(rows[i])?) catch { _ => fail wire.Rubbish {} }
+        room.lines.push(rows[i].clone())
+    }
+    for i in 0..room.table.names.len() {
+        if room.table.lobby.council.seats[i].present { let _ = room.says(lobby.Player { n: i }, .Leave, now_ms) }
+    }
+    room
+}
+
+pub fn tidy(name: str) -> str {
+    let clean = ""
+    for letter in name.trim().chars() {
+        if clean.len() < LONGEST_NAME && letter >= 32 && !(letter is 34 | 38 | 39 | 60 | 62) { std.text.push_scalar(mut clean, letter) }
+    }
+    if clean.is_empty() { "Someone" } else { clean }
+}

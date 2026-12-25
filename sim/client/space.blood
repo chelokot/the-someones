@@ -1,0 +1,114 @@
+namespace client
+
+const PI: f64 = std.f64.PI
+
+@derive(Copy) struct Point { x: f64, y: f64, z: f64 }
+
+fn point(x: f64, y: f64, z: f64) -> Point { Point { x, y, z } }
+
+fn metres(p: town.Pos) -> Point { point(p.x.to_f64() / 1000.0, 0.0, p.z.to_f64() / 1000.0) }
+
+fn millimetres(p: Point) -> town.Pos { town.Pos { x: (p.x * 1000.0).round().to_i64(), z: (p.z * 1000.0).round().to_i64() } }
+
+fn heading(turn: f64) -> Point { point(turn.sin(), 0.0, turn.cos()) }
+
+fn Point.plus(a: Point, b: Point) -> Point { point(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+fn Point.minus(a: Point, b: Point) -> Point { point(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+fn Point.times(a: Point, by: f64) -> Point { point(a.x * by, a.y * by, a.z * by) }
+
+fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn Point.cross(a: Point, b: Point) -> Point { point(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+fn Point.size(a: Point) -> f64 { a.dot(a).sqrt() }
+
+fn Point.unit(a: Point) -> Point { a.times(1.0 / a.size()) }
+
+fn Point.toward(a: Point, b: Point, share: f64) -> Point { a.plus(b.minus(a).times(share)) }
+
+fn Point.floats(a: Point) -> Vec<f32> { [a.x.to_f32(), a.y.to_f32(), a.z.to_f32()] }
+
+fn mix(a: f64, b: f64, share: f64) -> f64 { a + (b - a) * share }
+
+fn held(value: f64, low: f64, high: f64) -> f64 { value.max(low).min(high) }
+
+fn around(from: f64, to: f64) -> f64 { (to - from + PI).rem_euclid(PI * 2.0) - PI }
+
+fn follow(dt: f64, quickness: f64) -> f64 { 1.0 - (-dt * quickness).exp() }
+
+const NEAR: f64 = 0.12
+const FAR: f64 = 420.0
+
+@derive(Copy) struct Lens { eye: Point, right: Point, up: Point, ahead: Point, wide: f64, tall: f64 }
+
+@derive(Copy) struct Ray { from: Point, way: Point }
+
+fn Lens.new(eye: Point, turn: f64, tilt: f64, wide: f64, tall: f64) -> Lens {
+    let ahead = point(-turn.sin() * tilt.cos(), -tilt.sin(), -turn.cos() * tilt.cos())
+    let right = point(turn.cos(), 0.0, -turn.sin())
+    Lens { eye, right, up: right.cross(ahead), ahead, wide, tall }
+}
+
+fn rows_of(rows: [[f64; 4]; 4]) -> Vec<f32> {
+    let cells: Vec<f32> = []
+    for column in 0..4 {
+        for row in 0..4 { cells.push(rows[row][column].to_f32()) }
+    }
+    cells
+}
+
+fn row_along(way: Point, by: f64, eye: Point, shift: f64) -> [f64; 4] { [way.x * by, way.y * by, way.z * by, shift - way.dot(eye) * by] }
+
+fn Lens.matrix(lens: Lens) -> Vec<f32> {
+    rows_of([
+        row_along(lens.right, 1.0 / lens.wide, lens.eye, 0.0),
+        row_along(lens.up, 1.0 / lens.tall, lens.eye, 0.0),
+        row_along(lens.ahead, (FAR + NEAR) / (FAR - NEAR), lens.eye, -2.0 * FAR * NEAR / (FAR - NEAR)),
+        row_along(lens.ahead, 1.0, lens.eye, 0.0),
+    ])
+}
+
+fn Lens.flat_matrix(lens: Lens, deep: f64) -> Vec<f32> {
+    rows_of([
+        row_along(lens.right, 1.0 / lens.wide, lens.eye, 0.0),
+        row_along(lens.up, 1.0 / lens.tall, lens.eye, 0.0),
+        row_along(lens.ahead, 1.0 / deep, lens.eye, 0.0),
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+}
+
+fn Lens.ray(lens: Lens, across: f64, up: f64) -> Ray {
+    Ray { from: lens.eye, way: lens.ahead.plus(lens.right.times(across * lens.wide)).plus(lens.up.times(up * lens.tall)).unit() }
+}
+
+fn Lens.sees(lens: Lens, spot: Point) -> Option<(f64, f64, f64)> {
+    let way = spot.minus(lens.eye)
+    let deep = way.dot(lens.ahead)
+    if deep < NEAR { return .None }
+    .Some((way.dot(lens.right) / (deep * lens.wide), way.dot(lens.up) / (deep * lens.tall), deep))
+}
+
+fn Ray.meets_floor(ray: Ray, height: f64) -> Option<Point> {
+    if ray.way.y > -0.001 { return .None }
+    .Some(ray.from.plus(ray.way.times((height - ray.from.y) / ray.way.y)))
+}
+
+fn Ray.misses_by(ray: Ray, foot: Point, tall: f64) -> (f64, f64) {
+    let best = (1000.0, 0.0)
+    for step in 0..9u64 {
+        let spot = point(foot.x, foot.y + tall * step.to_f64() / 8.0, foot.z)
+        let along = spot.minus(ray.from).dot(ray.way)
+        let gap = ray.from.plus(ray.way.times(along)).minus(spot).size()
+        if along > 0.0 && gap < best.0 { best = (gap, along) }
+    }
+    best
+}
+
+test "what the lens sees and where the ray goes agree" {
+    let lens = Lens.new(point(3.0, 8.0, 12.0), 0.4, 0.7, 0.9, 0.5)
+    let ground = lens.ray(0.3, -0.2).meets_floor(0.0) ?? point(0.0, 50.0, 0.0)
+    let (across, up, _) = lens.sees(ground) ?? (9.0, 9.0, 9.0)
+    assert ground.y.abs() < 0.000001 && (across - 0.3).abs() < 0.000001 && (up + 0.2).abs() < 0.000001
+}

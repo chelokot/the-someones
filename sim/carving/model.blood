@@ -1,0 +1,111 @@
+namespace carving
+
+pub const TO_UNIT: f64 = 32767.0 / 32.0
+const AMBIENT: f64 = 0.42
+const OPEN_ENOUGH: f64 = 1.25
+const BLUE_LIFT: f64 = 0.1
+const SHADES: f64 = 4096.0
+
+const LINEAR: [f64; 256] = linear()
+const DISPLAY: [u8; 4097] = display()
+
+fn linear() -> [f64; 256] {
+    let table: [f64; 256] = [0.0; 256]
+    for i in 0..256 {
+        let c = i.to_f64() / 255.0
+        table[i] = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
+    }
+    table
+}
+
+fn display() -> [u8; 4097] {
+    let table: [u8; 4097] = [0; 4097]
+    for i in 0..4097 {
+        let share = i.to_f64() / SHADES
+        table[i] = rounded((if share <= 0.0031308 { share * 12.92 } else { 1.055 * share.pow(1.0 / 2.4) - 0.055 }) * 255.0).to_u8()
+    }
+    table
+}
+
+pub struct Model {
+    pub position: Vec<i16>
+    pub normal: Vec<i8>
+    pub tone: Vec<u8>
+    pub index: Vec<u32>
+    pub low: (f64, f64, f64)
+    pub high: (f64, f64, f64)
+}
+
+fn lit(channel: u32, light: f64) -> u8 { DISPLAY[rounded(LINEAR[channel.to_u64()] * light * SHADES).to_u64()] }
+
+fn Mesh.lights(m: Mesh, count: u64, reach: f64) -> Vec<f64> {
+    if reach == 0.0 { return Vec.filled(count, 1.0) }
+    let shade = Shade.new(m, reach)
+    let lights: Vec<f64> = []
+    for i in 0..count {
+        let open = if m.codes[i] == GLOW_CODE { 1.0 } else { shade.openness(m.spots[i], m.facings[i]) }
+        lights.push(AMBIENT + (1.0 - AMBIENT) * (open * OPEN_ENOUGH).min(1.0))
+    }
+    lights
+}
+
+fn Mesh.pack(m: Mesh, reach: f64) -> Model {
+    let count = m.spots.len()
+    let own = count - m.twins
+    let model = Model {
+        position: Vec.with_capacity(count * 4), normal: Vec.with_capacity(count * 4), tone: Vec.with_capacity(count * 4),
+        index: [vertex.to_u32() for vertex in m.index], low: FLAT, high: FLAT,
+    }
+    let lights = m.lights(own, reach)
+    for i in 0..own {
+        let light = lights[i]
+        let color = m.paint[i]
+        model.put(m.spots[i], m.facings[i], lit(color >> 16, light), lit((color >> 8) & 255, light), lit(color & 255, light * (1.0 - BLUE_LIFT) + BLUE_LIFT), m.codes[i])
+    }
+    for i in own - m.twins..own {
+        let at = i * 4
+        model.position.append_copy([-model.position[at], model.position[at + 1], model.position[at + 2], 0])
+        model.normal.append_copy([-model.normal[at], model.normal[at + 1], model.normal[at + 2], 0])
+        model.tone.append_copy([model.tone[at], model.tone[at + 1], model.tone[at + 2], model.tone[at + 3]])
+    }
+    model.measure()
+    model
+}
+
+fn Model.put(mut m: Model, spot: (f64, f64, f64), facing: (f64, f64, f64), red: u8, green: u8, blue: u8, code: u8) {
+    for part in [spot.0, spot.2, -spot.1] { m.position.push(rounded(part * TO_UNIT).to_i16()) }
+    m.position.push(0)
+    for part in [facing.0, facing.2, -facing.1] { m.normal.push(rounded(part * 127.0).to_i8()) }
+    m.normal.push(0)
+    for part in [red, green, blue, code] { m.tone.push(part) }
+}
+
+fn Model.measure(mut m: Model) {
+    m.low = m.spot(0)
+    m.high = m.low
+    for i in 1..m.position.len() / 4 {
+        let (x, y, z) = m.spot(i)
+        m.low = (m.low.0.min(x), m.low.1.min(y), m.low.2.min(z))
+        m.high = (m.high.0.max(x), m.high.1.max(y), m.high.2.max(z))
+    }
+}
+
+pub fn Model.spot(m: Model, vertex: u64) -> (f64, f64, f64) {
+    let at = vertex * 4
+    (m.position[at].to_f64() / TO_UNIT, m.position[at + 1].to_f64() / TO_UNIT, m.position[at + 2].to_f64() / TO_UNIT)
+}
+
+fn Model.join(mut m: Model, part: Model, frame: Frame) {
+    let first = (m.position.len() / 4).to_u32()
+    let lift = Frame { at: (frame.at.0 * TO_UNIT, frame.at.1 * TO_UNIT, frame.at.2 * TO_UNIT), ..frame }
+    for i in 0..part.position.len() / 4 {
+        let at = i * 4
+        let spot = lift.puts((part.position[at].to_f64(), part.position[at + 1].to_f64(), part.position[at + 2].to_f64()))
+        let facing = frame.turns((part.normal[at].to_f64(), part.normal[at + 1].to_f64(), part.normal[at + 2].to_f64()))
+        m.position.append_copy([rounded(spot.0).to_i16(), rounded(spot.1).to_i16(), rounded(spot.2).to_i16(), 0])
+        m.normal.append_copy([rounded(facing.0).to_i8(), rounded(facing.1).to_i8(), rounded(facing.2).to_i8(), 0])
+    }
+    m.tone.append_copy(part.tone)
+    for vertex in part.index { m.index.push(first + vertex) }
+    m.measure()
+}

@@ -1,0 +1,138 @@
+namespace carving
+
+@derive(Copy) struct Cut { along: f64, across: f64, layer: u64, low: f64, high: f64 }
+
+const CUTS: [Cut; 8] = [
+    Cut { along: 1.1, across: 0.3, layer: 0, low: 0.5, high: 1.2 },
+    Cut { along: 0.22, across: 0.22, layer: 5, low: 0.5, high: 1.4 },
+    Cut { along: 0.3, across: 0.3, layer: 4, low: 0.5, high: 1.5 },
+    Cut { along: 0.2, across: 0.2, layer: 2, low: 0.4, high: 1.3 },
+    Cut { along: 0.24, across: 0.3, layer: 3, low: 0.4, high: 1.45 },
+    Cut { along: 0.2, across: 0.2, layer: 6, low: 0.3, high: 1.4 },
+    Cut { along: 0.4, across: 0.4, layer: 8, low: 0.5, high: 1.5 },
+    Cut { along: 0.4, across: 0.4, layer: 7, low: 0.5, high: 1.5 },
+]
+const WOOD_LAYER: u64 = 0
+const END_GRAIN_LAYER: u64 = 1
+
+fn Cut.end_layer(cut: Cut) -> u64 { if cut.layer == WOOD_LAYER { END_GRAIN_LAYER } else { cut.layer } }
+
+pub fn material_glsl() -> str {
+    let cuts: Vec<str> = ["vec4(${1.0 / cut.along}, ${1.0 / cut.across}, ${cut.layer}, ${cut.low})" for cut in CUTS]
+    let ends: Vec<str> = ["vec4(${1.0 / cut.across}, ${1.0 / cut.across}, ${cut.end_layer()}, ${cut.high})" for cut in CUTS]
+    "uniform sampler2DArray uTextures;
+const vec4 CUTS[8] = vec4[8](${std.text.join(cuts, ", ")});
+const vec4 ENDS[8] = vec4[8](${std.text.join(ends, ", ")});
+float materialAt(int code, vec3 at, vec3 dx, vec3 dy, float seed) {
+  int material = code / 3;
+  int grain = code % 3;
+  if (grain == 1) { at = at.yzx; dx = dx.yzx; dy = dy.yzx; }
+  else if (grain == 2) { at = at.zxy; dx = dx.zxy; dy = dy.zxy; }
+  vec3 side = abs(cross(dx, dy));
+  bool isEnd = side.x > max(side.y, side.z);
+  bool isFlat = side.z > side.y;
+  vec3 cut = isEnd ? ENDS[material].xyz : CUTS[material].xyz;
+  vec4 slope = isEnd ? vec4(dx.yz, dy.yz) : isFlat ? vec4(dx.xy, dy.xy) : vec4(dx.xz, dy.xz);
+  vec2 spot = (isEnd ? at.yz : isFlat ? at.xy : at.xz) * cut.xy + seed * vec2(7.0, 3.0);
+  float tone = textureGrad(uTextures, vec3(spot, cut.z), slope.xy * cut.xy, slope.zw * cut.xy).r;
+  return mix(CUTS[material].w, ENDS[material].w, tone);
+}
+"
+}
+
+pub fn vertex_glsl() -> str {
+    "float gustAt(vec2 p, float time) {
+  float along = dot(p, vec2(0.82, 0.57));
+  float across = dot(p, vec2(-0.57, 0.82));
+  float front = 0.5 + 0.5 * sin(along * 0.26 - time * 1.55 + sin(across * 0.19 + time * 0.17) * 1.6);
+  float strength = 0.5 + 0.5 * sin(across * 0.31 + along * 0.07 - time * 0.4 + 1.7 * sin(along * 0.11 - time * 0.66));
+  float ripple = sin(along * 1.1 - time * 3.4 + across * 0.5);
+  return clamp(0.12 + front * front * front * (0.35 + 0.75 * strength) + ripple * 0.07, 0.0, 1.0);
+}
+vec3 swayed(vec3 spot, int code, float seed, float time) {
+  float bends = max(0.0, float(code - $STILL_LEAF)) / 14.0;
+  if (bends == 0.0) return spot;
+  float gust = gustAt(spot.xz, time);
+  float beat = sin(time * (2.1 + seed * 0.9) + seed * 6.283 + spot.x * 0.7);
+  float push = gust * 0.9 + beat * (0.08 + gust * 0.18);
+  return spot + vec3(0.82 * push, -0.18 * push * push, 0.57 * push + beat * 0.05) * bends * 0.36;
+}
+vec3 toneOf(vec4 packed) { return pow(packed.rgb, vec3(2.2)); }
+int codeOf(vec4 packed) { return int(packed.a * 255.0 + 0.5); }
+"
+}
+
+pub fn surface_glsl() -> str {
+    "${material_glsl()}
+struct Surface { vec3 color; float roughness; vec3 glow; };
+vec2 leafCell(vec2 i) { return fract(sin(vec2(dot(i, vec2(127.1, 311.7)), dot(i, vec2(269.5, 183.3)))) * 43758.5453); }
+float leafage(vec2 p) {
+  vec2 i = floor(p);
+  float top = -1.0;
+  float shade = 0.62;
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+    vec2 cell = i + vec2(x, y);
+    vec2 r = leafCell(cell);
+    float a = r.x * 6.283;
+    vec2 q = mat2(cos(a), -sin(a), sin(a), cos(a)) * (p - cell - 0.2 - r * 0.6);
+    float edge = length(vec2(abs(q.x) + 0.34, q.y)) - 0.86;
+    if (edge < 0.0 && r.y > top) { top = r.y; shade = 0.78 + 0.42 * r.y + 0.35 * edge - 0.1 * (1.0 - smoothstep(0.0, 0.05, abs(q.x))); }
+  }
+  return shade;
+}
+float paneHash(float n, float seed) { return fract(sin(n * 78.233 + seed * 311.7) * 43758.5453); }
+void foliage(inout Surface s, vec3 spot, vec3 normal) {
+  vec3 facing = abs(normal);
+  vec2 bed = facing.y > max(facing.x, facing.z) ? spot.xz : facing.x > facing.z ? spot.zy : spot.xy;
+  s.color *= mix(leafage(bed * 7.0), 0.92, smoothstep(0.35, 0.9, length(fwidth(bed)) * 7.0));
+}
+void mirror(inout Surface s, bool isChrome, vec3 sight, vec3 normal, vec3 sky, float night) {
+  float mirrored = reflect(sight, normal).y;
+  float daylight = 1.0 - night * 0.86;
+  float above = smoothstep(-0.05, 0.07, mirrored);
+  if (isChrome) {
+    vec3 seen = mix(vec3(0.13, 0.16, 0.24), mix(vec3(1.0), sky, smoothstep(0.1, 0.75, mirrored)), above);
+    s.glow += seen * s.color * daylight * 0.62;
+    s.color *= 0.3;
+  } else {
+    float rim = pow(1.0 - abs(dot(sight, normal)), 4.0);
+    s.glow += mix(vec3(1.0), sky, 0.6) * above * (0.035 + rim * 0.5) * daylight;
+  }
+}
+void signal(inout Surface s, int lamp, float night, int state) {
+  float dusk = smoothstep(0.2, 0.55, night) * float(state & 1);
+  float isOn = float((state >> lamp) & 1);
+  float level = lamp == 0 ? dusk * 1.7 : lamp == 1 ? max(isOn * 0.95, dusk * 0.35) : isOn * 1.05;
+  s.color *= 0.85;
+  s.glow += s.color * (level + 0.12);
+}
+void pane(inout Surface s, float code, vec3 spot, vec3 sky, float night, float seed) {
+  float sheen = fract((spot.x + spot.z) * 0.31 + spot.y * 0.36 + seed);
+  float streak = smoothstep(0.1, 0.14, sheen) * (1.0 - smoothstep(0.3, 0.34, sheen)) + 0.6 * smoothstep(0.4, 0.42, sheen) * (1.0 - smoothstep(0.46, 0.48, sheen));
+  s.color = mix(s.color, sky, 0.35) + streak * 0.16 * (1.0 - night);
+  float room = paneHash(code, seed);
+  float isAwake = step(0.42, room) * smoothstep(0.35, 0.8, night + paneHash(code + 3.0, seed) * 0.25);
+  vec3 lamp = mix(vec3(1.0, 0.62, 0.26), vec3(1.0, 0.84, 0.55), paneHash(code + 7.0, seed));
+  lamp = mix(lamp, vec3(0.45, 0.72, 1.0), step(0.93, room));
+  s.glow += lamp * isAwake * 0.95;
+  s.color *= mix(1.0, 0.45, night);
+}
+Surface surfaceAt(vec3 tone, vec3 tint, int code, vec3 spot, vec3 bed, vec3 normal, vec3 eye, vec3 sky, float night, float seed, int state) {
+  Surface s = Surface(tone, 0.82, vec3(0.0));
+  vec3 across = dFdx(bed);
+  vec3 up = dFdy(bed);
+  vec3 sight = normalize(spot - eye);
+  normal = normalize(normal);
+  if (code >= 1 && code <= 24) s.color *= materialAt(code - 1, bed, across, up, seed);
+  else if (code >= 100 && code < 200) pane(s, float(code), spot, sky, night, seed);
+  else if (code == $CHROME_CODE) mirror(s, true, sight, normal, sky, night);
+  else if (code >= $LAMP_CODE && code <= $LAMP_CODE + 3) signal(s, code - $LAMP_CODE, night, state);
+  else if (code == $GLOW_CODE) s.glow = s.color * (0.32 + night * 1.35);
+  else if (code == $GLOSS_CODE || code == $PAINT_CODE) {
+    if (code == $PAINT_CODE) s.color *= tint;
+    mirror(s, false, sight, normal, sky, night);
+  } else if (code > $MATTE_CODE) foliage(s, spot, normal);
+  return s;
+}
+"
+}

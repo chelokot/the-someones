@@ -1,0 +1,243 @@
+namespace people
+
+const PALE: u32 = 0xf5efe2
+const SLEEVELESS_ARM: f64 = 0.03
+const HAND_BEGINS: f64 = WRIST_DROP - 0.012
+const ARM_DROPS: [f64; 13] = [-0.036, -0.022, 0.0, 0.03, 0.08, 0.13, 0.18, 0.22, 0.255, 0.29, 0.33, 0.37, HAND_BEGINS]
+const LAPEL: [[f64; 2]; 9] = [[0.73, 0.62], [0.8, 0.3], [0.88, 0.05], [0.96, 0.03], [1.05, 0.16], [1.15, 0.36], [1.25, 0.55], [1.31, 0.74], [1.34, 0.95]]
+
+fn make_arms(mut form: Form, body: Body, from: f64) {
+    let round = turns(HAND_COLUMNS)
+    for side in SIDES {
+        let hold = Hold.BareArm { side, shoulder: body.joint(arm_of(side)).y, cuff: body.arm(side, HAND_BEGINS, 0.0, 0.0).y, wrist: body.joint(wrist_of(side)).y }
+        let skin = Paint { color: body.look.skin, fabric: .Skin, hold }
+        let rings = Rings.new()
+        for drop in ARM_DROPS {
+            if drop > from - 0.045 || drop == HAND_BEGINS { rings.add(round) { turn => body.arm(side, drop, 0.0, turn) } }
+        }
+        rings.points.append_copy(body.palm(side).points)
+        form.sheet(move rings, skin)
+        let digits = body.digits(side)
+        for i in 0..digits.len() {
+            let hold = if i == 0 { Hold.Thumb { side, knuckle: body.joint(thumb_of(side)).y } } else { Hold.Finger { side, knuckle: body.joint(fingers_of(side)).y } }
+            form.tube(digits[i].path, digits[i].radii, 7, Paint { hold, ..skin })
+        }
+    }
+}
+
+fn Tailor.mark(tailor: Tailor, mut form: Form, paint: Paint) {
+    let (low, high) = (0.978f64, 1.118f64)
+    let curl: Vec<(f64, f64)> = [(-0.018, high), (-0.092, high), (-0.052, 1.063)]
+    for degrees in [0.0f64, 35.0, 70.0, 105.0, 140.0, 180.0, 220.0, 245.0] {
+        let a = -degrees * PI / 180.0
+        curl.push((-0.06 + 0.036 * a.sin(), 1.021 + 0.042 * a.cos()))
+    }
+    tailor.strip(mut form, [(0.108, high), (0.012, high)], 0.0125, 0.0035, paint, true)
+    tailor.strip(mut form, [(0.06, high), (0.06, low)], 0.0125, 0.0035, paint, true)
+    tailor.strip(mut form, curl, 0.0125, 0.0035, paint, true)
+}
+
+fn Tailor.hood(tailor: Tailor, mut form: Form) {
+    let cloth = Paint { hold: .Torso, ..tailor.cloth }
+    let around = turns(10)
+    let collar = Rings.new()
+    for degrees in steps(-164.0, 164.0, 24) {
+        let turn = degrees * PI / 180.0
+        let behind = (1.0 + turn.cos()) / 2.0
+        let out = v3(turn.sin(), 0.0, -turn.cos())
+        let center = v3(out.x * 0.092, 1.302 + 0.018 * behind - 0.012 * (1.0 - behind), out.z * 0.084 - 0.004)
+        let (thick, tall) = (0.017 + 0.016 * behind, 0.03 + 0.022 * behind)
+        collar.add(around) { a =>
+            let across = a.cos() * thick + 0.55 * behind * a.sin() * tall
+            v3(center.x + out.x * across, center.y + a.sin() * tall, center.z + out.z * across)
+        }
+    }
+    collar.close()
+    form.sheet(move collar, cloth)
+    let round = turns(18)
+    let pouch = Rings.new()
+    for (height, wide, ahead, back, depth) in [
+        (1.158f64, 0.03f64, 0.012f64, 0.016f64, 0.128f64), (1.172, 0.068, 0.022, 0.03, 0.128), (1.205, 0.102, 0.034, 0.041, 0.126), (1.25, 0.12, 0.042, 0.043, 0.118),
+        (1.292, 0.118, 0.046, 0.04, 0.102), (1.328, 0.096, 0.04, 0.032, 0.084), (1.346, 0.06, 0.022, 0.018, 0.074),
+    ] {
+        pouch.add(round) { turn => v3(signed(turn.sin(), 0.92) * wide, height, -depth + signed(turn.cos(), 0.92) * if turn.cos() > 0.0 { ahead } else { back }) }
+    }
+    pouch.close()
+    form.sheet(move pouch, cloth)
+    let ring = turns(16)
+    let mouth = Rings.new()
+    for (height, r) in pairs([(1.3, 0.082), (1.331, 0.08)]) { mouth.add(ring) { turn => v3(turn.sin() * r, height, turn.cos() * r * 0.93 - 0.006) } }
+    mouth.close_high()
+    form.sheet(move mouth, on_torso(blend(tailor.body.look.top_accent, 0x000000, 0.35)))
+    collar_band(mut form, 0.063, 1.342, 0.011, 0.006, on_torso(PALE), 0.003)
+}
+
+fn Tailor.shirt_front(tailor: Tailor, mut form: Form) {
+    let body = tailor.body
+    let columns = [PI + turn for turn in turns(36)]
+    let rings = Rings.new()
+    for height in joined([steps(0.775, 1.17, 9), [1.22, 1.262, 1.294, 1.318, 1.334]]) {
+        let dips = 0.012 * smooth(1.27, 1.334, height)
+        rings.add(columns) { turn =>
+            let ahead = most(0.0, turn.cos())
+            body.torso(height - dips * ahead * ahead * ahead, if height < 0.86 { 0.0065 } else { 0.0045 }, turn)
+        }
+    }
+    let accent = body.look.top_accent
+    form.sheet(move rings, on_torso(accent))
+    collar_band(mut form, 0.0655, 1.334, 0.0085, 0.0058, on_torso(blend(accent, 0x000000, 0.1)), 0.014)
+}
+
+fn Tailor.open_front(tailor: Tailor, mut form: Form) {
+    let heights = joined([steps(tailor.cut.hem, 0.99, 9), steps(0.99, 1.17, 6)[1..].to_vec(), [1.2, 1.226, 1.25, 1.272, 1.292, 1.308, 1.322, 1.338]])
+    tailor.shell(mut form, LAPEL, heights, 0.0, tailor.cloth.color)
+    for side in SIDES {
+        tailor.lapel(mut form, side, [height for height in heights if height > 0.93])
+        tailor.strip(mut form, [(side * 0.088, 0.885), (side * 0.152, 0.885)], 0.011, 0.005, tailor.trim(0.09), false)
+    }
+    let around = turns(8)
+    let nape = Rings.new()
+    for t in steps(-1.0, 1.0, 14) {
+        let turn = PI + t * 1.95
+        let center = v3(turn.sin() * 0.078, 1.337 + 0.006 * turn.cos(), turn.cos() * 0.074 - 0.012)
+        nape.add(around) { a =>
+            let across = a.cos() * 0.007 - a.sin() * 0.007
+            v3(center.x + turn.sin() * across, center.y + a.sin() * 0.02, center.z + turn.cos() * across)
+        }
+    }
+    nape.close()
+    form.sheet(move nape, tailor.trim(0.09))
+    for height in [0.905f64, 0.955] { tailor.button(mut form, -0.016, height, 0.0075, tailor.shade(0.45), 0.005) }
+}
+
+fn Tailor.lapel(tailor: Tailor, mut form: Form, side: f64, heights: [f64]) {
+    let rings = Rings.new()
+    for height in heights {
+        let turn = side * curve(LAPEL, height)
+        let wide = 0.05 * smooth(0.935, 1.13, height) * (1.0 - 0.35 * smooth(1.24, 1.34, height))
+        let across = side * wide / most(0.12, tailor.body.slice(height, 0.0).wide)
+        rings.add_ring([
+            tailor.slice(height, 0.0055 - 0.007).at(turn), tailor.slice(height, 0.0055 + 0.001).at(turn - side * 0.012),
+            tailor.slice(height, 0.0055 + 0.003).at(turn + across * 0.5), tailor.slice(height, 0.0055).at(turn + across),
+            tailor.slice(height, 0.0055 - 0.007).at(turn + across * 1.02),
+        ])
+    }
+    form.open_sheet(move rings, tailor.trim(0.09))
+}
+
+fn Tailor.make_tee(tailor: Tailor, mut form: Form) {
+    tailor.bodice(mut form, tailor.cut.hem, 0.004, 0.012)
+    collar_band(mut form, 0.0665, 1.332, 0.0125, 0.0062, tailor.trim(0.1), 0.011)
+    tailor.print(mut form)
+    for side in SIDES { tailor.sleeve(mut form, side, tailor.cut.sleeve, 0.0) }
+}
+
+fn Tailor.make_shirt(tailor: Tailor, mut form: Form) {
+    let hem = tailor.cut.hem
+    tailor.bodice(mut form, hem, 0.004, 0.0)
+    let trim = tailor.trim(0.06)
+    tailor.strip(mut form, [(0.0, hem + 0.006), (0.0, 1.31)], 0.0135, 0.0035, trim, false)
+    for height in [0.85f64, 0.93, 1.01, 1.09, 1.17, 1.25] { tailor.button(mut form, 0.0, height, 0.0052, blend(tailor.body.look.top_accent, 0xffffff, 0.35), 0.0055) }
+    collar_band(mut form, 0.066, 1.338, 0.017, 0.006, trim, 0.01)
+    tailor.folded_collar(mut form, 0.0705, 0.1, 1.0)
+    for side in SIDES {
+        tailor.sleeve(mut form, side, WRIST_DROP - 0.045, 0.004)
+        tailor.cuff(mut form, side, WRIST_DROP - 0.05, WRIST_DROP - 0.004, 0.0115, false, tailor.shade(0.05))
+    }
+}
+
+fn Tailor.make_hoodie(tailor: Tailor, mut form: Form) {
+    let look = tailor.body.look
+    tailor.bodice(mut form, tailor.cut.hem, 0.007, 0.0)
+    tailor.ribs(mut form, 0.77, 0.842, 0.0175)
+    tailor.hood(mut form)
+    let dark = tailor.trim(0.62)
+    tailor.strip(mut form, [(0.0, 0.842), (0.0, 1.27)], 0.0055, 0.0042, dark, false)
+    for side in SIDES {
+        let cord: Vec<V3> = [v3(side * 0.04, 1.292, 0.098)]
+        for (drop, sway) in pairs([(0.03, 0.004), (0.07, 0.006), (if side < 0.0 { 0.128 } else { 0.108 }, 0.003)]) {
+            let point = tailor.place(side * (0.04 + sway), 1.292 - drop, false).point
+            cord.push(v3(point.x, point.y, point.z + 0.006))
+        }
+        form.even_tube(cord, 0.0042, 6, on_torso(PALE))
+        let tip = cord[3]
+        form.tube([v3(tip.x, tip.y + 0.004, tip.z), v3(tip.x, tip.y - 0.02, tip.z)], [0.0058, 0.0052], 6, Paint { fabric: .Gloss, ..on_torso(0xcfd7e2) })
+        tailor.strip(mut form, [(side * 0.146, 0.868), (side * 0.112, 0.99)], 0.0072, 0.005, dark, false)
+        tailor.strip(mut form, [(side * 0.1, 0.99), (side * 0.04, 0.99), (side * 0.034, 0.982), (side * 0.034, 0.85)], 0.0028, 0.002, tailor.trim(0.3), false)
+        tailor.sleeve(mut form, side, 0.425, 0.009)
+        tailor.cuff(mut form, side, 0.418, WRIST_DROP + 0.004, 0.0105, true, tailor.shade(0.07))
+    }
+    if look.top_pattern != .Plain { return }
+    let print = on_torso(look.top_accent)
+    tailor.mark(mut form, print)
+    tailor.strip(mut form, [(0.084, 1.166), (0.1, 1.155), (0.084, 1.144)], 0.0032, 0.0022, print, false)
+    tailor.strip(mut form, [(0.107, 1.143), (0.127, 1.143)], 0.0032, 0.0022, print, false)
+}
+
+fn Tailor.make_knit(tailor: Tailor, mut form: Form) {
+    tailor.bodice(mut form, tailor.cut.hem, 0.005, 0.0)
+    tailor.ribs(mut form, 0.768, 0.832, 0.0175)
+    collar_band(mut form, 0.0685, 1.34, 0.0155, 0.0095, tailor.trim(0.07), 0.009)
+    tailor.print(mut form)
+    for side in SIDES {
+        tailor.sleeve(mut form, side, 0.425, 0.008)
+        tailor.cuff(mut form, side, 0.418, WRIST_DROP + 0.004, 0.0105, true, tailor.shade(0.07))
+    }
+}
+
+fn Tailor.make_blazer(tailor: Tailor, mut form: Form) {
+    tailor.shirt_front(mut form)
+    if tailor.sews_sleeves { tailor.open_front(mut form) }
+    for side in SIDES {
+        tailor.sleeve(mut form, side, tailor.cut.sleeve, 0.0)
+        tailor.cuff(mut form, side, WRIST_DROP - 0.03, WRIST_DROP - 0.004, 0.0075, false, tailor.body.look.top_accent)
+    }
+}
+
+fn Tailor.make_dress(tailor: Tailor, mut form: Form) {
+    let body = tailor.body
+    tailor.bodice(mut form, 0.955, 0.0, 0.03)
+    collar_band(mut form, 0.0665, 1.33, 0.006, 0.0055, tailor.trim(0.1), 0.02)
+    tailor.dress_skirt(mut form)
+    let round = turns(40)
+    let belt = Rings.new()
+    for (height, ease) in pairs([(0.95, 0.006), (0.952, 0.0125), (0.978, 0.0125), (0.98, 0.006)]) {
+        let slice = body.slice(height, ease)
+        belt.add(round) { turn => slice.at(turn) }
+    }
+    form.sheet(move belt, on_torso(body.look.top_accent))
+    for side in SIDES { tailor.sleeve(mut form, side, tailor.cut.sleeve, 0.0) }
+}
+
+fn Tailor.dress_skirt(tailor: Tailor, mut form: Form) {
+    let skirt = Skirt { hem: 0.5, waist: 0.968, flare: 0.098, opens: 0.86, ease: 0.0085, pleats: 11.0, wraps: .Whole }
+    make_skirt(mut form, tailor.body, tailor.cloth, tailor.body.look.skirt(skirt))
+}
+
+fn Tailor.peek_from_coat(tailor: Tailor, mut form: Form) {
+    let look = tailor.body.look
+    if look.top == .Dress { tailor.dress_skirt(mut form) }
+    if look.top == .Hoodie && look.outer == .Puffer { tailor.hood(mut form) } else { collar_band(mut form, 0.0655, 1.336, 0.012, 0.0058, tailor.trim(0.06), 0.014) }
+}
+
+fn make_top(mut form: Form, body: Body) {
+    let look = body.look
+    let fabric: Fabric = match look.top_pattern {
+        .Plain => if look.top == .Knit { .Knit } else { .Cloth },
+        .Stripes => .Stripes, .Check => .Check, .Dots => .Dots,
+    }
+    let coat = look.coat()
+    let tailor = Tailor { body, cloth: Paint { fabric, ..on_torso(look.top_color) }, cut: look.top.cut(), sews_sleeves: coat.is_none() }
+    if coat is .Some(.Puffer) | .Some(.Raincoat) { tailor.peek_from_coat(mut form) } else {
+        match look.top {
+            .Tee => tailor.make_tee(mut form),
+            .Shirt => tailor.make_shirt(mut form),
+            .Hoodie => tailor.make_hoodie(mut form),
+            .Knit => tailor.make_knit(mut form),
+            .Blazer => tailor.make_blazer(mut form),
+            .Dress => tailor.make_dress(mut form),
+        }
+    }
+    let sleeve = if look.shows_rolled_sleeves() { ROLLED } else if coat.is_some() { WRIST_DROP } else { tailor.cut.sleeve }
+    make_arms(mut form, body, sleeve - SLEEVELESS_ARM)
+}

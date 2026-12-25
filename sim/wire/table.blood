@@ -1,0 +1,77 @@
+namespace wire
+
+pub struct Line { pub clock_ms: u64, pub player: lobby.Player, pub say: Say }
+
+pub struct Table { pub lobby: lobby.Lobby, pub names: Vec<str> }
+
+pub fn Table.open(seed: u64) -> Table {
+    let l = lobby.Lobby.open(yard.furnish(seed, yard.everything()))
+    l.leaves(lobby.HOST)
+    Table { lobby: l, names: [] }
+}
+
+pub fn Line.write(line: Line) -> str { "${line.clock_ms} ${line.player.n} ${line.say.write()}" }
+
+pub fn read_line(text: str) -> Line fails { Rubbish } {
+    let words = text.split(" ")
+    let clock_ms = number(words, 0)?
+    let player = lobby.Player { n: number(words, 1)? }
+    let from = words[0].len() + words[1].len() + 2
+    if from > text.len() { fail Rubbish {} }
+    Line { clock_ms, player, say: read(text[from..text.len()])? }
+}
+
+pub fn Table.runs_until(mut t: Table, clock_ms: u64) {
+    if clock_ms > t.lobby.clock_ms { t.lobby.passes(clock_ms - t.lobby.clock_ms) }
+}
+
+pub fn Table.hears(mut t: Table, line: Line) fails { lobby.Denied } {
+    t.runs_until(line.clock_ms)
+    let player = line.player
+    if line.say is .Come(name) {
+        t.seats(player, name)
+        return
+    }
+    if player.n >= t.names.len() || !t.is_real(line.say) { fail lobby.Denied.NotHere }
+    match line.say {
+        .Come(_) => {}
+        .Leave => t.lobby.leaves(player),
+        .Speed(speed) => t.lobby.council.asks_speed(player, speed, t.lobby.clock_ms)?,
+        .Vote(yes) => t.lobby.council.votes(player, yes)?,
+        .Role { player: other, role } => t.lobby.council.sets_role(player, other, role)?,
+        .Rule(rule) => t.lobby.council.sets_rule(player, rule)?,
+        .Grant { player: other, family } => t.lobby.grant(player, other, family)?,
+        .Withdraw { player: other, family } => t.lobby.withdraw(player, other, family)?,
+        .Claim(family) => t.lobby.claims(player, family)?,
+        .Order { who, command, when } => t.lobby.orders(player, who, command, when)?,
+        .Enter(who) => t.lobby.enters(player, who)?,
+        .Out => t.lobby.steps_out(player),
+    }
+}
+
+priv fn Table.seats(mut t: Table, player: lobby.Player, name: str) {
+    if player.n < t.names.len() || player == lobby.HOST {
+        t.lobby.returns(player)
+    } else {
+        let _ = t.lobby.council.joins(.Member)
+    }
+    if player.n < t.names.len() { t.names[player.n] = name.clone() } else { t.names.push(name.clone()) }
+}
+
+priv fn Table.is_real(t: Table, say: Say) -> bool {
+    let souls = t.lobby.town.souls.len()
+    let sites = t.lobby.town.sites.len()
+    let players = t.names.len()
+    match say {
+        .Come(_) | .Leave | .Speed(_) | .Vote(_) | .Rule(_) | .Out => true,
+        .Role { player, .. } => player.n < players,
+        .Grant { player, family } | .Withdraw { player, family } => player.n < players && family.n < souls,
+        .Claim(family) => family.n < souls,
+        .Enter(who) => who.n < souls,
+        .Order { who, command, .. } => who.n < souls && match command {
+            .Rest | .Eat | .Work | .Walk(_) => true,
+            .Go(spot) | .Steal(spot) | .Mend(spot) | .Play(spot) => spot.n < sites,
+            .Talk(other) | .Court(other) | .Give(other) | .Teach(other) | .Accuse(other) | .Wreck(other) => other.n < souls,
+        },
+    }
+}

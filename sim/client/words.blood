@@ -1,0 +1,196 @@
+namespace client
+
+const REMEMBERS: u64 = 30 * town.DAY
+const NEWS: u64 = 6
+
+fn name_of(w: town.World, who: town.Who) -> str { w.souls[who.n].name.clone() }
+
+fn activity(w: town.World, who: town.Who) -> str {
+    let soul = w.souls[who.n]
+    let doing = soul.doing
+    if doing.stage == .Waiting { return if soul.possessed { "waits for you" } else { "thinks" } }
+    if doing.stage == .Listening { return if doing.with is .Some(other) { "listens to ${name_of(w, other)}" } else { "listens" } }
+    let is_going = doing.stage == .Walking
+    match doing.act {
+        .Stay => if is_going { "goes home" } else { "rests at home" },
+        .Sleep => if is_going { "goes to bed" } else { "sleeps" },
+        .Eat(_) => if is_going { "looks for a seat to eat" } else { "eats" },
+        .Buy(_) => if is_going { "goes shopping" } else { "buys" },
+        .Wait(_) => if is_going { "goes to the counter" } else { "waits to be served" },
+        .Steal(_) => "looks around innocently",
+        .Beg(other) => "asks ${name_of(w, other)} for help",
+        .Work(_) => if is_going { "goes to work" } else { "works" },
+        .Visit(spot) => if is_going { "goes to ${w.sites[spot.n].name}" } else { "spends time at ${w.sites[spot.n].name}" },
+        .Walk(_) => "walks",
+        .Answer { who: other, .. } => if is_going { "is going to have it out with ${name_of(w, other)}" } else { "has it out with ${name_of(w, other)}" },
+        .Hurt(other) => "is up to no good against ${name_of(w, other)}",
+        .Repay(other) => "brings something to ${name_of(w, other)}",
+        .Mend { spot, .. } => "mends ${w.sites[spot.n].name}",
+        .Extort { who: other, .. } => "has a quiet word with ${name_of(w, other)}",
+        .Play { .. } => if is_going { "goes to play music" } else { "plays music" },
+        .Teach { who: other, .. } => "teaches ${name_of(w, other)}",
+        .Talk(other) => if is_going { "goes to talk to ${name_of(w, other)}" } else { "talks with ${name_of(w, other)}" },
+        .Court(other) => if is_going { "goes to see ${name_of(w, other)}" } else { "flirts with ${name_of(w, other)}" },
+    }
+}
+
+fn ordered(w: town.World, command: town.Command) -> str {
+    match command {
+        .Rest => "sleep",
+        .Eat => "eat",
+        .Work => "go to work",
+        .Go(spot) => "go to ${w.sites[spot.n].name}",
+        .Walk(_) => "walk there",
+        .Talk(who) => "talk to ${name_of(w, who)}",
+        .Court(who) => "flirt with ${name_of(w, who)}",
+        .Give(who) => "give ${name_of(w, who)} some money",
+        .Teach(who) => "teach ${name_of(w, who)} a craft",
+        .Accuse(who) => "confront ${name_of(w, who)}",
+        .Wreck(who) => "wreck the place of ${name_of(w, who)}",
+        .Steal(spot) => "steal something from ${w.sites[spot.n].name}",
+        .Mend(spot) => "mend ${w.sites[spot.n].name}",
+        .Play(spot) => "play music at ${w.sites[spot.n].name}",
+    }
+}
+
+fn spoken(w: town.World, fact: town.Fact) -> str {
+    let deed = w.deeds[fact.n]
+    let topic = if deed.because.is_empty() { "" } else { w.tells(deed.because[0].fact) }
+    match deed.verb {
+        .Told | .Lied => if topic.is_empty() { "Have you heard?" } else { "Have you heard? $topic!" },
+        .Blabbed => "Promise not to tell... $topic",
+        .Accused => if topic.is_empty() { "It was you!" } else { "I know that $topic!" },
+        .Quarrelled => "I do not want to see you!",
+        .Apologised => "I am sorry.",
+        .Courted => "♥",
+        .Married => "♥ ♥ ♥",
+        .Divorced => "It is over.",
+        .Refused => "No.",
+        .Begged => "Could you help me out?",
+        .Gave | .Lent => "Take this, please.",
+        .Paid => "Here is your money.",
+        .Taught => "Now you try.",
+        .Extorted => "Pay, or everybody will know.",
+        .Hired => "You start tomorrow.",
+        .Dismissed => "You are fired.",
+        .Quit => "I quit!",
+        .Played => "♪ ♫ ♪",
+        .Forbade => "Not any more, not here.",
+        .Balked => "I will not do that.",
+        .Bought => "One of these, please.",
+        .Waited | .Parted | .Shunned | .Banded | .Stole | .Wrecked | .Mended | .Made | .Ate | .Worked | .Skipped | .Cheated | .Inherited => "",
+        .Rained | .Sprouted | .Spoiled | .Broke | .Delivered | .FellShort | .Caught | .Recovered | .Died | .Arrived | .Born | .LeftHome | .TookIn | .Urged => "",
+    }
+}
+
+fn is_news(deed: town.Deed) -> bool { deed.is_turn() || deed.verb is .Caught | .Recovered | .Broke | .FellShort | .Waited | .Shunned | .Sprouted }
+
+fn button(label: str, action: str, is_on: bool) -> str { "<button${if is_on { " class=on" } else { "" }} data-do='$action'>$label</button>" }
+
+fn top_card(l: lobby.Lobby, me: lobby.Player) -> str {
+    let w = l.town
+    let html = "<div class='card row'><b>Day ${w.day() + 1}</b><b>${town.clock(w.now)}</b>"
+    let signs = [(lobby.Speed.Paused, "❚❚"), (lobby.Speed.Normal, "▶"), (lobby.Speed.Fast, "▶▶"), (lobby.Speed.Fastest, "▶▶▶")]
+    for i in 0..signs.len() { html.push(button(signs[i].1, "say speed $i", l.council.speed == signs[i].0)) }
+    let rule = match l.council.rule { .AdminsOnly => "admins set the time", .Majority => "the majority sets the time", .Unanimous => "everybody must agree" }
+    let next = match l.council.rule { .AdminsOnly => 1u64, .Majority => 2, .Unanimous => 0 }
+    html.push(if l.council.is_admin(me) { button("<span class=soft>$rule</span>", "say rule $next", false) } else { "<span class=soft>$rule</span>" })
+    html.push("</div>")
+    html
+}
+
+fn vote_card(t: wire.Table, me: lobby.Player) -> str {
+    let ballot = t.lobby.council.ballot ?? return ""
+    let yes = t.lobby.council.seats.count({ seat => seat.vote == .Some(true) })
+    let voters = t.lobby.council.seats.count({ seat => seat.may_vote() })
+    let wish = match ballot.speed { .Paused => "to pause", .Normal => "the usual pace", .Fast => "to go faster", .Fastest => "to go as fast as possible" }
+    let mine = t.lobby.council.seats[me.n].vote
+    "<div class='card row'><span><b>${t.names[ballot.by.n]}</b> wants $wish <span class=soft>$yes of $voters</span></span>${button("Yes", "say vote 1", mine == .Some(true))}${button("No", "say vote 0", mine == .Some(false))}</div>"
+}
+
+fn people_card(t: wire.Table, me: lobby.Player, picked: Option<town.Who>) -> str {
+    let l = t.lobby
+    let w = l.town
+    let is_admin = l.council.is_admin(me)
+    let html = "<div class=card>"
+    for i in 0..t.names.len() {
+        let seat = l.council.seats[i]
+        if !seat.present { continue }
+        let role = match seat.role { .Guest => "guest", .Member => "member", .Admin => "admin" }
+        let next = match seat.role { .Guest => 1u64, .Member => 2, .Admin => 0 }
+        let badge = if is_admin && i != me.n { button("<span class=soft>$role</span>", "say role $i $next", false) } else { "<span class=soft>$role</span>" }
+        html.push("<div class=row><b>${t.names[i]}</b>$badge</div>")
+    }
+    let mine = [grant.1 for grant in l.grants if grant.0 == me]
+    for family in mine {
+        for who in w.people() {
+            if w.family(who) == family { html.push(button("${name_of(w, who)} <span class=soft>${activity(w, who)}</span>", "pick ${who.n}", picked == .Some(who))) }
+        }
+    }
+    if mine.is_empty() {
+        html.push("<p class=soft>Whose life will you lead?</p>")
+        for family in w.families() {
+            if !l.grants.any({ grant => grant.1 == family }) { html.push(button(family_names(w, family), "say claim ${family.n}", false)) }
+        }
+    }
+    html.push("</div>")
+    html
+}
+
+fn family_names(w: town.World, family: town.Who) -> str {
+    let names = [name_of(w, who) for who in w.people() if w.family(who) == family]
+    std.text.join(names, ", ")
+}
+
+fn person_card(l: lobby.Lobby, me: lobby.Player, who: town.Who) -> str {
+    let w = l.town
+    let soul = w.souls[who.n]
+    let html = "<div class=card><div class=row><b>${soul.name}</b><span class=soft>${w.years(who)} years, ${soul.purse} coins</span></div><p>${activity(w, who)}</p><div class=needs>"
+    let labels = ["food", "rest", "warmth", "company", "health", "delight"]
+    for i in 0..labels.len() {
+        let full = (town.FULL - soul.body[i]) / 10
+        html.push("<span class=soft>${labels[i]}</span><div class=bar><b style='width:$full%;background:var(--${if full > 35 { "good" } else { "bad" }})'></b></div>")
+    }
+    html.push("</div>")
+    for order in soul.orders { html.push("<p class=soft>then: ${ordered(w, order.command)}</p>") }
+    if l.controls(me, who) {
+        html.push("<div class=row>")
+        for command in [town.Command.Eat, .Rest, .Work] {
+            if w.can(who, command) { html.push(button(ordered(w, command), "order ${command_words(command)}", false)) }
+        }
+        html.push(if l.inside_of(who) == .Some(me) { button("step out", "say out", true) } else { button("be ${soul.name}", "say enter ${who.n}", false) })
+        html.push("</div>")
+    }
+    html.push("</div>")
+    html
+}
+
+fn command_words(command: town.Command) -> str {
+    let line = wire.Say.Order { who: town.EVERYONE, command, when: .Now }.write()
+    line["order 0 1 ".len()..line.len()].clone()
+}
+
+fn menu_card(l: lobby.Lobby, who: town.Who, title: str, commands: Vec<town.Command>) -> str {
+    let html = "<div class=card><b class=soft>$title</b>"
+    for command in commands {
+        if l.town.can(who, command) { html.push(button(ordered(l.town, command), "order ${command_words(command)}", false)) }
+    }
+    html.push("</div>")
+    html
+}
+
+fn news_card(w: town.World, news: Vec<town.Fact>, open: Option<town.Fact>) -> str {
+    if news.is_empty() { return "" }
+    let html = "<div class=card>"
+    for fact in news {
+        html.push(button("<span class=soft>${town.clock(w.deeds[fact.n].at)}</span> ${w.tells(fact)}", "open ${fact.n}", false))
+        if open != .Some(fact) { continue }
+        let steps = w.thread(fact, REMEMBERS)
+        if steps.len() < 2 { continue }
+        html.push("<ol>")
+        for i in 1..steps.len() { html.push("<li>because <b>${w.tells(steps[i])}</b> <span class=soft>day ${w.deeds[steps[i].n].at / town.DAY + 1}</span></li>") }
+        html.push("</ol>")
+    }
+    html.push("</div>")
+    html
+}

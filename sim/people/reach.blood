@@ -1,0 +1,68 @@
+namespace people
+
+const FULL_FOLD: f64 = 1.9
+const THUMB_OUT: f64 = 0.7
+const THUMB_GROWS: f64 = 0.6
+const ABOVE_THE_CHEST: f64 = 1.42
+const BY_THE_WAIST: f64 = 1.15
+const NEAR_THE_SPINE: f64 = 0.1
+
+@derive(Copy) enum Palm { Loose, Faces(V3) }
+
+@derive(Copy)
+struct ArmPose { at: V3, is_by_head: bool = false, elbow_out: f64, palm: Palm = .Loose, fold: f64 = 0.0, thumb: f64 = 0.0 }
+
+fn Girth.make_room(girth: Girth, spot: V3) -> V3 {
+    let share = smooth(0.0, 0.12, ABOVE_THE_CHEST - spot.y) / most(NEAR_THE_SPINE, spot.x.hypot(spot.z))
+    let flare = girth.hem * smooth(0.0, 0.3, BY_THE_WAIST - spot.y)
+    v3(spot.x + spot.x * share * (girth.aside + flare), spot.y, spot.z + spot.z * share * (girth.ahead + flare))
+}
+
+fn V3.flattened(point: V3, axis: V3) -> V3 { point.along(axis, -point.dot(axis) / axis.dot(axis)) }
+
+fn turn_along(from: V3, to: V3, axis: V3) -> f64 {
+    let (a, b) = (from.flattened(axis), to.flattened(axis))
+    a.cross(b).dot(axis).atan2(a.dot(b))
+}
+
+fn Skeleton.reach(mut skeleton: Skeleton, side: f64, spot: V3, outwards: f64, palm: Palm) {
+    let (shoulder, elbow) = (arm_of(side).slot(), elbow_of(side).slot())
+    let upper = skeleton.joints[elbow].at
+    let fore = skeleton.joints[wrist_of(side).slot()].at.plus(skeleton.grips[if side < 0.0 { 0 } else { 1 }])
+    let (a, b) = (upper.y.hypot(upper.z), fore.y.hypot(fore.z))
+    let distance = least(spot.size(), (a + b) * LONGEST_REACH)
+    let between = held((distance * distance - a * a - b * b) / (2.0 * a * b), -1.0, 1.0).acos()
+    let bend = Turn.about(RIGHT, -(between - fore.z.atan2(-fore.y) + upper.z.atan2(-upper.y)))
+    let bent = bend.apply(fore).plus(upper).unit()
+    let way = spot.unit()
+    let swung = Turn.about(way, outwards).times(Turn.between(bent, way))
+    skeleton.joints[shoulder].turn = swung
+    skeleton.joints[elbow].turn = match palm {
+        .Loose => bend,
+        .Faces(wished) => {
+            let turned = swung.times(bend)
+            let forearm = fore.unit()
+            bend.times(Turn.about(forearm, turn_along(turned.apply(v3(-side, 0.0, 0.0)), wished, turned.apply(forearm))))
+        },
+    }
+}
+
+fn Skeleton.pose_arm(mut skeleton: Skeleton, side: f64, pose: ArmPose, share: f64) {
+    let (shoulder, elbow) = (arm_of(side).slot(), elbow_of(side).slot())
+    let (own_shoulder, own_elbow) = (skeleton.joints[shoulder].turn, skeleton.joints[elbow].turn)
+    let spot = if pose.is_by_head { skeleton.neck.frame().times(skeleton.joints[Bone.Head.slot()].frame()).point(pose.at) } else { skeleton.girth.make_room(pose.at) }
+    skeleton.reach(side, spot.minus(skeleton.joints[shoulder].at), side * pose.elbow_out, pose.palm)
+    skeleton.joints[shoulder].turn = own_shoulder.toward(skeleton.joints[shoulder].turn, share)
+    skeleton.joints[elbow].turn = own_elbow.toward(skeleton.joints[elbow].turn, share)
+    skeleton.joints[fingers_of(side).slot()].turn = Turn.about(AHEAD, -side * pose.fold * share * FULL_FOLD)
+    skeleton.joints[thumb_of(side).slot()].turn = Turn.about(RIGHT, -pose.thumb * THUMB_OUT * share)
+    skeleton.joints[thumb_of(side).slot()].scale = ONE.times(1.0 + pose.thumb * THUMB_GROWS * share)
+}
+
+fn Skeleton.relax_fingers(mut skeleton: Skeleton) {
+    for side in SIDES {
+        skeleton.joints[fingers_of(side).slot()].turn = UNTURNED
+        skeleton.joints[thumb_of(side).slot()].turn = UNTURNED
+        skeleton.joints[thumb_of(side).slot()].scale = ONE
+    }
+}

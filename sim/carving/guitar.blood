@@ -1,0 +1,130 @@
+namespace carving
+
+const IVORY: u32 = 0xf2e6cd
+const EBONY: u32 = 0x1d1a1c
+const NICKEL: u32 = 0xc3c8cd
+const GOLD: u32 = 0xcfa24a
+const SPRUCE: u32 = 0xe3b368
+const ROSEWOOD: u32 = 0x3a2620
+const GUITAR_WAIST: [(f64, f64); 11] = [(-0.27, 0.05), (-0.262, 0.115), (-0.225, 0.168), (-0.16, 0.187), (-0.09, 0.182), (-0.02, 0.148), (0.045, 0.128), (0.11, 0.134), (0.165, 0.137), (0.198, 0.112), (0.21, 0.05)]
+const GUITAR_DEPTH: f64 = 0.1
+const JOINT: f64 = 0.21
+const BRIDGE: f64 = -0.115
+const STRING_LENGTH: f64 = 0.6
+const NUT: f64 = BRIDGE + STRING_LENGTH
+const AT_NUT: f64 = 0.021
+const AT_BODY: f64 = 0.027
+const FRETS: u64 = 18
+const INLAID: [u64; 7] = [3, 5, 7, 9, 12, 15, 17]
+const HEAD_LENGTH: f64 = 0.15
+const HEAD_WIDTH: f64 = 0.036
+const NECK_RISE: f64 = 0.012
+const FRETBOARD: f64 = 0.006
+const STRINGS: u64 = 6
+
+fn guitar_edge() -> Vec<(f64, f64)> {
+    let count = GUITAR_WAIST.len()
+    let corners = [GUITAR_WAIST[count - 1 - i] for i in 0..count]
+    let whole = joined([(x, -y) for (x, y) in GUITAR_WAIST], corners)
+    let all = count * 2
+    let edge: Vec<(f64, f64)> = []
+    for i in 0..all {
+        let (a, b, c, d) = (whole[(i + 1) % all], whole[i], whole[(i + all - 1) % all], whole[(i + all - 2) % all])
+        edge.push((bend(a.0, b.0, c.0, d.0, 0.5), bend(a.1, b.1, c.1, d.1, 0.5)))
+        edge.push(b)
+    }
+    edge
+}
+
+fn grown(edge: [(f64, f64)], by: f64) -> Vec<(f64, f64)> {
+    let count = edge.len()
+    outline(count) { i =>
+        let (ahead, up) = heading(edge[(i + count - 1) % count], edge[(i + 1) % count])
+        (edge[i].0 - up * by, edge[i].1 + ahead * by)
+    }
+}
+
+fn fret_at(fret: f64) -> f64 { NUT - STRING_LENGTH * (1.0 - 2.0f64.pow(-fret / 12.0)) }
+
+fn neck_width(x: f64) -> f64 { AT_NUT + (AT_BODY - AT_NUT) * (NUT - x) / (NUT - fret_at(FRETS.to_f64() + 0.6)) }
+
+fn tapered(from: f64, to: f64, extra: f64) -> Vec<(f64, f64)> {
+    let (low, high) = (neck_width(from) + extra, neck_width(to) + extra)
+    [(from, -low), (to, -high), (to, high), (from, low)]
+}
+
+fn peg_at(order: u64) -> f64 { HEAD_LENGTH * (0.24 + 0.62 * (order.to_f64() + 0.2) / 2.4) }
+
+fn Carver.guitar(mut a: Carver) {
+    let edge = guitar_edge()
+    a.plate(edge, GUITAR_DEPTH, (0.0, 0.0, -GUITAR_DEPTH), 0x6e3f28, bevel: 0.004, smooth: .Some(60.0))
+    a.plate(grown(edge, 0.001), 0.0035, (0.0, 0.0, -0.0025), IVORY)
+    a.plate(grown(edge, 0.005), 0.0026, (0.0, 0.0, -0.001), SPRUCE)
+    a.guitar_neck()
+    a.guitar_head()
+    a.guitar_fittings()
+    for i in 0..STRINGS {
+        let share = i.to_f64() / 5.0 * 2.0 - 1.0
+        let is_left = i < 3
+        let peg = NUT + peg_at(if is_left { 2 - i } else { i - 3 })
+        let string = [
+            (BRIDGE, -share * AT_BODY * 0.82, NECK_RISE + 0.004),
+            (NUT, -share * AT_NUT * 0.8, NECK_RISE + 0.0025),
+            (peg, (if is_left { 1.0 } else { -1.0 }) * HEAD_WIDTH * 0.6, NECK_RISE - 0.009 - (peg - NUT) * 0.11),
+        ]
+        a.trim { mut a => a.tube(string, 0.0012 - i.to_f64() / 6.0 * 0.0005, if i < 4 { GOLD } else { NICKEL }, 3) }
+    }
+}
+
+fn Carver.guitar_neck(mut a: Carver) {
+    a.plate(tapered(JOINT - 0.012, NUT + 0.004, -0.002), NECK_RISE + 0.014, (0.0, 0.0, -0.018), 0x8a5533, bevel: 0.006)
+    a.plate(tapered(fret_at(FRETS.to_f64() + 0.6), NUT, 0.0), FRETBOARD, (0.0, 0.0, NECK_RISE - FRETBOARD), ROSEWOOD, bevel: 0.001)
+    a.box((0.006, neck_width(NUT) * 2.0, FRETBOARD + 0.004), (NUT + 0.002, 0.0, NECK_RISE - FRETBOARD / 2.0 + 0.001), IVORY)
+    a.trim { mut a =>
+        for fret in 1..=FRETS {
+            let x = fret_at(fret.to_f64())
+            a.box((0.0022, neck_width(x) * 1.96, 0.0018), (x, 0.0, NECK_RISE + 0.0004), NICKEL)
+        }
+        for fret in INLAID {
+            let x = (fret_at(fret.to_f64()) + fret_at(fret.to_f64() - 1.0)) / 2.0
+            let dots: Vec<f64> = if fret == 12 { [-0.4, 0.4] } else { [0.0] }
+            for spread in dots { a.cylinder(0.0032, 0.0008, (x, spread * neck_width(x), NECK_RISE), IVORY, 6) }
+        }
+    }
+}
+
+fn Carver.guitar_head(mut a: Carver) {
+    let (long, half) = (HEAD_LENGTH, HEAD_WIDTH)
+    let shape = [
+        (0.0f64, -AT_NUT), (long * 0.16, -half), (long * 0.94, -half * 1.12), (long, -half * 0.5), (long * 0.975, 0.0),
+        (long, half * 0.5), (long * 0.94, half * 1.12), (long * 0.16, half), (0.0, AT_NUT),
+    ]
+    a.at((NUT + 0.002, 0.0, NECK_RISE - 0.016), (0.0, 0.12, 0.0)) { mut a =>
+        a.plate(shape, 0.014, (0.0, 0.0, -0.004), 0x4d2c1d, bevel: 0.0015)
+        a.trim { mut a =>
+            for side in [1.0f64, -1.0] {
+                for i in 0..3 {
+                    let x = peg_at(i)
+                    a.cylinder(0.0036, 0.011, (x, side * half * 0.6, 0.009), NICKEL, 7)
+                    a.cylinder(0.0022, 0.02, (x, side * half * 0.98, 0.002), NICKEL, 5, turn: (-side * UP, 0.0, 0.0))
+                    a.ball(0.0085, (x, side * (half + 0.021), 0.002), IVORY, 1, stretch: (1.0, 0.75, 0.55))
+                }
+            }
+        }
+    }
+}
+
+fn Carver.guitar_fittings(mut a: Carver) {
+    let reach = AT_BODY * 1.9
+    let hole = JOINT - 0.085
+    a.cylinder(0.047, 0.001, (hole, 0.0, 0.0015), EBONY, 24)
+    a.cylinder(0.043, 0.0012, (hole, 0.0, 0.0016), IVORY, 24)
+    a.cylinder(0.04, 0.0016, (hole, 0.0, 0.0016), 0x140d0b, 24)
+    a.box((0.026, reach * 1.9, 0.008), (BRIDGE - 0.004, 0.0, 0.005), 0x2e1c17, bevel: 0.003)
+    a.box((0.004, reach, 0.005), (BRIDGE, 0.0, 0.01), IVORY)
+    a.trim { mut a =>
+        for i in 0..STRINGS { a.ball(0.0034, (BRIDGE - 0.011, (i.to_f64() / 5.0 - 0.5) * reach * 0.82, 0.01), IVORY, 1) }
+    }
+    let guard = [(0.03f64, -0.046f64), (-0.02, -0.052), (-0.075, -0.05), (-0.1, -0.078), (-0.07, -0.108), (-0.02, -0.1), (0.02, -0.078)]
+    a.plate([(hole + x, y) for (x, y) in guard], 0.0012, (0.0, 0.0, 0.0015), 0x3a1f1a)
+}

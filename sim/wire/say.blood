@@ -1,0 +1,125 @@
+namespace wire
+
+@derive(Eq, Show)
+pub enum Say {
+    Come { name: str },
+    Leave,
+    Speed { speed: lobby.Speed },
+    Vote { yes: bool },
+    Role { player: lobby.Player, role: lobby.Role },
+    Rule { rule: lobby.TimeRule },
+    Grant { player: lobby.Player, family: town.Who },
+    Withdraw { player: lobby.Player, family: town.Who },
+    Claim { family: town.Who },
+    Order { who: town.Who, command: town.Command, when: lobby.When },
+    Enter { who: town.Who },
+    Out,
+}
+
+@derive(Copy, Eq, Show) pub struct Rubbish {}
+
+const FURTHEST: i64 = 100000
+
+const SPEEDS: [lobby.Speed; 4] = [.Paused, .Normal, .Fast, .Fastest]
+const ROLES: [lobby.Role; 3] = [.Guest, .Member, .Admin]
+const RULES: [lobby.TimeRule; 3] = [.AdminsOnly, .Majority, .Unanimous]
+
+priv fn place_in<T: Eq>(all: [T], one: T) -> u64 {
+    for i in 0..all.len() {
+        if all[i] == one { return i }
+    }
+    all.len()
+}
+
+pub fn Say.write(say: Say) -> str {
+    match say {
+        .Come(name) => "come $name",
+        .Leave => "leave",
+        .Speed(speed) => "speed ${place_in(SPEEDS, speed)}",
+        .Vote(yes) => if yes { "vote 1" } else { "vote 0" },
+        .Role { player, role } => "role ${player.n} ${place_in(ROLES, role)}",
+        .Rule(rule) => "rule ${place_in(RULES, rule)}",
+        .Grant { player, family } => "grant ${player.n} ${family.n}",
+        .Withdraw { player, family } => "withdraw ${player.n} ${family.n}",
+        .Claim(family) => "claim ${family.n}",
+        .Order { who, command, when } => "order ${who.n} ${when_said(when)} ${written(command)}",
+        .Enter(who) => "enter ${who.n}",
+        .Out => "out",
+    }
+}
+
+priv fn when_said(when: lobby.When) -> str { if when == .Now { "1" } else { "0" } }
+
+priv fn written(command: town.Command) -> str {
+    match command {
+        .Rest => "rest",
+        .Eat => "eat",
+        .Work => "work",
+        .Go(spot) => "go ${spot.n}",
+        .Walk(to) => "walk ${to.x} ${to.z}",
+        .Talk(who) => "talk ${who.n}",
+        .Court(who) => "court ${who.n}",
+        .Give(who) => "give ${who.n}",
+        .Teach(who) => "teach ${who.n}",
+        .Accuse(who) => "accuse ${who.n}",
+        .Wreck(who) => "wreck ${who.n}",
+        .Steal(spot) => "steal ${spot.n}",
+        .Mend(spot) => "mend ${spot.n}",
+        .Play(spot) => "play ${spot.n}",
+    }
+}
+
+pub fn read(text: str) -> Say fails { Rubbish } {
+    let words = text.split(" ")
+    match words[0] {
+        "come" => .Come { name: if text.len() > 5 { text[5..text.len()].clone() } else { fail Rubbish {} } },
+        "leave" => .Leave,
+        "speed" => .Speed { speed: chosen(SPEEDS, words)? },
+        "vote" => .Vote { yes: number(words, 1)? == 1 },
+        "role" => .Role { player: lobby.Player { n: number(words, 1)? }, role: pick(ROLES, number(words, 2)?)? },
+        "rule" => .Rule { rule: chosen(RULES, words)? },
+        "grant" => .Grant { player: lobby.Player { n: number(words, 1)? }, family: town.Who { n: number(words, 2)? } },
+        "withdraw" => .Withdraw { player: lobby.Player { n: number(words, 1)? }, family: town.Who { n: number(words, 2)? } },
+        "claim" => .Claim { family: town.Who { n: number(words, 1)? } },
+        "order" => .Order { who: town.Who { n: number(words, 1)? }, command: command(words)?, when: if number(words, 2)? == 1 { .Now } else { .Later } },
+        "enter" => .Enter { who: town.Who { n: number(words, 1)? } },
+        "out" => .Out,
+        _ => fail Rubbish {},
+    }
+}
+
+priv fn chosen<T: Copy>(all: [T], words: Vec<str>) -> T fails { Rubbish } { pick(all, number(words, 1)?)? }
+
+priv fn pick<T: Copy>(all: [T], at: u64) -> T fails { Rubbish } { if at < all.len() { all[at] } else { fail Rubbish {} } }
+
+priv fn number(words: Vec<str>, at: u64) -> u64 fails { Rubbish } {
+    if at >= words.len() { fail Rubbish {} }
+    std.num.parse_u64(words[at]) ?? fail Rubbish {}
+}
+
+priv fn metres(words: Vec<str>, at: u64) -> i64 fails { Rubbish } {
+    if at >= words.len() { fail Rubbish {} }
+    let place = std.num.parse_i64(words[at]) ?? fail Rubbish {}
+    std.num.clamp(place, -FURTHEST, FURTHEST)
+}
+
+priv fn command(words: Vec<str>) -> town.Command fails { Rubbish } {
+    if words.len() < 4 { fail Rubbish {} }
+    match words[3] {
+        "rest" => .Rest,
+        "eat" => .Eat,
+        "work" => .Work,
+        "go" => .Go { spot: town.Spot { n: number(words, 4)? } },
+        "walk" => .Walk { to: town.Pos { x: metres(words, 4)?, z: metres(words, 5)? } },
+        "talk" => .Talk { who: town.Who { n: number(words, 4)? } },
+        "court" => .Court { who: town.Who { n: number(words, 4)? } },
+        "give" => .Give { who: town.Who { n: number(words, 4)? } },
+        "teach" => .Teach { who: town.Who { n: number(words, 4)? } },
+        "accuse" => .Accuse { who: town.Who { n: number(words, 4)? } },
+        "wreck" => .Wreck { who: town.Who { n: number(words, 4)? } },
+        "steal" => .Steal { spot: town.Spot { n: number(words, 4)? } },
+        "mend" => .Mend { spot: town.Spot { n: number(words, 4)? } },
+        "play" => .Play { spot: town.Spot { n: number(words, 4)? } },
+        _ => fail Rubbish {},
+    }
+}

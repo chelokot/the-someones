@@ -1,0 +1,91 @@
+namespace carving
+
+pub const PI: f64 = 3.141592653589793
+pub const UP: f64 = PI / 2.0
+pub const TAU: f64 = PI * 2.0
+pub const FLAT: (f64, f64, f64) = (0.0, 0.0, 0.0)
+const UNSTRETCHED: (f64, f64, f64) = (1.0, 1.0, 1.0)
+
+@derive(Copy) pub struct Frame {
+    pub across: (f64, f64, f64)
+    pub deep: (f64, f64, f64)
+    pub up: (f64, f64, f64)
+    pub at: (f64, f64, f64)
+}
+
+pub const STILL: Frame = Frame { across: (1.0, 0.0, 0.0), deep: (0.0, 1.0, 0.0), up: (0.0, 0.0, 1.0), at: (0.0, 0.0, 0.0) }
+
+pub fn Frame.new(at: (f64, f64, f64), turn: (f64, f64, f64), stretch: (f64, f64, f64)) -> Frame {
+    if turn == FLAT { return Frame { across: (stretch.0, 0.0, 0.0), deep: (0.0, stretch.1, 0.0), up: (0.0, 0.0, stretch.2), at } }
+    let (s1, c1) = ((turn.0 / 2.0).sin(), (turn.0 / 2.0).cos())
+    let (s2, c2) = ((turn.1 / 2.0).sin(), (turn.1 / 2.0).cos())
+    let (s3, c3) = ((turn.2 / 2.0).sin(), (turn.2 / 2.0).cos())
+    let x = s1 * c2 * c3 - c1 * s2 * s3
+    let y = c1 * s2 * c3 + s1 * c2 * s3
+    let z = c1 * c2 * s3 - s1 * s2 * c3
+    let w = c1 * c2 * c3 + s1 * s2 * s3
+    let (x2, y2, z2) = (x + x, y + y, z + z)
+    let (sx, sy, sz) = stretch
+    Frame {
+        across: ((1.0 - (y * y2 + z * z2)) * sx, (x * y2 + w * z2) * sx, (x * z2 - w * y2) * sx),
+        deep: ((x * y2 - w * z2) * sy, (1.0 - (x * x2 + z * z2)) * sy, (y * z2 + w * x2) * sy),
+        up: ((x * z2 + w * y2) * sz, (y * z2 - w * x2) * sz, (1.0 - (x * x2 + y * y2)) * sz),
+        at,
+    }
+}
+
+pub fn Frame.turns(f: Frame, d: (f64, f64, f64)) -> (f64, f64, f64) {
+    (
+        f.across.0 * d.0 + f.deep.0 * d.1 + f.up.0 * d.2,
+        f.across.1 * d.0 + f.deep.1 * d.1 + f.up.1 * d.2,
+        f.across.2 * d.0 + f.deep.2 * d.1 + f.up.2 * d.2,
+    )
+}
+
+pub fn Frame.puts(f: Frame, p: (f64, f64, f64)) -> (f64, f64, f64) {
+    let turned = f.turns(p)
+    (turned.0 + f.at.0, turned.1 + f.at.1, turned.2 + f.at.2)
+}
+
+pub fn Frame.times(f: Frame, inner: Frame) -> Frame {
+    Frame { across: f.turns(inner.across), deep: f.turns(inner.deep), up: f.turns(inner.up), at: f.puts(inner.at) }
+}
+
+fn Frame.facing(f: Frame) -> Frame {
+    let (n11, n21, n31) = f.across
+    let (n12, n22, n32) = f.deep
+    let (n13, n23, n33) = f.up
+    let t11 = n33 * n22 - n32 * n23
+    let t12 = n32 * n13 - n33 * n12
+    let t13 = n23 * n12 - n22 * n13
+    let share = 1.0 / (n11 * t11 + n21 * t12 + n31 * t13)
+    Frame {
+        across: (t11 * share, t12 * share, t13 * share),
+        deep: ((n31 * n23 - n33 * n21) * share, (n33 * n11 - n31 * n13) * share, (n21 * n13 - n23 * n11) * share),
+        up: ((n32 * n21 - n31 * n22) * share, (n31 * n12 - n32 * n11) * share, (n22 * n11 - n21 * n12) * share),
+        at: FLAT,
+    }
+}
+
+fn length(d: (f64, f64, f64)) -> f64 { (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt() }
+
+fn rounded(x: f64) -> f64 { (x + 0.5).floor() }
+
+fn mix(from: f64, to: f64, share: f64) -> f64 { from + (to - from) * share }
+
+pub fn blend(from: u32, to: u32, share: f64) -> u32 {
+    let t = share.min(1.0).max(0.0)
+    let red = rounded(mix((from >> 16).to_f64(), (to >> 16).to_f64(), t)).to_u32()
+    let green = rounded(mix(((from >> 8) & 255).to_f64(), ((to >> 8) & 255).to_f64(), t)).to_u32()
+    let blue = rounded(mix((from & 255).to_f64(), (to & 255).to_f64(), t)).to_u32()
+    (red << 16) | (green << 8) | blue
+}
+
+@derive(Copy) pub struct Dice { state: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { state: seed } }
+
+pub fn Dice.roll(mut d: Dice) -> f64 {
+    d.state = d.state * 48271 % 2147483647
+    d.state.to_f64() / 2147483647.0
+}

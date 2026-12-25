@@ -1,0 +1,148 @@
+namespace people
+
+const QUILT: f64 = 0.058
+const COVERED_TO: f64 = 1.27
+const COVERED_BY: f64 = 0.004
+const COVERED_FROM_EDGE: f64 = 0.14
+const JACKET_OPENS: [[f64; 2]; 6] = [[0.78, 0.2], [0.9, 0.16], [1.1, 0.19], [1.22, 0.3], [1.3, 0.5], [1.34, 0.72]]
+const JACKET_COLLAR: [f64; 8] = [1.2, 1.226, 1.25, 1.272, 1.292, 1.308, 1.322, 1.336]
+
+@derive(Copy) struct CoatCover { coat: Coat, body: Body, cut: Cut }
+
+fn CoatCover.hides(cover: CoatCover, point: V3) -> bool {
+    let CoatCover { coat, body, cut } = cover
+    if point.y < coat.cut().covers || point.y > COVERED_TO { return false }
+    let slice = body.slice(point.y, cut.ease(point.y))
+    let around = point.x.abs().atan2(point.z)
+    let (low, high) = (0.0f64, PI)
+    for _ in 0..10 {
+        let middle = (low + high) / 2.0
+        let at = slice.at(middle)
+        if at.x.atan2(at.z) < around { low = middle } else { high = middle }
+    }
+    let edge = slice.at(low)
+    let is_behind_edge = coat != .Denim || low > curve(JACKET_OPENS, point.y) + COVERED_FROM_EDGE
+    is_behind_edge && point.x.hypot(point.z) < edge.x.hypot(edge.z) - COVERED_BY
+}
+
+fn quilted(position: f64) -> f64 { 0.0085 * (position / QUILT * PI).sin().abs().sqrt() }
+
+fn Tailor.make_denim(tailor: Tailor, mut form: Form) {
+    let hem = tailor.cut.hem
+    tailor.shell(mut form, JACKET_OPENS, joined([steps(hem, 1.17, 11), JACKET_COLLAR.to_vec()]), 0.0, tailor.cloth.color)
+    tailor.shell(mut form, JACKET_OPENS, [hem - 0.004, hem + 0.001, hem + 0.032, hem + 0.036], 0.0025, tailor.shade(0.08))
+    let stitch = on_torso(blend(tailor.cloth.color, 0xf0d9a8, 0.5))
+    for side in SIDES {
+        let edges = [(side * tailor.jacket_edge(height), height) for height in steps(0.835, 1.25, 9)]
+        tailor.strip(mut form, [(edge.0 + side * 0.0125, edge.1) for edge in edges], 0.0125, 0.003, tailor.trim(0.06), false)
+        tailor.strip(mut form, [(edge.0 + side * 0.028, edge.1) for edge in edges], 0.0014, 0.0014, stitch, false)
+        tailor.strip(mut form, [(side * 0.075, 1.172), (side * 0.142, 1.172)], 0.0125, 0.0045, tailor.trim(0.1), false)
+        tailor.button(mut form, side * 0.108, 1.168, 0.0062, BRASS, 0.0065)
+        tailor.sleeve(mut form, side, WRIST_DROP - 0.042, 0.004)
+        tailor.cuff(mut form, side, WRIST_DROP - 0.05, WRIST_DROP - 0.012, tailor.cut.sleeve_ease + 0.0015, false, tailor.shade(0.08))
+    }
+    for height in [0.87f64, 0.95, 1.03, 1.11, 1.19] { tailor.button(mut form, -tailor.jacket_edge(height) - 0.0125, height, 0.0062, BRASS, 0.005) }
+    if tailor.body.look.top != .Hoodie { tailor.folded_collar(mut form, 0.0865, 0.62, 1.35) }
+}
+
+fn Tailor.jacket_edge(tailor: Tailor, height: f64) -> f64 { tailor.slice(height, 0.0).at(curve(JACKET_OPENS, height)).x }
+
+fn Tailor.make_puffer(tailor: Tailor, mut form: Form) {
+    let Tailor { body, cut, cloth, .. } = tailor
+    let hem = cut.hem
+    let columns = turns(36)
+    let rows: Vec<(f64, f64)> = [(hem + 0.03, cut.ease(hem) - 0.014), (hem + 0.002, cut.ease(hem) - 0.01)]
+    for height in joined([steps(hem, 1.265, 40), [1.285, 1.303, 1.318, 1.332]]) {
+        rows.push((height, cut.ease(height) - 0.004 + quilted(height - hem) * smooth(1.33, 1.26, height)))
+    }
+    let rings = Rings.new()
+    for (height, ease) in rows {
+        let slice = body.slice(height, ease)
+        rings.add(columns) { turn => slice.at(turn) }
+    }
+    form.sheet(move rings, Paint { hold: .Torso, ..cloth })
+    tailor.ribs(mut form, hem - 0.018, hem + 0.006, cut.ease(hem) - 0.006)
+    tailor.strip(mut form, [(0.0, hem + 0.004), (0.0, 1.3)], 0.0062, 0.0115, tailor.trim(0.45), false)
+    let round = turns(16)
+    for side in SIDES {
+        let sleeve = Rings.new()
+        for drop in joined([[-0.034, -0.03, -0.02, -0.006], steps(0.012, WRIST_DROP - 0.03, 34)]) {
+            let ease = cut.sleeve_ease - 0.004 + quilted(drop) * smooth(-0.02, 0.03, drop)
+            sleeve.add(round) { turn => body.arm(side, drop, ease, turn) }
+        }
+        for up in [0.032f64, 0.06] { sleeve.add(round) { turn => body.arm(side, WRIST_DROP - up, cut.sleeve_ease - 0.012, turn) } }
+        sleeve.close_low()
+        form.sheet(move sleeve, tailor.arm_paint(side))
+        tailor.cuff(mut form, side, WRIST_DROP - 0.034, WRIST_DROP - 0.008, cut.sleeve_ease - 0.008, true, tailor.shade(0.07))
+        tailor.strip(mut form, [(side * 0.15, 0.885), (side * 0.112, 0.975)], 0.0055, 0.0105, tailor.trim(0.4), false)
+    }
+    if body.look.top == .Hoodie { return }
+    for (height, tall) in pairs([(1.34, 0.017), (1.368, 0.016)]) { collar_band(mut form, 0.0815, height, tall, 0.0155, Paint { hold: .Torso, ..cloth }, 0.008) }
+}
+
+fn Tailor.make_raincoat(tailor: Tailor, mut form: Form) {
+    let Tailor { body, cut, cloth, .. } = tailor
+    let waist = 0.9
+    tailor.bodice(mut form, waist - 0.012, 0.0, 0.0)
+    let skirt = Skirt { hem: cut.hem, flare: body.look.flare(), waist: waist + 0.012, opens: 0.86, ease: cut.ease(waist) + 0.0015, pleats: 0.0, wraps: .Whole }
+    make_skirt(mut form, body, cloth, skirt)
+    let flap = Paint { fabric: cloth.fabric, ..tailor.trim(0.08) }
+    tailor.strip(mut form, [(0.0, waist), (0.0, 1.3)], 0.0155, 0.0045, flap, false)
+    let down = [skirt.at(body, 0.0, height, 0.0015) for height in steps(waist + 0.01, cut.hem + 0.006, 9)]
+    form.even_ribbon(down, 0.0155, 6, Paint { hold: .Skirt, ..flap }, 0.28, Vec.filled<V3>(down.len(), v3(0.0, 0.0, 1.0)))
+    for height in [0.93f64, 1.02, 1.11, 1.2] { tailor.button(mut form, 0.0, height, 0.0082, tailor.shade(0.5), 0.0075) }
+    tailor.hood(mut form)
+    for side in SIDES {
+        tailor.sleeve(mut form, side, WRIST_DROP - 0.014, 0.003)
+        tailor.cuff(mut form, side, WRIST_DROP - 0.05, WRIST_DROP - 0.038, cut.sleeve_ease + 0.003, false, tailor.shade(0.1))
+        tailor.strip(mut form, [(side * 0.075, 0.945), (side * 0.142, 0.945)], 0.0135, 0.005, flap, false)
+    }
+}
+
+fn Tailor.make_apron(tailor: Tailor, mut form: Form) {
+    let Tailor { body, cut, cloth, .. } = tailor
+    let (low, high, reach) = (0.945f64, 1.165f64, 1.12f64)
+    let rows = [(height, 0.0f64) for height in steps(low, high, 9)]
+    rows.push((high, -0.004))
+    let rings = Rings.new()
+    for (height, lift) in rows {
+        let wide = mix(reach, 0.5, smooth(0.96, 1.1, height))
+        let slice = tailor.slice(height, lift)
+        rings.add(spread(-wide, wide, 19)) { turn => slice.at(turn) }
+    }
+    form.open_sheet(move rings, cloth)
+    make_skirt(mut form, body, cloth, Skirt { hem: 0.545, flare: body.look.flare(), waist: low + 0.004, opens: 0.86, ease: cut.ease(low) + 0.007, pleats: 0.0, wraps: .Front { reach } })
+    let band = tailor.trim(0.14)
+    let round = turns(40)
+    let belt = Rings.new()
+    for (height, lift) in pairs([(low - 0.009, -0.004), (low - 0.009, 0.0022), (low + 0.011, 0.0022), (low + 0.011, -0.004)]) {
+        let slice = tailor.slice(height, lift)
+        belt.add(round) { turn => slice.at(turn) }
+    }
+    form.sheet(move belt, band)
+    let knot = tailor.slice(low, 0.006).at(PI)
+    for side in SIDES {
+        tailor.strap(mut form, side * 0.07, high - 0.012, low, 0.0095, 0.0032, band)
+        tailor.strip(mut form, [(side * 0.052, 1.045), (side * 0.052, 1.0), (0.0, 0.994)], 0.002, 0.0016, tailor.trim(0.3), false)
+        let bow = [knot, v3(side * 0.03, low + 0.02, knot.z - 0.006), v3(side * 0.052, low + 0.004, knot.z - 0.004), v3(side * 0.028, low - 0.012, knot.z - 0.004), knot]
+        form.tube(bow, [0.004, 0.006, 0.0065, 0.006, 0.004], 6, band)
+        form.tube([knot, v3(side * 0.018, low - 0.045, knot.z - 0.01), v3(side * 0.026, low - 0.09, knot.z - 0.008)], [0.0045, 0.0062, 0.0062], 6, band)
+    }
+}
+
+fn Look.coat_cover(look: Look, body: Body) -> Cover {
+    match look.coat() { .Some(coat) => .Coat(CoatCover { coat, body, cut: look.outermost_cut() }), .None => .Bare }
+}
+
+fn make_coat(mut form: Form, body: Body) {
+    let look = body.look
+    let cloth = on_torso(look.outer_color)
+    let tailor = Tailor { body, cloth, cut: look.outermost_cut(), sews_sleeves: true }
+    match look.outer {
+        .Without => {},
+        .Apron => tailor.make_apron(mut form),
+        .Denim => Tailor { cloth: Paint { fabric: .Denim, ..cloth }, ..tailor }.make_denim(mut form),
+        .Puffer => tailor.make_puffer(mut form),
+        .Raincoat => Tailor { cloth: Paint { fabric: .Gloss, ..cloth }, ..tailor }.make_raincoat(mut form),
+    }
+}

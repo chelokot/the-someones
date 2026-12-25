@@ -1,0 +1,185 @@
+namespace people
+
+pub const ACCENTS_AT: u64 = 81
+pub const ROW_TEXELS: u64 = 83
+
+const LIMBS: [(Bone, Bone); 20] = [
+    (.LeftArm, .Spine), (.RightArm, .Spine), (.LeftElbow, .LeftArm), (.RightElbow, .RightArm),
+    (.LeftLeg, .Body), (.RightLeg, .Body), (.LeftKnee, .LeftLeg), (.RightKnee, .RightLeg), (.LeftAnkle, .LeftKnee), (.RightAnkle, .RightKnee),
+    (.Mouth, .Head), (.Gaze, .Head), (.Lashes, .Head), (.Smile, .Head),
+    (.LeftWrist, .LeftElbow), (.RightWrist, .RightElbow), (.LeftFingers, .LeftWrist), (.RightFingers, .RightWrist),
+    (.LeftThumb, .LeftWrist), (.RightThumb, .RightWrist),
+]
+const SKIRTS: [Bone; 4] = [.SkirtFront, .SkirtBack, .LeftSkirt, .RightSkirt]
+
+@derive(Copy) struct Joint { at: V3, turn: Turn, scale: V3 }
+
+const ONE: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+const RESTING: Joint = Joint { at: ORIGIN, turn: UNTURNED, scale: ONE }
+
+fn Joint.frame(joint: Joint) -> Frame { Frame.of(joint.at, joint.turn, joint.scale) }
+
+fn Joint.turn_about(mut joint: Joint, height: f64, x: f64, y: f64, z: f64) {
+    joint.turn = Turn.yxz(x, y, z)
+    let swung = joint.turn.apply(v3(0.0, height, 0.0))
+    joint.at = v3(-swung.x, height - swung.y, -swung.z)
+}
+
+fn Joint.ease_to(mut joint: Joint, x: f64, z: f64, share: f64) {
+    let now = joint.turn.angles()
+    joint.turn = Turn.xyz(now.x + (x - now.x) * share, now.y * (1.0 - share), now.z + (z - now.z) * share)
+}
+
+const GROWTH: [[f64; 4]; 7] = [
+    [0.0, 0.292, 1.9, 0.0], [1.0, 0.442, 1.65, 0.0], [3.0, 0.557, 1.45, 0.0], [6.0, 0.678, 1.28, 0.0], [10.0, 0.814, 1.15, 0.0], [14.0, 0.954, 1.05, 0.0],
+    [18.0, 1.0, 1.0, 0.0],
+]
+
+@derive(Copy) pub struct Stature { pub scale: f64, pub head: f64 }
+
+pub fn stature(age: f64) -> Stature {
+    let at = curves(GROWTH, age)
+    let (tall, head) = (at[0], at[1])
+    Stature { scale: tall * (NECK_BASE + CROWN) / (NECK_BASE + CROWN * head), head }
+}
+
+@derive(Copy) struct SolePoint { z: f64, y: f64, rolled: f64 }
+
+struct Leg { thigh: f64, shin: f64, shin_lean: f64, sole_height: f64, sole: Vec<SolePoint> }
+
+fn Leg.of(body: Body) -> Leg {
+    let (hip, knee, ankle) = (body.joint(.LeftLeg), body.joint(.LeftKnee), body.joint(.LeftAnkle))
+    let (upper, lower) = (knee.minus(hip), ankle.minus(knee))
+    let sole = measure_sole()
+    let lowest = 0.0
+    for point in sole { lowest = least(lowest, point.y) }
+    Leg { thigh: upper.y.hypot(upper.z), shin: lower.y.hypot(lower.z), shin_lean: lower.z.atan2(-lower.y), sole_height: -lowest, sole }
+}
+
+fn measure_sole() -> Vec<SolePoint> {
+    let ground: Vec<V3> = []
+    for row in SOLE {
+        for point in footprint(1.0, row[0], row[1], row[2]) { ground.push(v3(0.0, point.y - 0.085, point.z + 0.0067)) }
+    }
+    ground.sort_by { a, b => if a.z == b.z { b.y.cmp(a.y) } else { a.z.cmp(b.z) } }
+    let outline: Vec<V3> = []
+    for point in ground {
+        while outline.len() > 1 {
+            let (before, last) = (outline[outline.len() - 2], outline[outline.len() - 1])
+            if (last.z - before.z) * (point.y - before.y) > (last.y - before.y) * (point.z - before.z) { break }
+            outline.truncate(outline.len() - 1)
+        }
+        outline.push(point)
+    }
+    let rolled = 0.0
+    let sole: Vec<SolePoint> = []
+    let lowest: u64 = 0
+    for i in 0..outline.len() {
+        if i > 0 { rolled += outline[i].minus(outline[i - 1]).size() }
+        if outline[i].y < outline[lowest].y { lowest = i }
+        sole.push(SolePoint { z: outline[i].z, y: outline[i].y, rolled })
+    }
+    let touching = sole[lowest].z - sole[lowest].rolled
+    for point in mut sole { point.rolled += touching }
+    sole
+}
+
+struct Skeleton {
+    rest: Body,
+    girth: Girth,
+    scale: f64,
+    leg: Leg,
+    grips: [V3; 2],
+    neck: Joint,
+    joints: [Joint; 27],
+    are_eyes_seen: bool,
+    is_mouth_seen: bool,
+}
+
+fn Skeleton.fit(look: Look, stature: Stature) -> Skeleton {
+    let rest = Body.of(look)
+    let joints: [Joint; 27] = [RESTING; 27]
+    joints[Bone.Head.slot()] = Joint { at: rest.joint(.Head), turn: UNTURNED, scale: ONE.times(stature.head) }
+    for (child, parent) in LIMBS { joints[child.slot()].at = rest.joint(child).minus(rest.joint(parent)) }
+    let grips: [V3; 2] = [ORIGIN; 2]
+    for i in 0..2 {
+        let side = SIDES[i]
+        grips[i] = rest.arm(side, WRIST_DROP, 0.0, 0.0).minus(rest.joint(wrist_of(side))).minus(v3(side * 0.008, 0.071, 0.008))
+    }
+    Skeleton {
+        rest, girth: rest.girth(), scale: look.height.scale() * stature.scale, leg: Leg.of(rest), grips,
+        neck: RESTING, joints, are_eyes_seen: true, is_mouth_seen: false,
+    }
+}
+
+fn Skeleton.ground(skeleton: Skeleton, root: V3) -> Frame { Frame.of(root, UNTURNED, ONE.times(skeleton.scale)) }
+
+fn Skeleton.body_frame(skeleton: Skeleton, root: V3) -> Frame { skeleton.ground(root).times(skeleton.joints[Bone.Body.slot()].frame()) }
+
+fn Skeleton.frames(skeleton: Skeleton, root: V3) -> [Frame; 27] {
+    let body = skeleton.body_frame(root)
+    let frames: [Frame; 27] = [body; 27]
+    let spine = body.times(skeleton.joints[Bone.Spine.slot()].frame())
+    frames[Bone.Spine.slot()] = spine
+    frames[Bone.Head.slot()] = spine.times(skeleton.neck.frame()).times(skeleton.joints[Bone.Head.slot()].frame())
+    for (child, parent) in LIMBS { frames[child.slot()] = frames[parent.slot()].times(skeleton.joints[child.slot()].frame()) }
+    let (left, right) = (skeleton.pitch_of(.LeftLeg), skeleton.pitch_of(.RightLeg))
+    for skirt in SKIRTS { frames[skirt.slot()] = body.times(hang_skirt(skirt, left, right, skeleton.rest.bulk.limbs)) }
+    if !skeleton.are_eyes_seen { frames[Bone.Gaze.slot()] = Frame { right: ORIGIN, up: ORIGIN, ahead: ORIGIN, ..frames[Bone.Gaze.slot()] } }
+    if !skeleton.is_mouth_seen { frames[Bone.Mouth.slot()] = Frame { right: ORIGIN, up: ORIGIN, ahead: ORIGIN, ..frames[Bone.Mouth.slot()] } }
+    frames
+}
+
+fn Skeleton.pitch_of(skeleton: Skeleton, leg: Bone) -> f64 {
+    let down = skeleton.joints[leg.slot()].turn.apply(v3(0.0, -1.0, 0.0))
+    down.z.atan2(-down.y)
+}
+
+fn Skeleton.write(skeleton: Skeleton, root: V3, dryness: f64, mut row: Vec<f32>) {
+    let frames = skeleton.frames(root)
+    for bone in BONES {
+        let Frame { right, up, ahead, at } = frames[bone.slot()]
+        let rest = skeleton.rest.joint(bone)
+        let moved = at.minus(right.times(rest.x).along(up, rest.y).along(ahead, rest.z))
+        for value in [right.x, up.x, ahead.x, moved.x, right.y, up.y, ahead.y, moved.y, right.z, up.z, ahead.z, moved.z] { row.push(value.to_f32()) }
+    }
+    for color in [skeleton.rest.look.top_accent, skeleton.rest.look.bottom_color] {
+        for value in [(color >> 16) & 255, (color >> 8) & 255, color & 255] { row.push((value.to_f64() / 255.0).to_f32()) }
+        row.push(dryness.to_f32())
+    }
+}
+
+const FURTHEST_BACK: f64 = 0.95
+const DROOP_FRONT: f64 = 0.2
+const DROOP_BACK: f64 = 0.34
+const OVER_BELOW: f64 = 0.12
+const OVER_AHEAD: f64 = 0.13
+const LAP_HEIGHT: f64 = 0.1
+const LAP_DEPTH: f64 = 0.13
+const LAP_DROOP: f64 = 0.09
+
+fn drape(leg: f64, left: f64, right: f64, seated: f64) -> f64 {
+    let pull = most(leg, least(0.0, most(left, right)))
+    pull - mix(DROOP_FRONT, LAP_DROOP, seated) * most(0.0, pull).sin()
+}
+
+fn hang_skirt(skirt: Bone, left: f64, right: f64, limbs: f64) -> Frame {
+    let seated = most(0.0, least(left, right)).sin()
+    let behind = most(-FURTHEST_BACK, least(left, right))
+    let back = behind + DROOP_BACK * most(0.0, behind).sin()
+    let (over_left, over_right) = (drape(left, left, right, seated), drape(right, left, right, seated))
+    let is_back = skirt == .SkirtBack
+    let on_left = if is_back { back } else if skirt == .RightSkirt { over_right } else { over_left }
+    let on_right = if is_back { back } else if skirt == .LeftSkirt { over_left } else { over_right }
+    let (sin, cos) = ((on_left.sin() + on_right.sin()) / 2.0, (on_left.cos() + on_right.cos()) / 2.0)
+    let (forward, up) = ((on_right.sin() - on_left.sin()) / (2.0 * HIP_ASIDE), (on_right.cos() - on_left.cos()) / (2.0 * HIP_ASIDE))
+    let (width, depth) = if is_back { (0.14f64, 0.42f64) } else { (0.28f64, 0.8f64) }
+    let raised = if is_back { 0.0 } else { seated * (LAP_HEIGHT * limbs - LAP_DEPTH * (1.0 - depth)) }
+    let flat = 1.0 - depth * seated
+    Frame {
+        right: v3(1.0 - width * seated, forward * OVER_AHEAD - up * OVER_BELOW, forward * OVER_BELOW + up * OVER_AHEAD),
+        up: v3(0.0, cos, -sin),
+        ahead: v3(0.0, sin * flat, cos * flat),
+        at: v3(0.0, HIP_HEIGHT + raised * sin, raised * cos),
+    }
+}

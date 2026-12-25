@@ -1,0 +1,142 @@
+namespace carving
+
+pub const TEXTURE_SIZE: u64 = 256
+pub const TEXTURE_LAYERS: u64 = 9
+const HASHES: f64 = 4294967296.0
+const THREADS: f64 = 24.0
+
+@derive(Copy) struct Pebble { id: f64, nearest: f64, gap: f64 }
+
+fn hash(x: u64, y: u64) -> f64 {
+    let mixed = scrambled(x, 0x27d4eb2d) ^ scrambled(y, 0x165667b1)
+    mixed = scrambled(mixed ^ (mixed >> 15), 0x2c1b3c6d)
+    mixed = scrambled(mixed ^ (mixed >> 12), 0x297a2d39)
+    (mixed ^ (mixed >> 15)).to_f64() / HASHES
+}
+
+fn scrambled(n: u64, by: u64) -> u64 { (n * by) & 0xffffffff }
+
+fn fraction(x: f64) -> f64 { x - x.floor() }
+
+fn eased(from: f64, to: f64, x: f64) -> f64 {
+    let share = ((x - from) / (to - from)).max(0.0).min(1.0)
+    share * share * (3.0 - 2.0 * share)
+}
+
+fn neighbours(column: u64, row: u64, cells: u64) -> Vec<(f64, f64, u64, u64)> {
+    [
+        (column.to_f64() + (n / 3).to_f64() - 1.0, row.to_f64() + (n % 3).to_f64() - 1.0, (column + n / 3 + cells - 1) % cells, (row + n % 3 + cells - 1) % cells)
+        for n in 0..9u64
+    ]
+}
+
+fn pebble(u: f64, v: f64, cells: u64) -> Pebble {
+    let (x, y) = (u * cells.to_f64(), v * cells.to_f64())
+    let (nearest, second, id) = (9.0f64, 9.0f64, 0.0f64)
+    for (left, low, column, row) in neighbours(x.to_u64(), y.to_u64(), cells) {
+        let own = hash(column, row + 71)
+        let away = (left + 0.15 + 0.7 * own - x).hypot(low + 0.15 + 0.7 * hash(column + 37, row) - y)
+        if away < nearest {
+            second = nearest
+            nearest = away
+            id = own
+        } else if away < second {
+            second = away
+        }
+    }
+    Pebble { id, nearest, gap: second - nearest }
+}
+
+fn hair(u: f64, v: f64, cells: u64, thickness: f64) -> f64 {
+    let (x, y) = (u * cells.to_f64(), v * cells.to_f64())
+    let lightest: f64 = 0.0
+    for (left, low, column, row) in neighbours(x.to_u64(), y.to_u64(), cells) {
+        let way = hash(column + 11, row + 5) * PI
+        let (dx, dy) = (x - left - hash(column, row + 23), y - low - hash(column + 59, row))
+        let along = (dx * way.cos() + dy * way.sin()).abs()
+        let aside = (dy * way.cos() - dx * way.sin() + 0.25 * along * along).abs()
+        lightest = lightest.max(eased(thickness, 0.0, aside) * eased(0.95, 0.6, along) * (0.4 + 0.6 * hash(column + 83, row + 7)))
+    }
+    lightest
+}
+
+fn noise(u: f64, v: f64, cells: u64, rows: u64) -> f64 {
+    let (x, y) = (u * cells.to_f64(), v * rows.to_f64())
+    let (column, row) = (x.to_u64(), y.to_u64())
+    let (right, up) = ((column + 1) % cells, (row + 1) % rows)
+    let (sx, sy) = (eased(0.0, 1.0, x - column.to_f64()), eased(0.0, 1.0, y - row.to_f64()))
+    let low = mix(hash(column + cells, row), hash(right + cells, row), sx)
+    let high = mix(hash(column + cells, up), hash(right + cells, up), sx)
+    mix(low, high, sy)
+}
+
+fn blotch(u: f64, v: f64) -> f64 { noise(u, v, 9, 9) - 0.5 }
+
+fn speck(u: f64, v: f64) -> f64 { noise(u, v, 96, 96) - 0.5 }
+
+fn thread(u: f64, v: f64, along: f64, across: f64) -> (f64, bool) {
+    let (x, y) = (u * along, v * across)
+    let is_across = (x.to_u64() + y.to_u64()) % 2 == 0
+    let (over, side) = if is_across { (fraction(x), fraction(y)) } else { (fraction(y), fraction(x)) }
+    ((over * PI).sin() * 0.45 + (side * PI).sin() * 0.55, is_across)
+}
+
+fn stitch(u: f64, v: f64) -> f64 {
+    let (x, y) = (fraction(u * 16.0) - 0.5, fraction(v * 20.0) - 0.5)
+    let side = x.abs() - 0.25
+    let rise = y - side * 1.5
+    let wrapped = if rise > 0.5 { rise - 1.0 } else if rise < -0.5 { rise + 1.0 } else { rise }
+    (1.0 - (side / 0.25).hypot(wrapped / 0.62)).max(0.0)
+}
+
+fn wood(u: f64, v: f64) -> f64 {
+    let ring = fraction(v * 7.0 + 0.7 * noise(u, v, 2, 5) + 0.3 * noise(u, v, 3, 24))
+    0.6 + 0.24 * eased(0.0, 0.75, ring) * eased(1.0, 0.88, ring) + 0.16 * (noise(u, v, 4, 72) - 0.5) + 0.1 * (noise(u, v, 6, 128) - 0.5) - 0.3 * eased(0.74, 0.86, noise(u, v, 28, 128))
+}
+
+fn end_grain(u: f64, v: f64) -> f64 {
+    let ring = fraction((u - 0.5).hypot(v - 0.5) * 22.0 + 0.8 * noise(u, v, 9, 9))
+    0.4 + 0.26 * eased(0.0, 0.7, ring) + 0.12 * speck(u, v)
+}
+
+fn linen(u: f64, v: f64) -> f64 {
+    let (height, is_across) = thread(u, v, THREADS, THREADS)
+    0.3 + 0.42 * height + 0.14 * if is_across { noise(u, v, 24, 128) } else { noise(u, v, 128, 24) }
+}
+
+fn knit(u: f64, v: f64) -> f64 { 0.22 + 0.62 * stitch(u, v).sqrt() + 0.12 * speck(u, v) }
+
+fn felt(u: f64, v: f64) -> f64 { 0.36 + 0.3 * hair(u, v, 17, 0.12) + 0.2 * hair(u, v, 29, 0.16) + 0.2 * blotch(u, v) + 0.1 * speck(u, v) }
+
+fn leather(u: f64, v: f64) -> f64 {
+    let hide = pebble(u, v, 16)
+    0.2 + 0.36 * eased(0.0, 0.5, hide.gap) + 0.16 * blotch(u, v) + 0.1 * (hide.id - 0.5)
+}
+
+fn wicker(u: f64, v: f64) -> f64 { 0.12 + 0.72 * thread(u, v, 8.0, 20.0).0.max(0.0).pow(0.7) + 0.1 * (noise(u, v, 24, 128) - 0.5) }
+
+fn terrazzo(u: f64, v: f64) -> f64 {
+    let chip = pebble(u, v, 13)
+    let edge = (chip.nearest - 0.16 - 0.3 * fraction(chip.id * 7.0)) / 13.0
+    let covered = (0.5 - edge * TEXTURE_SIZE.to_f64()).max(0.0).min(1.0)
+    0.5 + covered * (0.7 * fraction(chip.id * 13.0) - 0.35) + 0.05 * speck(u, v)
+}
+
+fn stone(u: f64, v: f64) -> f64 {
+    let crystal = pebble(u, v, 44)
+    0.5 + 0.6 * (crystal.id - 0.5) * eased(0.0, 0.2, crystal.gap) + 0.24 * blotch(u, v) + 0.1 * speck(u, v)
+}
+
+pub fn paint_textures() -> Vec<u8> {
+    let sheet: Vec<u8> = Vec.with_capacity(TEXTURE_SIZE * TEXTURE_SIZE * TEXTURE_LAYERS)
+    let paints: Vec<fn(f64, f64) -> f64> = [wood, end_grain, linen, knit, felt, leather, wicker, terrazzo, stone]
+    for paint in paints {
+        for row in 0..TEXTURE_SIZE {
+            for column in 0..TEXTURE_SIZE {
+                let tone = paint((column.to_f64() + 0.5) / TEXTURE_SIZE.to_f64(), (row.to_f64() + 0.5) / TEXTURE_SIZE.to_f64())
+                sheet.push(rounded((tone * 255.0).max(0.0).min(255.0)).to_u8())
+            }
+        }
+    }
+    sheet
+}

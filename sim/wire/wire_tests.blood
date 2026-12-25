@@ -1,0 +1,65 @@
+namespace wire
+
+const ANN: lobby.Player = lobby.Player { n: 0 }
+const BEN: lobby.Player = lobby.Player { n: 1 }
+
+fn everything_said() -> Vec<Say> {
+    let who = town.Who { n: 7 }
+    let spot = town.Spot { n: 3 }
+    let orders: Vec<town.Command> = [
+        .Rest, .Eat, .Work, .Go(spot), .Walk(town.Pos { x: -1200, z: 340 }), .Talk(who), .Court(who), .Give(who), .Teach(who),
+        .Accuse(who), .Wreck(who), .Steal(spot), .Mend(spot), .Play(spot),
+    ]
+    let all: Vec<Say> = [
+        .Come { name: "Ann Lee" }, .Leave, .Speed(.Fastest), .Vote(true), .Vote(false), .Role { player: BEN, role: .Admin }, .Rule(.Unanimous),
+        .Grant { player: BEN, family: who }, .Withdraw { player: BEN, family: who }, .Claim(who), .Enter(who), .Out,
+    ]
+    for command in orders { all.push(.Order { who, command, when: .Now }) }
+    all
+}
+
+test "whatever is written is read back the same" {
+    for say in everything_said() {
+        let line = read_line(Line { clock_ms: 12345, player: BEN, say: say.clone() }.write())?
+        assert line.say == say && line.clock_ms == 12345 && line.player == BEN
+    }
+}
+
+test "rubbish is refused, not trusted" {
+    for text in ["", "5", "5 1", "5 1 dance", "x 1 out", "5 1 speed 9", "5 1 order 3 1 go", "5 1 claim -4", "5 1 order 3 1 walk 1"] {
+        assert (try read_line(text)) is .Err(_)
+    }
+    let t = Table.open(1)
+    t.hears(read_line("0 0 come Ann")?)?
+    for text in ["1 0 claim 999", "1 0 enter 999", "1 9 out", "1 0 order 4 1 go 77", "1 0 role 5 1"] {
+        assert (try t.hears(read_line(text)?)) is .Err(_)
+    }
+}
+
+fn evening(step_ms: u64) -> Table fails { Rubbish } {
+    let t = Table.open(3)
+    let family = t.lobby.town.family(t.lobby.town.people()[1])
+    let mika = t.lobby.town.people()[1]
+    let said = [
+        "0 0 come Ann", "400 1 come Ben", "700 1 claim ${family.n}", "30000 0 speed 2", "200100 1 enter ${mika.n}",
+        "200900 1 order ${mika.n} 1 walk 1500 3100", "201300 1 order ${mika.n} 1 walk 900 -3300", "230000 1 out", "231000 1 speed 3", "232000 0 vote 1", "400000 1 leave",
+    ]
+    for text in said {
+        let line = read_line(text)?
+        while t.lobby.clock_ms + step_ms < line.clock_ms { t.runs_until(t.lobby.clock_ms + step_ms) }
+        let _ = try t.hears(line)
+    }
+    t.runs_until(900000)
+    t
+}
+
+test "a browser that draws sixty times a second and a server that ticks slowly see the same town" {
+    let fast = evening(16)?
+    let slow = evening(5000)?
+    assert fast.lobby.town.now == slow.lobby.town.now
+    assert fast.lobby.town.deeds.len() == slow.lobby.town.deeds.len()
+    for who in slow.lobby.town.people() {
+        assert fast.lobby.town.stands_at(who, fast.lobby.town.now) == slow.lobby.town.stands_at(who, slow.lobby.town.now)
+        assert fast.lobby.town.souls[who.n].body == slow.lobby.town.souls[who.n].body
+    }
+}

@@ -1,0 +1,105 @@
+namespace client
+
+const UNIT: f64 = 32.0
+const SHARP: f64 = 32767.0
+const MODEL_SCALE: f64 = 32.0 / 32767.0
+
+const GRASS: u8 = 30
+const PAVING: u8 = 31
+const PLASTER: u8 = 32
+const PLANKS: u8 = 33
+const TILES: u8 = 34
+const LEAF: u8 = 35
+const SHINGLES: u8 = 36
+const GLOW: u8 = 215
+const MATTE: u8 = 240
+
+const POSITION: u32 = 0
+const NORMAL: u32 = 1
+const TONE: u32 = 2
+const SKIN: u32 = 3
+const CLOTH: u32 = 4
+const BED: u32 = 5
+
+@derive(Copy) struct Mesh { id: u32, corners: u32 }
+
+@derive(Copy) struct Paint { color: u32, code: u8 = MATTE, side: i16 = 0 }
+
+struct Heap { unit: f64, position: Vec<i16>, normal: Vec<i8>, tone: Vec<u8>, bed: Vec<i16>, corners: Vec<u32> }
+
+fn Heap.new(unit: f64) -> Heap { Heap { unit, position: [], normal: [], tone: [], bed: [], corners: [] } }
+
+fn packed(metres: f64, unit: f64) -> i16 { (metres / unit * SHARP).round().to_i16() }
+
+fn Heap.corner(mut heap: Heap, spot: Point, normal: Point, paint: Paint) -> u32 {
+    let n = (heap.position.len() / 4).to_u32()
+    heap.position.append_copy([packed(spot.x, heap.unit), packed(spot.y, heap.unit), packed(spot.z, heap.unit), paint.side])
+    heap.normal.append_copy([(normal.x * 127.0).round().to_i8(), (normal.y * 127.0).round().to_i8(), (normal.z * 127.0).round().to_i8(), 0])
+    heap.tone.append_copy([(paint.color >> 16).to_u8(), (paint.color >> 8).to_u8(), paint.color.to_u8(), paint.code])
+    heap.bed.append_copy([packed(spot.x, heap.unit), packed(spot.y, heap.unit), packed(spot.z, heap.unit), 0])
+    n
+}
+
+fn Heap.quad(mut heap: Heap, corners: [Point; 4], paint: Paint) {
+    let normal = corners[1].minus(corners[0]).cross(corners[3].minus(corners[0])).unit()
+    let first = heap.corner(corners[0], normal, paint)
+    for i in 1..4 { let _ = heap.corner(corners[i], normal, paint) }
+    heap.corners.append_copy([first, first + 1, first + 2, first, first + 2, first + 3])
+}
+
+fn Heap.slab(mut heap: Heap, low: Point, high: Point, paint: Paint) {
+    let (a, b) = (low, high)
+    heap.quad([point(a.x, b.y, b.z), point(b.x, b.y, b.z), point(b.x, b.y, a.z), point(a.x, b.y, a.z)], paint)
+    heap.quad([point(a.x, a.y, b.z), point(b.x, a.y, b.z), point(b.x, b.y, b.z), point(a.x, b.y, b.z)], paint)
+    heap.quad([point(b.x, a.y, a.z), point(a.x, a.y, a.z), point(a.x, b.y, a.z), point(b.x, b.y, a.z)], paint)
+    heap.quad([point(b.x, a.y, b.z), point(b.x, a.y, a.z), point(b.x, b.y, a.z), point(b.x, b.y, b.z)], paint)
+    heap.quad([point(a.x, a.y, a.z), point(a.x, a.y, b.z), point(a.x, b.y, b.z), point(a.x, b.y, a.z)], paint)
+    heap.quad([point(a.x, a.y, a.z), point(b.x, a.y, a.z), point(b.x, a.y, b.z), point(a.x, a.y, b.z)], paint)
+}
+
+fn Heap.disc(mut heap: Heap, middle: Point, inner: f64, outer: f64, paint: Paint) {
+    let sides: u64 = 64
+    for i in 0..sides {
+        let from = heading(i.to_f64() / sides.to_f64() * PI * 2.0)
+        let to = heading((i + 1).to_f64() / sides.to_f64() * PI * 2.0)
+        heap.quad([middle.plus(from.times(inner)), middle.plus(from.times(outer)), middle.plus(to.times(outer)), middle.plus(to.times(inner))], paint)
+    }
+}
+
+fn Heap.stands(mut heap: Heap, model: carving.Model, at: Point, turn: f64, scale: f64) {
+    let first = (heap.position.len() / 4).to_u32()
+    let (sin, cos) = (turn.sin(), turn.cos())
+    let seed = ((at.x * 12.9898 + at.z * 78.233).sin() * 43758.5453).fract().abs()
+    for i in 0..model.position.len() / 4 {
+        let n = i * 4
+        let (x, y, z) = (model.position[n].to_f64() * MODEL_SCALE * scale, model.position[n + 1].to_f64() * MODEL_SCALE * scale, model.position[n + 2].to_f64() * MODEL_SCALE * scale)
+        let (nx, nz) = (model.normal[n].to_f64(), model.normal[n + 2].to_f64())
+        heap.position.append_copy([packed(at.x + x * cos + z * sin, heap.unit), packed(at.y + y, heap.unit), packed(at.z + z * cos - x * sin, heap.unit), 0])
+        heap.normal.append_copy([(nx * cos + nz * sin).round().to_i8(), model.normal[n + 1], (nz * cos - nx * sin).round().to_i8(), 0])
+        heap.bed.append_copy([packed(x, heap.unit), packed(y, heap.unit), packed(z, heap.unit), (seed * SHARP).to_i16()])
+    }
+    heap.tone.append_copy(model.tone)
+    for corner in model.index { heap.corners.push(first + corner) }
+}
+
+fn Heap.lands(heap: Heap) -> Mesh needs { glue.Page } {
+    let id = glue.Page.mesh()
+    glue.Page.shorts(id, POSITION, heap.position, 4)
+    glue.Page.signs(id, NORMAL, heap.normal, 4)
+    glue.Page.bytes(id, TONE, heap.tone, 4, 1)
+    glue.Page.shorts(id, BED, heap.bed, 4)
+    glue.Page.corners(id, heap.corners)
+    Mesh { id, corners: heap.corners.len().to_u32() }
+}
+
+fn land_figure(figure: people.Figure) -> Mesh needs { glue.Page } {
+    let id = glue.Page.mesh()
+    let corners: Vec<u32> = [corner.to_u32() for corner in figure.index]
+    glue.Page.shorts(id, POSITION, figure.position, 4)
+    glue.Page.signs(id, NORMAL, figure.normal, 4)
+    glue.Page.bytes(id, TONE, figure.tone, 4, 1)
+    glue.Page.bytes(id, SKIN, figure.skin, 4, 0)
+    glue.Page.shorts(id, CLOTH, figure.cloth, 2)
+    glue.Page.corners(id, corners)
+    Mesh { id, corners: corners.len().to_u32() }
+}

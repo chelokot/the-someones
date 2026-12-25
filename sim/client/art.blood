@@ -1,0 +1,121 @@
+namespace client
+
+const SHADE_SIZE: u32 = 4096
+const SHADE_REACH: f64 = 37.0
+const SHADE_DEEP: f64 = 70.0
+
+const INDOOR_EYE: f64 = 1.45
+const FOLK_SHADE_SIZE: u32 = 2048
+const SUN_WAITS: u64 = 4 * town.MINUTE
+
+struct Art { things: u32, folk: u32, sky: u32, thing_shade: u32, folk_shade: u32, shade: u32, moving_shade: u32, table: u32, patterns: u32, shaded: str }
+
+fn program(vertex: str, fragment: str) -> u32 needs { glue.Page } { glue.Page.program(std.bytes.of_str(vertex), std.bytes.of_str(fragment)) }
+
+fn numbers(name: str, values: Vec<f32>, size: u32) needs { glue.Page } { glue.Page.numbers(std.bytes.of_str(name), values, size) }
+
+fn sees(name: str, picture: u32, unit: u32) needs { glue.Page } { glue.Page.sees(std.bytes.of_str(name), picture, unit) }
+
+fn Art.new() -> Art needs { glue.Page } {
+    Art {
+        things: program(thing_vertex(), thing_fragment()), folk: program(person_vertex(), person_fragment()), sky: program(SKY_VERTEX, SKY_FRAGMENT),
+        thing_shade: program(thing_vertex(), SHADE_ONLY), folk_shade: program(person_vertex(), SHADE_ONLY),
+        shade: glue.Page.shade(SHADE_SIZE), moving_shade: glue.Page.shade(FOLK_SHADE_SIZE), table: glue.Page.table(), shaded: "",
+        patterns: glue.Page.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
+    }
+}
+
+fn Mesh.draws(mesh: Mesh) needs { glue.Page } { glue.Page.draws(mesh.id, 0, mesh.corners, 0) }
+
+fn places(at: Point, scale: f64) needs { glue.Page } { numbers("uPlace", [at.x.to_f32(), at.y.to_f32(), at.z.to_f32(), scale.to_f32()], 4) }
+
+@derive(Copy) struct Marks { picked: Option<town.Who>, inside: Option<town.Who> }
+
+fn Art.paints(mut art: Art, scene: Scene, folk: Folk, camera: Camera, moment: u64, seconds: f64, marks: Marks) needs { glue.Page } {
+    let sky = Sky.at(moment - moment % SUN_WAITS)
+    if camera.is_inside {
+        sky.sky_tone = sky.sky_tone.times(INDOOR_EYE)
+        sky.earth_tone = sky.earth_tone.times(INDOOR_EYE)
+    }
+    let sun_turn = sky.sun.x.atan2(sky.sun.z)
+    let sun_view = Lens.new(point(0.0, 0.0, 0.0), sun_turn, sky.sun.y.asin(), SHADE_REACH, SHADE_REACH).flat_matrix(SHADE_DEEP)
+    let lens = camera.lens()
+    let view = lens.matrix()
+    let low = camera.lowers()
+    let clock: Vec<f32> = [(seconds % 6283.0).to_f32()]
+    glue.Page.table_rows(art.table, people.ROW_TEXELS.to_u32(), folk.rows)
+
+    let still = "${moment / SUN_WAITS} ${camera.is_inside} ${low[0]} ${low[1]} ${low[2]} ${low[3]}"
+    if still != art.shaded {
+        art.shaded = still
+        glue.Page.stage(art.shade, 0.0, 0.0, 0.0)
+        glue.Page.uses(art.thing_shade)
+        numbers("uView", sun_view, 16)
+        numbers("uSunView", sun_view, 16)
+        numbers("uLow", low, 4)
+        numbers("uTime", [0.0], 1)
+        places(point(0.0, 0.0, 0.0), UNIT)
+        scene.near.draws()
+        if camera.is_inside { scene.roofs.draws() }
+    }
+    glue.Page.stage(art.moving_shade, 0.0, 0.0, 0.0)
+    glue.Page.uses(art.folk_shade)
+    numbers("uView", sun_view, 16)
+    numbers("uSunView", sun_view, 16)
+    sees("uBones", art.table, 1)
+    for i in 0..folk.bodies.len() {
+        glue.Page.whole(std.bytes.of_str("uPerson"), i.to_u32())
+        folk.bodies[i].draws()
+    }
+
+    glue.Page.stage(0, 0.0, 0.0, 0.0)
+    glue.Page.uses(art.sky)
+    numbers("uAhead", lens.ahead.floats(), 3)
+    numbers("uRight", lens.right.times(lens.wide).floats(), 3)
+    numbers("uUp", lens.up.times(lens.tall).floats(), 3)
+    numbers("uHaze", sky.haze.floats(), 3)
+    numbers("uHigh", sky.high.floats(), 3)
+    numbers("uSun", sky.sun.floats(), 3)
+    numbers("uNight", [sky.night.to_f32()], 1)
+    scene.sky.draws()
+
+    glue.Page.uses(art.things)
+    lights(art, scene, sky, lens, view, sun_view)
+    numbers("uLow", low, 4)
+    numbers("uTime", clock, 1)
+    sees("uTextures", art.patterns, 2)
+    places(point(0.0, 0.0, 0.0), WILD_UNIT)
+    scene.wild.draws()
+    places(point(0.0, 0.0, 0.0), UNIT)
+    scene.near.draws()
+    if camera.is_inside { scene.roofs.draws() }
+    if marks.picked is .Some(who) && marks.inside.is_none() && folk.spot(who) is .Some(spot) {
+        places(spot, UNIT)
+        scene.ring.draws()
+    }
+
+    glue.Page.uses(art.folk)
+    lights(art, scene, sky, lens, view, sun_view)
+    sees("uBones", art.table, 1)
+    for i in 0..folk.bodies.len() {
+        if marks.inside == .Some(folk.bodies[i].who) { continue }
+        glue.Page.whole(std.bytes.of_str("uPerson"), i.to_u32())
+        folk.bodies[i].draws()
+    }
+}
+
+fn lights(art: Art, scene: Scene, sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>) needs { glue.Page } {
+    numbers("uView", view, 16)
+    numbers("uSunView", sun_view, 16)
+    numbers("uEye", lens.eye.floats(), 3)
+    numbers("uSun", sky.sun.floats(), 3)
+    numbers("uSunTone", sky.sun_tone.floats(), 3)
+    numbers("uSkyTone", sky.sky_tone.floats(), 3)
+    numbers("uEarthTone", sky.earth_tone.floats(), 3)
+    numbers("uHaze", sky.haze.floats(), 3)
+    numbers("uNight", [sky.night.to_f32()], 1)
+    numbers("uLamps", scene.lamps, 4)
+    numbers("uRooms", scene.rooms, 4)
+    sees("uShade", art.shade, 0)
+    sees("uFolkShade", art.moving_shade, 3)
+}

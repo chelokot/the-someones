@@ -1,0 +1,78 @@
+namespace carving
+
+const MARK: u64 = 1000003
+const WORD: u64 = 0xffffffffff
+
+fn marked(sum: u64, n: u64) -> u64 { ((sum ^ n) * MARK) & WORD }
+
+fn Model.is_sound(m: Model) -> bool {
+    let count = m.position.len() / 4
+    if m.normal.len() != count * 4 || m.tone.len() != count * 4 || m.index.len() % 3 != 0 { return false }
+    for corner in m.index {
+        if corner.to_u64() >= count { return false }
+    }
+    for i in 0..count {
+        let long = length((m.normal[i * 4].to_f64(), m.normal[i * 4 + 1].to_f64(), m.normal[i * 4 + 2].to_f64()))
+        if (long - 127.0).abs() > 3.0 { return false }
+    }
+    true
+}
+
+fn Model.surface_under(m: Model, x: f64, z: f64, ceiling: f64) -> f64 {
+    let highest: f64 = 0.0
+    for i in 0..m.index.len() / 3 {
+        let (a, b, c) = (m.spot(m.index[i * 3].to_u64()), m.spot(m.index[i * 3 + 1].to_u64()), m.spot(m.index[i * 3 + 2].to_u64()))
+        let area = (b.0 - a.0) * (c.2 - a.2) - (c.0 - a.0) * (b.2 - a.2)
+        if area.abs() < 0.0000001 { continue }
+        let far = ((x - a.0) * (c.2 - a.2) - (c.0 - a.0) * (z - a.2)) / area
+        let aside = ((b.0 - a.0) * (z - a.2) - (x - a.0) * (b.2 - a.2)) / area
+        if far < 0.0 || aside < 0.0 || far + aside > 1.0 { continue }
+        let y = a.1 + far * (b.1 - a.1) + aside * (c.1 - a.1)
+        if y < ceiling { highest = highest.max(y) }
+    }
+    highest
+}
+
+test "every model is a sound mesh in the size it was carved in" {
+    let broken: Vec<str> = []
+    let (corners, sizes) = (0u64, 0u64)
+    for name in names() {
+        let .Some(m) = model(name) else {
+            broken.push(name.clone())
+            continue
+        }
+        if !m.is_sound() { broken.push(name.clone()) }
+        corners += m.index.len()
+        for x in [m.low.0, m.low.1, m.low.2, m.high.0, m.high.1, m.high.2] { sizes = marked(sizes, rounded(x * 100.0 + 1000.0).to_u64()) }
+    }
+    assert std.text.join(broken, " ") == ""
+    assert corners == 601308
+    assert sizes == 1093059614919
+}
+
+test "people sit and lie on the model, not in the air or inside it" {
+    let missed: Vec<str> = []
+    for name in names() {
+        for place in places(name) {
+            let (x, y, z) = place.at
+            if model(name) is .Some(m) && (m.surface_under(x, z, y + 0.1) - y).abs() > 0.07 { missed.push("$name ${m.surface_under(x, z, y + 0.1)}") }
+        }
+    }
+    assert std.text.join(missed, " ") == ""
+}
+
+test "every material has its own painted layer" {
+    let sheet = paint_textures()
+    let layer = TEXTURE_SIZE * TEXTURE_SIZE
+    assert sheet.len() == layer * TEXTURE_LAYERS
+    for n in 0..TEXTURE_LAYERS {
+        let (low, high) = (255u8, 0u8)
+        for tone in sheet[n * layer..(n + 1) * layer] {
+            low = std.num.min(low, tone)
+            high = std.num.max(high, tone)
+        }
+        assert high - low > 60
+    }
+}
+
+test "an unknown name has no model" { assert model("nothing") is .None }

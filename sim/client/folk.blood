@@ -1,0 +1,146 @@
+namespace client
+
+const QUARTER: f64 = PI / 2.0
+const SPEAKS_FOR: u64 = 2600
+const GROWN: f64 = 1.72
+const NEAR_BY: f64 = 1.3
+
+struct Body { who: town.Who, years: u64, look: people.Look, shod: Mesh, barefoot: Mesh, is_abed: bool, person: people.Person, at: Point, turn: f64, tall: f64 }
+
+struct Folk { bodies: Vec<Body>, rows: Vec<f32> }
+
+fn look_of(w: town.World, who: town.Who) -> people.Look {
+    let name = w.souls[who.n].name
+    let look = people.Look.of("$name ${who.n}")
+    match name {
+        "Kenji" => people.Look {
+            build: .Sturdy, hair: .Crop, hair_color: 0x22252c, beard: .Stubble, top: .Tee, top_color: 0xf5efe2, top_pattern: .Plain, bottom: .Chinos,
+            bottom_color: 0x24304a, outer: .Apron, outer_color: 0xb9503c, hat: .Without, bag: .Without, has_headphones: false, glasses: .Without, ..look
+        },
+        "Mika" => people.Look {
+            hair: .Ponytail, beard: .Shaven, top: .Hoodie, top_color: 0xe2a63d, outer: .Without, bottom: .Jeans, hat: .Without, bag: .Without, ..look
+        },
+        "Tomo" => people.Look { hair: .Tousled, beard: .Shaven, top: .Tee, outer: .Denim, bottom: .Shorts, hat: .Beanie, has_headphones: true, bag: .Satchel, ..look },
+        "Ada" => people.Look {
+            hair: .Bun, hair_color: 0xb9bcc2, beard: .Shaven, glasses: .Round, top: .Knit, top_color: 0x5c8468, bottom: .Skirt, bottom_color: 0x6f5a8c,
+            outer: .Without, hat: .Without, bag: .Without, has_headphones: false, has_scarf: true, ..look
+        },
+        "Boris" => people.Look {
+            build: .Broad, hair: .Bald, beard: .Full, top: .Shirt, top_pattern: .Check, bottom: .Overalls, bottom_color: 0x2f4a78, outer: .Without, hat: .Cap,
+            bag: .Without, has_headphones: false, shoes: .Boots, ..look
+        },
+        _ => if w.years(who) < 16 { people.Look { beard: .Shaven, ..look } } else { look },
+    }
+}
+
+fn Folk.find(folk: Folk, who: town.Who) -> Option<u64> {
+    for i in 0..folk.bodies.len() {
+        if folk.bodies[i].who == who { return .Some(i) }
+    }
+    .None
+}
+
+fn Folk.spot(folk: Folk, who: town.Who) -> Option<Point> {
+    let i = folk.find(who) ?? return .None
+    .Some(folk.bodies[i].at)
+}
+
+fn Folk.moves(mut folk: Folk, w: town.World, dt: f64) needs { glue.Page } {
+    folk.bodies.retain { body => w.is_person(body.who) }
+    for who in w.people() {
+        if folk.find(who).is_none() { folk.bodies.push(Body.new(w, who)) }
+    }
+    let now = w.now.to_f64() / 1000.0
+    folk.rows.clear()
+    for body in mut folk.bodies {
+        body.grows(w)
+        let stance = body.settles(w)
+        body.is_abed = stance is .Lying { .. }
+        body.person.looks_at = gaze(w, body.who)
+        body.person.step(stance, people.Place { at: people.v3(body.at.x, body.at.y, body.at.z), yaw: body.turn }, now, dt)
+        body.person.write(mut folk.rows)
+    }
+}
+
+fn Body.new(w: town.World, who: town.Who) -> Body needs { glue.Page } {
+    let look = look_of(w, who)
+    let years = w.years(who)
+    let size = people.stature(years.to_f64())
+    Body {
+        who, years, look, shod: land_figure(people.sew_figure(look, false, false)), is_abed: false,
+        barefoot: land_figure(people.sew_figure(people.Look { hat: .Without, outer: .Without, bag: .Without, has_headphones: false, ..look }, false, true)), person: people.Person.new("${who.n}", look, years.to_f64()),
+        at: metres(w.stands_at(who, w.now)), turn: 0.0, tall: size.scale * GROWN,
+    }
+}
+
+fn Body.draws(body: Body) needs { glue.Page } { if body.is_abed { body.barefoot.draws() } else { body.shod.draws() } }
+
+fn Body.grows(mut body: Body, w: town.World) {
+    let years = w.years(body.who)
+    if years == body.years { return }
+    body.years = years
+    body.person.fit(body.look, years.to_f64())
+    body.tall = people.stature(years.to_f64()).scale * GROWN
+}
+
+fn facing(from: Point, to: Point) -> f64 { (to.x - from.x).atan2(to.z - from.z) }
+
+fn Body.settles(mut body: Body, w: town.World) -> people.Stance {
+    let doing = w.souls[body.who.n].doing
+    body.at = metres(w.stands_at(body.who, w.now))
+    if doing.stage == .Walking {
+        let ahead = metres(w.stands_at(body.who, w.now + 120))
+        if ahead.minus(body.at).size() > 0.01 { body.turn = facing(body.at, ahead) }
+        return .Walking
+    }
+    let place: Option<town.Stand> = if doing.stand is .Some(held) { .Some(w.sites[held.0.n].stands[held.1]) } else { .None }
+    if place is .Some(stand) && stand.at == w.souls[body.who.n].pos {
+        body.turn = stand.turn.to_f64() * QUARTER
+        let props = w.sites[w.souls[body.who.n].at.n].props
+        if stand.use_ == .Seat { return .Sitting { height: rests_at(props, body.at) } }
+        if stand.use_ == .Bed { return .Lying { height: rests_at(props, body.at), is_asleep: w.souls[body.who.n].asleep } }
+    }
+    if doing.with is .Some(other) { body.turn = facing(body.at, metres(w.stands_at(other, w.now))) }
+    match doing.stage {
+        .Walking | .Waiting => .Standing,
+        .Listening => if speaks(w, body.who) { .Talking } else { .Standing },
+        .Busy => if doing.with.is_some() { if speaks(w, body.who) { .Talking } else { .Standing } } else { hands_at(doing.act) },
+    }
+}
+
+fn hands_at(act: town.Act) -> people.Stance {
+    match act {
+        .Work(_) | .Mend { .. } | .Play { .. } | .Hurt(_) | .Buy(_) | .Steal(_) => .Working,
+        .Stay | .Sleep | .Eat(_) | .Wait(_) | .Beg(_) | .Visit(_) | .Walk(_) | .Answer { .. } | .Repay(_) | .Extort { .. } | .Teach { .. } | .Talk(_) | .Court(_) => .Standing,
+    }
+}
+
+fn speaks(w: town.World, who: town.Who) -> bool {
+    let doing = w.souls[who.n].doing
+    let other = doing.with ?? return false
+    if w.souls[other.n].doing.with != .Some(who) { return false }
+    let turn = w.now / SPEAKS_FOR + (w.now / SPEAKS_FOR / 3) % 2
+    (turn % 2 == 0) == (who.n < other.n)
+}
+
+fn gaze(w: town.World, who: town.Who) -> Option<people.V3> {
+    let doing = w.souls[who.n].doing
+    if doing.stage == .Walking { return .None }
+    let other = doing.with ?? return .None
+    let at = metres(w.stands_at(other, w.now))
+    let sits = w.souls[other.n].doing.stand is .Some(held) && w.sites[held.0.n].stands[held.1].use_ == .Seat && w.souls[other.n].doing.stage != .Walking
+    .Some(people.v3(at.x, people.stature(w.years(other).to_f64()).scale * if sits { 1.25 } else { 1.6 }, at.z))
+}
+
+fn rests_at(props: Vec<town.Prop>, at: Point) -> f64 {
+    let best = NEAR_BY
+    let height = 0.46
+    for prop in props {
+        let gap = metres(prop.at).minus(at).size()
+        if gap < best && rest_height(prop.model) is .Some(found) {
+            best = gap
+            height = found
+        }
+    }
+    height
+}

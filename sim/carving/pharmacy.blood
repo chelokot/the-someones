@@ -1,0 +1,242 @@
+namespace carving
+
+const HERBS: [str; 24] = ["SAGE", "RUE", "DILL", "ANISE", "CLOVE", "MYRRH", "SENNA", "THYME", "FENNEL", "ORRIS", "SORREL", "BORAGE", "HYSSOP", "ARNICA", "TANSY", "BALM", "LOVAGE", "MALLOW", "LINDEN", "YARROW", "CUBEB", "GINGER", "MACE", "NETTLE"]
+const CHEST: (f64, f64, f64) = (1.3, 0.42, 0.86)
+const SHELF: (f64, f64) = (0.94, 0.3)
+const SHELF_ROWS: [f64; 4] = [0.42, 0.86, 1.3, 1.74]
+const SEAT: (f64, f64) = (1.2, 0.46)
+const SPINDLE: [(f64, f64); 9] = [(0.017, 0.0), (0.026, 0.022), (0.018, 0.045), (0.034, 0.16), (0.035, 0.21), (0.019, 0.31), (0.031, 0.333), (0.021, 0.355), (0.029, 0.41)]
+const MORTAR: (f64, f64) = (0.21, 0.24)
+const MORTAR_BOWL: [(f64, f64); 10] = [(0.112, 0.0), (0.13, 0.008), (0.132, 0.022), (0.118, 0.036), (0.112, 0.048), (0.128, 0.07), (0.158, 0.105), (0.183, 0.15), (0.197, 0.195), (0.203, 0.222)]
+const LUG: f64 = PI / 4.0
+
+fn Carver.drawers(mut a: Carver, columns: u64, rows: u64, width: f64, reach: (f64, f64), front: f64, herb: u64, ajar: Option<u64> = .None) {
+    let (from, to) = reach
+    let (wide, tall) = (width / columns.to_f64(), (to - from) / rows.to_f64())
+    for row in 0..rows {
+        along(columns, width) { x, column =>
+            let number = row * columns + column
+            let z = from + (row.to_f64() + 0.5) * tall
+            let pulled: f64 = if ajar == .Some(number) { 0.045 } else { 0.0 }
+            let face = front - 0.019 - pulled
+            a.quad(wide - 0.006, tall - 0.006, (x, front - LIFT, z), DARK_INK)
+            if pulled > 0.0 { a.box((wide - 0.05, pulled + 0.01, tall - 0.05), (x, front - pulled / 2.0, z), blend(LABEL, DARK_INK, 0.45)) }
+            a.box((wide - 0.02, 0.022, tall - 0.02), (x, face + 0.011, z), WHITE, bevel: 0.006, look: .Paint)
+            a.box((wide - 0.058, 0.006, tall - 0.058), (x, face - 0.001, z), WHITE, bevel: 0.0028, look: .Paint, foot: .Some(0xe2e2e2))
+            a.paper(0.118, 0.036, Sheet.Flat { at: (x, face - 0.004 - LIFT, z + tall * 0.13) }, 0.0, 0.0045, BRASS)
+            a.print_on(Sheet.Flat { at: (x, face - 0.004 - LIFT * 2.0, z + tall * 0.13) }, HERBS[(herb + number) % HERBS.len()], 0.0155, 0.0, DARK_INK)
+            a.knob((x, face - 0.004, z - tall * 0.2))
+        }
+    }
+}
+
+fn Carver.knob(mut a: Carver, at: (f64, f64, f64), size: f64 = 1.0) {
+    a.at(at, (UP, 0.0, 0.0)) { mut a => a.turned([(r * size, z * size) for (r, z) in [(0.014f64, 0.0f64), (0.005, 0.004), (0.011, 0.014), (0.01, 0.021), (0.0, 0.0245)]], FLAT, BRASS, 10, look: .Chrome) }
+}
+
+fn Carver.boards(mut a: Carver, width: f64, reach: (f64, f64), y: f64, count: u64, color: u32) {
+    let (from, to) = reach
+    for i in 1..count { a.quad(0.004, to - from, ((i.to_f64() / count.to_f64() - 0.5) * width, y, (from + to) / 2.0), color) }
+}
+
+fn Carver.grain_on(mut a: Carver, size: (f64, f64), at: (f64, f64, f64), wood: u32, lines: u64) {
+    let (length, width) = size
+    let dark = blend(wood, DARK_INK, 0.3)
+    let sheet = Sheet.Lying { at: (at.0, at.1, at.2 + LIFT) }
+    for i in 0..lines {
+        let (aside, reach, start) = (((i.to_f64() + 0.2 + a.random() * 0.6) / lines.to_f64() - 0.5) * width, length * (0.35 + a.random() * 0.5), a.random())
+        let from = -length / 2.0 + start * (length - reach)
+        a.stroke([(from + (k.to_f64() / 5.0) * reach, aside + (k.to_f64() * 1.3 + i.to_f64()).sin() * width * 0.012) for k in 0..6], 0.0022 + a.random() * 0.002, dark, sheet)
+    }
+}
+
+fn cross_of(arm: f64, half: f64) -> Vec<(f64, f64)> {
+    [(-half, -arm), (half, -arm), (half, -half), (arm, -half), (arm, half), (half, half), (half, arm), (-half, arm), (-half, half), (-arm, half), (-arm, -half), (-half, -half)]
+}
+
+fn hem(across: f64, deep: f64, round: f64) -> Vec<(f64, f64)> {
+    let line: Vec<(f64, f64)> = []
+    for (corner, (x, y)) in numbered([(1.0f64, -1.0f64), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]) {
+        for share in [-1.0f64, -0.5, 0.0] {
+            let angle = (corner.to_f64() + share) * UP
+            line.push((x * (across - round) + angle.cos() * round, y * (deep - round) + angle.sin() * round))
+        }
+    }
+    line
+}
+
+fn Carver.rod(mut a: Carver, profile: [(f64, f64)], at: (f64, f64, f64), tall: f64, color: u32) {
+    a.turned([(r, (z / profile[profile.len() - 1].1) * tall) for (r, z) in profile], at, color, 9, look: .Gloss)
+}
+
+fn Carver.drawer_chest(mut a: Carver) {
+    let (w, d, h) = (CHEST.0, CHEST.1, CHEST.2)
+    a.box((w - 0.06, d - 0.06, 0.08), (0.0, 0.02, 0.04), IRON)
+    a.box((w, d - 0.03, h - 0.12), (0.0, 0.015, 0.08 + (h - 0.12) / 2.0), WHITE, bevel: 0.01, look: .Paint, foot: .Some(0xd0d0d0))
+    a.box((w + 0.012, d - 0.012, 0.03), (0.0, 0.008, 0.09), WHITE, bevel: 0.008, look: .Paint)
+    a.drawers(4, 2, w - 0.05, (0.11, h - 0.06), 0.03 - d / 2.0, 6, .Some(5))
+    a.box((w + 0.012, d, 0.014), (0.0, 0.0, h - 0.047), blend(MARBLE, DARK_INK, 0.12), bevel: 0.004, look: .Gloss)
+    a.box((w + 0.03, d + 0.02, 0.04), (0.0, 0.0, h - 0.02), MARBLE, bevel: 0.012, look: .Gloss)
+    let sheet = Sheet.Lying { at: (0.0, 0.0, h + LIFT) }
+    for i in 0..6 {
+        let from = (i.to_f64() / 6.0 - 0.45) * w
+        a.stroke([(from + k.to_f64() * 0.05 + a.random() * 0.03, (k.to_f64() / 5.0 - 0.5) * (d - 0.03)) for k in 0..6], 0.003 + a.random() * 0.004, VEIN, sheet)
+    }
+}
+
+fn Carver.jar_shelf(mut a: Carver) {
+    let (w, d, rows) = (SHELF.0, SHELF.1, SHELF_ROWS)
+    let tall: f64 = 2.2
+    let backing = blend(PINE, 0xffffff, 0.16)
+    a.box((w, 0.02, tall), (0.0, d / 2.0 - 0.01, tall / 2.0), backing)
+    a.boards(w - 0.09, (rows[0], tall), d / 2.0 - 0.0208, 7, blend(backing, DARK_INK, 0.3))
+    for side in SIDES {
+        a.box((0.045, d, tall), (side * (w / 2.0 - 0.022), 0.0, tall / 2.0), WHITE, bevel: 0.01, look: .Paint, foot: .Some(0xd8d8d8))
+        a.box((0.055, d + 0.012, 0.09), (side * (w / 2.0 - 0.022), 0.0, 0.045), WHITE, bevel: 0.01, look: .Paint)
+        a.box((0.01, 0.002, tall - 0.5), (side * (w / 2.0 - 0.022), -d / 2.0 - 0.0005, tall / 2.0 + 0.12), 0xb4b4b4, look: .Paint)
+    }
+    for row in rows {
+        a.box((w - 0.08, d - 0.02, 0.025), (0.0, 0.0, row - 0.0125), WALNUT, bevel: 0.005, look: .Gloss)
+        a.grain_on((w - 0.1, 0.05), (0.0, -d / 2.0 + 0.036, row), WALNUT, 3)
+    }
+    a.box((w - 0.08, d - 0.04, rows[0] - 0.04), (0.0, 0.015, (rows[0] - 0.04) / 2.0 + 0.02), WHITE, look: .Paint)
+    a.drawers(3, 1, w - 0.09, (0.06, rows[0] - 0.04), 0.035 - d / 2.0, 9)
+    a.box((w + 0.02, d + 0.02, 0.03), (0.0, 0.0, tall - 0.005), WHITE, bevel: 0.008, look: .Paint)
+    a.box((w + 0.05, d + 0.05, 0.05), (0.0, 0.0, tall + 0.035), WALNUT, bevel: 0.014, look: .Gloss)
+}
+
+fn Carver.waiting_bench(mut a: Carver) {
+    let (w, up) = (SEAT.0, SEAT.1)
+    a.box((w, 0.4, 0.045), (0.0, 0.0, up - 0.0225), WALNUT, bevel: 0.016, look: .Gloss)
+    a.box((w - 0.07, 0.34, 0.05), (0.0, 0.0, up - 0.07), blend(WALNUT, DARK_INK, 0.2), bevel: 0.006, look: .Gloss)
+    a.box((w - 0.06, 0.35, 0.05), (0.0, -0.005, up + 0.02), CUSHION, bevel: 0.022, foot: .Some(blend(CUSHION, DARK_INK, 0.35)))
+    a.tube([(x, y - 0.005, up + 0.022) for (x, y) in hem(w / 2.0 - 0.034, 0.172, 0.03)], 0.006, blend(CUSHION, WHITE, 0.25), 6, closed: true)
+    for button in [-0.36f64, -0.12, 0.12, 0.36] { a.ball(0.012, (button, -0.005, up + 0.044), blend(CUSHION, DARK_INK, 0.25), 1, stretch: (1.0, 1.0, 0.5)) }
+    a.box((w, 0.034, 0.085), (0.0, 0.185, up + 0.435), WALNUT, bevel: 0.014, look: .Gloss)
+    a.box((w - 0.06, 0.026, 0.03), (0.0, 0.185, up + 0.1), WALNUT, bevel: 0.008, look: .Gloss)
+    along(8, w - 0.16) { at, _ => a.rod([(0.007, 0.0), (0.0135, 0.5), (0.007, 1.0)], (at, 0.185, up + 0.11), 0.285, WALNUT) }
+    for side in SIDES {
+        a.box((0.04, 0.036, 0.47), (side * (w / 2.0 - 0.026), 0.185, up + 0.22), WALNUT, bevel: 0.01, look: .Gloss)
+        a.box((0.026, 0.27, 0.022), (side * (w / 2.0 - 0.09), 0.0, 0.15), WALNUT, bevel: 0.007, look: .Gloss)
+        for end in SIDES { a.rod(SPINDLE, (side * (w / 2.0 - 0.09), end * 0.14, 0.0), up - 0.045, WALNUT) }
+    }
+    a.box((w - 0.18, 0.024, 0.02), (0.0, 0.0, 0.15), WALNUT, bevel: 0.007, look: .Gloss)
+}
+
+fn Carver.green_cross(mut a: Carver) {
+    a.box((0.6, 0.03, 0.6), (0.0, 0.005, 0.0), LABEL, bevel: 0.012, look: .Gloss)
+    a.box((0.56, 0.006, 0.56), (0.0, -0.011, 0.0), PINE, bevel: 0.003, look: .Gloss)
+    a.box((0.52, 0.006, 0.52), (0.0, -0.013, 0.0), LABEL, bevel: 0.003, look: .Gloss)
+    a.plate(cross_of(0.23, 0.085), 0.03, (0.0, -0.012, 0.0), PINE, bevel: 0.006, look: .Gloss, turn: (UP, 0.0, 0.0))
+    a.plate(cross_of(0.215, 0.07), 0.012, (0.0, -0.036, 0.0), 0x3fbf7a, bevel: 0.005, look: .Glow, turn: (UP, 0.0, 0.0))
+    for x in SIDES {
+        for z in SIDES {
+            a.at((x * 0.268, -0.01, z * 0.268), (UP, 0.0, 0.0)) { mut a => a.turned([(0.011, 0.0), (0.011, 0.004), (0.0, 0.008)], FLAT, BRASS, 10, look: .Chrome) }
+        }
+    }
+}
+
+fn at(share: f64, turn: f64, lean: f64, long: f64) -> (f64, f64, f64) {
+    (turn.cos() * (0.012 + lean * 0.4 * share.pow(1.4)), turn.sin() * (0.012 + lean * 0.4 * share.pow(1.4)), -0.15 - (long * share))
+}
+
+fn Carver.herb_bunch(mut a: Carver) {
+    a.turned([(0.003, -0.034), (0.013, -0.03), (0.013, 0.0)], FLAT, IRON, 8)
+    a.cylinder(0.0035, 0.15, (0.0, 0.0, -0.17), CORD, 5)
+    for z in [-0.176f64, -0.186, -0.196] { a.ring(0.021, 0.0055, (0.0, 0.0, z), blend(CORD, if z < -0.19 { DARK_INK } else { WHITE }, 0.12), 12, 5) }
+    for i in 0..8 {
+        let (turn, lean, long) = (i.to_f64() * 2.4, 0.1 + (i % 4).to_f64() * 0.075, 0.2 + (i % 3).to_f64() * 0.035)
+        a.tube([(turn.cos() * 0.02, turn.sin() * 0.02, -0.135 - ((i % 3).to_f64() * 0.012)), at(0.12, turn, lean, long), at(0.6, turn, lean, long), at(1.0, turn, lean, long)], 0.0032, blend(LEAVES[2], CORD, 0.25), 4)
+        if i % 3 == 0 {
+            a.at(at(0.94, turn, lean, long), (PI - (lean * 0.8), 0.0, turn - UP)) { mut a => a.lathe([(0.004, 0.0), (0.015, 0.012), (0.009, 0.026), (0.017, 0.042), (0.01, 0.058), (0.013, 0.07), (0.0, 0.096)], FLAT, LAVENDER, 6, foot: .Some(blend(LAVENDER, DARK_INK, 0.3))) }
+            continue
+        }
+        for k in 0..3 {
+            a.leaf(0.075, 0.046, at(0.5 + k.to_f64() * 0.22, turn, lean, long), (-0.75 - (k.to_f64() * 0.2), 0.0, turn - UP + (if k % 2 == 1 { 1.0 } else { -1.0 }) * (1.2 - (k.to_f64() * 0.45))), LEAVES[i % 2], LEAVES[2], 0.0)
+        }
+    }
+}
+
+fn Carver.shelf_label(mut a: Carver, radius: f64, middle: f64, width: f64) {
+    a.paper(width, 0.052, tube_sheet(radius, middle), middle, 0.003, blend(LABEL, DARK_INK, 0.4))
+    let ink = tube_sheet(radius + LIFT, middle)
+    for (z, half, thick) in [(0.01f64, 0.024f64, 0.0045f64), (-0.003, 0.017, 0.0026), (-0.012, 0.02, 0.0018)] {
+        a.stroke([(-half, middle + z), (0.0, middle + z), (half, middle + z)], thick, DARK_INK, ink)
+    }
+}
+
+fn worn(share: f64) -> u32 {
+    blend(MARBLE, VEIN, share)
+}
+
+fn Carver.marble_mortar(mut a: Carver) {
+    let (rim, up) = (MORTAR.0, MORTAR.1)
+    let outside = [(r, z, worn(0.6 - (i.to_f64() * 0.07))) for (i, (r, z)) in numbered(MORTAR_BOWL)]
+    let lip = [(r, z, 0xf8f4eau32) for (r, z) in [(rim, 0.228f64), (rim + 0.002, up - 0.004), (rim - 0.006, up + 0.004), (rim - 0.022, up + 0.004), (rim - 0.031, up - 0.004)]]
+    let inside = [(r, z, worn(0.15 + i.to_f64() * 0.15)) for (i, (r, z)) in numbered([(0.168f64, 0.19f64), (0.143, 0.146), (0.105, 0.112), (0.06, 0.097), (0.0, 0.095)])]
+    a.spun(joined(joined([(0.0f64, 0.0f64, MARBLE)], outside), joined(lip, inside)), 30)
+    for i in 0..4 {
+        a.at(FLAT, (0.0, 0.0, LUG + (i.to_f64() / 4.0) * TAU)) { mut a => a.box((0.05, 0.062, 0.056), (rim - 0.002, 0.0, up - 0.03), MARBLE, bevel: 0.02, look: .Gloss) }
+    }
+    let sheet = round_sheet(MORTAR_BOWL, LIFT, 0.12)
+    for i in 0..6 {
+        let (slant, long) = ((a.random() - 0.5) * 0.13, 0.1 + a.random() * 0.055)
+        a.at(FLAT, (0.0, 0.0, (i.to_f64() / 6.0) * TAU)) { mut a =>
+            let line = [((slant * k.to_f64()) / 5.0 + (a.random() - 0.5) * 0.02, 0.055 + (k.to_f64() / 5.0) * long) for k in 0..6]
+            a.stroke(line, 0.0022 + a.random() * 0.0025, VEIN, sheet)
+            if i % 2 == 1 { a.stroke([(x + (k.to_f64() + 1.0) * 0.009, z) for (k, (x, z)) in numbered(line[2..5])], 0.0016, VEIN, sheet) }
+        }
+    }
+}
+
+fn Carver.shelf_jar(mut a: Carver) {
+    a.good { mut a =>
+        a.turned([(0.0, 0.0), (0.054, 0.0), (0.058, 0.004), (0.056, 0.012)], FLAT, PORCELAIN, 20, look: .Gloss)
+        a.turned([(0.056, 0.012), (0.064, 0.026), (0.066, 0.05), (0.066, 0.12), (0.063, 0.142), (0.05, 0.155)], FLAT, WHITE, 20, look: .Paint, foot: .Some(SHADED))
+        a.turned([(0.05, 0.155), (0.049, 0.163), (0.0575, 0.164), (0.0585, 0.17), (0.053, 0.174)], FLAT, PORCELAIN, 20, look: .Gloss)
+        a.turned([(0.053, 0.174), (0.044, 0.187), (0.02, 0.196), (0.0085, 0.198)], FLAT, WHITE, 20, look: .Paint, foot: .Some(SHADED))
+        a.turned([(0.008, 0.197), (0.0075, 0.202), (0.0145, 0.209), (0.0145, 0.216), (0.0, 0.222)], FLAT, GILT, 10, look: .Chrome)
+        a.shelf_label(0.066 + LIFT, 0.086, 0.078)
+    }
+}
+
+fn Carver.shelf_bottle(mut a: Carver) {
+    a.good { mut a =>
+        a.turned([(0.0, 0.0), (0.047, 0.0), (0.052, 0.004), (0.053, 0.012)], FLAT, THICK_GLASS, 20, look: .Gloss)
+        a.turned([(0.053, 0.012), (0.053, 0.135), (0.0525, 0.14)], FLAT, SHADED, 20, look: .Paint, foot: .Some(WHITE))
+        a.turned([(0.0525, 0.14), (0.048, 0.157), (0.033, 0.172), (0.021, 0.182), (0.019, 0.202)], FLAT, GLASS, 20, look: .Gloss)
+        a.turned([(0.019, 0.202), (0.029, 0.204), (0.0305, 0.21), (0.027, 0.2145), (0.014, 0.2145)], FLAT, THICK_GLASS, 18, look: .Gloss)
+        a.cut_glass([(0.013, 0.213), (0.023, 0.226), (0.023, 0.241), (0.011, 0.253), (0.001, 0.255)], 8, [blend(GLASS, WHITE, 0.75), blend(GLASS, THICK_GLASS, 0.35), blend(GLASS, WHITE, 0.3)])
+        a.shelf_label(0.053 + LIFT, 0.076, 0.07)
+    }
+}
+
+fn Carver.brass_balance(mut a: Carver) {
+    a.box((0.44, 0.22, 0.012), (0.0, 0.0, 0.006), WALNUT, bevel: 0.004, look: .Gloss)
+    a.box((0.42, 0.2, 0.04), (0.0, 0.0, 0.03), WALNUT, bevel: 0.006, look: .Gloss)
+    a.box((0.13, 0.004, 0.024), (0.0, -0.1015, 0.029), blend(WALNUT, WHITE, 0.1), bevel: 0.001, look: .Gloss)
+    a.knob((0.0, -0.103, 0.029), 0.45)
+    a.grain_on((0.4, 0.19), (0.0, 0.0, 0.05), WALNUT, 7)
+    a.turned([(0.042, 0.05), (0.044, 0.054), (0.036, 0.06), (0.016, 0.066), (0.011, 0.08), (0.016, 0.09), (0.01, 0.1), (0.008, 0.2), (0.0105, 0.27), (0.016, 0.278), (0.013, 0.29), (0.008, 0.3)], FLAT, BRASS, 14, look: .Chrome)
+    a.turned([(0.006, 0.325), (0.014, 0.336), (0.012, 0.35), (0.004, 0.36), (0.0, 0.372)], FLAT, GILT, 14, look: .Chrome)
+    for side in SIDES {
+        a.tube([(0.0, 0.0, 0.312), (side * 0.06, 0.0, 0.33 - (side * 0.002)), (side * 0.14, 0.0, 0.315 - (side * 0.004)), (side * 0.19, 0.0, 0.3 - (side * 0.005)), (side * 0.196, 0.0, 0.306 - (side * 0.005))], 0.0055, BRASS, 6, look: .Chrome)
+    }
+    a.at((0.0, -0.012, 0.312), (UP, 0.0, 0.0)) { mut a => a.turned([(0.013, 0.0), (0.013, 0.005), (0.005, 0.01), (0.0, 0.012)], FLAT, GILT, 14, look: .Chrome) }
+    a.box((0.0035, 0.002, 0.09), (0.002, -0.016, 0.262), DARK_INK, turn: (0.0, 0.03, 0.0))
+    a.paper(0.066, 0.02, Sheet.Flat { at: (0.0, -0.0115, 0.214) }, 0.0, 0.002, GILT)
+    for i in -4i64..=4 {
+        a.stroke([(i.to_f64() * 0.0065, 0.004), (i.to_f64() * 0.0065, if i % 4 != 0 { -0.001 } else { -0.005 })], 0.0012, DARK_INK, Sheet.Flat { at: (0.0, -0.0115 - LIFT, 0.214) })
+    }
+    for (side, up) in [(-1.0f64, 0.12f64), (1.0, 0.11)] {
+        for i in 0..3 {
+            let angle = (i.to_f64() / 3.0) * TAU + 0.4
+            a.tube([(side * 0.19, 0.0, up + 0.17), (side * 0.19 + angle.cos() * 0.071, angle.sin() * 0.071, up + 0.004)], 0.0016, GILT, 3, look: .Chrome)
+        }
+        a.turned([(0.0, -0.016), (0.035, -0.013), (0.073, 0.004), (0.0755, 0.006), (0.055, -0.002), (0.0, -0.012)], (side * 0.19, 0.0, up), BRASS, 18, look: .Chrome)
+    }
+    a.lathe([(0.036, 0.0), (0.024, 0.012), (0.01, 0.019), (0.0, 0.021)], (-0.19, 0.0, 0.109), 0x7cc06a, 14, smooth: .Some(60.0))
+    for (x, size) in [(0.1f64, 1.0f64), (0.128, 0.8), (0.15, 0.62)] {
+        a.turned([(r * size, z * size) for (r, z) in [(0.013f64, 0.0f64), (0.013, 0.018), (0.005, 0.021), (0.004, 0.025), (0.008, 0.029), (0.006, 0.034), (0.0, 0.035)]], (x, 0.055, 0.05), GILT, 9, look: .Chrome)
+    }
+}

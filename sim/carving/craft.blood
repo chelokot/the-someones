@@ -1,0 +1,203 @@
+namespace carving
+
+const SIDES: [f64; 2] = [-1.0, 1.0]
+const SPREAD: f64 = 2.39996
+const WITHIN: (f64, f64, f64) = (0.0, 1.4, 0.0)
+
+fn numbered<T: Copy>(list: [T]) -> Vec<(u64, T)> { [(i, list[i]) for i in 0..list.len()] }
+
+fn joined<T: Clone>(first: [T], last: [T]) -> Vec<T> {
+    let whole: Vec<T> = [each.clone() for each in first]
+    for each in last { whole.push(each.clone()) }
+    whole
+}
+
+fn path(count: u64, of: u64 -> (f64, f64, f64)) -> Vec<(f64, f64, f64)> { [of(i) for i in 0..count] }
+
+fn outline(count: u64, of: u64 -> (f64, f64)) -> Vec<(f64, f64)> { [of(i) for i in 0..count] }
+
+fn arc(radius: f64, from: f64, to: f64, steps: u64) -> Vec<(f64, f64)> {
+    outline(steps + 1) { i =>
+        let angle = from + (to - from) * i.to_f64() / steps.to_f64()
+        (angle.cos() * radius, angle.sin() * radius)
+    }
+}
+
+fn bend(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t.pow(3.0))
+}
+
+fn curved(points: [(f64, f64, f64)], steps: u64) -> Vec<(f64, f64, f64)> {
+    let last = points.len() - 1
+    let bent: Vec<(f64, f64, f64)> = []
+    for i in 0..last {
+        let (a, b, c, d) = (points[if i == 0 { 0 } else { i - 1 }], points[i], points[i + 1], points[std.num.min(last, i + 2)])
+        for k in 0..steps {
+            let t = k.to_f64() / steps.to_f64()
+            bent.push((bend(a.0, b.0, c.0, d.0, t), bend(a.1, b.1, c.1, d.1, t), bend(a.2, b.2, c.2, d.2, t)))
+        }
+    }
+    bent.push(points[last])
+    bent
+}
+
+fn along(count: u64, width: f64, place: (f64, u64) -> ()) {
+    for i in 0..count { place(((i.to_f64() + 0.5) / count.to_f64() - 0.5) * width, i) }
+}
+
+fn Carver.scattered(mut a: Carver, count: u64, reach: f64, place: (mut Carver, f64, f64) -> ()) {
+    for i in 0..count {
+        let turn = i.to_f64() * SPREAD + a.random() * 0.5
+        let away = ((i.to_f64() + 0.4) / count.to_f64()).sqrt() * reach
+        place(mut a, turn.cos() * away, turn.sin() * away)
+    }
+}
+
+fn Carver.turned(mut a: Carver, profile: [(f64, f64)], at: (f64, f64, f64), color: u32, sides: u64, finish: Finish = PLAIN) {
+    a.lathe(profile, at, color, sides, .{ smooth: .Some(finish.smooth ?? 60.0), open: true, ..finish })
+}
+
+fn Carver.wrap(mut a: Carver, bend: [(f64, f64)], low: f64, high: f64, color: u32, look: Look = .Matte) {
+    a.sheet([[(x, y, z) for (x, y) in bend] for z in [low, high]], (0.0, 0.0, (low + high) / 2.0), 70.0) { _, _ => Skin { color, look } }
+}
+
+struct Track { stations: Vec<(f64, f64, f64, f64)>, length: f64 }
+
+fn track_around(corners: [(f64, f64)], radius: f64, is_closed: bool, bends: u64) -> Track {
+    let count = corners.len()
+    let stations: Vec<(f64, f64, f64, f64)> = []
+    for i in 0..count {
+        let (x, y) = corners[i]
+        let next = heading((x, y), corners[(i + 1) % count])
+        let last = heading(corners[(i + count - 1) % count], (x, y))
+        if !is_closed && (i == 0 || i == count - 1) {
+            let (ahead, up) = if i == 0 { next } else { last }
+            stations.push((x, y, up, -ahead))
+            continue
+        }
+        let turn = (last.0 * next.1 - last.1 * next.0).atan2(last.0 * next.0 + last.1 * next.1)
+        let inset = radius * (turn.abs() / 2.0).tan()
+        let side = turn.signum()
+        let centre = (x - last.0 * inset - last.1 * radius * side, y - last.1 * inset + last.0 * radius * side)
+        for k in 0..=bends {
+            let angle = (-last.0).atan2(last.1) + turn * k.to_f64() / bends.to_f64()
+            let (out_x, out_y) = if k == bends { (next.1, -next.0) } else { (angle.cos(), angle.sin()) }
+            stations.push((centre.0 + out_x * radius * side, centre.1 + out_y * radius * side, out_x, out_y))
+        }
+    }
+    if is_closed { stations.push(stations[0]) }
+    let length: f64 = 0.0
+    for i in 1..stations.len() { length += gap(stations[i - 1], stations[i]) }
+    Track { stations, length }
+}
+
+fn gap(from: (f64, f64, f64, f64), to: (f64, f64, f64, f64)) -> f64 { (to.0 - from.0).hypot(to.1 - from.1) }
+
+fn Carver.sweep(mut a: Carver, track: Track, profile: [(f64, f64)], smooth: f64, inside: (f64, f64, f64), skin_of: (u64, u64) -> Skin) {
+    a.sheet([[(x + out_x * away, y + out_y * away, z) for (away, z) in profile] for (x, y, out_x, out_y) in track.stations], inside, smooth, skin_of)
+}
+
+fn every(track: Track, step: f64, place: (f64, f64, f64, u64) -> ()) {
+    let count = rounded(track.length / step).to_u64()
+    let reached: f64 = 0.0
+    let leg: u64 = 1
+    for i in 0..count {
+        let wanted = (i.to_f64() + 0.5) / count.to_f64() * track.length
+        while leg + 1 < track.stations.len() && reached + gap(track.stations[leg - 1], track.stations[leg]) < wanted {
+            reached += gap(track.stations[leg - 1], track.stations[leg])
+            leg += 1
+        }
+        let (from, to) = (track.stations[leg - 1], track.stations[leg])
+        let share = (wanted - reached) / gap(from, to)
+        let turn = mix(from.2, to.2, share).atan2(-mix(from.3, to.3, share))
+        place(mix(from.0, to.0, share), mix(from.1, to.1, share), turn, i)
+    }
+}
+
+const LIFT: f64 = 0.002
+const BEND: f64 = 0.016
+
+enum Sheet { Flat { at: (f64, f64, f64) }, Lying { at: (f64, f64, f64) }, Round { profile: Vec<(f64, f64)>, middle: f64 } }
+
+fn round_sheet(profile: [(f64, f64)], lift: f64, middle: f64) -> Sheet { .Round { profile: [(radius + lift, up) for (radius, up) in profile], middle } }
+
+fn tube_sheet(radius: f64, middle: f64) -> Sheet { .Round { profile: [(radius, 0.0), (radius, 1.0)], middle } }
+
+fn radius_at(profile: [(f64, f64)], up: f64) -> f64 {
+    let above: u64 = 1
+    while above + 1 < profile.len() && profile[above].1 < up { above += 1 }
+    let ((r0, z0), (r1, z1)) = (profile[above - 1], profile[above])
+    r0 + (r1 - r0) * (up - z0) / (z1 - z0)
+}
+
+fn Sheet.spot(sheet: Sheet, across: f64, up: f64) -> (f64, f64, f64) {
+    match sheet {
+        .Flat { at } => (at.0 + across, at.1, at.2 + up),
+        .Lying { at } => (at.0 + across, at.1 + up, at.2),
+        .Round { profile, .. } => {
+            let radius = radius_at(profile, up)
+            ((across / radius).sin() * radius, -(across / radius).cos() * radius, up)
+        },
+    }
+}
+
+fn Sheet.behind(sheet: Sheet) -> (f64, f64, f64) {
+    match sheet {
+        .Flat { at } => (at.0, at.1 + 1.0, at.2),
+        .Lying { at } => (at.0, at.1, at.2 - 1.0),
+        .Round { middle, .. } => (0.0, 0.0, middle),
+    }
+}
+
+fn Carver.stroke(mut a: Carver, line: [(f64, f64)], thick: f64, color: u32, sheet: Sheet) {
+    let left: Vec<(f64, f64, f64)> = []
+    let right: Vec<(f64, f64, f64)> = []
+    for i in 0..line.len() {
+        let (across, up) = line[i]
+        let (ahead, rise) = heading(line[if i == 0 { 0 } else { i - 1 }], line[std.num.min(line.len() - 1, i + 1)])
+        let (aside, over) = (rise * (thick / 2.0), -ahead * (thick / 2.0))
+        left.push(sheet.spot(across - aside, up - over))
+        right.push(sheet.spot(across + aside, up + over))
+    }
+    a.sheet([left, right], sheet.behind(), 60.0) { _, _ => Skin { color } }
+}
+
+fn Carver.print_on(mut a: Carver, sheet: Sheet, text: str, size: f64, up: f64, color: u32) {
+    for line in spelled(text, size) { a.stroke([(x, up + z) for (x, z) in line], size * 0.17, color, sheet) }
+}
+
+fn Carver.paper(mut a: Carver, width: f64, height: f64, sheet: Sheet, up: f64, edge: f64, frame: u32) {
+    let inner = width - edge * 2.0
+    let steps: u64 = if sheet is .Round { .. } { rounded(inner / BEND).to_u64() } else { 1 }
+    let columns = joined([-width / 2.0], [(i.to_f64() / steps.to_f64() - 0.5) * inner for i in 0..=steps])
+    columns.push(width / 2.0)
+    let rows = [-height / 2.0, edge - height / 2.0, height / 2.0 - edge, height / 2.0]
+    a.sheet([[sheet.spot(column, up + row) for column in columns] for row in rows], sheet.behind(), 60.0) { row, column =>
+        Skin { color: if row == 1 && column > 0 && column <= steps { LABEL } else { frame } }
+    }
+}
+
+fn Carver.spun(mut a: Carver, profile: [(f64, f64, u32)], sides: u64) {
+    let rows = [[(on_circle(i, sides).0 * radius, on_circle(i, sides).1 * radius, up) for i in 0..=sides] for (radius, up, _) in profile]
+    a.sheet(rows, FLAT, 60.0) { row, _ => Skin { color: profile[row + 1].2, look: .Gloss } }
+}
+
+fn Carver.cut_glass(mut a: Carver, profile: [(f64, f64)], sides: u64, tones: [u32]) {
+    for ring in 1..profile.len() {
+        let is_ahead = ring % 2 == 1
+        let low = facet_row(profile, ring - 1, sides, is_ahead)
+        let high = facet_row(profile, ring, sides, !is_ahead)
+        a.sheet([low, high], (0.0, 0.0, (profile[ring - 1].1 + profile[ring].1) / 2.0), 1.0) { _, column =>
+            Skin { color: tones[(column + ring) % tones.len()], look: .Gloss }
+        }
+    }
+}
+
+fn facet_row(profile: [(f64, f64)], ring: u64, sides: u64, is_wide: bool) -> Vec<(f64, f64, f64)> {
+    let (radius, up) = profile[ring]
+    path(sides * 2 + 1) { i =>
+        let step = if is_wide { (i + 1) / 2 } else { i / 2 }
+        let angle = (step.to_f64() + (ring % 2).to_f64() / 2.0) / sides.to_f64() * TAU
+        (angle.cos() * radius, angle.sin() * radius, up)
+    }
+}

@@ -1,0 +1,393 @@
+namespace carving
+
+const CREASE: f64 = 42.0
+const SCATTER: u64 = 7919
+const SLACK: f64 = 0.0015
+const FACETED: u64 = 6
+const CORNER_STEPS: [f64; 3] = [0.009, 0.022, 0.06]
+const BALLS: [(f64, u64, u64, u64); 3] = [(0.0022, 6, 12, 6), (0.0012, 8, 22, 9), (0.0007, 10, 32, 14)]
+const LEAF_ROWS: u64 = 4
+const SHARPEST: f64 = 0.5
+
+pub struct Carver {
+    dice: Dice
+    reach: f64
+    stack: Vec<Frame>
+    draft: Draft
+    weld: Weld
+    forms: Forms
+    body: Mesh
+    half: Mesh
+    trimming: Mesh
+    onto_trim: bool
+    is_mirrored: bool
+    is_good: bool
+    needs_sole: bool
+}
+
+pub fn Carver.new(seed: u64, reach: f64) -> Carver {
+    Carver {
+        dice: Dice.new(seed), reach, stack: [STILL], draft: Draft.new(), weld: Weld.new(), forms: Forms.new(),
+        body: Mesh.new(), half: Mesh.new(), trimming: Mesh.new(),
+        onto_trim: false, is_mirrored: false, is_good: false, needs_sole: false,
+    }
+}
+
+pub fn Carver.random(mut a: Carver) -> f64 { a.dice.roll() }
+
+pub fn Carver.any<T: Clone>(mut a: Carver, list: [T]) -> T { list[(a.random() * list.len().to_f64()).to_u64()].clone() }
+
+pub fn Carver.close_up(mut a: Carver, draw: (mut Carver) -> ()) {
+    let dice = a.dice
+    a.dice = Dice.new(1 + (a.body.index.len() + a.half.index.len()) * SCATTER)
+    draw(mut a)
+    a.dice = dice
+}
+
+pub fn Carver.trim(mut a: Carver, draw: (mut Carver) -> ()) {
+    a.onto_trim = true
+    draw(mut a)
+    a.onto_trim = false
+}
+
+pub fn Carver.mirrored(mut a: Carver, draw: (mut Carver) -> ()) {
+    a.is_mirrored = true
+    draw(mut a)
+    a.is_mirrored = false
+}
+
+pub fn Carver.good(mut a: Carver, draw: (mut Carver) -> ()) {
+    a.is_good = true
+    a.needs_sole = true
+    draw(mut a)
+    a.is_good = false
+    a.needs_sole = false
+}
+
+pub fn Carver.at(mut a: Carver, at: (f64, f64, f64), turn: (f64, f64, f64), draw: (mut Carver) -> ()) {
+    a.stack.push(a.stack[a.stack.len() - 1].times(Frame.new(at, turn, UNSTRETCHED)))
+    draw(mut a)
+    a.stack.truncate(a.stack.len() - 1)
+}
+
+pub fn Carver.box(mut a: Carver, size: (f64, f64, f64), at: (f64, f64, f64), color: u32, finish: Finish = PLAIN) {
+    let (x, y, z) = (size.0 / 2.0, size.1 / 2.0, size.2 / 2.0)
+    let thinnest = size.0.min(size.1).min(size.2)
+    let round = if finish.bevel > 0.0 { finish.bevel.min(thinnest * 0.49) } else { arris_of(thinnest) }
+    let slope_x = 2.0 * x * (1.0 - finish.taper)
+    let slope_y = 2.0 * y * (1.0 - finish.taper)
+    let rise = 2.0 * (size.2 - 2.0 * round)
+    let steps: u64 = if round == 0.0 { 0 } else { 1 }
+    for least in CORNER_STEPS {
+        if round >= least { steps += 1 }
+    }
+    a.forms.need_box(steps)
+    a.draft.clear()
+    for corner in 0..8u64 {
+        let sx: f64 = if corner & 1 == 1 { 1.0 } else { -1.0 }
+        let sy: f64 = if corner & 2 == 2 { 1.0 } else { -1.0 }
+        let sz: f64 = if corner & 4 == 4 { 1.0 } else { -1.0 }
+        let narrow = if sz > 0.0 { finish.taper } else { 1.0 }
+        for (dx, dy, dz) in a.forms.boxes[steps].directions {
+            a.draft.points.push((sx * (x - round * (1.0 - dx)) * narrow, sy * (y - round * (1.0 - dy)) * narrow, sz * (z - round * (1.0 - dz))))
+            a.draft.normals.push((sx * dx * rise, sy * dy * rise, sz * dz * rise + dx * slope_x + dy * slope_y))
+        }
+    }
+    a.draft.trace(a.forms.boxes[steps])
+    a.lay(Frame.new(at, finish.turn, UNSTRETCHED), color, finish, CREASE)
+}
+
+fn arris_of(thinnest: f64) -> f64 { (thinnest * 0.1).min(0.005) }
+
+pub fn Carver.quad(mut a: Carver, width: f64, height: f64, at: (f64, f64, f64), color: u32, finish: Finish = PLAIN) {
+    let (x, z) = (width / 2.0, height / 2.0)
+    a.draft.clear()
+    a.draft.points.append_copy([(-x, 0.0, -z), (x, 0.0, -z), (x, 0.0, z), (-x, 0.0, z)])
+    a.draft.quad(0, 1, 2, 3)
+    a.lay(Frame.new(at, finish.turn, UNSTRETCHED), color, finish, CREASE)
+}
+
+fn turned_sides(facets: u64, radius: f64) -> u64 {
+    if facets <= FACETED { facets } else { sides_for(radius, SLACK, 8, MOST_SIDES) }
+}
+
+fn widest(stretch: (f64, f64, f64)) -> f64 { stretch.0.max(stretch.1).max(stretch.2) }
+
+pub fn Carver.lathe(mut a: Carver, profile: [(f64, f64)], at: (f64, f64, f64), color: u32, facets: u64, finish: Finish = PLAIN) {
+    let broadest: f64 = 0.0
+    for (r, _) in profile { broadest = broadest.max(r) }
+    let sides = turned_sides(facets, broadest * widest(finish.stretch))
+    a.forms.need_circle(sides)
+    a.draft.clear()
+    let below: Option<(u64, bool)> = .None
+    for k in 0..profile.len() {
+        let (r, z) = profile[k]
+        if k > 0 && (r - profile[k - 1].0).hypot(z - profile[k - 1].1) <= 0.00001 { continue }
+        let is_pole = r < 0.0001
+        let ring = a.draft.points.len()
+        if is_pole {
+            a.draft.points.push((r, 0.0, z))
+        } else {
+            for (c, s) in a.forms.circles[sides] { a.draft.points.push((c * r, s * r, z)) }
+        }
+        if below is .Some(last) {
+            a.draft.belt(last, (ring, is_pole), sides)
+        } else if !is_pole && (!finish.open || a.needs_sole) {
+            a.draft.fan(ring, sides, false)
+        }
+        below = .Some((ring, is_pole))
+    }
+    if below is .Some((ring, false)) && !finish.open { a.draft.fan(ring, sides, true) }
+    a.needs_sole = false
+    a.draft.face_outward(FLAT)
+    let place = Frame.new(at, finish.turn, finish.stretch)
+    a.lay_grained(place, color, finish, CREASE, (0.0, 0.0, 1.0))
+}
+
+fn Draft.belt(mut d: Draft, low: (u64, bool), high: (u64, bool), sides: u64) {
+    if !low.1 && !high.1 { d.join(low.0, high.0, sides) }
+    if low.1 == high.1 { return }
+    for i in 0..sides {
+        let j = if i + 1 == sides { 0 } else { i + 1 }
+        if low.1 { d.triangle(low.0, high.0 + j, high.0 + i) } else { d.triangle(low.0 + i, low.0 + j, high.0) }
+    }
+}
+
+pub fn Carver.plate(mut a: Carver, outline: [(f64, f64)], height: f64, at: (f64, f64, f64), color: u32, finish: Finish = PLAIN) {
+    let count = outline.len()
+    let (cx, cy) = (0.0f64, 0.0f64)
+    for (x, y) in outline {
+        cx += x
+        cy += y
+    }
+    cx = cx / count.to_f64()
+    cy = cy / count.to_f64()
+    let bevel = finish.bevel
+    let levels: Vec<(f64, f64)> = if bevel > 0.0 { [(bevel, 0.0), (0.0, bevel), (0.0, height - bevel), (bevel, height)] } else { [(0.0, 0.0), (0.0, height)] }
+    a.draft.clear()
+    for (inset, z) in levels {
+        for (x, y) in outline {
+            let away = (x - cx).hypot(y - cy)
+            let share = 1.0 - inset / if away == 0.0 { 1.0 } else { away }
+            a.draft.points.push((cx + (x - cx) * share, cy + (y - cy) * share, z))
+        }
+    }
+    let top = (levels.len() - 1) * count
+    for level in 1..levels.len() { a.draft.join((level - 1) * count, level * count, count) }
+    a.draft.points.push((cx, cy, 0.0))
+    a.draft.points.push((cx, cy, height))
+    for i in 0..count { a.draft.triangle(top + count, (i + 1) % count, i) }
+    for i in 0..count { a.draft.triangle(top + count + 1, top + i, top + (i + 1) % count) }
+    a.draft.face_outward(FLAT)
+    a.lay(Frame.new(at, finish.turn, UNSTRETCHED), color, finish, CREASE)
+}
+
+pub fn Carver.cylinder(mut a: Carver, radius: f64, height: f64, at: (f64, f64, f64), color: u32, facets: u64, finish: Finish = PLAIN) {
+    let b = if finish.bevel > 0.0 { finish.bevel.min(height * 0.45).min(radius * 0.9) } else { arris_of(height.min(radius)) }
+    if b > CORNER_STEPS[0] {
+        let profile: [(f64, f64); 6] = [
+            (radius - b, 0.0), (radius - b * 0.3, b * 0.3), (radius, b),
+            (radius, height - b), (radius - b * 0.3, height - b * 0.3), (radius - b, height),
+        ]
+        a.lathe(profile, at, color, facets, finish)
+        return
+    }
+    let sides = turned_sides(facets, radius)
+    a.forms.need_circle(sides)
+    a.draft.clear()
+    for (r, z, across, up) in [(radius - b, 0.0f64, 0.0f64, -1.0f64), (radius, b, 1.0, 0.0), (radius, height - b, 1.0, 0.0), (radius - b, height, 0.0, 1.0)] {
+        for (c, s) in a.forms.circles[sides] {
+            a.draft.points.push((c * r, s * r, z))
+            a.draft.normals.push((c * across, s * across, up))
+        }
+    }
+    a.draft.fan(0, sides, false)
+    for ring in 1..4 { a.draft.join((ring - 1) * sides, ring * sides, sides) }
+    a.draft.fan(3 * sides, sides, true)
+    a.needs_sole = false
+    a.lay(Frame.new(at, finish.turn, UNSTRETCHED), color, finish, CREASE)
+}
+
+pub fn Carver.ball(mut a: Carver, radius: f64, at: (f64, f64, f64), color: u32, detail: u64, finish: Finish = PLAIN) {
+    let (slack, least, most, sketched) = BALLS[detail - 1]
+    let is_lumpy = finish.rough.is_some() || finish.look.sways()
+    let sides = if is_lumpy { sketched } else { sides_for(radius * widest(finish.stretch), slack, least, most) }
+    a.forms.need_ball(sides)
+    let wave = a.random() * 20.0
+    let rough = finish.rough ?? 0.0
+    a.draft.clear()
+    for (x, y, z) in a.forms.balls[sides].directions {
+        let r = if rough == 0.0 { radius } else { radius * (1.0 + rough * (x * 3.0 + wave).sin() * (y * 3.0 - wave + z * 2.0).cos()) }
+        a.draft.points.push((x * r, y * r, z * r))
+        a.draft.normals.push((x, y, z))
+    }
+    a.draft.trace(a.forms.balls[sides])
+    a.lay(Frame.new(at, finish.turn, finish.stretch), color, finish, CREASE)
+}
+
+pub fn Carver.tube(mut a: Carver, path: [(f64, f64, f64)], radius: f64, color: u32, facets: u64, finish: Finish = PLAIN) {
+    let count = path.len()
+    let sides = if facets > 4 { sides_for(radius, SLACK, 5, 16) } else { facets }
+    a.forms.need_circle(sides)
+    a.draft.clear()
+    let side = FLAT
+    for i in 0..count {
+        let next = path[if finish.closed { (i + 1) % count } else { std.num.min(count - 1, i + 1) }]
+        let last = path[if finish.closed { (i + count - 1) % count } else if i == 0 { 0 } else { i - 1 }]
+        let ahead = divided((next.0 - last.0, next.1 - last.1, next.2 - last.2))
+        side = divided(if i > 0 { without(side, ahead) } else if ahead.2.abs() > 0.99 { (0.0, ahead.2, -ahead.1) } else { (ahead.1, -ahead.0, 0.0) })
+        let (ax, ay, az) = ahead
+        let (rx, ry, rz) = side
+        let (fx, fy, fz) = (ay * rz - az * ry, az * rx - ax * rz, ax * ry - ay * rx)
+        let (px, py, pz) = path[i]
+        for (circle_c, circle_s) in a.forms.circles[sides] {
+            let (c, s) = (circle_c * radius, circle_s * radius)
+            a.draft.points.push((px + rx * c + fx * s, py + ry * c + fy * s, pz + rz * c + fz * s))
+        }
+    }
+    let first: u64 = if finish.closed { 0 } else { 1 }
+    for i in first..count { a.draft.join((i + count - 1) % count * sides, i * sides, sides) }
+    if !finish.closed {
+        a.draft.fan(0, sides, false)
+        a.draft.fan((count - 1) * sides, sides, true)
+    }
+    a.draft.face_outward(FLAT)
+    a.lay(STILL, color, finish, if sides < 6 { 95.0 } else { 70.0 })
+}
+
+fn divided(d: (f64, f64, f64)) -> (f64, f64, f64) {
+    let long = length(d)
+    let by = if long == 0.0 { 1.0 } else { long }
+    (d.0 / by, d.1 / by, d.2 / by)
+}
+
+fn without(side: (f64, f64, f64), ahead: (f64, f64, f64)) -> (f64, f64, f64) {
+    let lean = dot(side, ahead)
+    (side.0 - ahead.0 * lean, side.1 - ahead.1 * lean, side.2 - ahead.2 * lean)
+}
+
+pub fn Carver.ring(mut a: Carver, radius: f64, thick: f64, at: (f64, f64, f64), color: u32, facets: u64, sides: u64, turn: (f64, f64, f64) = FLAT, arc: f64 = TAU) {
+    let closed = arc >= TAU
+    let needed = (sides_for(radius, SLACK, FACETED, 64).to_f64() * arc.min(TAU) / TAU).ceil().to_u64()
+    let segments = if facets > FACETED { std.num.max(facets, needed) } else { facets }
+    let hoop = path(if closed { segments } else { segments + 1 }) { i =>
+        let angle = i.to_f64() / segments.to_f64() * arc
+        (angle.cos() * radius, angle.sin() * radius, 0.0)
+    }
+    a.at(at, turn) { mut a => a.tube(hoop, thick, color, sides, closed: closed) }
+}
+pub fn Carver.skin(mut a: Carver, left: [(f64, f64, f64)], right: [(f64, f64, f64)], center: (f64, f64, f64), color: u32, finish: Finish = PLAIN) {
+    a.draft.clear()
+    for i in 0..left.len() {
+        for (x, y, z) in [left[i], right[i]] {
+            a.draft.points.push((x, y, z))
+            a.draft.normals.push((x - center.0, y - center.1, (z - center.2) * 0.7))
+        }
+        if i > 0 { a.draft.quad(i * 2 - 2, i * 2 - 1, i * 2 + 1, i * 2) }
+    }
+    a.lay(STILL, color, finish, CREASE)
+}
+
+pub fn Carver.leaf(mut a: Carver, long: f64, width: f64, at: (f64, f64, f64), turn: (f64, f64, f64), tip: u32, base: u32, sway: f64) {
+    let place = Frame.new(at, turn, UNSTRETCHED)
+    for i in 0..LEAF_ROWS {
+        a.draft.clear()
+        for row in [i, i + 1] {
+            let t = row.to_f64() / LEAF_ROWS.to_f64()
+            let w = width * (PI * (t * 0.92 + 0.06).min(1.0)).sin().pow(0.8) * 0.5
+            let drop = -0.3 * long * t * t
+            a.draft.points.append_copy([(-w, long * t, drop + 0.25 * w), (0.0, long * t, drop), (w, long * t, drop + 0.25 * w)])
+        }
+        a.draft.quad(0, 1, 4, 3)
+        a.draft.quad(1, 2, 5, 4)
+        let foot = blend(base, tip, i.to_f64() / LEAF_ROWS.to_f64())
+        a.lay(place, blend(base, tip, (i + 1).to_f64() / LEAF_ROWS.to_f64()), Finish { look: .Sway(sway), foot: .Some(foot) }, 60.0)
+    }
+}
+
+pub fn Carver.write(mut a: Carver, text: str, size: f64, at: (f64, f64, f64), color: u32, turn: (f64, f64, f64), thick: f64) {
+    a.at(at, turn) { mut a =>
+        for line in spelled(text, size) { a.tube([(x, 0.0, z) for (x, z) in line], thick, color, 4) }
+    }
+}
+
+pub fn Carver.print(mut a: Carver, text: str, size: f64, at: (f64, f64, f64), color: u32, turn: (f64, f64, f64), thick: f64) {
+    a.at(at, turn) { mut a =>
+        for line in spelled(text, size) { a.ribbon(line, thick, color) }
+    }
+}
+
+fn Carver.ribbon(mut a: Carver, line: [(f64, f64)], half: f64, color: u32) {
+    a.draft.clear()
+    for i in 0..line.len() {
+        let (x, z) = line[i]
+        let came = if i > 0 { heading(line[i - 1], line[i]) } else { heading(line[i], line[1]) }
+        let goes = if i + 1 < line.len() { heading(line[i], line[i + 1]) } else { came }
+        let (ahead, up) = (came.0 + goes.0, came.1 + goes.1)
+        let reach = 2.0 * half / (ahead * ahead + up * up).max(SHARPEST)
+        a.draft.points.push((x + up * reach, 0.0, z - ahead * reach))
+        a.draft.points.push((x - up * reach, 0.0, z + ahead * reach))
+        if i > 0 { a.draft.quad(i * 2 - 2, i * 2, i * 2 + 1, i * 2 - 1) }
+    }
+    a.lay(STILL, color, PLAIN, CREASE)
+}
+
+fn heading(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    let (ahead, up) = (to.0 - from.0, to.1 - from.1)
+    let long = ahead.hypot(up)
+    (ahead / long, up / long)
+}
+
+pub fn Carver.sheet(mut a: Carver, rows: [Vec<(f64, f64, f64)>], inside: (f64, f64, f64), smooth: f64, skin_of: (u64, u64) -> Skin) {
+    let across = rows[0].len()
+    a.draft.clear()
+    for row in rows { a.draft.points.append_copy(row) }
+    for row in 0..rows.len() - 1 {
+        for column in 0..across - 1 {
+            let low = row * across + column
+            let corners = [low, low + 1, low + across + 1, low + across]
+            let first = a.draft.corners.len()
+            for i in 0..4u64 {
+                if !a.draft.is_same(corners[i], corners[(i + 3) % 4]) { a.draft.corner(corners[i]) }
+            }
+            if a.draft.corners.len() < first + 3 {
+                a.draft.corners.truncate(first)
+                continue
+            }
+            a.draft.close()
+            let skin = skin_of(row, column)
+            a.draft.skins.push((skin.color, skin.look.code(mut a.dice, false, 0)))
+        }
+    }
+    a.draft.face_outward(inside)
+    a.lay(STILL, 0, PLAIN, smooth)
+}
+
+fn Carver.lay(mut a: Carver, place: Frame, color: u32, finish: Finish, crease: f64) {
+    let grain = if finish.look is .Of(_) { a.draft.longest_side() } else { FLAT }
+    a.lay_grained(place, color, finish, crease, grain)
+}
+
+fn Carver.lay_grained(mut a: Carver, place: Frame, color: u32, finish: Finish, crease: f64, grain: (f64, f64, f64)) {
+    let world = a.stack[a.stack.len() - 1].times(place)
+    let half: Half = if a.is_mirrored { a.draft.halve(world) } else { .Whole }
+    if half == .Right { return }
+    let stroke = Stroke {
+        world, local: place, color, foot: finish.foot, smooth: finish.smooth ?? crease, is_cut: half == .Cut,
+        code: finish.look.code(mut a.dice, a.is_good, grain_along(world.turns(grain))),
+    }
+    if a.onto_trim {
+        a.trimming.add(mut a.weld, a.draft, stroke)
+    } else if half == .Whole {
+        a.body.add(mut a.weld, a.draft, stroke)
+    } else {
+        a.half.add(mut a.weld, a.draft, stroke)
+    }
+}
+
+pub fn Carver.build(mut a: Carver) -> Model {
+    if !a.half.spots.is_empty() { a.body.reflect(a.half) }
+    let model = a.body.pack(a.reach)
+    if !a.trimming.spots.is_empty() { model.join(a.trimming.pack(0.0), STILL) }
+    model
+}

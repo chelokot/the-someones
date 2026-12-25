@@ -1,0 +1,135 @@
+namespace people
+
+@derive(Copy) struct Case { center: V3, half: V3, turn: f64 }
+
+fn make_case(mut form: Form, box: Case, paint: Paint) {
+    let Case { center, half, turn } = box
+    let columns = turns(20)
+    let rings = Rings.new()
+    for t in steps(-1.0, 1.0, 8) {
+        let up = signed((t * PI / 2.0).sin(), 0.6)
+        let round = most(0.001, (t * PI / 2.0).cos()).pow(0.34)
+        rings.add(columns) { a =>
+            let (x, z) = (signed(a.sin(), 0.5) * half.x * round, signed(a.cos(), 0.62) * half.z * round)
+            v3(center.x + x * turn.cos() + z * turn.sin(), center.y + up * half.y, center.z - x * turn.sin() + z * turn.cos())
+        }
+    }
+    rings.close()
+    form.sheet(move rings, paint)
+}
+
+fn Tailor.make_scarf(tailor: Tailor, mut form: Form) {
+    let color = tailor.body.look.scarf_color
+    let wool = Paint { fabric: .Knit, ..on_torso(color) }
+    collar_band(mut form, 0.086, 1.352, 0.027, 0.0235, wool, 0.01)
+    collar_band(mut form, 0.0885, 1.331, 0.022, 0.0225, Paint { color: blend(color, NIGHT, 0.05), ..wool }, 0.016)
+    for (x, end, lift, shade) in [(0.056f64, 1.055f64, 0.0135f64, 0.0f64), (0.022, 1.13, 0.0095, 0.07)] {
+        tailor.strip(mut form, [(x, 1.325), (x + 0.004, end)], 0.0275, lift, Paint { color: blend(color, NIGHT, shade), ..wool }, false)
+        for across in [-0.018f64, -0.006, 0.006, 0.018] {
+            tailor.strip(mut form, [(x + 0.004 + across, end + 0.004), (x + 0.005 + across, end - 0.024)], 0.0042, 0.007, wool, false)
+        }
+    }
+}
+
+fn Tailor.make_backpack(tailor: Tailor, mut form: Form) {
+    let Tailor { body, cut, .. } = tailor
+    let look = body.look
+    let top = look.backpack_top()
+    let (low, deep, wide) = (BACKPACK_LOW, BACKPACK_DEEP, BACKPACK_WIDE)
+    let tall = (top - low) / 2.0
+    let back = 0.0
+    for height in steps(low, top, 6) { back = least(back, tailor.slice(height, 0.0).at(PI).z) }
+    let canvas = Paint { color: look.bag_color, hold: .Rigid(.Spine) }
+    let dark = blend(look.bag_color, NIGHT, 0.22)
+    make_case(mut form, Case { center: v3(0.0, (low + top) / 2.0, back - deep / 2.0 + 0.006), half: v3(wide, tall, deep / 2.0), turn: 0.0 }, canvas)
+    make_case(mut form, Case { center: v3(0.0, low + tall * 0.62, back - deep), half: v3(wide * 0.76, tall * 0.48, 0.026), turn: 0.0 }, Paint { color: blend(look.bag_color, 0xffffff, 0.12), ..canvas })
+    let zip = [v3(t * wide * 0.62, low + tall * 0.88, back - deep - 0.026) for t in steps(-1.0, 1.0, 10)]
+    form.even_tube(zip, 0.0034, 6, Paint { color: dark, ..canvas })
+    form.tube([v3(0.0, low + tall * 0.87, back - deep - 0.029), v3(0.0, low + tall * 0.72, back - deep - 0.03)], [0.0042, 0.0032], 6, Paint { color: BRASS, fabric: .Gloss, ..canvas })
+    let handle = [v3(a.cos() * 0.026, top - 0.004 + a.sin() * 0.024, back - deep * 0.3) for a in steps(0.0, PI, 8)]
+    form.even_tube(handle, 0.0052, 6, Paint { color: dark, ..canvas })
+    for side in SIDES {
+        tailor.strap(mut form, side * 0.104, 1.03, top - 0.035, 0.0165, 0.0065, on_torso(dark))
+        let under: Vec<V3> = []
+        for turn in steps(0.62, PI - 0.62, 12) {
+            let point = body.torso(1.03 - 0.055 * ((turn - 0.62) / 1.9 * HALF_PI).sin(), cut.ease(1.0) + 0.002, turn)
+            under.push(v3(side * point.x, point.y, point.z))
+        }
+        form.even_ribbon(under, 0.0075, 6, on_torso(dark), 0.4, [v3(point.x, 0.0, point.z).unit() for point in under])
+    }
+}
+
+fn Tailor.make_satchel(tailor: Tailor, mut form: Form) {
+    let Tailor { body, cut, .. } = tailor
+    let color = body.look.bag_color
+    let turn = -2.35
+    let hang = tailor.slice(0.86, 0.027).at(turn)
+    let canvas = Paint { color, hold: .Rigid(.Body) }
+    make_case(mut form, Case { center: v3(hang.x, 0.835, hang.z), half: v3(0.082, 0.058, 0.027), turn }, canvas)
+    let (out, side) = (v3(turn.sin(), 0.0, turn.cos()), v3(turn.cos(), 0.0, -turn.sin()))
+    let flap = Rings.new()
+    for (height, away) in pairs([(0.893, 0.004), (0.8935, 0.02), (0.888, 0.0295), (0.862, 0.031), (0.842, 0.031), (0.838, 0.026)]) {
+        flap.add(steps(-0.079, 0.079, 10)) { across => v3(hang.x, height, hang.z).along(side, across).along(out, away) }
+    }
+    form.open_sheet(move flap, Paint { color: blend(color, NIGHT, 0.14), ..canvas })
+    let clasp = v3(hang.x, 0.852, hang.z)
+    form.even_tube([clasp.along(out, 0.031), clasp.along(out, 0.036)], 0.0085, 10, Paint { color: BRASS, fabric: .Gloss, ..canvas })
+    let strap = on_torso(blend(color, NIGHT, 0.24))
+    let (shoulder, hip) = (0.1f64, -0.142f64)
+    tailor.strap(mut form, shoulder, 1.2, 1.2, 0.0115, 0.0052, strap)
+    for (low, end, is_back) in [(0.93f64, hip - 0.012, false), (0.905, hip + 0.03, true)] {
+        tailor.strip(mut form, [(mix(shoulder, end, t * t), mix(mix(1.205, 1.1, t), mix(1.1, low, t), t)) for t in steps(0.0, 1.0, 9)], 0.0115, 0.0052, strap, is_back)
+    }
+    let round = steps(-1.05, turn + 0.25, 8)
+    let belt = [body.torso(0.93 - 0.028 * (i.to_f64() / 8.0), cut.ease(0.92) + 0.0015, round[i]) for i in 0..9]
+    form.even_ribbon(belt, 0.0115, 6, strap, 0.45, [v3(point.x, 0.0, point.z).unit() for point in belt])
+}
+
+fn star() -> Vec<(f64, f64)> {
+    let points = turns(10)
+    [(points[i].sin() * if i % 2 == 1 { 0.0095 } else { 0.02 }, points[i].cos() * if i % 2 == 1 { 0.0095 } else { 0.02 }) for i in 0..10]
+}
+
+fn heart() -> Vec<(f64, f64)> {
+    [(a.sin() * a.sin() * a.sin() * 0.0175, (13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos()) * 0.00108) for a in turns(22)]
+}
+
+fn leaf() -> Vec<(f64, f64)> { [(a.sin() * 0.0105 * (0.6 + 0.4 * (a / 2.0).cos() * (a / 2.0).cos()), a.cos() * 0.02) for a in turns(18)] }
+
+@derive(Copy) struct Pinned { point: V3, right: V3, up: V3, out: V3 }
+
+fn Pinned.at(pinned: Pinned, x: f64, y: f64, lift: f64) -> V3 { pinned.point.along(pinned.right, x).along(pinned.up, y).along(pinned.out, lift) }
+
+fn Tailor.make_pin(tailor: Tailor, mut form: Form) {
+    let pin = tailor.body.look.pin
+    let (color, outline) = match pin {
+        .Without => { return },
+        .Star => (0xe2a63du32, star()),
+        .Heart => (0xd4504au32, heart()),
+        .Smile => (0xf2c744u32, hoop(0.0, 0.0, 0.0175, 0.0175)),
+        .Leaf => (0x5c8468u32, leaf()),
+    }
+    let Spot { point, out } = tailor.place(-0.066, 1.158, false)
+    let right = v3(0.0, 1.0, 0.0).cross(out).unit()
+    let pinned = Pinned { point, right, up: out.cross(right), out }
+    let plate = Rings.new()
+    for (scale, lift) in pairs([(1.1, 0.0), (1.1, 0.0062), (1.0, 0.0078), (0.9, 0.0088)]) {
+        plate.add_ring([pinned.at(at.0 * scale, at.1 * scale, lift) for at in outline])
+    }
+    plate.close_high()
+    let rim = blend(color, NIGHT, 0.35)
+    form.sew(move plate, Paint { fabric: .Gloss, ..on_torso(color) }, .Bands([rim, rim, color, color]), false)
+    if pin != .Smile { return }
+    let ink = on_torso(0x22252c)
+    for side in SIDES { form.even_tube([pinned.at(side * 0.0058, 0.005, 0.008), pinned.at(side * 0.0058, 0.005, 0.0098)], 0.0023, 6, ink) }
+    form.even_tube([pinned.at(t * 0.0085, mix(-0.0085, -0.003, t * t), 0.009) for t in steps(-1.0, 1.0, 6)], 0.0015, 5, ink)
+}
+
+fn make_extras(mut form: Form, body: Body, has_hat: bool) {
+    let look = body.look
+    let tailor = Tailor { body, cloth: on_torso(look.outer_color), cut: look.outermost_cut(), sews_sleeves: false }
+    if look.has_scarf { tailor.make_scarf(mut form) }
+    match look.bag { .Without => {}, .Backpack => tailor.make_backpack(mut form), .Satchel => tailor.make_satchel(mut form) }
+    tailor.make_pin(mut form)
+    make_headphones(mut form, look, has_hat)
+}

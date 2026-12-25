@@ -1,0 +1,230 @@
+namespace people
+
+const CROWN_MIDDLE: f64 = NECK_BASE + 0.135
+const STRAW: u32 = 0xe3c580
+const PRESSED: f64 = 0.95
+const HIDDEN_FROM: f64 = 0.02
+
+@derive(Copy)
+struct Crown { wide: f64, long: f64, tall: f64, roundness: f64, level: f64, tilt: f64, shelter: f64 }
+
+fn Hat.crown(hat: Hat) -> Option<Crown> {
+    match hat {
+        .Without => .None,
+        .Beanie => .Some(Crown { wide: 0.133, long: 0.13, tall: 0.15, roundness: 1.0, level: 0.158, tilt: 0.3, shelter: 0.03 }),
+        .Cap => .Some(Crown { wide: 0.13, long: 0.129, tall: 0.133, roundness: 0.88, level: 0.17, tilt: 0.15, shelter: 0.03 }),
+        .Bucket => .Some(Crown { wide: 0.128, long: 0.127, tall: 0.128, roundness: 0.5, level: 0.186, tilt: 0.1, shelter: 0.07 }),
+        .Straw => .Some(Crown { wide: 0.129, long: 0.128, tall: 0.136, roundness: 0.6, level: 0.186, tilt: 0.08, shelter: 0.05 }),
+    }
+}
+
+fn Crown.height_over(crown: Crown, point: V3) -> f64 { point.y - NECK_BASE - crown.level - crown.tilt * point.z }
+
+fn Crown.point(crown: Crown, turn: f64, rise: f64, lift: f64) -> V3 {
+    let flat = rise.cos().pow(crown.roundness)
+    let up = sign(rise) * rise.sin().abs().pow(crown.roundness)
+    v3(turn.sin() * (crown.wide + lift) * flat, CROWN_MIDDLE + up * (crown.tall + lift), turn.cos() * (crown.long + lift) * flat)
+}
+
+fn Crown.edge(crown: Crown, turn: f64) -> f64 {
+    let (low, high) = (-0.7f64, 1.2f64)
+    for _ in 0..16 {
+        let middle = (low + high) / 2.0
+        if crown.height_over(crown.point(turn, middle, 0.0)) < 0.0 { low = middle } else { high = middle }
+    }
+    low
+}
+
+fn Crown.press(crown: Crown, point: V3) -> V3 {
+    let share = smooth(-crown.shelter, 0.0, crown.height_over(point))
+    if share == 0.0 { return point }
+    let rise = most(0.0, point.y - CROWN_MIDDLE)
+    let power = 2.0 / crown.roundness
+    let reach = ((point.x / crown.wide).hypot(point.z / crown.long).pow(power) + (rise / crown.tall).pow(power)).pow(crown.roundness / 2.0)
+    let scale = mix(1.0, least(1.0, PRESSED / reach), share)
+    v3(point.x * scale, point.y - rise * (1.0 - scale), point.z * scale)
+}
+
+const HAT_HEIGHT: f64 = 0.235
+const TUCKED_BELOW: f64 = 0.05
+const HAT_MARGIN: f64 = 0.01
+
+@derive(Copy) struct Borrowed { wide: f64, long: f64, tall: f64, brim: f64 }
+
+fn Height.borrowed_hat(height: Height) -> Borrowed {
+    let scale = height.scale()
+    Borrowed { wide: 0.112 / scale, long: 0.128 / scale, tall: 0.085 / scale, brim: NECK_BASE + HAT_HEIGHT / scale - HAT_MARGIN }
+}
+
+fn Borrowed.press(hat: Borrowed, point: V3) -> V3 {
+    let tucked = smooth(hat.brim - TUCKED_BELOW, hat.brim, point.y)
+    let reach = (point.x / hat.wide).hypot(point.z / hat.long)
+    if tucked == 0.0 || reach == 0.0 { return point }
+    let height = least(most(0.0, point.y - hat.brim), hat.tall + HAT_MARGIN)
+    let up = height / hat.tall
+    let share = mix(1.0, least(1.0, (1.0 - 0.3 * up * up) / reach), tucked)
+    v3(point.x * share, least(point.y, hat.brim + height), point.z * share)
+}
+
+@derive(Copy) enum Press { Loose, Hat(Crown), Borrowed(Borrowed), Headphones }
+
+fn Press.at(press: Press, point: V3) -> V3 {
+    match press { .Loose => point, .Hat(crown) => crown.press(point), .Borrowed(hat) => hat.press(point), .Headphones => press_headphones(point) }
+}
+
+enum Cover { Bare, Hat(Crown), Coat(CoatCover) }
+
+fn Cover.over(cover: Cover, ring: [V3]) -> Vec<bool> {
+    match cover {
+        .Bare => Vec.filled<bool>(ring.len(), false),
+        .Hat(crown) => [crown.height_over(point) > HIDDEN_FROM for point in ring],
+        .Coat(coat) => [coat.hides(point) for point in ring],
+    }
+}
+
+@derive(Copy) struct Hatter { crown: Crown, felt: Paint }
+
+fn Hatter.shaded(hatter: Hatter, share: f64) -> Paint { Paint { color: blend(hatter.felt.color, NIGHT, share), ..hatter.felt } }
+
+fn Hatter.ring(hatter: Hatter, columns: [f64], share: f64, lift: f64) -> Vec<V3> {
+    [hatter.crown.point(turn, mix(hatter.crown.edge(turn), HALF_PI, share), lift) for turn in columns]
+}
+
+fn Hatter.dome(hatter: Hatter, mut form: Form, paint: Paint) {
+    let columns = turns(26)
+    let rings = Rings.new()
+    rings.add_ring(hatter.ring(columns, 0.12, -0.006))
+    for share in [0.0f64, 0.16, 0.34, 0.52, 0.7, 0.85, 0.95] { rings.add_ring(hatter.ring(columns, share, 0.0)) }
+    rings.close_high()
+    form.sheet(move rings, paint)
+}
+
+fn Hatter.band(hatter: Hatter, mut form: Form, high: f64, lift: f64, paint: Paint) {
+    let columns = turns(32)
+    let rings = Rings.new()
+    for (share, out) in pairs([(0.0, 0.0), (0.0, lift), (high, lift), (high, 0.0)]) { rings.add_ring(hatter.ring(columns, share, out)) }
+    form.sheet(move rings, paint)
+}
+
+fn Hatter.brim(hatter: Hatter, mut form: Form, outs: [f64], fall: (f64, f64) -> f64, paint: Paint) {
+    let columns = turns(30)
+    let edge = hatter.ring(columns, 0.02, -0.003)
+    let rings = Rings.new()
+    for (out, thick) in there_and_back(outs, 0.005) {
+        rings.add_each(columns) { turn, i => v3(edge[i].x + turn.sin() * out, edge[i].y - fall(out, turn) - thick, edge[i].z + turn.cos() * out) }
+    }
+    form.sheet(move rings, paint)
+}
+
+fn there_and_back(outs: [f64], thick: f64) -> Vec<(f64, f64)> {
+    let path = [(out, 0.0) for out in outs]
+    for i in 0..outs.len() { path.push((outs[outs.len() - 1 - i], thick)) }
+    path
+}
+
+fn Hatter.beanie(hatter: Hatter, mut form: Form) {
+    let felt = hatter.felt
+    hatter.dome(mut form, Paint { fabric: .Knit, ..felt })
+    let columns = turns(48)
+    let fold = Rings.new()
+    for (share, lift) in pairs([(0.0, 0.0), (-0.02, 0.009), (0.02, 0.0125), (0.19, 0.0125), (0.22, 0.002)]) {
+        let ring = hatter.ring(columns, share, lift)
+        fold.add_each(columns) { _, i => if i % 2 == 1 { ring[i] } else { v3(ring[i].x * 0.982, ring[i].y, ring[i].z * 0.982) } }
+    }
+    form.sheet(move fold, hatter.shaded(0.07))
+    form.swollen_ball(v3(0.0, CROWN_MIDDLE + 0.168, 0.0), v3(0.036, 0.033, 0.036), 7, 12, Paint { color: blend(felt.color, 0xf5efe2, 0.55), fabric: .Knit, ..felt }) { out =>
+        1.0 + 0.09 * (out.x.atan2(out.z) * 5.0 + out.y * 9.0).sin()
+    }
+}
+
+fn Hatter.cap(hatter: Hatter, mut form: Form) {
+    hatter.dome(mut form, hatter.felt)
+    hatter.band(mut form, 0.05, 0.0018, hatter.shaded(0.12))
+    for turn in spread(PI / 6.0, PI / 6.0 + PI * 5.0 / 3.0, 6) {
+        let seam = [hatter.crown.point(turn, mix(hatter.crown.edge(turn), HALF_PI, share), 0.0004) for share in steps(0.06, 0.95, 6)]
+        form.even_tube(seam, 0.0018, 3, hatter.shaded(0.2))
+    }
+    form.ball(v3(0.0, CROWN_MIDDLE + 0.133, 0.0), v3(0.011, 0.006, 0.011), 4, 10, hatter.shaded(0.12))
+    let columns = spread(-1.05, 1.05, 15)
+    let root = hatter.ring(columns, 0.01, -0.002)
+    let visor = there_and_back([0.0, 0.03, 0.062, 0.088], 0.0055)
+    visor.push((0.0, 0.0))
+    let rings = Rings.new()
+    for (out, thick) in visor {
+        rings.add_each(columns) { turn, i =>
+            let at = root[i]
+            let reach = out * (turn / 1.05 * HALF_PI).cos().pow(0.55)
+            v3(at.x * (1.0 + reach * 0.9), at.y - thick - reach * 0.16 - reach * at.x * at.x * 24.0, at.z + reach)
+        }
+    }
+    form.open_sheet(move rings, hatter.shaded(0.12))
+}
+
+fn make_hat(mut form: Form, hat: Hat, crown: Crown, color: u32) {
+    let hatter = Hatter { crown, felt: on_head(color, .Cloth) }
+    let straw = on_head(STRAW, .Knit)
+    match hat {
+        .Without => {},
+        .Beanie => hatter.beanie(mut form),
+        .Cap => hatter.cap(mut form),
+        .Bucket => {
+            hatter.dome(mut form, hatter.felt)
+            hatter.band(mut form, 0.05, 0.002, hatter.shaded(0.14))
+            hatter.brim(mut form, [0.0, 0.014, 0.032, 0.05], { out, _ => out * 0.85 }, hatter.shaded(0.05))
+        },
+        .Straw => {
+            hatter.dome(mut form, straw)
+            hatter.band(mut form, 0.26, 0.0035, hatter.felt)
+            hatter.brim(mut form, [0.0, 0.03, 0.065, 0.1], { out, turn => out * (0.1 + 0.12 * (turn * 2.0).cos()) }, straw)
+        },
+    }
+}
+
+const BAND_BACK: f64 = -0.012
+const EAR_HEIGHT: f64 = 0.101
+const EAR_OUT: f64 = 0.119
+const BAND_WIDE: f64 = 0.134
+const BAND_TALL: f64 = 0.166
+const GROOVE: f64 = 0.0085
+
+fn press_headphones(point: V3) -> V3 {
+    let rise = point.y - NECK_BASE - EAR_HEIGHT
+    let away = point.z - BAND_BACK
+    let reach = (point.x / (BAND_WIDE - GROOVE)).hypot(most(0.0, rise) / (BAND_TALL - GROOVE))
+    let along_band = if rise > 0.0 && reach > 1.0 { smooth(0.034, 0.016, away.abs()) } else { 0.0 }
+    let share = mix(1.0, 1.0 / most(1.0, reach), along_band)
+    let under_cup = smooth(0.056, 0.042, rise.hypot(away))
+    let flat = point.x * share
+    v3(mix(flat, sign(point.x) * least(flat.abs(), EAR_OUT), under_cup), point.y + rise * (share - 1.0), point.z)
+}
+
+fn make_pair(mut form: Form, band: [V3], cups: [Spot], paint: Paint) {
+    let last = band.len() - 1
+    let outs = [band_out(band[std.num.min(last, i + 1)].minus(band[if i == 0 { 0 } else { i - 1 }])) for i in 0..=last]
+    let gloss = Paint { fabric: .Gloss, ..paint }
+    form.even_ribbon(band, 0.0125, 8, gloss, 0.42, outs)
+    let across = Vec.filled<V3>(4, v3(0.0, 0.0, 1.0))
+    for Spot { point, out } in cups {
+        let pad = [point.along(out, away) for away in [0.0f64, 0.004, 0.017, 0.0205]]
+        form.ribbon(pad, [0.031, 0.036, 0.036, 0.031], 18, Paint { color: blend(paint.color, NIGHT, 0.55), ..paint }, 1.0, across)
+        let shell = [point.along(out, away) for away in [0.0185f64, 0.021, 0.031, 0.0345]]
+        form.ribbon(shell, [0.033, 0.0345, 0.032, 0.025], 18, gloss, 1.0, across)
+    }
+}
+
+fn band_out(way: V3) -> V3 {
+    let length = way.size()
+    if way.z.abs() > 0.6 * length || way.y.abs() < 0.05 * length { v3(0.0, 1.0, 0.001) } else { v3(way.y / length, -way.x / length, way.z / length) }
+}
+
+fn make_headphones(mut form: Form, look: Look, is_around_neck: bool) {
+    if !look.has_headphones { return }
+    if is_around_neck {
+        let band = [v3((PI + t * 2.2).sin() * 0.112, 1.352 - 0.03 * t.abs() * t * t, (PI + t * 2.2).cos() * 0.112 - 0.012) for t in steps(-1.0, 1.0, 20)]
+        let cups = [Spot { point: v3(side * 0.074, 1.306, 0.082), out: v3(side * 0.35, 0.2, 0.915) } for side in SIDES]
+        return make_pair(mut form, band, cups, on_torso(look.headphones_color))
+    }
+    let band = [v3((t * PI / 2.0).sin() * BAND_WIDE, NECK_BASE + EAR_HEIGHT + (t * PI / 2.0).cos() * BAND_TALL, BAND_BACK) for t in steps(-1.0, 1.0, 24)]
+    let cups = [Spot { point: v3(side * EAR_OUT, NECK_BASE + EAR_HEIGHT, BAND_BACK), out: v3(side, 0.0, 0.0) } for side in SIDES]
+    make_pair(mut form, band, cups, on_head(look.headphones_color, .Cloth))
+}

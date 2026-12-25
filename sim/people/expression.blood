@@ -1,0 +1,88 @@
+namespace people
+
+const BLINK: f64 = 0.17
+const EYE_WIDEST: f64 = 0.55
+const EYE_HIGHEST: f64 = 0.25
+const EYE_SHARE: f64 = 0.075
+const HEAD_WIDEST: f64 = 1.05
+const HEAD_HIGHEST: f64 = 0.4
+const HEAD_SHARE: f64 = 0.85
+const HEAD_PACE: f64 = 5.0
+const SMILES_FOR: f64 = 1.6
+const SQUINT: f64 = 0.16
+const LID_TRAVEL: f64 = LASH_HEIGHT * 2.2
+const LID_LIFT: f64 = 0.005
+const FURTHEST_GLANCE: f64 = 2.2
+
+@derive(Copy) struct Glance { turn: f64, tilt: f64 }
+
+const AHEAD_OF_ONESELF: Glance = Glance { turn: 0.0, tilt: 0.0 }
+
+struct Expression {
+    dice: Dice,
+    head: Glance,
+    gaze: Glance,
+    dart: Glance,
+    blinked: f64,
+    until_blink: f64,
+    until_dart: f64,
+    pleased_for: f64,
+    smile: f64,
+    voice: f64,
+}
+
+fn Expression.new(identity: str) -> Expression {
+    let dice = Dice.of(identity)
+    let until_blink = dice.roll() * 4.4
+    Expression {
+        dice, head: AHEAD_OF_ONESELF, gaze: AHEAD_OF_ONESELF, dart: AHEAD_OF_ONESELF, blinked: std.f64.INFINITY, until_blink, until_dart: 0.0,
+        pleased_for: 0.0, smile: 0.0, voice: 0.0,
+    }
+}
+
+fn eased(from: f64, to: f64, rate: f64, dt: f64) -> f64 { mix(from, to, 1.0 - (-rate * dt).exp()) }
+
+fn glance_at(point: V3, skeleton: Skeleton, root: V3) -> Option<Glance> {
+    let body = skeleton.body_frame(root)
+    let head = body.point(skeleton.joints[Bone.Spine.slot()].frame().point(skeleton.neck.frame().point(skeleton.rest.joint(.Head))))
+    let away = point.minus(head)
+    let turn = turn_between(body.ahead.x.atan2(body.ahead.z), away.x.atan2(away.z))
+    if turn.abs() > FURTHEST_GLANCE { return .None }
+    .Some(Glance { turn, tilt: -away.y.atan2(away.x.hypot(away.z)) })
+}
+
+fn Expression.turn_head(mut face: Expression, mut skeleton: Skeleton, wanted: Glance, freedom: f64, dt: f64) {
+    face.head.tilt = eased(face.head.tilt, held(wanted.tilt * HEAD_SHARE, -HEAD_HIGHEST, HEAD_HIGHEST) * freedom, HEAD_PACE, dt)
+    face.head.turn = eased(face.head.turn, held(wanted.turn * HEAD_SHARE, -HEAD_WIDEST, HEAD_WIDEST) * freedom, HEAD_PACE, dt)
+    skeleton.joints[Bone.Head.slot()].turn = Turn.xyz(face.head.tilt, face.head.turn, 0.0)
+}
+
+fn Expression.step(mut face: Expression, mut skeleton: Skeleton, glance: Option<Glance>, voice: f64, is_pleased: bool, is_asleep: bool, dt: f64) {
+    face.until_dart -= dt
+    if face.until_dart <= 0.0 {
+        face.until_dart = 0.9 + face.dice.roll() * 2.8
+        face.dart = Glance { turn: (face.dice.roll() * 2.0 - 1.0) * 0.28, tilt: (face.dice.roll() * 2.0 - 1.0) * 0.1 }
+    }
+    let aim = match glance { .Some(at) => Glance { turn: at.turn - face.head.turn, tilt: at.tilt - face.head.tilt }, .None => face.dart }
+    face.gaze.turn = eased(face.gaze.turn, held(aim.turn, -EYE_WIDEST, EYE_WIDEST) * EYE_SHARE, 26.0, dt)
+    face.gaze.tilt = eased(face.gaze.tilt, held(aim.tilt, -EYE_HIGHEST, EYE_HIGHEST) * EYE_SHARE, 26.0, dt)
+
+    face.pleased_for = if is_pleased { SMILES_FOR } else { face.pleased_for - dt }
+    face.smile = eased(face.smile, if face.pleased_for > 0.0 { 1.0 } else { 0.0 }, 6.0, dt)
+    face.until_blink -= dt
+    face.blinked += dt
+    if face.until_blink <= 0.0 {
+        face.blinked = 0.0
+        face.until_blink = if face.dice.roll() < 0.18 { BLINK * 1.6 } else { 1.8 + face.dice.roll() * 4.4 }
+    }
+    let blink = if face.blinked < BLINK { (face.blinked / BLINK * PI).sin() } else { 0.0 }
+    let shut = most(most(if is_asleep { 1.0 } else { 0.0 }, face.smile * SQUINT), blink)
+    face.voice = eased(face.voice, voice, 20.0, dt)
+
+    skeleton.joints[Bone.Gaze.slot()].turn = Turn.xyz(face.gaze.tilt, face.gaze.turn, 0.0)
+    skeleton.are_eyes_seen = shut < 0.6
+    skeleton.joints[Bone.Smile.slot()].scale = v3(1.0 + face.smile * 0.2, 1.0 + face.smile * 0.75, 1.0)
+    skeleton.joints[Bone.Lashes.slot()].at = v3(0.0, EYE_HEIGHT - shut * LID_TRAVEL, shut * LID_LIFT)
+    skeleton.joints[Bone.Mouth.slot()].scale = v3(0.55 + face.voice * 0.6, 0.2 + face.voice * 1.25, 0.5)
+    skeleton.is_mouth_seen = face.voice > 0.04
+}

@@ -1,0 +1,139 @@
+namespace people
+
+const PRINT_SIZE: f64 = 0.086
+const PRINT_HEIGHT: f64 = 1.095
+const PRINT_LIFT: f64 = 0.0022
+
+fn oval(x: f64, y: f64, wide: f64, tall: f64) -> Vec<(f64, f64)> { [(x + turn.sin() * wide, y + turn.cos() * tall) for turn in turns(14)] }
+
+fn disc(x: f64, y: f64, wide: f64) -> Vec<(f64, f64)> { oval(x, y, wide, wide) }
+
+fn hoop(x: f64, y: f64, wide: f64, tall: f64) -> Vec<(f64, f64)> { [(x + turn.sin() * wide, y + turn.cos() * tall) for turn in turns(18)] }
+
+fn Look.shows_print(look: Look) -> bool { look.top is .Tee | .Knit && look.bottom != .Overalls && look.outer is .Without | .Denim }
+
+@derive(Copy) struct Printer { tailor: Tailor, ink: u32, deep: u32, pale: u32, cloth: u32 }
+
+fn Printer.patch(printer: Printer, mut form: Form, outline: [(f64, f64)], color: u32, layer: f64) {
+    let tailor = printer.tailor
+    let (x, y) = (0.0f64, 0.0f64)
+    for (across, up) in outline {
+        x += across
+        y += up
+    }
+    x = x / outline.len().to_f64()
+    y = y / outline.len().to_f64()
+    let rings = Rings.new()
+    for (scale, lift) in pairs([(1.0, -0.001), (1.0, PRINT_LIFT * layer), (0.5, PRINT_LIFT * layer)]) {
+        let ring: Vec<V3> = []
+        for (across, up) in outline {
+            let spot = tailor.place((x + (across - x) * scale) * PRINT_SIZE, PRINT_HEIGHT + (y + (up - y) * scale) * PRINT_SIZE, false)
+            ring.push(spot.point.along(spot.out, lift))
+        }
+        rings.add_ring(ring)
+    }
+    rings.close_high()
+    form.sheet(move rings, on_torso(color))
+}
+
+fn Printer.line(printer: Printer, mut form: Form, path: [(f64, f64)], width: f64, color: u32, layer: f64) {
+    printer.tailor.strip(mut form, [(at.0 * PRINT_SIZE, PRINT_HEIGHT + at.1 * PRINT_SIZE) for at in path], width * PRINT_SIZE, PRINT_LIFT * layer, on_torso(color), false)
+}
+
+fn Tailor.print(tailor: Tailor, mut form: Form) {
+    let look = tailor.body.look
+    if !look.shows_print() { return }
+    let (ink, cloth) = (look.top_accent, look.top_color)
+    let (deep, pale) = (blend(ink, cloth, 0.42), blend(ink, 0xffffff, 0.6))
+    let printer = Printer { tailor, ink, deep, pale, cloth }
+    match look.print {
+        .Without => {},
+        .Sunshine => {
+            printer.patch(mut form, disc(0.0, 0.0, 0.44), ink, 1.0)
+            for turn in turns(9) { printer.line(mut form, [(turn.sin() * 0.62, turn.cos() * 0.62), (turn.sin() * 0.98, turn.cos() * 0.98)], 0.075, ink, 1.0) }
+        },
+        .Waves => {
+            for (up, shift, color) in [(0.5f64, 0.0f64, pale), (0.0, 0.9, ink), (-0.5, 1.8, deep)] {
+                printer.line(mut form, [(x, up + 0.17 * (x * 7.0 + shift).sin()) for x in steps(-1.0, 1.0, 16)], 0.1, color, 1.0)
+            }
+        },
+        .Peaks => {
+            printer.patch(mut form, disc(0.5, 0.62, 0.22), pale, 1.0)
+            printer.patch(mut form, [(0.02, -0.6), (0.56, 0.2), (1.08, -0.6)], deep, 1.0)
+            printer.patch(mut form, [(-1.08, -0.6), (-0.28, 0.72), (0.52, -0.6)], ink, 1.7)
+            printer.patch(mut form, [(-0.52, 0.32), (-0.28, 0.72), (-0.04, 0.32), (-0.18, 0.2), (-0.28, 0.32), (-0.4, 0.18)], pale, 2.4)
+        },
+        .Mushroom => {
+            printer.patch(mut form, [(-0.2, 0.05), (0.2, 0.05), (0.26, -0.72), (0.0, -0.82), (-0.26, -0.72)], pale, 1.0)
+            let cap = [((t * PI / 2.0).sin() * 0.86, (t * PI / 2.0).cos() * 0.86 - 0.04) for t in steps(-1.0, 1.0, 12)]
+            cap.push((0.0, -0.12))
+            printer.patch(mut form, cap, ink, 1.7)
+            for (x, y, size) in triples([(-0.42, 0.24, 0.13), (0.06, 0.5, 0.16), (0.46, 0.18, 0.11)]) { printer.patch(mut form, disc(x, y, size), pale, 2.4) }
+        },
+        .Cat => {
+            let face = [(-(t * 2.45).sin() * 0.78, -0.12 - (t * 2.45).cos() * 0.62) for t in steps(-1.0, 1.0, 14)]
+            for ear in pairs([(-0.66, 0.88), (-0.24, 0.5), (0.24, 0.5), (0.66, 0.88)]) { face.push(ear) }
+            printer.patch(mut form, face, ink, 1.0)
+            for side in SIDES {
+                printer.patch(mut form, oval(side * 0.3, -0.04, 0.085, 0.13), cloth, 1.8)
+                for up in [-0.3f64, -0.42] { printer.line(mut form, [(side * 0.36, up), (side * 0.98, up * 1.25 + 0.1)], 0.03, deep, 1.8) }
+            }
+            printer.patch(mut form, [(-0.09, -0.24), (0.09, -0.24), (0.0, -0.36)], cloth, 1.8)
+        },
+        .Bolt => printer.patch(mut form, [(0.3, 1.0), (-0.5, -0.12), (-0.08, -0.12), (-0.3, -1.0), (0.52, 0.2), (0.1, 0.2)], ink, 1.0),
+        .Planet => {
+            printer.patch(mut form, disc(0.0, 0.0, 0.6), ink, 1.0)
+            printer.patch(mut form, disc(-0.2, 0.24, 0.14), deep, 1.7)
+            printer.line(mut form, [(turn.sin() * 1.08, -turn.cos() * 0.24 + turn.sin() * 0.32) for turn in steps(-1.75, 1.75, 16)], 0.075, pale, 2.0)
+        },
+        .Stonks => {
+            printer.line(mut form, [(-0.92, -0.58), (-0.32, 0.04), (0.06, -0.22), (0.84, 0.66)], 0.16, ink, 1.0)
+            printer.patch(mut form, [(0.36, 0.68), (0.92, 0.72), (0.86, 0.18)], pale, 1.8)
+        },
+        .Triforce => {
+            printer.patch(mut form, [(-0.44, 0.02), (0.0, 0.78), (0.44, 0.02)], ink, 1.0)
+            printer.patch(mut form, [(-0.9, -0.74), (-0.46, 0.02), (-0.02, -0.74)], ink, 1.0)
+            printer.patch(mut form, [(0.02, -0.74), (0.46, 0.02), (0.9, -0.74)], ink, 1.0)
+        },
+        .Amogus => {
+            printer.patch(mut form, [(-0.56, -0.78), (-0.56, 0.32), (-0.32, 0.74), (0.32, 0.74), (0.56, 0.32), (0.56, -0.78), (0.16, -0.78), (0.16, -0.4), (-0.16, -0.4), (-0.16, -0.78)], ink, 1.0)
+            printer.patch(mut form, [(-0.76, -0.34), (-0.56, -0.34), (-0.56, 0.24), (-0.76, 0.24)], deep, 1.0)
+            printer.patch(mut form, [(-0.1, 0.16), (0.54, 0.16), (0.54, 0.46), (-0.1, 0.46)], pale, 2.0)
+            printer.patch(mut form, [(-0.04, 0.22), (0.48, 0.22), (0.48, 0.4), (-0.04, 0.4)], cloth, 2.5)
+        },
+        .Answer42 => {
+            printer.line(mut form, [(-0.84, 0.64), (-0.84, -0.02), (-0.18, -0.02)], 0.14, ink, 1.0)
+            printer.line(mut form, [(-0.34, 0.64), (-0.34, -0.66)], 0.14, ink, 1.0)
+            printer.line(mut form, [(0.12, 0.46), (0.48, 0.66), (0.84, 0.46), (0.84, 0.18), (0.14, -0.62), (0.86, -0.62)], 0.14, pale, 1.0)
+        },
+        .Portal => {
+            printer.line(mut form, hoop(-0.42, 0.0, 0.42, 0.72), 0.13, pale, 1.0)
+            printer.line(mut form, hoop(0.42, 0.0, 0.42, 0.72), 0.13, ink, 1.8)
+        },
+        .Doge => {
+            printer.patch(mut form, oval(0.0, -0.08, 0.78, 0.68), ink, 1.0)
+            for side in SIDES {
+                printer.patch(mut form, [(side * 0.28, 0.42), (side * 0.68, 0.88), (side * 0.76, 0.26)], ink, 1.0)
+                printer.patch(mut form, disc(side * 0.3, 0.08, 0.09), cloth, 2.0)
+            }
+            printer.patch(mut form, oval(0.0, -0.22, 0.38, 0.28), pale, 1.7)
+            printer.patch(mut form, oval(0.0, -0.14, 0.13, 0.09), cloth, 2.3)
+        },
+        .Hallows => {
+            printer.line(mut form, [(0.0, 0.84), (-0.88, -0.68), (0.88, -0.68), (0.0, 0.84)], 0.1, ink, 1.0)
+            printer.line(mut form, hoop(0.0, -0.18, 0.44, 0.44), 0.09, pale, 1.6)
+            printer.line(mut form, [(0.0, 0.84), (0.0, -0.68)], 0.09, ink, 2.2)
+        },
+        .Deadlock => {
+            printer.line(mut form, hoop(0.0, 0.0, 0.72, 0.72), 0.11, ink, 1.0)
+            printer.patch(mut form, disc(0.0, 0.0, 0.32), pale, 1.8)
+            printer.line(mut form, [(-0.96, 0.0), (0.96, 0.0)], 0.08, deep, 2.3)
+        },
+        .Valheim => {
+            printer.line(mut form, [(0.0, 0.86), (0.0, -0.84)], 0.13, ink, 1.0)
+            printer.line(mut form, [(-0.56, 0.44), (0.56, -0.34)], 0.11, pale, 1.6)
+            printer.line(mut form, [(0.56, 0.44), (-0.56, -0.34)], 0.11, pale, 1.6)
+            printer.line(mut form, [(-0.38, 0.68), (0.0, 0.86), (0.38, 0.68)], 0.1, ink, 2.2)
+        },
+    }
+}

@@ -1,0 +1,84 @@
+namespace people
+
+pub fn vertex_glsl() -> str {
+    "in vec3 position;
+in vec3 normal;
+in vec4 tone;
+in vec4 skin;
+in vec2 cloth;
+uniform highp sampler2D uBones;
+out vec3 vTone;
+out vec2 vCloth;
+flat out float vCode;
+flat out vec3 vAccent;
+flat out float vDry;
+mat4 boneAt(float bone, int person) {
+  int x = int(bone + 0.5) * 3;
+  return transpose(mat4(texelFetch(uBones, ivec2(x, person), 0), texelFetch(uBones, ivec2(x + 1, person), 0), texelFetch(uBones, ivec2(x + 2, person), 0), vec4(0.0, 0.0, 0.0, 1.0)));
+}
+void poseFigure(int person, out vec3 posed, out vec3 facing) {
+  mat4 bend = boneAt(skin.x, person) * (1.0 - skin.z / 255.0) + boneAt(skin.y, person) * (skin.z / 255.0);
+  posed = (bend * vec4(position * ${FIGURE_UNIT.to_i64()}.0, 1.0)).xyz;
+  facing = normalize(mat3(bend) * normal);
+}
+void dyeFigure(int person) {
+  vTone = pow(tone.rgb, vec3(2.2));
+  vCode = floor(tone.a * 255.0 + 0.5);
+  vCloth = cloth * ${FIGURE_UNIT.to_i64()}.0;
+  vec4 accent = texelFetch(uBones, ivec2(${ACCENTS_AT} + int(vCode / ${ACCENTS_FROM}.0), person), 0);
+  vAccent = pow(accent.rgb, vec3(2.2));
+  vDry = accent.a;
+}
+"
+}
+
+pub fn fragment_glsl() -> str {
+    "in vec3 vTone;
+in vec2 vCloth;
+flat in float vCode;
+flat in vec3 vAccent;
+flat in float vDry;
+struct FigurePaint { vec3 color; float roughness; vec3 glow; };
+float band(float x, float width) {
+  float edge = fwidth(x);
+  float saw = abs(fract(x) - 0.5) * 2.0;
+  return mix(smoothstep(width + edge * 2.0, width - edge * 2.0, saw), width, smoothstep(0.35, 0.9, edge));
+}
+FigurePaint paintFigure() {
+  int fabric = int(vCode + 0.5) % ${ACCENTS_FROM};
+  vec3 color = vTone;
+  float fine = 1.0 - smoothstep(0.0012, 0.0035, length(fwidth(vCloth)));
+  if (fabric == ${Fabric.Stripes.slot()}) color = mix(color, vAccent, band(vCloth.y / 0.052, 0.36));
+  if (fabric == ${Fabric.Check.slot()}) {
+    float across = band(vCloth.x / 0.062, 0.42);
+    float down = band(vCloth.y / 0.062, 0.42);
+    color = mix(color, vAccent, (across + down) * 0.36);
+    color = mix(color, vec3(0.93, 0.89, 0.8), max(band(vCloth.x / 0.062 + 0.5, 0.07), band(vCloth.y / 0.062 + 0.5, 0.07)) * 0.4);
+  }
+  if (fabric == ${Fabric.Dots.slot()}) {
+    vec2 cell = vCloth / 0.043;
+    cell.x += step(1.0, mod(cell.y, 2.0)) * 0.5;
+    float ring = length(fract(cell) - 0.5);
+    float edge = fwidth(ring);
+    color = mix(color, vAccent, mix(smoothstep(0.2 + edge, 0.2 - edge, ring), 0.12, smoothstep(0.3, 0.7, edge)));
+  }
+  if (fabric == ${Fabric.Knit.slot()}) {
+    vec2 stitch = vCloth / vec2(0.0125, 0.011);
+    float lean = abs(fract(stitch.x) - 0.5);
+    float loops = sin((stitch.y + lean * 1.1) * 6.2832) * 0.5 + 0.5;
+    color *= mix(1.0, 0.86 + 0.16 * loops - 0.12 * smoothstep(0.1, 0.0, lean), fine);
+  }
+  if (fabric == ${Fabric.Denim.slot()}) {
+    color *= 1.0 - 0.1 * fine * step(0.5, fract((vCloth.x + vCloth.y) / 0.0042));
+    color = mix(color, vec3(0.72, 0.79, 0.87), 0.055 * smoothstep(0.16, 0.0, abs(vCloth.y - 0.3)));
+  }
+  if (fabric == ${Fabric.Hair.slot()}) {
+    float strand = sin(vCloth.x * 900.0) * 0.5 + sin(vCloth.x * 2300.0 + 1.7) * 0.5;
+    color *= 1.0 + 0.1 * strand * fine;
+  }
+  if (fabric != ${Fabric.Skin.slot()}) color *= mix(0.42, 1.0, vDry);
+  float roughness = (fabric == ${Fabric.Gloss.slot()} ? 0.24 : fabric == ${Fabric.Hair.slot()} ? 0.56 : 0.78) * mix(0.4, 1.0, vDry);
+  return FigurePaint(color, roughness, fabric == ${Fabric.Glow.slot()} ? color * 0.65 : vec3(0.0));
+}
+"
+}

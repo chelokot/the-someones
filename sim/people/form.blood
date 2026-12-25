@@ -1,0 +1,218 @@
+namespace people
+
+pub const FIGURE_UNIT: f64 = 2.0
+const PACKED: f64 = 32767.0 / FIGURE_UNIT
+const CREASE: f64 = 0.55
+const POINTLIKE: f64 = 0.00001
+
+@derive(Copy, Eq, Show)
+pub enum Bone {
+    Body, Spine, Head, LeftArm, RightArm, LeftElbow, RightElbow, LeftLeg, RightLeg,
+    LeftKnee, RightKnee, LeftAnkle, RightAnkle, SkirtFront, SkirtBack, Mouth, Gaze, Lashes, Smile, LeftFingers, RightFingers,
+    LeftThumb, RightThumb, LeftWrist, RightWrist, LeftSkirt, RightSkirt,
+}
+
+pub const BONES: [Bone; 27] = [
+    .Body, .Spine, .Head, .LeftArm, .RightArm, .LeftElbow, .RightElbow, .LeftLeg, .RightLeg,
+    .LeftKnee, .RightKnee, .LeftAnkle, .RightAnkle, .SkirtFront, .SkirtBack, .Mouth, .Gaze, .Lashes, .Smile, .LeftFingers, .RightFingers,
+    .LeftThumb, .RightThumb, .LeftWrist, .RightWrist, .LeftSkirt, .RightSkirt,
+]
+
+pub fn Bone.slot(bone: Bone) -> u64 {
+    match bone {
+        .Body => 0, .Spine => 1, .Head => 2, .LeftArm => 3, .RightArm => 4, .LeftElbow => 5, .RightElbow => 6, .LeftLeg => 7, .RightLeg => 8,
+        .LeftKnee => 9, .RightKnee => 10, .LeftAnkle => 11, .RightAnkle => 12, .SkirtFront => 13, .SkirtBack => 14, .Mouth => 15, .Gaze => 16,
+        .Lashes => 17, .Smile => 18, .LeftFingers => 19, .RightFingers => 20, .LeftThumb => 21, .RightThumb => 22, .LeftWrist => 23,
+        .RightWrist => 24, .LeftSkirt => 25, .RightSkirt => 26,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fabric { Skin, Cloth, Hair, Knit, Denim, Stripes, Check, Dots, Gloss, Glow }
+
+pub const ACCENTS_FROM: u64 = 16
+
+pub fn Fabric.slot(fabric: Fabric) -> u64 {
+    match fabric { .Skin => 0, .Cloth => 1, .Hair => 2, .Knit => 3, .Denim => 4, .Stripes => 5, .Check => 6, .Dots => 7, .Gloss => 8, .Glow => 9 }
+}
+
+pub struct Figure {
+    pub position: Vec<i16>
+    pub normal: Vec<i8>
+    pub tone: Vec<u8>
+    pub skin: Vec<u8>
+    pub cloth: Vec<i16>
+    pub index: Vec<u16>
+}
+
+@derive(Copy)
+struct Bind { from: Bone, to: Bone, share: f64 }
+
+@derive(Copy)
+struct Paint { color: u32, fabric: Fabric = .Cloth, is_second_accent: bool = false, hold: Hold }
+
+enum Colors { Even, Bands(Vec<u32>), Points(Vec<u32>) }
+
+struct Form { figure: Figure, press: Press, cover: Cover }
+
+fn Form.new() -> Form {
+    Form { figure: Figure { position: [], normal: [], tone: [], skin: [], cloth: [], index: [] }, press: .Loose, cover: .Bare }
+}
+
+fn Form.sheet(mut form: Form, move rings: Rings, paint: Paint) { form.sew(move rings, paint, .Even, false) }
+
+fn Form.open_sheet(mut form: Form, move rings: Rings, paint: Paint) { form.sew(move rings, paint, .Even, true) }
+
+fn Form.tube(mut form: Form, path: [V3], radii: [f64], sides: u64, paint: Paint) {
+    form.sheet(tube_rings(path, radii, sides, 1.0, NO_GUIDE), paint)
+}
+
+fn Form.ribbon(mut form: Form, path: [V3], radii: [f64], sides: u64, paint: Paint, flat: f64, outs: [V3]) {
+    form.sheet(tube_rings(path, radii, sides, flat, outs), paint)
+}
+
+fn Form.even_tube(mut form: Form, path: [V3], radius: f64, sides: u64, paint: Paint) {
+    form.tube(path, Vec.filled<f64>(path.len(), radius), sides, paint)
+}
+
+fn Form.even_ribbon(mut form: Form, path: [V3], radius: f64, sides: u64, paint: Paint, flat: f64, outs: [V3]) {
+    form.ribbon(path, Vec.filled<f64>(path.len(), radius), sides, paint, flat, outs)
+}
+
+fn Form.ball(mut form: Form, center: V3, radius: V3, rows: u64, sides: u64, paint: Paint) {
+    form.swollen_ball(center, radius, rows, sides, paint) { _ => 1.0 }
+}
+
+fn Form.swollen_ball(mut form: Form, center: V3, radius: V3, rows: u64, sides: u64, paint: Paint, swell: V3 -> f64) {
+    let rings = Rings.new()
+    let round = turns(sides)
+    for i in 0..=rows {
+        let up = -(i.to_f64() / rows.to_f64() * PI).cos()
+        let flat = most(0.0, 1.0 - up * up).sqrt()
+        rings.add(round) { turn =>
+            let out = v3(turn.sin() * flat, up, turn.cos() * flat)
+            let k = swell(out)
+            v3(center.x + out.x * radius.x * k, center.y + out.y * radius.y * k, center.z + out.z * radius.z * k)
+        }
+    }
+    form.sheet(move rings, paint)
+}
+
+fn Form.sew(mut form: Form, move drawn: Rings, paint: Paint, colors: Colors, is_open: bool) {
+    let rings = drawn
+    if form.press is .Loose {} else {
+        for point in mut rings.points { point = form.press.at(point) }
+    }
+    let spans = if is_open { rings.wide - 1 } else { rings.wide }
+    let bands = rings.len() - 1
+    let (faces, facing) = measure_faces(rings, spans)
+    let widest = 0.0
+    for ring in 0..=bands { widest = most(widest, girth(rings.ring(ring), is_open)) }
+    let stitch = Stitch { spans, bands, facing, widest, is_open, code: paint.fabric.slot() + if paint.is_second_accent { ACCENTS_FROM } else { 0 } }
+    let along = 0.0
+    let previous: u64 = 0
+    let below_covered = form.cover.over(rings.ring(0))
+    for ring in 0..=bands {
+        if ring > 0 { along += rings.ring(ring)[0].minus(rings.ring(ring - 1)[0]).size() }
+        let is_split = ring > 0 && ring < bands && (colors.changes_at(ring) || is_creased(faces, spans, ring))
+        let below = if ring == 0 { 0 } else { ring - 1 }
+        let above = std.num.min(bands - 1, ring)
+        let lower = form.emit(rings, faces, stitch, paint, colors, ring, below, if is_split { below } else { above }, along)
+        if ring > 0 {
+            let above_covered = form.cover.over(rings.ring(ring))
+            form.weave(previous, lower, stitch, rings.ring(ring - 1), rings.ring(ring), below_covered, above_covered)
+            below_covered = above_covered
+        }
+        previous = if is_split { form.emit(rings, faces, stitch, paint, colors, ring, above, above, along) } else { lower }
+    }
+}
+
+@derive(Copy)
+struct Stitch { spans: u64, bands: u64, facing: f64, widest: f64, is_open: bool, code: u64 }
+
+fn Colors.changes_at(colors: Colors, ring: u64) -> bool {
+    match colors { .Bands(bands) => bands[ring - 1] != bands[ring], .Even | .Points(_) => false }
+}
+
+fn Form.emit(mut form: Form, rings: Rings, faces: [V3], stitch: Stitch, paint: Paint, colors: Colors, ring: u64, first: u64, last: u64, along: f64) -> u64 {
+    let Stitch { spans, facing, widest, is_open, code, .. } = stitch
+    let start = form.figure.position.len() / 4
+    for column in 0..=spans {
+        let at = column % rings.wide
+        let sum = ORIGIN
+        for band in first..=last {
+            if !is_open || column > 0 { sum = sum.plus(faces[band * spans + (column + spans - 1) % spans]) }
+            if !is_open || column < spans { sum = sum.plus(faces[band * spans + column % spans]) }
+        }
+        let size = sum.size()
+        let length = if size == 0.0 { facing } else { size * facing }
+        let color = match colors { .Even => paint.color, .Bands(bands) => bands[last], .Points(points) => points[ring * rings.wide + at] }
+        let point = rings.points[ring * rings.wide + at]
+        let normal = v3(sum.x / length, sum.y / length, sum.z / length)
+        form.figure.put(point, normal, color, code, paint.hold.at(point, ring), column.to_f64() / spans.to_f64() * widest, along)
+    }
+    start
+}
+
+fn packed(value: f64) -> i16 { nearest(value * PACKED).to_i16() }
+
+fn Figure.put(mut figure: Figure, point: V3, normal: V3, color: u32, code: u64, bind: Bind, across: f64, along: f64) {
+    for value in [packed(point.x), packed(point.y), packed(point.z), 0] { figure.position.push(value) }
+    for value in [normal.x, normal.y, normal.z, 0.0] { figure.normal.push(nearest(value * 127.0).to_i8()) }
+    for value in [(color >> 16).to_u8(), (color >> 8).to_u8(), color.to_u8(), code.to_u8()] { figure.tone.push(value) }
+    for value in [bind.from.slot().to_u8(), bind.to.slot().to_u8(), nearest(bind.share * 255.0).to_u8(), 0] { figure.skin.push(value) }
+    figure.cloth.push(packed(across))
+    figure.cloth.push(packed(along))
+}
+
+fn Figure.triangle(mut figure: Figure, a: u64, b: u64, c: u64) {
+    figure.index.push(a.to_u16())
+    figure.index.push(b.to_u16())
+    figure.index.push(c.to_u16())
+}
+
+fn Form.weave(mut form: Form, lower: u64, upper: u64, stitch: Stitch, below: [V3], above: [V3], below_covered: [bool], above_covered: [bool]) {
+    for span in 0..stitch.spans {
+        let (a, b, c, d) = (lower + span, lower + span + 1, upper + span + 1, upper + span)
+        let next = (span + 1) % below.len()
+        let is_diagonal_covered = below_covered[span] && above_covered[next]
+        if below[span].minus(below[next]).size() >= POINTLIKE && !(is_diagonal_covered && below_covered[next]) {
+            if stitch.facing > 0.0 { form.figure.triangle(a, b, c) } else { form.figure.triangle(a, c, b) }
+        }
+        if above[span].minus(above[next]).size() >= POINTLIKE && !(is_diagonal_covered && above_covered[span]) {
+            if stitch.facing > 0.0 { form.figure.triangle(a, c, d) } else { form.figure.triangle(a, d, c) }
+        }
+    }
+}
+
+fn measure_faces(rings: Rings, spans: u64) -> (Vec<V3>, f64) {
+    let bands = rings.len() - 1
+    let faces = Vec.with_capacity<V3>(bands * spans)
+    let outward = 0.0
+    let low = middle_of(rings.ring(0))
+    for band in 0..bands {
+        let (below, above) = (rings.ring(band), rings.ring(band + 1))
+        let high = middle_of(above)
+        for span in 0..spans {
+            let next = (span + 1) % rings.wide
+            let (a, b, c, d) = (below[span], below[next], above[next], above[span])
+            let face = c.minus(a).cross(d.minus(b))
+            faces.push(face)
+            outward += face.x * ((a.x + b.x + c.x + d.x) / 4.0 - (low.x + high.x) / 2.0)
+                + face.y * ((a.y + b.y + c.y + d.y) / 4.0 - (low.y + high.y) / 2.0)
+                + face.z * ((a.z + b.z + c.z + d.z) / 4.0 - (low.z + high.z) / 2.0)
+        }
+        low = high
+    }
+    (faces, if outward < 0.0 { -1.0 } else { 1.0 })
+}
+
+fn is_creased(faces: [V3], spans: u64, ring: u64) -> bool {
+    let agreement = 0.0
+    for span in 0..spans {
+        let (a, b) = (faces[(ring - 1) * spans + span], faces[ring * spans + span])
+        let size = (a.dot(a) * b.dot(b)).sqrt()
+        agreement += a.dot(b) / if size == 0.0 { 1.0 } else { size }
+    }
+    agreement / spans.to_f64() < CREASE
+}

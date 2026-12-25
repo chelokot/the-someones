@@ -1,0 +1,159 @@
+namespace people
+
+const HEEL: f64 = 0.0855
+const TOE: f64 = -0.1655
+const RUBBER: u32 = 0x3a4254
+const TREAD: u32 = 0x22252c
+const LACE: u32 = 0xe4d3b4
+const PALE_SOLE: u32 = 0xf6f3ec
+
+const UPPER: [[f64; 4]; 12] = [
+    [-0.155, 0.016, 0.041, 0.0],
+    [-0.147, 0.031, 0.048, 0.0],
+    [-0.132, 0.04, 0.053, 0.0],
+    [-0.11, 0.0445, 0.057, 0.0],
+    [-0.082, 0.044, 0.064, 0.0],
+    [-0.054, 0.0415, 0.074, 0.0],
+    [-0.026, 0.0395, 0.084, 0.0],
+    [0.002, 0.039, 0.091, 0.0],
+    [0.03, 0.039, 0.095, 0.0],
+    [0.057, 0.037, 0.096, 0.0],
+    [0.074, 0.03, 0.086, 0.0],
+    [0.079, 0.018, 0.065, 0.0],
+]
+
+const SOLE: [[f64; 3]; 8] = [
+    [0.0, -0.007, 0.011], [0.0015, -0.002, 0.011], [0.007, -0.0015, 0.01], [0.0075, 0.001, 0.01], [0.018, 0.003, 0.007], [0.033, 0.002, 0.004],
+    [0.039, -0.002, 0.003], [0.041, -0.01, 0.003],
+]
+
+fn shoe_spot(side: f64, x: f64, back: f64, height: f64) -> V3 {
+    let ahead = most(0.0, -back / 0.17)
+    v3(side * HIP_ASIDE + x - side * 0.01 * ahead * ahead, height, KNEE_AHEAD - back)
+}
+
+fn half_width(back: f64) -> f64 {
+    let reach = least(1.0, (back + 0.04).abs() / 0.126).pow(1.0 / 0.86)
+    (0.0425 + 0.0085 * bump(back, -0.095, 0.06)) * (1.0 - reach * reach).pow(0.4)
+}
+
+fn arch(side: f64, back: f64, grow: f64, low: f64) -> Vec<V3> {
+    let at = curves(UPPER, back)
+    let (wide, top) = (at[0], at[1])
+    let half = least(wide, half_width(back) - 0.003) + grow
+    let crest = if low < 1.0 { 0.025 + (top - 0.025) * low } else { top }
+    [shoe_spot(side, signed(turn.cos(), 0.72) * half, back, 0.025 + signed(turn.sin(), 0.85) * (crest - 0.025 + grow)) for turn in steps(0.0, PI, 12)]
+}
+
+fn footprint(side: f64, height: f64, grow: f64, spring: f64) -> Vec<V3> {
+    let ring: Vec<V3> = []
+    for turn in turns(24) {
+        let (ahead, across) = (turn.cos(), turn.sin())
+        let back = -0.04 - signed(ahead, 0.86) * 0.126
+        let (toe, heel) = (most(0.0, (-back - 0.105) / 0.061), most(0.0, (back - 0.055) / 0.031))
+        let x = if across.abs() > 0.000001 { sign(across) * half_width(held(back, TOE, HEEL)) } else { 0.0 }
+        ring.push(shoe_spot(side, x + across * grow, back - ahead * grow, height + spring * toe * toe + spring * 0.4 * heel * heel))
+    }
+    ring
+}
+
+@derive(Copy) struct Cobbler { side: f64, body: Body, leather: Paint }
+
+fn Cobbler.dyed(cobbler: Cobbler, color: u32) -> Paint { Paint { color, ..cobbler.leather } }
+
+fn Cobbler.shade(cobbler: Cobbler, share: f64) -> u32 { blend(cobbler.leather.color, NIGHT, share) }
+
+fn Cobbler.sole(cobbler: Cobbler, mut form: Form, top: u32, bottom: u32) {
+    let rings = Rings.new()
+    for row in SOLE { rings.add_ring(footprint(cobbler.side, row[0], row[1], row[2])) }
+    rings.close()
+    form.sew(move rings, cobbler.leather, .Bands([bottom, bottom, bottom, bottom, top, top, top, top, top]), false)
+}
+
+fn Cobbler.upper(cobbler: Cobbler, mut form: Form, low: f64, dark: u32, toe: u32, grow: f64) {
+    let rings = Rings.new()
+    for back in steps(-0.155, 0.079, 16) { rings.add_ring(arch(cobbler.side, back, grow, low)) }
+    rings.close()
+    let bands = [if i < 3 { toe } else if i > 13 { dark } else { cobbler.leather.color } for i in 0..18]
+    form.sew(move rings, cobbler.leather, .Bands(bands), false)
+}
+
+fn Cobbler.rim(cobbler: Cobbler, mut form: Form, height: f64, width: f64, length: f64, thick: f64, color: u32) {
+    let loop_path = [shoe_spot(cobbler.side, turn.sin() * width, 0.018 + turn.cos() * length, height + 0.006 * turn.cos()) for turn in spread(0.0, TAU * (17.0 / 16.0), 17)]
+    form.even_tube(loop_path, thick, 6, cobbler.dyed(color))
+}
+
+fn Cobbler.laces(cobbler: Cobbler, mut form: Form, color: u32, backs: [f64]) {
+    for back in backs { form.even_tube(arch(cobbler.side, back, 0.0022, 1.0)[4..9], 0.0036, 5, cobbler.dyed(color)) }
+}
+
+fn Cobbler.sneaker(cobbler: Cobbler, mut form: Form) {
+    let side = cobbler.side
+    let pale = cobbler.dyed(PALE_SOLE)
+    let accent = cobbler.shade(0.24)
+    cobbler.sole(mut form, PALE_SOLE, RUBBER)
+    cobbler.upper(mut form, 1.0, accent, accent, 0.0)
+    cobbler.rim(mut form, 0.093, 0.0375, 0.044, 0.0088, accent)
+    let tongue = [shoe_spot(side, 0.0, at.0, at.1) for at in pairs([(-0.058, 0.076), (-0.038, 0.089), (-0.026, 0.107), (-0.022, 0.117)])]
+    form.ribbon(tongue, [0.02, 0.0215, 0.021, 0.017], 8, cobbler.dyed(accent), 0.24, Vec.filled<V3>(4, v3(0.0, 0.8, 0.6)))
+    cobbler.laces(mut form, PALE_SOLE, [-0.036, -0.052, -0.068, -0.084])
+    let bow = shoe_spot(side, 0.0, -0.041, 0.0835)
+    for turn in SIDES {
+        let bow_loop = [bow, v3(bow.x + turn * 0.014, bow.y + 0.007, bow.z + 0.004), v3(bow.x + turn * 0.027, bow.y + 0.002, bow.z + 0.008), v3(bow.x + turn * 0.031, bow.y - 0.007, bow.z + 0.012)]
+        form.tube(bow_loop, [0.0028, 0.004, 0.004, 0.0022], 6, pale)
+        let slash: Vec<V3> = []
+        for t in steps(0.0, 1.0, 4) {
+            let back = mix(0.012, -0.03, t)
+            let at = trace(arch(side, back, 0.0012, 1.0), mix(0.08, 0.34, t))
+            slash.push(if turn > 0.0 { at } else { v3(2.0 * shoe_spot(side, 0.0, back, 0.0).x - at.x, at.y, at.z) })
+        }
+        form.even_ribbon(slash, 0.0052, 6, pale, 0.35, Vec.filled<V3>(5, v3(turn, 0.35, 0.0)))
+    }
+}
+
+fn Cobbler.boot(cobbler: Cobbler, mut form: Form) {
+    let Cobbler { side, body, leather } = cobbler
+    cobbler.sole(mut form, blend(leather.color, 0x2a1a10, 0.7), TREAD)
+    cobbler.upper(mut form, 1.06, cobbler.shade(0.3), leather.color, 0.0)
+    let round = turns(20)
+    let shaft = Rings.new()
+    shaft.add(round) { turn => shoe_spot(side, turn.sin() * 0.037, 0.014 - turn.cos() * 0.045, 0.075) }
+    for (height, ease) in pairs([(0.1, 0.0075), (0.125, 0.0085), (0.15, 0.009), (0.172, 0.0095), (0.176, 0.0065), (0.15, 0.0045)]) {
+        shaft.add(round) { turn => body.leg(side, HIP_HEIGHT - height, ease, turn) }
+    }
+    form.sheet(move shaft, leather)
+    cobbler.laces(mut form, LACE, [-0.034, -0.05, -0.066])
+    for height in [0.108f64, 0.126, 0.144] {
+        form.even_tube([body.leg(side, HIP_HEIGHT - height, 0.0105, turn) for turn in steps(-0.9, 0.9, 5)], 0.0034, 6, cobbler.dyed(LACE))
+    }
+}
+
+fn Cobbler.loafer(cobbler: Cobbler, mut form: Form) {
+    let side = cobbler.side
+    let dark = cobbler.shade(0.35)
+    cobbler.sole(mut form, dark, TREAD)
+    cobbler.upper(mut form, 0.86, cobbler.leather.color, cobbler.leather.color, 0.0)
+    let saddle = arch(side, -0.052, 0.0035, 0.86)[1..12].to_vec()
+    form.even_ribbon(saddle, 0.0105, 8, cobbler.dyed(dark), 0.3, [v3(point.x - side * HIP_ASIDE, point.y - 0.02, 0.01) for point in saddle])
+    cobbler.rim(mut form, 0.0815, 0.0365, 0.043, 0.0052, dark)
+}
+
+fn make_shoes(mut form: Form, body: Body) {
+    for side in SIDES {
+        let cobbler = Cobbler { side, body, leather: Paint { color: body.look.shoes_color, hold: .Ankle { side } } }
+        match body.look.shoes { .Sneakers => cobbler.sneaker(mut form), .Boots => cobbler.boot(mut form), .Loafers => cobbler.loafer(mut form) }
+    }
+}
+
+fn make_socks(mut form: Form, body: Body) {
+    let round = turns(16)
+    for side in SIDES {
+        let cobbler = Cobbler { side, body, leather: Paint { color: SOCK, hold: .Ankle { side } } }
+        cobbler.upper(mut form, 1.0, SOCK, SOCK, -0.007)
+        let cuff = Rings.new()
+        for (height, ease) in pairs([(0.07, -0.004), (0.1, 0.001), (0.15, 0.002), (0.176, 0.002), (0.17, -0.004)]) {
+            cuff.add(round) { turn => body.leg(side, HIP_HEIGHT - height, ease, turn) }
+        }
+        form.sheet(move cuff, cobbler.leather)
+    }
+}

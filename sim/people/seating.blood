@@ -1,0 +1,251 @@
+namespace people
+
+const HIP: f64 = 0.679
+const THIGH_FORWARD: f64 = -1.44
+const LAP_ARM: f64 = -0.22
+const LAP_ELBOW: f64 = -0.68
+const LEAST_PACE: f64 = 2.6
+const PACE_PER_METRE: f64 = 3.0
+const PACE_GAIN: f64 = 24.0
+const SITS_DOWN: f64 = 0.72
+const STANDS_UP: f64 = 0.55
+const STANDS_UP_IN_A_HURRY: f64 = 0.2
+const LOOSENS: f64 = 0.25
+const SITTING_LEAN: f64 = 0.56
+const TURNS_WITHIN: f64 = 0.35
+const FACES_WITHIN: f64 = 0.2
+const TOO_FAR: f64 = 3.0
+const HURRIES_AFTER: f64 = 1.9
+const BESIDE_SIDE: f64 = 0.62
+const BESIDE_AHEAD: f64 = 0.25
+const BESIDE_SLACK: f64 = 0.07
+const FEET_AHEAD: f64 = 0.34
+const FEET_DANGLE_BELOW: f64 = 0.18
+const CHILD_BELOW: f64 = 0.85
+const CHILD_SITS_HIGH: f64 = 0.55
+const LEG_REACH: f64 = 0.97
+const SEATED_KNEE: f64 = 2.6
+const SINKS: f64 = 0.014
+const STRIDE_FADES_BY: f64 = 0.3
+const FEET_LEAVE_AT: f64 = 0.5
+const ARMS_REST_FROM: f64 = 0.7
+const CALMLY: f64 = 0.4
+const NEAR_ENOUGH: f64 = 0.02
+const FOOT_STEP: f64 = 0.2
+
+@derive(Copy) struct Chair { at: V3, yaw: f64, height: f64 }
+
+fn Chair.is_same(a: Chair, b: Chair) -> bool { a.height == b.height && (a.at.x - b.at.x).hypot(a.at.z - b.at.z) < 0.05 }
+
+@derive(Copy) struct Seated { height: f64, back: f64, thigh: f64, shin: f64, arm: f64, elbow: f64 }
+
+@derive(Copy) struct Stepping { at: V3, from: V3, share: f64 }
+
+fn Stepping.is_planted(foot: Stepping) -> bool { foot.share == 1.0 }
+
+fn Stepping.stand(mut foot: Stepping, at: V3) { foot = Stepping { at, from: at, share: 1.0 } }
+
+fn Stepping.step(mut foot: Stepping, target: V3, may_lift: bool, dt: f64) {
+    if foot.is_planted() {
+        if !may_lift || foot.at.minus(target).size() < NEAR_ENOUGH { return }
+        foot.from = foot.at
+        foot.share = 0.0
+    }
+    foot.share = least(1.0, foot.share + dt / FOOT_STEP)
+    foot.at = foot.from.toward(target, smooth(0.0, 1.0, foot.share))
+    foot.at.y += (0.045 + foot.from.minus(target).size() * 0.14) * (PI * foot.share).sin()
+}
+
+fn Skeleton.place_ankle(mut skeleton: Skeleton, side: f64, from_hip: V3) {
+    skeleton.bend_leg(side, from_hip, SEATED_KNEE)
+    let (hip, knee) = (skeleton.joints[leg_of(side).slot()].turn, skeleton.joints[knee_of(side).slot()])
+    let reached = hip.apply(knee.turn.apply(skeleton.joints[ankle_of(side).slot()].at).plus(knee.at)).unit()
+    skeleton.joints[leg_of(side).slot()].turn = Turn.between(reached, from_hip.unit()).times(hip)
+}
+
+@derive(Copy) struct Hanging { ahead: f64, up: f64 }
+
+fn Skeleton.hanging_foot(skeleton: Skeleton, height: f64) -> Hanging {
+    let Leg { thigh, shin, .. } = skeleton.leg
+    Hanging { ahead: -thigh * THIGH_FORWARD.sin() * skeleton.scale, up: height + (HIP_HEIGHT - HIP - thigh * THIGH_FORWARD.cos() - shin) * skeleton.scale }
+}
+
+fn Skeleton.feet_ahead(skeleton: Skeleton, height: f64) -> f64 {
+    let drop = height + (HIP_HEIGHT - HIP - skeleton.leg.sole_height) * skeleton.scale
+    let reach = (skeleton.leg.thigh + skeleton.leg.shin) * skeleton.scale * LEG_REACH
+    least(FEET_AHEAD * skeleton.scale, most(0.0, reach * reach - drop * drop).sqrt())
+}
+
+struct Seating {
+    feet: [Stepping; 2],
+    behind: V3,
+    chair: Option<Chair>,
+    ahead: f64,
+    dangles: bool,
+    down: f64,
+    is_rising: bool,
+    is_tracking: bool,
+    loose: f64,
+    is_new: bool,
+    yaw: Option<f64>,
+    is_walking: bool,
+    pace: f64,
+    stride_lean: f64,
+    stride_sag: f64,
+}
+
+const STANDING_FOOT: Stepping = Stepping { at: ORIGIN, from: ORIGIN, share: 1.0 }
+
+fn Seating.new() -> Seating {
+    Seating {
+        feet: [STANDING_FOOT; 2], behind: ORIGIN, chair: .None, ahead: 0.0, dangles: false, down: 0.0, is_rising: false, is_tracking: false,
+        loose: 0.0, is_new: true, yaw: .None, is_walking: false, pace: 0.0, stride_lean: 0.0, stride_sag: 0.0,
+    }
+}
+
+fn Seating.is_down(seating: Seating) -> bool { seating.down > 0.0 }
+
+fn Seating.seated(seating: Seating, scale: f64) -> Option<Seated> {
+    let .Some(chair) = seating.chair else { return .None }
+    let down = seating.down
+    if down == 0.0 { return .None }
+    let lowered = smooth(0.0, 0.82, down)
+    let rested = smooth(ARMS_REST_FROM, 1.0, down)
+    let effort = (PI * smooth(0.0, 0.95, down)).sin()
+    let stride = if seating.is_rising { 0.0 } else { 1.0 - smooth(0.0, STRIDE_FADES_BY, down) }
+    let sunk = SINKS * (PI * smooth(0.78, 1.0, down)).sin()
+    if down == 1.0 { return .Some(Seated { height: chair.height, back: 0.0, thigh: THIGH_FORWARD, shin: 0.0, arm: LAP_ARM, elbow: LAP_ELBOW }) }
+    .Some(Seated {
+        height: mix(HIP * scale, chair.height, lowered) - sunk + seating.stride_sag * scale * stride,
+        back: SITTING_LEAN * effort + seating.stride_lean * stride,
+        thigh: THIGH_FORWARD, shin: 0.0, arm: LAP_ARM * rested - 0.55 * effort, elbow: mix(-0.3, LAP_ELBOW, rested),
+    })
+}
+
+fn Seating.move_root(mut seating: Seating, root: V3, target: V3, wanted: Option<Chair>, body_yaw: f64, skeleton: Skeleton, dt: f64) -> V3 {
+    let place = root
+    let is_new = seating.is_new
+    seating.is_walking = false
+    seating.yaw = .None
+    seating.is_new = false
+    let is_wanted = wanted is .Some(chair) && (seating.chair is .Some(own) && own.is_same(chair) || !seating.is_down())
+    if wanted is .Some(chair) && is_wanted {
+        if !seating.is_down() && (is_new || (place.x - chair.at.x).hypot(place.z - chair.at.z) > TOO_FAR) { seating.down = 1.0 }
+        seating.chair = .Some(chair)
+        seating.ahead = skeleton.feet_ahead(chair.height)
+        let is_child_high = skeleton.scale < CHILD_BELOW && chair.height > CHILD_SITS_HIGH * skeleton.scale
+        seating.dangles = is_child_high || seating.ahead < FEET_DANGLE_BELOW * skeleton.scale
+        if seating.dangles { seating.ahead = skeleton.hanging_foot(chair.height).ahead }
+        seating.behind = ORIGIN
+        seating.is_rising = false
+        if !seating.is_down() {
+            let pivot = skeleton.joints[Bone.Body.slot()]
+            seating.stride_lean = pivot.turn.pitch()
+            seating.stride_sag = pivot.at.y
+        }
+        if seating.is_down() || seating.approach(mut place, chair, body_yaw, dt) { seating.down = least(1.0, seating.down + dt / SITS_DOWN) }
+    }
+    let .Some(chair) = seating.chair else { return seating.catch_up(target, dt) }
+    if seating.is_down() && !is_wanted {
+        seating.is_rising = true
+        let is_hurried = wanted.is_none() && (target.x - place.x).hypot(target.z - place.z) > HURRIES_AFTER
+        seating.down = most(0.0, seating.down - dt / if is_hurried { STANDS_UP_IN_A_HURRY } else { STANDS_UP })
+    }
+    if seating.is_down() || seating.is_rising {
+        let before = seating.ahead * (1.0 - smooth(0.0, 0.82, seating.down))
+        place = v3(chair.at.x + chair.yaw.sin() * before, chair.at.y, chair.at.z + chair.yaw.cos() * before)
+    }
+    if seating.is_down() {
+        seating.pace = 0.0
+        if seating.down < 1.0 { seating.yaw = .Some(chair.yaw) }
+        return place
+    }
+    seating.is_rising = false
+    seating.is_tracking = false
+    if wanted.is_none() {
+        seating.chair = .None
+        seating.behind = v3(place.x - target.x, 0.0, place.z - target.z)
+    }
+    place
+}
+
+fn Seating.approach(mut seating: Seating, mut root: V3, chair: Chair, body_yaw: f64, dt: f64) -> bool {
+    let (sin, cos) = (chair.yaw.sin(), chair.yaw.cos())
+    let (dx, dz) = (root.x - chair.at.x, root.z - chair.at.z)
+    let (ahead, side) = (dx * sin + dz * cos, dx * cos - dz * sin)
+    let is_behind = ahead < least(0.1, seating.ahead - 0.05)
+    let to_side = if is_behind { if side < 0.0 { -1.0 } else { 1.0 } * most(BESIDE_SIDE, side.abs()) } else { 0.0 }
+    let to_ahead = if !is_behind { seating.ahead } else if side.abs() < BESIDE_SIDE - BESIDE_SLACK { ahead } else { BESIDE_AHEAD }
+    let (gx, gz) = (chair.at.x + sin * to_ahead + cos * to_side - root.x, chair.at.z + cos * to_ahead - sin * to_side - root.z)
+    let left = gx.hypot(gz)
+    let step = least(left, seating.hasten(LEAST_PACE + left, dt) * dt)
+    if left > 0.0 { root = v3(root.x + gx / left * step, root.y, root.z + gz / left * step) }
+    seating.is_walking = left > 0.01
+    let is_facing = turn_between(body_yaw, chair.yaw).abs() < FACES_WITHIN
+    if is_behind || left > TURNS_WITHIN { seating.yaw = .Some(gx.atan2(gz)) } else if seating.is_walking || !is_facing { seating.yaw = .Some(chair.yaw) }
+    !is_behind && !seating.is_walking && is_facing
+}
+
+fn Seating.hasten(mut seating: Seating, wanted: f64, dt: f64) -> f64 {
+    seating.pace = least(wanted, seating.pace + PACE_GAIN * dt)
+    seating.pace
+}
+
+fn Seating.catch_up(mut seating: Seating, target: V3, dt: f64) -> V3 {
+    let gap = seating.behind.size()
+    if gap == 0.0 {
+        seating.pace = 0.0
+        return target
+    }
+    seating.behind = seating.behind.times(most(0.0, gap - seating.hasten(LEAST_PACE + gap * PACE_PER_METRE, dt) * dt) / gap)
+    seating.is_walking = true
+    if gap > TURNS_WITHIN { seating.yaw = .Some((-seating.behind.x).atan2(-seating.behind.z)) }
+    v3(target.x + seating.behind.x, target.y, target.z + seating.behind.z)
+}
+
+fn Seating.bend(mut seating: Seating, mut skeleton: Skeleton, root: V3, yaw: f64, dt: f64) {
+    let .Some(chair) = seating.chair else { return }
+    if !seating.is_down() { return }
+    let hangs = seating.dangles && !seating.is_rising && seating.down > FEET_LEAVE_AT
+    seating.loose = held(seating.loose + if hangs { dt } else { -dt } / LOOSENS, 0.0, 1.0)
+    if hangs && seating.down == 1.0 && seating.loose == 1.0 && seating.feet[0].is_planted() && seating.feet[1].is_planted() {
+        for side in SIDES { skeleton.joints[ankle_of(side).slot()].turn = UNTURNED }
+        seating.is_tracking = false
+        return
+    }
+    let hanging = skeleton.hanging_foot(chair.height)
+    let ahead = if hangs { hanging.ahead } else { seating.ahead }
+    let up = if hangs { chair.at.y + hanging.up } else { root.y + skeleton.leg.sole_height * skeleton.scale }
+    let body = skeleton.body_frame(root)
+    let facing = skeleton.joints[Bone.Body.slot()].turn.back().times(Turn.about(UP, yaw))
+    for i in 0..2 {
+        let side = SIDES[i]
+        let aside = side * HIP_ASIDE * skeleton.scale
+        let goal = v3(chair.at.x + yaw.sin() * ahead + yaw.cos() * aside, up, chair.at.z + yaw.cos() * ahead - yaw.sin() * aside)
+        if !seating.is_tracking { seating.feet[i].stand(if seating.down == 1.0 { goal } else { skeleton.ankle_at(body, side) }) }
+        let may_lift = seating.feet[1 - i].is_planted()
+        seating.feet[i].step(goal, may_lift, dt)
+        skeleton.place_ankle(side, body.inside(seating.feet[i].at).minus(hip_of(side)))
+        skeleton.joints[ankle_of(side).slot()].turn = skeleton.leg_turn(side).back().times(facing).toward(UNTURNED, seating.loose)
+    }
+    seating.is_tracking = true
+}
+
+fn Skeleton.ankle_at(skeleton: Skeleton, body: Frame, side: f64) -> V3 {
+    let (hip, knee, ankle) = (skeleton.joints[leg_of(side).slot()], skeleton.joints[knee_of(side).slot()], skeleton.joints[ankle_of(side).slot()])
+    body.point(hip.frame().point(knee.frame().point(ankle.at)))
+}
+
+fn Skeleton.lower_onto(mut skeleton: Skeleton, seat: Seated, yaw: f64, forward: f64) {
+    let ahead = forward - HIP * seat.back.sin()
+    skeleton.joints[Bone.Body.slot()] = Joint {
+        at: v3(yaw.sin() * ahead, seat.height / skeleton.scale - HIP * seat.back.cos(), yaw.cos() * ahead), turn: Turn.yxz(seat.back, yaw, 0.0), scale: ONE,
+    }
+}
+
+fn Skeleton.bend_onto(mut skeleton: Skeleton, seat: Seated, follow: f64) {
+    for side in SIDES {
+        skeleton.joints[leg_of(side).slot()].ease_to(seat.thigh - seat.back, 0.0, follow)
+        skeleton.joints[knee_of(side).slot()].ease_to(seat.shin - seat.thigh, 0.0, follow)
+    }
+}

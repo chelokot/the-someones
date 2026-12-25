@@ -1,0 +1,222 @@
+namespace client
+
+const WALL_TALL: f64 = 2.6
+const WALL_CUT: f64 = 0.22
+const HALF_WALL: f64 = 0.1
+const RING: f64 = 4.1
+const PATH: f64 = 0.75
+const WILD_UNIT: f64 = 128.0
+const YARD: Point = Point { x: 26.0, y: 0.0, z: 20.0 }
+
+const OUTSIDES: [u32; 9] = [0xc96f4a, 0xe6c27a, 0x8fb0a0, 0xd9a58a, 0x9db3c9, 0xd8cfae, 0xb98a9a, 0xa9b87c, 0xcf9a5c]
+const INSIDES: [u32; 9] = [0xf3e3c8, 0xf0e8d6, 0xe6ead8, 0xf5dfd0, 0xe3e9ee, 0xf2ecd8, 0xf0dfe2, 0xebeedb, 0xf4e4cc]
+const FLOORS: [u32; 4] = [0xc08a57, 0xa8764a, 0xcfa06c, 0xb5835a]
+const TOPS: u32 = 0x5a4639
+const TRIM: u32 = 0xfaf4e8
+const ROOF: u32 = 0xa4573f
+
+struct Scene { near: Mesh, wild: Mesh, roofs: Mesh, sky: Mesh, ring: Mesh, lamps: Vec<f32>, rooms: Vec<f32> }
+
+@derive(Copy) struct Opening { from: f64, to: f64, sill: f64, head: f64 }
+
+@derive(Copy) struct Side { middle: Point, along: Point, out: Point, half: f64, code: i16, outside: u32, inside: u32 }
+
+fn Side.box(side: Side, mut heap: Heap, from: f64, to: f64, low: f64, high: f64, is_lintel: bool) {
+    let code = if is_lintel { side.code + 4 } else { side.code }
+    let outer = Paint { color: side.outside, code: PLASTER, side: code }
+    let inner = Paint { color: side.inside, code: PLASTER, side: code }
+    let cap = Paint { color: TOPS, side: code }
+    let (a, b) = (side.at(from, low, -HALF_WALL), side.at(to, low, -HALF_WALL))
+    let (c, d) = (side.at(from, low, HALF_WALL), side.at(to, low, HALF_WALL))
+    let up = point(0.0, high - low, 0.0)
+    heap.quad([c, d, d.plus(up), c.plus(up)], outer)
+    heap.quad([b, a, a.plus(up), b.plus(up)], inner)
+    heap.quad([c.plus(up), d.plus(up), b.plus(up), a.plus(up)], cap)
+    heap.quad([a, b, d, c], inner)
+    heap.quad([d, b, b.plus(up), d.plus(up)], inner)
+    heap.quad([a, c, c.plus(up), a.plus(up)], inner)
+}
+
+fn Side.at(side: Side, along: f64, high: f64, deep: f64) -> Point {
+    side.middle.plus(side.along.times(along)).plus(side.out.times(deep)).plus(point(0.0, high, 0.0))
+}
+
+fn Side.frames(side: Side, mut heap: Heap, hole: Opening) {
+    let bars: Vec<(f64, f64, f64, f64, bool)> = [
+        (hole.from - 0.05, hole.from + 0.03, hole.sill, hole.head, false), (hole.to - 0.03, hole.to + 0.05, hole.sill, hole.head, false),
+        (hole.from - 0.05, hole.to + 0.05, hole.head - 0.03, hole.head + 0.05, true),
+    ]
+    if hole.sill > 0.0 {
+        bars.push((hole.from - 0.08, hole.to + 0.08, hole.sill - 0.06, hole.sill + 0.02, true))
+        let middle = (hole.from + hole.to) / 2.0
+        bars.push((middle - 0.02, middle + 0.02, hole.sill, hole.head, true))
+    }
+    for bar in bars {
+        let (from, to, low, high, is_lintel) = bar
+        let a = side.at(from, low, -HALF_WALL - 0.03)
+        let b = side.at(to, high, HALF_WALL + 0.03)
+        let paint = Paint { color: TRIM, code: 237, side: if is_lintel || hole.sill > 0.0 { side.code + 4 } else { side.code } }
+        heap.slab(point(a.x.min(b.x), low, a.z.min(b.z)), point(a.x.max(b.x), high, a.z.max(b.z)), paint)
+    }
+}
+
+fn Side.builds(side: Side, mut heap: Heap, holes: Vec<Opening>) {
+    let at = -side.half - HALF_WALL
+    for hole in holes {
+        side.box(mut heap, at, hole.from, 0.0, WALL_TALL, false)
+        if hole.sill > 0.0 { side.box(mut heap, hole.from, hole.to, 0.0, hole.sill, false) }
+        side.box(mut heap, hole.from, hole.to, hole.head, WALL_TALL, true)
+        side.frames(mut heap, hole)
+        at = hole.to
+    }
+    side.box(mut heap, at, side.half + HALF_WALL, 0.0, WALL_TALL, false)
+}
+
+fn builds_house(mut heap: Heap, mut roofs: Heap, site: town.Site, n: u64) {
+    let middle = metres(site.middle)
+    let half = metres(site.half)
+    let door = metres(site.door).minus(middle)
+    let floor = Paint { color: if site.dwelling { FLOORS[n % 4] } else { 0xd8c3a0 }, code: if site.dwelling { PLANKS } else { TILES } }
+    lays_floor(mut heap, middle, half, floor)
+    for code in 0..4i16 {
+        let out = heading(code.to_f64() * PI / 2.0)
+        let along = heading((code.to_f64() + 1.0) * PI / 2.0)
+        let (deep, wide) = if code % 2 == 0 { (half.z, half.x) } else { (half.x, half.z) }
+        let side = Side { middle: middle.plus(out.times(deep)), along, out, half: wide, code: code + 1, outside: OUTSIDES[n % 9], inside: INSIDES[n % 9] }
+        let holes: Vec<Opening> = []
+        if door.dot(out) > deep - 0.2 {
+            let at = door.dot(along)
+            let window = if at > 0.0 { -wide * 0.5 } else { wide * 0.5 }
+            let entry = Opening { from: at - 0.52, to: at + 0.52, sill: 0.0, head: 2.1 }
+            let pane = Opening { from: window - 0.75, to: window + 0.75, sill: 0.95, head: 2.1 }
+            if at < window { holes.append_copy([entry, pane]) } else { holes.append_copy([pane, entry]) }
+        } else if site.dwelling || door.dot(out) > 0.2 - deep {
+            for spot in [-wide * 0.5, wide * 0.5] { holes.push(Opening { from: spot - 0.6, to: spot + 0.6, sill: 1.0, head: 2.1 }) }
+        }
+        side.builds(mut heap, holes)
+    }
+    let edge = point(0.45, 0.0, 0.45)
+    roofs.slab(middle.minus(half).minus(edge).plus(point(0.0, WALL_TALL, 0.0)), middle.plus(half).plus(edge).plus(point(0.0, WALL_TALL + 0.18, 0.0)), Paint { color: ROOF, code: SHINGLES })
+}
+
+fn Point.square(middle: Point, half: Point) -> [Point; 4] {
+    let turned = point(half.x, 0.0, -half.z)
+    [middle.minus(turned), middle.plus(half), middle.plus(turned), middle.minus(half)]
+}
+
+fn lays_floor(mut heap: Heap, middle: Point, half: Point, paint: Paint) {
+    let dark = Paint { color: shaded(paint.color, 0.72), ..paint }
+    let floor = middle.plus(point(0.0, 0.015, 0.0))
+    let outer = floor.square(half)
+    let inner = floor.square(half.minus(point(0.5, 0.0, 0.5)))
+    heap.quad(inner, paint)
+    let up = point(0.0, 1.0, 0.0)
+    for i in 0..4 {
+        let next = (i + 1) % 4
+        let first = heap.corner(outer[i], up, dark)
+        let _ = heap.corner(outer[next], up, dark)
+        let _ = heap.corner(inner[next], up, paint)
+        let _ = heap.corner(inner[i], up, paint)
+        heap.corners.append_copy([first, first + 1, first + 2, first, first + 2, first + 3])
+    }
+}
+
+fn lays_path(mut heap: Heap, from: Point, to: Point) {
+    let way = to.minus(from).unit()
+    let across = point(way.z, 0.0, -way.x).times(PATH)
+    heap.quad([from.plus(across), to.plus(across), to.minus(across), from.minus(across)], Paint { color: 0xffffff, code: PAVING })
+}
+
+fn Heap.hedge(mut heap: Heap, from: Point, to: Point, seed: u64) {
+    let dice = carving.Dice.new(seed)
+    let long = to.minus(from).size()
+    let way = to.minus(from).unit()
+    let out = point(way.z, 0.0, -way.x)
+    let dark = Paint { color: 0x35561f }
+    let (a, b) = (from.minus(out.times(0.3)), to.plus(out.times(0.3)))
+    heap.slab(point(a.x.min(b.x), 0.0, a.z.min(b.z)), point(a.x.max(b.x), 1.0, a.z.max(b.z)), dark)
+    for _ in 0..(long * 95.0).to_u64() {
+        let place = from.plus(way.times(dice.roll() * long))
+        let turn = dice.roll() * PI
+        let normal = out.times(turn.cos()).plus(point(0.0, turn.sin(), 0.0)).unit()
+        let spot = place.plus(out.times(turn.cos() * 0.42)).plus(point(0.0, if normal.y > 0.6 { 1.0 + dice.roll() * 0.14 } else { dice.roll() * 1.08 }, 0.0))
+        let lean = heading(dice.roll() * PI * 2.0).plus(point(0.0, dice.roll() - 0.3, 0.0)).unit()
+        heap.leaf(spot, lean.times(0.1), lean.cross(normal.plus(point(0.01, 0.02, 0.03))).unit().times(0.06), normal, shaded(LEAVES[(dice.roll() * 5.0).to_u64()], 0.6 + spot.y * 0.42))
+    }
+}
+
+fn Heap.flowers(mut heap: Heap, seed: u64, w: town.World) {
+    let dice = carving.Dice.new(seed)
+    let colors: [u32; 5] = [0xffffff, 0xffd75e, 0xf4a6c0, 0xc9b2f2, 0xff9d6e]
+    for i in 0..1500u64 {
+        let spot = point((dice.roll() * 2.0 - 1.0) * 25.0, 0.0, (dice.roll() * 2.0 - 1.0) * 19.0)
+        let place = millimetres(spot)
+        if w.site_at(place) != w.yard || !w.ground.is_open(place) || spot.size() < RING + 1.0 { continue }
+        let up = point(0.0, 1.0, 0.0)
+        let blades = 5 + (dice.roll() * 5.0).to_u64()
+        for _ in 0..blades {
+            let way = heading(dice.roll() * PI * 2.0)
+            let root = spot.plus(way.times(dice.roll() * 0.1))
+            let long = way.times(0.05).plus(point(0.0, 0.07 + dice.roll() * 0.06, 0.0))
+            heap.leaf(root.plus(long), long, point(way.z, 0.0, -way.x).times(0.012), up, shaded(LEAVES[(dice.roll() * 5.0).to_u64()], 0.95))
+        }
+        if i % 4 == 0 {
+            let head = spot.plus(point(0.0, 0.17, 0.0))
+            heap.leaf(head, point(0.035, 0.0, 0.0), point(0.0, 0.004, 0.035), up, colors[(dice.roll() * 5.0).to_u64()])
+            heap.leaf(head, point(0.025, 0.004, 0.025), point(-0.025, 0.0, 0.025), up, colors[(dice.roll() * 5.0).to_u64()])
+        }
+    }
+}
+
+fn Scene.build(w: town.World) -> Scene needs { glue.Page } {
+    let near = Heap.new(UNIT)
+    let roofs = Heap.new(UNIT)
+    let shed = Shed { known: Map.new<str, carving.Model>() }
+    let lamps: Vec<f32> = []
+    let rooms: Vec<f32> = []
+    near.quad([point(-31.9, 0.0, 31.9), point(31.9, 0.0, 31.9), point(31.9, 0.0, -31.9), point(-31.9, 0.0, -31.9)], Paint { color: 0xffffff, code: GRASS })
+    near.disc(point(0.0, 0.012, 0.0), 1.2, RING, Paint { color: 0xffffff, code: PAVING })
+    for i in 0..w.sites.len() {
+        let site = w.sites[i]
+        if site.sheltered {
+            builds_house(mut near, mut roofs, site, i)
+            let door = metres(site.door).plus(point(0.0, 0.012, 0.0))
+            let ring = point(0.0, 0.012, 0.0).plus(metres(site.door).unit().times(RING - 0.3))
+            lays_path(mut near, door, ring)
+        }
+        for prop in site.props {
+            shed.furnishes(mut near, prop)
+            let .Some(lamp) = lamp_height(prop.model) else { continue }
+            if lamps.len() >= LAMPS * 4 { continue }
+            let at = metres(prop.at)
+            for value in [at.x, lamp.0, at.z, lamp.1] { lamps.push(value.to_f32()) }
+            let (middle, half) = if site.sheltered { (metres(site.middle), metres(site.half)) } else { (at, point(9.0, 0.0, 9.0)) }
+            for value in [middle.x - half.x, middle.z - half.z, middle.x + half.x, middle.z + half.z] { rooms.push(value.to_f32()) }
+        }
+    }
+    while lamps.len() < LAMPS * 4 {
+        lamps.push(0.0)
+        rooms.push(0.0)
+    }
+    let corners = [point(-YARD.x, 0.0, YARD.z), point(YARD.x, 0.0, YARD.z), point(YARD.x, 0.0, -YARD.z), point(-YARD.x, 0.0, -YARD.z)]
+    for i in 0..4 { near.hedge(corners[i], corners[(i + 1) % 4], i + 5) }
+    near.flowers(11, w)
+    let sky = Heap.new(1.0)
+    sky.quad([point(-1.0, -1.0, 0.0), point(1.0, -1.0, 0.0), point(1.0, 1.0, 0.0), point(-1.0, 1.0, 0.0)], Paint { color: 0 })
+    let ring = Heap.new(UNIT)
+    ring.disc(point(0.0, 0.03, 0.0), 0.36, 0.42, Paint { color: 0xffc35a, code: GLOW })
+    Scene { near: near.lands(), wild: wilds().lands(), roofs: roofs.lands(), sky: sky.lands(), ring: ring.lands(), lamps, rooms }
+}
+
+fn wilds() -> Heap {
+    let heap = Heap.new(WILD_UNIT)
+    let dice = carving.Dice.new(77)
+    heap.quad([point(-127.0, -0.04, 127.0), point(127.0, -0.04, 127.0), point(127.0, -0.04, -127.0), point(-127.0, -0.04, -127.0)], Paint { color: 0xf4f4f4, code: GRASS })
+    for i in 0..90u64 {
+        let spot = heading(i.to_f64() * 0.0698 + dice.roll() * 0.06).times(34.0 + dice.roll() * dice.roll() * 60.0)
+        let place = point(spot.x * 1.12, 0.0, spot.z)
+        if place.x.abs() < YARD.x + 3.0 && place.z.abs() < YARD.z + 3.0 { continue }
+        heap.grows_tree(place, 5.5 + dice.roll() * 5.0, i + 100, 620)
+    }
+    heap
+}

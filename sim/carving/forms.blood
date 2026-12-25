@@ -1,0 +1,149 @@
+namespace carving
+
+const MOST_SIDES: u64 = 40
+const MOST_STEPS: u64 = 4
+const MOST_BALL: u64 = 32
+const BALL_ROWS: f64 = 0.56
+
+struct Form { corners: Vec<u64>, ends: Vec<u64>, directions: Vec<(f64, f64, f64)> }
+
+struct Forms { circles: Vec<Vec<(f64, f64)>>, boxes: Vec<Form>, balls: Vec<Form> }
+
+fn Form.new() -> Form { Form { corners: [], ends: [], directions: [] } }
+
+fn Forms.new() -> Forms {
+    Forms {
+        circles: [[] for _ in 0..=MOST_SIDES],
+        boxes: [Form.new() for _ in 0..=MOST_STEPS],
+        balls: [Form.new() for _ in 0..=MOST_BALL],
+    }
+}
+
+fn sides_for(radius: f64, slack: f64, least: u64, most: u64) -> u64 {
+    if radius <= slack { return least }
+    std.num.clamp((PI / (1.0 - slack / radius).acos()).ceil().to_u64(), least, most)
+}
+
+fn on_circle(i: u64, sides: u64) -> (f64, f64) {
+    let angle = i.to_f64() / sides.to_f64() * TAU
+    (angle.cos(), angle.sin())
+}
+
+fn Forms.need_circle(mut forms: Forms, sides: u64) {
+    if forms.circles[sides].is_empty() { forms.circles[sides] = [on_circle(i, sides) for i in 0..sides] }
+}
+
+fn Forms.need_box(mut forms: Forms, steps: u64) {
+    if forms.boxes[steps].ends.is_empty() { forms.boxes[steps] = shape_box(steps) }
+}
+
+fn Forms.need_ball(mut forms: Forms, sides: u64) {
+    if forms.balls[sides].ends.is_empty() { forms.balls[sides] = shape_ball(sides) }
+}
+
+fn Form.face(mut form: Form, corners: [u64], forward: bool) {
+    let count = corners.len()
+    for i in 0..count { form.corners.push(corners[if forward { i } else { count - 1 - i }]) }
+    form.ends.push(form.corners.len())
+}
+
+fn shares(steps: u64) -> u64 { (steps + 1) * (steps + 2) / 2 }
+
+fn share_at(corner: u64, steps: u64, x: u64, z: u64) -> u64 {
+    let row = steps - x
+    corner * shares(steps) + row * (row + 1) / 2 + z
+}
+
+fn edge_at(corner: u64, steps: u64, axis: u64, share: u64, other: u64) -> u64 {
+    let parts: [u64; 3] = [0; 3]
+    parts[axis] = share
+    parts[other] = steps - share
+    share_at(corner, steps, parts[0], parts[2])
+}
+
+fn shape_box(rounding: u64) -> Form {
+    let steps = std.num.max(rounding, 1)
+    let form = Form.new()
+    for row in 0..=steps {
+        for z in 0..=row { form.directions.push(share_direction(steps, steps - row, row - z, z)) }
+    }
+    for axis in 0..3u64 {
+        let ring = ring_around(axis)
+        let next = (axis + 1) % 3
+        form.face([edge_at(corner, steps, axis, steps, next) for corner in ring], false)
+        form.face([edge_at(corner | (1 << axis), steps, axis, steps, next) for corner in ring], true)
+    }
+    if rounding == 0 { return form }
+    for axis in 0..3u64 {
+        let (b, c) = ((axis + 1) % 3, (axis + 2) % 3)
+        for corner in ring_around(axis) {
+            let far = corner | (1 << axis)
+            let forward = corner == 0 || corner == ((1 << b) | (1 << c))
+            for back in 0..steps {
+                let step = steps - back
+                form.face([
+                    edge_at(corner, steps, b, step, c), edge_at(far, steps, b, step, c),
+                    edge_at(far, steps, b, step - 1, c), edge_at(corner, steps, b, step - 1, c),
+                ], forward)
+            }
+        }
+    }
+    for corner in 0..8u64 {
+        let forward = ((corner & 1) + ((corner >> 1) & 1) + ((corner >> 2) & 1)) % 2 == 1
+        for x in 0..steps {
+            for y in 0..steps - x {
+                let ahead = share_at(corner, steps, x + 1, steps - x - 1 - y)
+                let aside = share_at(corner, steps, x, steps - x - y - 1)
+                form.face([ahead, aside, share_at(corner, steps, x, steps - x - y)], forward)
+                if x + y + 1 < steps { form.face([ahead, share_at(corner, steps, x + 1, steps - x - y - 2), aside], forward) }
+            }
+        }
+    }
+    form
+}
+
+fn ring_around(axis: u64) -> [u64; 4] {
+    let (b, c) = ((axis + 1) % 3, (axis + 2) % 3)
+    [0, 1 << b, (1 << b) | (1 << c), 1 << c]
+}
+
+fn share_direction(steps: u64, x: u64, y: u64, z: u64) -> (f64, f64, f64) {
+    let bent = (
+        (x.to_f64() / steps.to_f64() * UP).sin(),
+        (y.to_f64() / steps.to_f64() * UP).sin(),
+        (z.to_f64() / steps.to_f64() * UP).sin(),
+    )
+    let long = length(bent)
+    (bent.0 / long, bent.1 / long, bent.2 / long)
+}
+
+fn shape_ball(sides: u64) -> Form {
+    let rows = std.num.max(rounded(sides.to_f64() * BALL_ROWS).to_u64(), 3)
+    let form = Form.new()
+    for row in 0..=rows {
+        let angle = (row.to_f64() / rows.to_f64() - 0.5) * PI
+        for i in 0..if row == 0 || row == rows { 1 } else { sides } {
+            let turn = (i.to_f64() + (row % 2).to_f64() / 2.0) / sides.to_f64() * TAU
+            form.directions.push((turn.cos() * angle.cos(), turn.sin() * angle.cos(), angle.sin()))
+        }
+    }
+    for row in 1..=rows {
+        let low = if row == 1 { 0 } else { 1 + (row - 2) * sides }
+        let high = 1 + (row - 1) * sides
+        for i in 0..sides {
+            let j = (i + 1) % sides
+            if row == 1 {
+                form.face([low, high + j, high + i], true)
+            } else if row == rows {
+                form.face([low + i, low + j, high], true)
+            } else if row % 2 == 1 {
+                form.face([low + i, low + j, high + i], true)
+                form.face([low + j, high + j, high + i], true)
+            } else {
+                form.face([low + i, low + j, high + j], true)
+                form.face([low + i, high + j, high + i], true)
+            }
+        }
+    }
+    form
+}

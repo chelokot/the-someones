@@ -1,0 +1,189 @@
+namespace people
+
+const PI: f64 = std.f64.PI
+const TAU: f64 = std.f64.TAU
+const HALF_PI: f64 = std.f64.HALF_PI
+
+@derive(Copy, Eq, Show) pub struct V3 { pub x: f64, pub y: f64, pub z: f64 }
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+
+const ORIGIN: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+
+fn V3.plus(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+fn V3.minus(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+fn V3.times(a: V3, share: f64) -> V3 { v3(a.x * share, a.y * share, a.z * share) }
+
+fn V3.along(a: V3, way: V3, far: f64) -> V3 { v3(a.x + way.x * far, a.y + way.y * far, a.z + way.z * far) }
+
+fn V3.toward(a: V3, b: V3, share: f64) -> V3 { v3(mix(a.x, b.x, share), mix(a.y, b.y, share), mix(a.z, b.z, share)) }
+
+fn V3.dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+fn V3.size(a: V3) -> f64 { a.dot(a).sqrt() }
+
+fn V3.unit(a: V3) -> V3 {
+    let size = a.size()
+    if size == 0.0 { a } else { v3(a.x / size, a.y / size, a.z / size) }
+}
+
+fn mix(a: f64, b: f64, share: f64) -> f64 { a + (b - a) * share }
+
+fn least(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+
+fn most(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+
+fn held(value: f64, low: f64, high: f64) -> f64 { most(low, least(high, value)) }
+
+fn sign(value: f64) -> f64 { if value > 0.0 { 1.0 } else if value < 0.0 { -1.0 } else { 0.0 } }
+
+fn signed(value: f64, power: f64) -> f64 { sign(value) * value.abs().pow(power) }
+
+fn bump(value: f64, middle: f64, width: f64) -> f64 {
+    let away = (value - middle) / width
+    (-(away * away)).exp()
+}
+
+fn smooth(from: f64, to: f64, value: f64) -> f64 {
+    let t = held((value - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn nearest(value: f64) -> i64 { (value + 0.5).floor().to_i64() }
+
+fn blend(a: u32, b: u32, share: f64) -> u32 {
+    let t = held(share, 0.0, 1.0)
+    let color: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let mixed = mix(((a >> shift) & 255).to_f64(), ((b >> shift) & 255).to_f64(), t)
+        color |= nearest(mixed).to_u32() << shift
+    }
+    color
+}
+
+fn spread(from: f64, to: f64, count: u64) -> Vec<f64> {
+    [from + ((to - from) * i.to_f64()) / (count - 1).to_f64() for i in 0..count]
+}
+
+fn turns(count: u64) -> Vec<f64> { [i.to_f64() / count.to_f64() * TAU for i in 0..count] }
+
+fn steps(from: f64, to: f64, count: u64) -> Vec<f64> { [mix(from, to, i.to_f64() / count.to_f64()) for i in 0..=count] }
+
+fn pairs(rows: [(f64, f64)]) -> [(f64, f64)] { rows }
+
+fn triples(rows: [(f64, f64, f64)]) -> [(f64, f64, f64)] { rows }
+
+fn joined(parts: [Vec<f64>]) -> Vec<f64> {
+    let all: Vec<f64> = []
+    for part in parts { all.append_copy(part) }
+    all
+}
+
+fn knot(count: u64, columns: u64, key: f64, at: (u64, u64) -> f64) -> [f64; 3] {
+    let last = count - 1
+    let place = least(at(last, 0), most(at(0, 0), key))
+    let low: u64 = 0
+    while low + 1 < last && at(low + 1, 0) <= place { low += 1 }
+    let high = low + 1
+    let before = if low == 0 { 0 } else { low - 1 }
+    let after = std.num.min(high + 1, last)
+    let span = at(high, 0) - at(low, 0)
+    let t = (place - at(low, 0)) / span
+    let rest = 1.0 - t
+    let values: [f64; 3] = [0.0; 3]
+    for column in 1..=columns {
+        let leaving = (at(high, column) - at(before, column)) / (at(high, 0) - at(before, 0))
+        let arriving = (at(after, column) - at(low, column)) / (at(after, 0) - at(low, 0))
+        values[column - 1] = at(low, column) * (1.0 + 2.0 * t) * rest * rest
+            + at(high, column) * t * t * (3.0 - 2.0 * t)
+            + span * t * rest * (leaving * rest - arriving * t)
+    }
+    values
+}
+
+fn curve(rows: [[f64; 2]], key: f64) -> f64 { knot(rows.len(), 1, key) { row, column => rows[row][column] }[0] }
+
+fn curves(rows: [[f64; 4]], key: f64) -> [f64; 3] { knot(rows.len(), 3, key) { row, column => rows[row][column] } }
+
+fn trace(points: [V3], share: f64) -> V3 {
+    let last = (points.len() - 1).to_f64()
+    let at = knot(points.len(), 3, share) { row, column =>
+        if column == 0 { row.to_f64() / last } else if column == 1 { points[row].x } else if column == 2 { points[row].y } else { points[row].z }
+    }
+    v3(at[0], at[1], at[2])
+}
+
+pub struct Rings { wide: u64, points: Vec<V3> }
+
+fn Rings.new() -> Rings { Rings { wide: 0, points: [] } }
+
+fn Rings.add(mut rings: Rings, columns: [f64], place: f64 -> V3) {
+    rings.wide = columns.len()
+    for column in columns { rings.points.push(place(column)) }
+}
+
+fn Rings.add_each(mut rings: Rings, columns: [f64], place: (f64, u64) -> V3) {
+    rings.wide = columns.len()
+    for i in 0..columns.len() { rings.points.push(place(columns[i], i)) }
+}
+
+fn Rings.add_ring(mut rings: Rings, ring: [V3]) {
+    rings.wide = ring.len()
+    for point in ring { rings.points.push(point) }
+}
+
+fn Rings.len(rings: Rings) -> u64 { rings.points.len() / rings.wide }
+
+fn Rings.ring(rings: Rings, n: u64) -> [V3] { rings.points.view_of()[n * rings.wide..(n + 1) * rings.wide] }
+
+fn Rings.close_low(mut rings: Rings) {
+    let middle = middle_of(rings.ring(0))
+    let points = Vec.with_capacity<V3>(rings.points.len() + rings.wide)
+    for _ in 0..rings.wide { points.push(middle) }
+    points.append_copy(rings.points)
+    rings.points = points
+}
+
+fn Rings.close_high(mut rings: Rings) {
+    let middle = middle_of(rings.ring(rings.len() - 1))
+    for _ in 0..rings.wide { rings.points.push(middle) }
+}
+
+fn Rings.close(mut rings: Rings) {
+    rings.close_low()
+    rings.close_high()
+}
+
+fn middle_of(ring: [V3]) -> V3 {
+    let sum = ORIGIN
+    for point in ring { sum = sum.plus(point) }
+    let count = ring.len().to_f64()
+    v3(sum.x / count, sum.y / count, sum.z / count)
+}
+
+fn girth(ring: [V3], is_open: bool) -> f64 {
+    let total = if is_open { 0.0 } else { ring[0].minus(ring[ring.len() - 1]).size() }
+    for i in 1..ring.len() { total += ring[i].minus(ring[i - 1]).size() }
+    total
+}
+
+const NO_GUIDE: [V3; 0] = []
+
+fn tube_rings(path: [V3], radii: [f64], sides: u64, flat: f64, outs: [V3]) -> Rings {
+    let rings = Rings.new()
+    let round = turns(sides)
+    let last = path.len() - 1
+    for i in 0..path.len() {
+        let tangent = path[std.num.min(i + 1, last)].minus(path[if i == 0 { 0 } else { i - 1 }]).unit()
+        let guide = if !outs.is_empty() { outs[i] } else if tangent.z.abs() < 0.9 { v3(0.0, 0.0, 1.0) } else { v3(0.0, 1.0, 0.0) }
+        let across = tangent.cross(guide).unit()
+        let normal = across.cross(tangent).unit()
+        rings.add(round) { turn => path[i].along(across, turn.cos() * radii[i]).along(normal, turn.sin() * radii[i] * flat) }
+    }
+    rings.close()
+    rings
+}

@@ -1,0 +1,237 @@
+namespace client
+
+const LAMPS: u64 = 24
+
+const VERSION: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2DArray;
+"
+
+const VIEW: str = "uniform mat4 uView;
+uniform mat4 uSunView;
+out vec3 vSpot;
+out vec3 vNormal;
+out vec4 vSunSpot;
+void lands(vec3 spot, vec3 normal) {
+  vSpot = spot;
+  vNormal = normal;
+  vSunSpot = uSunView * vec4(spot + normal * 0.04, 1.0);
+  gl_Position = uView * vec4(spot, 1.0);
+}
+"
+
+fn thing_vertex() -> str {
+    "$VERSION
+in vec4 position;
+in vec3 normal;
+in vec4 tone;
+in vec4 bed;
+uniform vec4 uPlace;
+uniform vec4 uLow;
+uniform float uTime;
+out vec3 vTone;
+out vec3 vBed;
+flat out float vCode;
+flat out float vSeed;
+$VIEW
+${carving.vertex_glsl()}
+void main() {
+  vec3 spot = position.xyz * uPlace.w + uPlace.xyz;
+  int side = int(round(position.w * 32767.0));
+  if (side > 0) {
+    float low = uLow[(side - 1) % 4];
+    spot.y = min(spot.y, mix($WALL_TALL, side > 4 ? -0.1 : $WALL_CUT, low));
+  }
+  int code = codeOf(tone);
+  vCode = float(code);
+  vSeed = bed.w;
+  vBed = bed.xyz * $UNIT;
+  vTone = toneOf(tone);
+  spot = swayed(spot, code == $LEAF ? 243 : code, fract(spot.x * 3.7 + spot.z * 2.3), uTime);
+  lands(spot, normal);
+}
+"
+}
+
+fn person_vertex() -> str {
+    "$VERSION
+${people.vertex_glsl()}
+uniform int uPerson;
+$VIEW
+void main() {
+  vec3 posed;
+  vec3 facing;
+  poseFigure(uPerson, posed, facing);
+  dyeFigure(uPerson);
+  lands(posed, facing);
+}
+"
+}
+
+const SHADE_ONLY: str = "#version 300 es
+precision mediump float;
+out vec4 color;
+void main() { color = vec4(1.0); }
+"
+
+const LIGHT: str = "in vec3 vSpot;
+in vec3 vNormal;
+in vec4 vSunSpot;
+uniform vec3 uEye;
+uniform vec3 uSun;
+uniform vec3 uSunTone;
+uniform vec3 uSkyTone;
+uniform vec3 uEarthTone;
+uniform vec3 uHaze;
+uniform float uNight;
+uniform highp sampler2DShadow uShade;
+uniform highp sampler2DShadow uFolkShade;
+uniform vec4 uLamps[24];
+uniform vec4 uRooms[24];
+out vec4 color;
+float sunlit() {
+  vec3 spot = vSunSpot.xyz * 0.5 + 0.5;
+  if (abs(vSunSpot.x) > 0.98 || abs(vSunSpot.y) > 0.98) return 1.0;
+  float lit = 0.0;
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) lit += texture(uShade, vec3(spot.xy + vec2(x, y) * 0.00034, spot.z - 0.0008));
+  float free = 0.0;
+  for (int x = 0; x <= 1; x++) for (int y = 0; y <= 1; y++) free += texture(uFolkShade, vec3(spot.xy + (vec2(x, y) - 0.5) * 0.00055, spot.z - 0.0008));
+  return lit / 9.0 * free / 4.0;
+}
+vec3 filmed(vec3 light) {
+  vec3 bent = light * (light * 2.51 + 0.03) / (light * (light * 2.43 + 0.59) + 0.14);
+  return pow(clamp(bent, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+vec3 lampsAt(vec3 normal) {
+  vec3 light = vec3(0.0);
+  if (uNight <= 0.0) return light;
+  for (int i = 0; i < 24; i++) {
+    vec4 room = uRooms[i];
+    if (vSpot.x < room.x || vSpot.z < room.y || vSpot.x > room.z || vSpot.z > room.w) continue;
+    vec3 way = uLamps[i].xyz - vSpot;
+    float far = dot(way, way);
+    light += vec3(1.0, 0.66, 0.36) * uLamps[i].w * (0.35 + 0.65 * max(0.0, dot(normal, way / sqrt(far)))) / (0.8 + far) * smoothstep(9.0, 4.0, length(way.xz));
+  }
+  return light * uNight;
+}
+void shine(vec3 tone, float roughness, vec3 glow) {
+  vec3 sight = normalize(uEye - vSpot);
+  vec3 normal = normalize(vNormal);
+  if (dot(normal, sight) < 0.0) normal = -normal;
+  float reached = max(0.0, dot(normal, uSun));
+  float open = reached > 0.0 ? sunlit() * smoothstep(0.0, 0.16, reached) : 0.0;
+  vec3 sky = mix(uEarthTone, uSkyTone, normal.y * 0.5 + 0.5);
+  vec3 light = sky + uSunTone * reached * open + lampsAt(normal);
+  float gloss = 1.0 - roughness;
+  float glint = pow(max(0.0, dot(normal, normalize(sight + uSun))), mix(6.0, 90.0, gloss)) * gloss * 1.2 * open;
+  float rim = pow(1.0 - max(0.0, dot(normal, sight)), 4.0);
+  vec3 seen = tone * light + uSunTone * glint + uSkyTone * rim * gloss * 0.35 + glow;
+  float haze = 1.0 - exp(-max(0.0, length(uEye - vSpot) - 45.0) * 0.009);
+  color = vec4(mix(filmed(seen), uHaze, haze), 1.0);
+}
+"
+
+fn person_fragment() -> str {
+    "$VERSION
+$LIGHT
+${people.fragment_glsl()}
+void main() {
+  FigurePaint paint = paintFigure();
+  shine(paint.color, paint.roughness, paint.glow);
+}
+"
+}
+
+fn thing_fragment() -> str {
+    "$VERSION
+$LIGHT
+in vec3 vTone;
+in vec3 vBed;
+flat in float vCode;
+flat in float vSeed;
+${carving.surface_glsl()}
+float grain(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float cloud(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 way = fract(p);
+  way = way * way * (3.0 - 2.0 * way);
+  return mix(mix(grain(cell), grain(cell + vec2(1.0, 0.0)), way.x), mix(grain(cell + vec2(0.0, 1.0)), grain(cell + vec2(1.0, 1.0)), way.x), way.y);
+}
+vec3 grassTone(vec2 p) {
+  float wide = cloud(p * 0.16) * 0.6 + cloud(p * 0.55) * 0.4;
+  float near = 1.0 - smoothstep(0.01, 0.06, length(fwidth(p)));
+  float blades = cloud(p * vec2(26.0, 9.0)) * 0.5 + cloud(p * vec2(11.0, 31.0) + 7.0) * 0.5;
+  vec3 tone = mix(vec3(0.115, 0.235, 0.045), vec3(0.26, 0.37, 0.085), wide);
+  return tone * mix(1.0, 0.62 + 0.76 * blades, near);
+}
+float seam(vec2 p, float width) {
+  vec2 edge = abs(fract(p) - 0.5);
+  float gap = 0.5 - max(edge.x, edge.y);
+  float blur = max(fwidth(p.x), fwidth(p.y));
+  return mix(smoothstep(width - blur, width + blur, gap), 0.93, smoothstep(0.1, 0.4, blur));
+}
+vec3 pavingTone(vec2 p) {
+  vec2 stone = p / vec2(0.62, 0.42);
+  stone.x += floor(stone.y) * 0.37;
+  return vec3(0.52, 0.45, 0.36) * (0.8 + 0.3 * grain(floor(stone))) * (0.92 + 0.16 * cloud(p * 7.0)) * mix(0.55, 1.0, seam(stone, 0.035));
+}
+vec3 plankTone(vec2 p, vec3 tone) {
+  vec2 plank = vec2(p.x / 1.7, p.y / 0.15);
+  plank.x += grain(vec2(floor(plank.y), 3.0)) * 5.0;
+  float lines = cloud(vec2(p.x * 2.6, p.y * 48.0) + floor(plank.y) * 9.0);
+  return tone * (0.8 + 0.34 * grain(floor(plank))) * (0.86 + 0.26 * lines) * mix(0.62, 1.0, seam(plank, 0.02));
+}
+vec3 tileTone(vec2 p, vec3 tone) {
+  vec2 tile = p / 0.4;
+  float dark = mod(floor(tile.x) + floor(tile.y), 2.0);
+  return mix(tone, tone * vec3(0.56, 0.5, 0.46), dark) * (0.95 + 0.1 * grain(floor(tile))) * mix(0.7, 1.0, seam(tile, 0.018));
+}
+void main() {
+  vec3 tone = vTone;
+  vec3 glow = vec3(0.0);
+  float roughness = 0.86;
+  int code = int(vCode + 0.5);
+  Surface carved = surfaceAt(vTone, vec3(1.0), code, vSpot, vBed, vNormal, uEye, uSkyTone, uNight, vSeed, 1);
+  if (code == 30) tone = grassTone(vSpot.xz) * vTone;
+  else if (code == 31) tone = pavingTone(vSpot.xz) * vTone;
+  else if (code == 32) tone *= 0.95 + 0.08 * cloud(vec2(vSpot.x + vSpot.z, vSpot.y) * 5.0);
+  else if (code == 33) { tone = plankTone(vSpot.xz, vTone); roughness = 0.6; }
+  else if (code == 34) { tone = tileTone(vSpot.xz, vTone); roughness = 0.42; }
+  else if (code == 36) tone *= mix(0.6, 1.0, seam(vec2(vSpot.x * 3.1 + floor(vSpot.z * 4.0) * 0.5, vSpot.z * 4.0), 0.05));
+  else if (code != 35) { tone = carved.color; roughness = carved.roughness; glow = carved.glow; }
+  shine(tone, roughness, glow);
+}
+"
+}
+
+const SKY_VERTEX: str = "#version 300 es
+in vec4 position;
+out vec2 vPlace;
+void main() {
+  vPlace = position.xy;
+  gl_Position = vec4(position.xy, 0.99999, 1.0);
+}
+"
+
+const SKY_FRAGMENT: str = "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform vec3 uAhead;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform vec3 uHaze;
+uniform vec3 uHigh;
+uniform vec3 uSun;
+uniform float uNight;
+out vec4 color;
+float grain(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+void main() {
+  vec3 way = normalize(uAhead + uRight * vPlace.x + uUp * vPlace.y);
+  vec3 tone = mix(uHaze, uHigh, pow(max(0.0, way.y), 0.55));
+  float near = max(0.0, dot(way, uSun));
+  tone += vec3(1.0, 0.72, 0.4) * (pow(near, 900.0) * 1.4 + pow(near, 14.0) * 0.16) * (1.0 - uNight * 0.7);
+  float star = step(0.9985, grain(floor(way * 190.0))) * uNight * smoothstep(0.02, 0.3, way.y);
+  color = vec4(tone + star * 0.8, 1.0);
+}
+"

@@ -1,0 +1,54 @@
+namespace people
+
+const LEAN_SECONDS: f64 = 0.08
+const HARD_PUSH: f64 = 55.0
+const RUNNING_LEAN: f64 = 0.17
+const START_LEAN: f64 = 0.3
+const BRAKE_LEAN: f64 = 0.24
+const BANK: f64 = 0.42
+const LOOK_INTO_TURN: f64 = 0.05
+const FURTHEST_LOOK: f64 = 0.45
+const SPINE_SHARE: f64 = 0.35
+const LEVEL_HEAD: f64 = 0.75
+const PIVOT_AT_HIP: f64 = 0.6
+const WAIST_ABOVE_HIP: f64 = 1.07
+const ASIDE_SHIFT: f64 = 0.07
+const ASIDE_DROP: f64 = 0.12
+const ARCH: f64 = 0.16
+
+@derive(Copy) struct Posture { aside: f64, arch: f64 }
+
+@derive(Copy) struct Stride { left_lead: f64, left_stance: f64, running: f64, effort: f64 }
+
+@derive(Copy) struct Push { forward: f64, sideways: f64, turning: f64 }
+
+@derive(Copy) struct Sway { pitch: f64, roll: f64, look: f64 }
+
+const LEVEL: Sway = Sway { pitch: 0.0, roll: 0.0, look: 0.0 }
+
+fn Sway.step(mut sway: Sway, mut skeleton: Skeleton, facing: f64, stride: Stride, push: Push, posture: Posture, dt: f64) {
+    let Stride { left_lead, left_stance, running, effort } = stride
+    let Posture { aside, arch } = posture
+    let catch_up = 1.0 - (-dt / LEAN_SECONDS).exp()
+    let surge = (push.forward / HARD_PUSH).tanh() * if push.forward > 0.0 { START_LEAN } else { BRAKE_LEAN }
+    sway.pitch = mix(sway.pitch, surge + RUNNING_LEAN * running * effort, catch_up)
+    sway.roll = mix(sway.roll, -(push.sideways / HARD_PUSH).tanh() * BANK, catch_up)
+    sway.look = mix(sway.look, held(push.turning * LOOK_INTO_TURN, -FURTHEST_LOOK, FURTHEST_LOOK), catch_up)
+    let Sway { pitch, roll, look } = sway
+
+    let pelvis_twist = effort * left_lead * mix(0.1, 0.2, running)
+    let chest_twist = look - effort * left_lead * mix(0.13, 0.34, running)
+    let pelvis_drop = aside * ASIDE_DROP - effort * left_stance * mix(0.045, 0.075, running)
+    let chest_tilt = effort * left_stance * mix(0.03, 0.06, running)
+    let nod = effort * running * 0.05 * (2.0 * left_stance * left_stance - 1.0)
+
+    let turn = Turn.yxz(pitch * (1.0 - SPINE_SHARE), facing + pelvis_twist, roll * (1.0 - SPINE_SHARE) + pelvis_drop)
+    let hip = turn.apply(v3(0.0, HIP_HEIGHT, 0.0))
+    let shift = HIP_HEIGHT * (aside * ASIDE_SHIFT - effort * left_stance * mix(0.035, 0.02, running))
+    skeleton.joints[Bone.Body.slot()].turn = turn
+    skeleton.joints[Bone.Body.slot()].at = v3(-hip.x * PIVOT_AT_HIP + facing.cos() * shift, 0.0, -hip.z * PIVOT_AT_HIP - facing.sin() * shift)
+    skeleton.joints[Bone.Spine.slot()].turn_about(
+        HIP_HEIGHT * WAIST_ABOVE_HIP, pitch * SPINE_SHARE + nod - arch * ARCH, chest_twist - pelvis_twist, roll * SPINE_SHARE - pelvis_drop + chest_tilt,
+    )
+    skeleton.neck.turn_about(NECK_BASE, -(pitch + nod) * LEVEL_HEAD, look * 1.4 - chest_twist, -(roll + chest_tilt) * LEVEL_HEAD)
+}

@@ -1,0 +1,135 @@
+namespace carving
+
+const PLANE: f64 = 0.000001
+const LOPSIDED: f64 = 0.5
+
+@derive(Copy, Eq) enum Half { Left, Right, Cut, Whole }
+
+struct Draft {
+    points: Vec<(f64, f64, f64)>
+    normals: Vec<(f64, f64, f64)>
+    corners: Vec<u64>
+    ends: Vec<u64>
+    skins: Vec<(u32, u8)>
+}
+
+fn Draft.new() -> Draft { Draft { points: [], normals: [], corners: [], ends: [], skins: [] } }
+
+fn Draft.clear(mut d: Draft) {
+    d.points.clear()
+    d.normals.clear()
+    d.corners.clear()
+    d.ends.clear()
+    d.skins.clear()
+}
+
+fn Draft.face(d: Draft, face: u64) -> (u64, u64) { (if face == 0 { 0 } else { d.ends[face - 1] }, d.ends[face]) }
+
+fn Draft.corner(mut d: Draft, corner: u64) { d.corners.push(corner) }
+
+fn Draft.close(mut d: Draft) { d.ends.push(d.corners.len()) }
+
+fn Draft.triangle(mut d: Draft, i: u64, j: u64, k: u64) {
+    d.corner(i)
+    d.corner(j)
+    d.corner(k)
+    d.close()
+}
+
+fn Draft.quad(mut d: Draft, i: u64, j: u64, k: u64, l: u64) {
+    d.corner(i)
+    d.corner(j)
+    d.corner(k)
+    d.corner(l)
+    d.close()
+}
+
+fn Draft.fan(mut d: Draft, first: u64, count: u64, forward: bool) {
+    for i in 0..count { d.corner(first + if forward { i } else { count - 1 - i }) }
+    d.close()
+}
+
+fn Draft.join(mut d: Draft, low: u64, high: u64, sides: u64) {
+    for i in 0..sides {
+        let j = if i + 1 == sides { 0 } else { i + 1 }
+        d.quad(low + i, low + j, high + j, high + i)
+    }
+}
+
+fn Draft.trace(mut d: Draft, form: Form) {
+    for corner in form.corners { d.corners.push(corner) }
+    for end in form.ends { d.ends.push(end) }
+}
+
+fn Draft.is_same(d: Draft, i: u64, j: u64) -> bool {
+    let (from, to) = (d.points[i], d.points[j])
+    (from.0 - to.0).abs() < PLANE && (from.1 - to.1).abs() < PLANE && (from.2 - to.2).abs() < PLANE
+}
+
+fn Draft.longest_side(d: Draft) -> (f64, f64, f64) {
+    let low = d.points[0]
+    let high = d.points[0]
+    for (x, y, z) in d.points {
+        low = (low.0.min(x), low.1.min(y), low.2.min(z))
+        high = (high.0.max(x), high.1.max(y), high.2.max(z))
+    }
+    longest((high.0 - low.0, high.1 - low.1, high.2 - low.2))
+}
+
+fn Draft.face_outward(mut d: Draft, inside: (f64, f64, f64)) {
+    let volume: f64 = 0.0
+    let start: u64 = 0
+    for end in d.ends {
+        let from = d.points[d.corners[start]]
+        let (ax, ay, az) = (from.0 - inside.0, from.1 - inside.1, from.2 - inside.2)
+        for k in start + 2..end {
+            let (b, c) = (d.points[d.corners[k - 1]], d.points[d.corners[k]])
+            let (bx, by, bz) = (b.0 - inside.0, b.1 - inside.1, b.2 - inside.2)
+            let (cx, cy, cz) = (c.0 - inside.0, c.1 - inside.1, c.2 - inside.2)
+            volume += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+        }
+        start = end
+    }
+    if volume >= 0.0 { return }
+    for face in 0..d.ends.len() {
+        let (first, end) = d.face(face)
+        for i in 0..(end - first) / 2 { d.corners.swap(first + i, end - 1 - i) }
+    }
+}
+
+fn Draft.halve(mut d: Draft, world: Frame) -> Half {
+    let across = [world.puts(point).0 for point in d.points]
+    let low = across[0]
+    let high = across[0]
+    for x in across {
+        low = low.min(x)
+        high = high.max(x)
+    }
+    if high < PLANE { return if low < -PLANE { .Right } else { .Whole } }
+    if low > -PLANE { return .Left }
+    if (low + high).abs() > LOPSIDED * (high - low) { return if high > -low { .Left } else { .Right } }
+    if !d.normals.is_empty() { return .Whole }
+    let kept: Vec<u64> = []
+    for face in 0..d.ends.len() {
+        let (first, end) = d.face(face)
+        let is_left = false
+        let is_right = false
+        for i in first..end {
+            is_left = is_left || across[d.corners[i]] > PLANE
+            is_right = is_right || across[d.corners[i]] < -PLANE
+        }
+        if is_left && is_right { return .Whole }
+        if is_left { kept.push(face) }
+    }
+    let corners: Vec<u64> = []
+    let ends: Vec<u64> = []
+    for face in kept {
+        let (first, end) = d.face(face)
+        for i in first..end { corners.push(d.corners[i]) }
+        ends.push(corners.len())
+    }
+    if !d.skins.is_empty() { d.skins = [d.skins[face] for face in kept] }
+    d.corners = corners
+    d.ends = ends
+    .Cut
+}

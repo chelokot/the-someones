@@ -1,0 +1,204 @@
+namespace carving
+
+const NONE: u64 = std.u64.MAX
+const SEAM: f64 = 0.000001
+
+struct Mesh {
+    spots: Vec<(f64, f64, f64)>
+    facings: Vec<(f64, f64, f64)>
+    paint: Vec<u32>
+    codes: Vec<u8>
+    index: Vec<u64>
+    twins: u64
+    twin_corners: u64
+}
+
+struct Weld {
+    flat: Vec<(f64, f64, f64)>
+    unit: Vec<(f64, f64, f64)>
+    face_of: Vec<u64>
+    first: Vec<u64>
+    next: Vec<u64>
+    first_twin: Vec<u64>
+    next_twin: Vec<u64>
+    sums: Vec<(f64, f64, f64)>
+    vertices: Vec<u64>
+}
+
+struct Stroke { world: Frame, local: Frame, color: u32, foot: Option<u32>, code: u8, smooth: f64, is_cut: bool }
+
+fn Mesh.new() -> Mesh { Mesh { spots: [], facings: [], paint: [], codes: [], index: [], twins: 0, twin_corners: 0 } }
+
+fn Weld.new() -> Weld {
+    Weld { flat: [], unit: [], face_of: [], first: [], next: [], first_twin: [], next_twin: [], sums: [], vertices: [] }
+}
+
+fn refill<T: Copy>(mut list: Vec<T>, count: u64, with: T) {
+    list.clear()
+    list.reserve(count)
+    for _ in 0..count { list.push(with.clone()) }
+}
+
+fn plus(d: (f64, f64, f64), e: (f64, f64, f64)) -> (f64, f64, f64) { (d.0 + e.0, d.1 + e.1, d.2 + e.2) }
+
+fn dot(d: (f64, f64, f64), e: (f64, f64, f64)) -> f64 { d.0 * e.0 + d.1 * e.1 + d.2 * e.2 }
+
+fn unit_of(d: (f64, f64, f64)) -> (f64, f64, f64) {
+    let long = length(d)
+    let share = 1.0 / if long == 0.0 { 1.0 } else { long }
+    (d.0 * share, d.1 * share, d.2 * share)
+}
+
+fn Mesh.add(mut m: Mesh, mut w: Weld, draft: Draft, stroke: Stroke) {
+    let base = m.spots.len()
+    let facing = stroke.world.facing()
+    w.vertices.clear()
+    if draft.normals.is_empty() {
+        w.measure(draft)
+        m.push_smoothed(mut w, draft, stroke, facing)
+        if stroke.foot is .Some(foot) { m.fade(draft, stroke, foot, draft.corners, w.vertices) }
+        if stroke.is_cut { m.close_seam(base, stroke.smooth) }
+    } else {
+        for point in 0..draft.points.len() { m.push(draft.points[point], draft.normals[point], stroke.world, facing, stroke.color, stroke.code) }
+        for corner in draft.corners { w.vertices.push(base + corner) }
+        if stroke.foot is .Some(foot) {
+            let points = [point for point in 0..draft.points.len()]
+            m.fade(draft, stroke, foot, points, [base + point for point in points])
+        }
+    }
+    let start: u64 = 0
+    for end in draft.ends {
+        for k in start + 2..end {
+            m.index.push(w.vertices[start])
+            m.index.push(w.vertices[k - 1])
+            m.index.push(w.vertices[k])
+        }
+        start = end
+    }
+}
+
+fn Mesh.push(mut m: Mesh, spot: (f64, f64, f64), normal: (f64, f64, f64), world: Frame, facing: Frame, color: u32, code: u8) {
+    m.spots.push(world.puts(spot))
+    m.facings.push(unit_of(facing.turns(normal)))
+    m.paint.push(color)
+    m.codes.push(code)
+}
+
+fn Weld.measure(mut w: Weld, draft: Draft) {
+    let faces = draft.ends.len()
+    refill(mut w.first, draft.points.len(), NONE)
+    refill(mut w.next, draft.corners.len(), NONE)
+    refill(mut w.face_of, draft.corners.len(), 0)
+    refill(mut w.flat, faces, FLAT)
+    refill(mut w.unit, faces, FLAT)
+    for back in 1..=faces {
+        let face = faces - back
+        let (start, end) = draft.face(face)
+        let normal = FLAT
+        for i in start..end {
+            let point = draft.corners[i]
+            let (ax, ay, az) = draft.points[point]
+            let (bx, by, bz) = draft.points[draft.corners[if i + 1 == end { start } else { i + 1 }]]
+            normal = plus(normal, ((ay - by) * (az + bz), (az - bz) * (ax + bx), (ax - bx) * (ay + by)))
+            w.next[i] = w.first[point]
+            w.first[point] = i
+            w.face_of[i] = face
+        }
+        w.flat[face] = normal
+        w.unit[face] = unit_of(normal)
+    }
+}
+
+fn Weld.sum_all(w: Weld, point: u64, limit: f64) -> Option<(f64, f64, f64)> {
+    let sum = FLAT
+    let near = w.first[point]
+    while near != NONE {
+        sum = plus(sum, w.flat[w.face_of[near]])
+        near = w.next[near]
+    }
+    let least = (((1.0 + limit.max(-1.0)) / 2.0).sqrt() + 0.000000001) * length(sum)
+    near = w.first[point]
+    while near != NONE {
+        if dot(w.unit[w.face_of[near]], sum) <= least { return .None }
+        near = w.next[near]
+    }
+    .Some(sum)
+}
+
+fn Weld.sum_near(w: Weld, point: u64, unit: (f64, f64, f64), limit: f64) -> (f64, f64, f64) {
+    let sum = FLAT
+    let near = w.first[point]
+    while near != NONE {
+        let face = w.face_of[near]
+        if dot(w.unit[face], unit) >= limit { sum = plus(sum, w.flat[face]) }
+        near = w.next[near]
+    }
+    sum
+}
+
+fn Mesh.push_smoothed(mut m: Mesh, mut w: Weld, draft: Draft, stroke: Stroke, facing: Frame) {
+    let limit = (stroke.smooth * PI / 180.0).cos()
+    let whole = [w.sum_all(point, limit) for point in 0..draft.points.len()]
+    refill(mut w.first_twin, draft.points.len(), NONE)
+    w.next_twin.clear()
+    w.sums.clear()
+    let base = m.spots.len()
+    let start: u64 = 0
+    for face in 0..draft.ends.len() {
+        let end = draft.ends[face]
+        let (color, code) = if draft.skins.is_empty() { (stroke.color, stroke.code) } else { draft.skins[face] }
+        for i in start..end {
+            let point = draft.corners[i]
+            let sum = whole[point] ?? w.sum_near(point, w.unit[face], limit)
+            let twin = w.first_twin[point]
+            while twin != NONE && (w.sums[twin] != sum || m.paint[base + twin] != color || m.codes[base + twin] != code) { twin = w.next_twin[twin] }
+            if twin == NONE {
+                twin = m.spots.len() - base
+                w.sums.push(sum)
+                w.next_twin.push(w.first_twin[point])
+                w.first_twin[point] = twin
+                m.push(draft.points[point], sum, stroke.world, facing, color, code)
+            }
+            w.vertices.push(base + twin)
+        }
+        start = end
+    }
+}
+
+fn Mesh.fade(mut m: Mesh, draft: Draft, stroke: Stroke, foot: u32, points: Vec<u64>, vertices: Vec<u64>) {
+    let heights = [stroke.local.puts(point).2 for point in draft.points]
+    let low = heights[0]
+    let high = heights[0]
+    for height in heights {
+        low = low.min(height)
+        high = high.max(height)
+    }
+    let span = (high - low).max(0.00001)
+    for i in 0..points.len() { m.paint[vertices[i]] = blend(foot, stroke.color, (heights[points[i]] - low) / span) }
+}
+
+fn Mesh.close_seam(mut m: Mesh, from: u64, smooth: f64) {
+    let lean = (smooth * PI / 360.0).sin()
+    for i in from..m.spots.len() {
+        let (across, deep, up) = m.facings[i]
+        if m.spots[i].0.abs() > SEAM || across.abs() > lean { continue }
+        let share = 1.0 / deep.hypot(up)
+        m.facings[i] = (0.0, deep * share, up * share)
+    }
+}
+
+fn Mesh.reflect(mut m: Mesh, half: Mesh) {
+    let first = m.spots.len()
+    let count = half.spots.len()
+    let corners = half.index.len()
+    for side in [1.0f64, -1.0] {
+        for (x, y, z) in half.spots { m.spots.push((x * side, y, z)) }
+        for (x, y, z) in half.facings { m.facings.push((x * side, y, z)) }
+        m.paint.append_copy(half.paint)
+        m.codes.append_copy(half.codes)
+    }
+    for vertex in half.index { m.index.push(first + vertex) }
+    for back in 1..=corners { m.index.push(first + count + half.index[corners - back]) }
+    m.twins = count
+    m.twin_corners = corners
+}

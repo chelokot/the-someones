@@ -1,0 +1,63 @@
+namespace client
+
+const BUBBLE_LASTS: f64 = 5200.0
+const REFRESH: f64 = 250.0
+
+@derive(Copy) struct Bubble { who: town.Who, fact: town.Fact, until: f64 }
+
+struct Screen { shown: Map<str, str>, bubbles: Vec<Bubble>, news: Vec<town.Fact>, open: Option<town.Fact>, seen: u64, next: f64 }
+
+fn Screen.new() -> Screen { Screen { shown: Map.new<str, str>(), bubbles: [], news: [], open: .None, seen: 0, next: 0.0 } }
+
+fn Screen.shows(mut screen: Screen, slot: str, html: str) needs { glue.Page } {
+    if screen.shown.get_view(slot) is .Some(old) && old == html { return }
+    glue.Page.shows(std.bytes.of_str(slot), std.bytes.of_str(html))
+    screen.shown.insert(slot.clone(), html.clone())
+}
+
+fn Screen.reads(mut screen: Screen, w: town.World, now: f64) {
+    let from = screen.seen
+    screen.seen = w.deeds.len()
+    for i in from..w.deeds.len() {
+        let fact = town.Fact { n: i }
+        if is_news(w.deeds[i]) { screen.news.push(fact) }
+        if w.deeds[i].who is .Some(who) && !spoken(w, fact).is_empty() {
+            screen.bubbles.retain { bubble => bubble.who != who }
+            screen.bubbles.push(Bubble { who, fact, until: now + BUBBLE_LASTS })
+        }
+    }
+    if screen.news.len() > NEWS { screen.news = screen.news.slice(screen.news.len() - NEWS, screen.news.len()) }
+    screen.bubbles.retain { bubble => bubble.until > now }
+}
+
+fn Screen.looks_back(mut screen: Screen, w: town.World) {
+    screen.seen = w.deeds.len()
+    screen.news = [town.Fact { n: i } for i in 0..w.deeds.len() if is_news(w.deeds[i])]
+    if screen.news.len() > NEWS { screen.news = screen.news.slice(screen.news.len() - NEWS, screen.news.len()) }
+}
+
+fn Screen.labels(mut screen: Screen, w: town.World, folk: Folk, camera: Camera, inside: Option<town.Who>) needs { glue.Page } {
+    let slots = ""
+    for body in folk.bodies { slots.push("<div id=l${body.who.n}></div>") }
+    if (screen.shown.lookup("labels") ?? "") != slots {
+        screen.shown.clear()
+        screen.shows("labels", slots)
+    }
+    let lens = camera.lens()
+    for body in folk.bodies {
+        let slot = "l${body.who.n}"
+        let said = ""
+        for bubble in screen.bubbles {
+            if bubble.who == body.who { said.push("<i>${spoken(w, bubble.fact)}</i>") }
+        }
+        if said.is_empty() && speaks(w, body.who) && w.souls[body.who.n].doing.stage is .Busy | .Listening { said.push("<i>...</i>") }
+        let is_hidden = inside is .Some(me) && (me == body.who || w.souls[me.n].at != w.souls[body.who.n].at)
+        screen.shows(slot, "<span>$said${name_of(w, body.who)}</span>")
+        let place = lens.sees(body.at.plus(point(0.0, body.tall + 0.22, 0.0)))
+        if place is .Some(seen) && !is_hidden && seen.0.abs() < 1.1 && seen.1.abs() < 1.2 {
+            glue.Page.places(std.bytes.of_str(slot), ((seen.0 * 0.5 + 0.5) * camera.width).to_f32(), ((0.5 - seen.1 * 0.5) * camera.height).to_f32(), 1)
+        } else {
+            glue.Page.places(std.bytes.of_str(slot), 0.0, 0.0, 0)
+        }
+    }
+}

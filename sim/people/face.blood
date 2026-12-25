@@ -1,0 +1,291 @@
+namespace people
+
+const CROWN: f64 = 0.252
+const SKULL: [[f64; 4]; 12] = [
+    [-0.004, 0.022, 0.07, 0.004],
+    [0.002, 0.044, 0.088, 0.024],
+    [0.014, 0.064, 0.099, 0.046],
+    [0.034, 0.084, 0.106, 0.07],
+    [0.062, 0.101, 0.109, 0.092],
+    [0.095, 0.111, 0.11, 0.108],
+    [0.13, 0.114, 0.11, 0.115],
+    [0.165, 0.111, 0.106, 0.115],
+    [0.198, 0.099, 0.095, 0.104],
+    [0.224, 0.079, 0.076, 0.084],
+    [0.242, 0.052, 0.05, 0.056],
+    [CROWN, 0.022, 0.021, 0.024],
+]
+
+const FACE_LIGHT: u32 = 0xc9977a
+const LIP_LIGHT: u32 = 0xd08c7e
+const INK: u32 = 0x17131a
+
+fn on_head(color: u32, fabric: Fabric) -> Paint { Paint { color, fabric, hold: .Rigid(.Head) } }
+
+fn darkness_of(skin: u32) -> f64 {
+    let light = ((skin >> 16).to_f64() * 0.3 + ((skin >> 8) & 255).to_f64() * 0.59 + (skin & 255).to_f64() * 0.11) / 255.0
+    smooth(0.36, 0.22, light)
+}
+
+fn head_spot(turn: f64, height: f64, lift: f64) -> Spot {
+    let at = curves(SKULL, height)
+    let (width, front, back) = (at[0], at[1], at[2])
+    let middle = if height < 0.03 { (front - back) / 2.0 } else { 0.0 }
+    let (side, ahead) = (turn.sin(), turn.cos())
+    let reach = if ahead > 0.0 { front - middle } else { back + middle }
+    let crown = most(0.0, (height - 0.13) / 0.122)
+    let flat = 1.0 - 0.75 * crown
+    let out = v3(side * flat, crown, ahead * flat).unit()
+    Spot { point: v3(side * width, NECK_BASE + height, middle + ahead * reach).along(out, lift), out }
+}
+
+fn face_spot(x: f64, height: f64) -> Spot {
+    let point = face_point(x, height)
+    let across = face_point(x + 0.002, height).minus(face_point(x - 0.002, height))
+    let up = face_point(x, height + 0.002).minus(face_point(x, height - 0.002))
+    Spot { point, out: across.cross(up).unit() }
+}
+
+fn face_point(x: f64, height: f64) -> V3 { head_spot(held(x / curves(SKULL, height)[0], -1.0, 1.0).asin(), height, 0.0).point }
+
+@derive(Copy)
+struct Patch { x: f64, height: f64, wide: f64, tall: f64, lift: f64, tilt: f64 = 0.0, sides: u64 = 16, lid: f64 = 1.0 }
+
+fn patch(mut form: Form, patch: Patch, paint: Paint) {
+    let Patch { x, height, wide, tall, lift, tilt, sides, lid } = patch
+    let round = turns(sides)
+    let rings = Rings.new()
+    for (scale, raised) in pairs([(1.0, -0.003), (0.94, lift * 0.75), (0.6, lift)]) {
+        rings.add(round) { turn =>
+            let (u, v) = (turn.cos() * wide * scale, least(lid, turn.sin()) * tall * scale)
+            let spot = face_spot(x + u * tilt.cos() - v * tilt.sin(), height + u * tilt.sin() + v * tilt.cos())
+            spot.point.along(spot.out, raised)
+        }
+    }
+    rings.close_high()
+    form.sheet(move rings, paint)
+}
+
+fn stroke(mut form: Form, path: [(f64, f64)], width: f64, lift: f64, paint: Paint) {
+    let spots = [face_spot(at.0, at.1) for at in path]
+    let last = (path.len() - 1).to_f64()
+    let radii = [width * (PI * (0.12 + 0.76 * i.to_f64() / last)).sin() for i in 0..path.len()]
+    form.ribbon([spot.point.along(spot.out, lift * 0.4) for spot in spots], radii, 6, paint, lift / width, [spot.out for spot in spots])
+}
+
+@derive(Copy) struct Eye { wide: f64, tall: f64, tilt: f64, lid: f64 }
+
+fn EyeShape.eye(shape: EyeShape) -> Eye {
+    match shape {
+        .Round => Eye { wide: 0.0205, tall: 0.0215, tilt: 0.0, lid: 1.0 },
+        .Almond => Eye { wide: 0.0215, tall: 0.0185, tilt: 0.12, lid: 1.0 },
+        .Sleepy => Eye { wide: 0.021, tall: 0.0205, tilt: 0.0, lid: 0.45 },
+        .Wide => Eye { wide: 0.0225, tall: 0.0235, tilt: 0.0, lid: 1.0 },
+    }
+}
+
+@derive(Copy) struct Brow { width: f64, curve: f64, rise: f64 }
+
+fn Brows.brow(brows: Brows) -> Brow {
+    match brows {
+        .Soft => Brow { width: 0.0045, curve: 9.0, rise: 0.0 },
+        .Straight => Brow { width: 0.005, curve: 3.0, rise: -0.003 },
+        .Arched => Brow { width: 0.0042, curve: 17.0, rise: 0.004 },
+        .Thick => Brow { width: 0.0074, curve: 9.0, rise: 0.001 },
+    }
+}
+
+const LASHES: [f64; 7] = [-0.021, -0.014, -0.007, 0.0, 0.008, 0.016, 0.0235]
+const LID_WIDTH: f64 = 1.12
+
+@derive(Copy) struct Lid { x: f64, side: f64, top: f64, curve: f64, tilt: f64, middle: f64 }
+
+fn Lid.over(lid: Lid, across: f64) -> f64 {
+    let away = across - 0.001
+    lid.top - 0.001 - lid.curve * away * away + across * lid.tilt * 1.2
+}
+
+fn Lid.closing(lid: Lid, point: V3) -> Bind {
+    Bind { from: .Head, to: .Lashes, share: (lid.over(lid.side * (point.x - lid.x)) - lid.middle) / LASH_HEIGHT }
+}
+
+fn make_eye(mut form: Form, side: f64, look: Look, skin: Paint) {
+    let Eye { wide, tall, tilt, lid } = look.eye_shape.eye()
+    let (x, height) = (side * 0.0415, EYE_HEIGHT)
+    let inward = x - side * 0.0015
+    let top = tall * lid
+    let glint = Paint { color: 0xffffff, fabric: .Glow, hold: .Rigid(.Gaze) }
+    patch(mut form, Patch { x, height, wide, tall, lift: 0.0022, tilt: side * tilt, sides: 18, lid }, on_head(0xfbfaf6, .Gloss))
+    patch(mut form, Patch { x: inward, height: height - 0.001, wide: 0.0152, tall: tall * 0.86, lift: 0.0034, lid }, Paint { color: look.eyes, fabric: .Gloss, hold: .Rigid(.Gaze) })
+    patch(mut form, Patch { x: inward, height: height - 0.001, wide: 0.0088, tall: tall * 0.53, lift: 0.0044, sides: 12, lid: least(1.0, lid * 1.7) }, Paint { color: INK, fabric: .Gloss, hold: .Rigid(.Gaze) })
+    patch(mut form, Patch { x: x + 0.0045, height: height + top * 0.36, wide: 0.0044, tall: 0.0048, lift: 0.0056, sides: 8 }, glint)
+    patch(mut form, Patch { x: x - 0.0055, height: height - 0.0095, wide: 0.0022, tall: 0.0025, lift: 0.0052, sides: 6 }, glint)
+    let cover = Lid { x, side, top, curve: if lid < 1.0 { 9.0 } else { 24.0 }, tilt, middle: (top - tall) / 2.0 }
+    stroke(mut form, [(x + side * across, height + cover.over(across)) for across in LASHES], 0.0036, 0.0045, Paint { color: INK, hold: .Lash(cover) })
+    let rings = Rings.new()
+    for (up, bend, lift) in triples([(0.0015, 0.0, 0.0055), (0.0045, 9.0, 0.005)]) {
+        rings.add(LASHES) { column =>
+            let across = column * LID_WIDTH
+            let spot = face_spot(x + side * across, height + cover.over(across) + up + bend * across * across)
+            spot.point.along(spot.out, lift)
+        }
+    }
+    form.open_sheet(move rings, Paint { hold: .Eyelid(cover), ..skin })
+    let Brow { width, curve: bends, rise } = look.brows.brow()
+    let brow = [(x + side * across, height + 0.0425 + rise - bends * (across - 0.003) * (across - 0.003)) for across in [-0.021f64, -0.013, -0.005, 0.003, 0.011, 0.019, 0.026]]
+    stroke(mut form, brow, width, 0.0045, on_head(blend(look.hair_color, 0x2a1d18, 0.35), .Hair))
+}
+
+@derive(Copy) struct Bridge { size: V3, height: f64, bridge: f64 }
+
+fn make_nose(mut form: Form, look: Look, skin: Paint) {
+    let Bridge { size, height, bridge } = match look.nose {
+        .Button => Bridge { size: v3(0.012, 0.0125, 0.0115), height: 0.081, bridge: 0.0 },
+        .Straight => Bridge { size: v3(0.0115, 0.0115, 0.0135), height: 0.078, bridge: 0.0062 },
+        .Broad => Bridge { size: v3(0.0185, 0.0125, 0.013), height: 0.078, bridge: 0.0066 },
+        .Long => Bridge { size: v3(0.0125, 0.0125, 0.0165), height: 0.073, bridge: 0.0075 },
+    }
+    form.ball(v3(0.0, NECK_BASE + height, 0.111), size, 7, 12, skin)
+    if bridge == 0.0 { return }
+    let path: Vec<V3> = []
+    for t in steps(0.0, 1.0, 4) {
+        let point = face_point(0.0, mix(height + 0.004, 0.124, t))
+        path.push(v3(0.0, point.y, point.z + mix(size.z * 0.42, -0.002, t)))
+    }
+    form.tube(path, [bridge, 0.92 * bridge, 0.82 * bridge, 0.72 * bridge, 0.5 * bridge], 8, skin)
+}
+
+const FRECKLED: [(f64, f64); 10] = [
+    (0.03, 0.083), (0.045, 0.0885), (0.059, 0.082), (0.038, 0.0745), (0.052, 0.0745), (0.067, 0.0745), (0.0205, 0.0885), (0.009, 0.094),
+    (0.029, 0.0675), (0.06, 0.0675),
+]
+const JAW_REACH: f64 = 1.62
+
+fn make_beard(mut form: Form, look: Look) {
+    let paint = on_head(blend(look.hair_color, 0x000000, 0.08), .Hair)
+    if look.beard is .Moustache | .Goatee | .Full {
+        for side in SIDES {
+            stroke(mut form, [(side * 0.001, 0.0655), (side * 0.01, 0.0665), (side * 0.02, 0.0635), (side * 0.029, 0.057), (side * 0.036, 0.0505)], 0.0068, 0.0085, paint)
+        }
+    }
+    match look.beard {
+        .Shaven | .Moustache => {},
+        .Goatee => patch(mut form, Patch { x: 0.0, height: 0.0235, wide: 0.021, tall: 0.0165, lift: 0.011, sides: 14 }, paint),
+        .Stubble => make_jaw(mut form, 0.0012, 0.0, on_head(blend(look.skin, look.hair_color, 0.34), .Skin)),
+        .Short => make_full_jaw(mut form, 0.0095, 0.0, paint),
+        .Full => make_full_jaw(mut form, 0.017, 0.02, paint),
+    }
+}
+
+fn jaw_row(share: f64, thick: f64, hangs: f64, turn: f64) -> V3 {
+    let top = mix(0.034, 0.112, least(1.0, turn.abs() / JAW_REACH).pow(1.5))
+    let edge = least(least(1.0, share * 6.0), (1.0 - share) * 5.0) * least(1.0, (JAW_REACH - turn.abs()) * 5.0 + 0.05)
+    let hang = hangs * (1.0 - share) * (1.0 - share) * (turn / 1.2).cos()
+    let point = head_spot(turn, mix(-0.003, top, share), thick * edge.sqrt() - 0.0012 * (1.0 - edge)).point
+    v3(point.x, point.y - hang, point.z + hang * 0.3)
+}
+
+fn make_jaw(mut form: Form, thick: f64, hangs: f64, paint: Paint) {
+    let columns = spread(-JAW_REACH, JAW_REACH, 25)
+    let rings = Rings.new()
+    for share in steps(0.0, 1.0, 7) { rings.add(columns) { turn => jaw_row(share, thick, hangs, turn) } }
+    form.open_sheet(move rings, paint)
+}
+
+fn make_full_jaw(mut form: Form, thick: f64, hangs: f64, paint: Paint) {
+    make_jaw(mut form, thick, hangs, paint)
+    let columns = spread(-JAW_REACH, JAW_REACH, 25)
+    let rings = Rings.new()
+    rings.add(columns) { turn => jaw_row(0.0, thick, hangs, turn) }
+    rings.add(columns) { turn => head_spot(turn, 0.004, -0.012).point }
+    form.open_sheet(move rings, paint)
+}
+
+@derive(Copy) struct Rim { color: u32, wide: f64, tall: f64, squareness: f64, thick: f64, arch: f64 }
+
+fn make_glasses(mut form: Form, look: Look) {
+    let square = Rim { color: 0x24304a, wide: 0.0315, tall: 0.0235, squareness: 0.62, thick: 0.0029, arch: 0.009 }
+    let frame = match look.glasses {
+        .Without => { return },
+        .Round => Rim { color: 0xb98546, wide: 0.029, tall: 0.028, squareness: 1.0, thick: 0.0029, arch: 0.005 },
+        .Square => square,
+        .Sun => Rim { color: 0x22252c, thick: 0.0042, ..square },
+    }
+    let paint = on_head(frame.color, .Gloss)
+    let front = NECK_BASE + 0.112
+    for side in SIDES {
+        let rim: Vec<V3> = []
+        for turn in turns(22) {
+            let x = side * 0.0425 + signed(turn.cos(), frame.squareness) * frame.wide
+            rim.push(v3(x, front + signed(turn.sin(), frame.squareness) * frame.tall, 0.1255 - most(0.0, x.abs() - 0.03) * 0.3))
+        }
+        let closed = rim.clone()
+        closed.push(rim[0])
+        closed.push(rim[1])
+        form.even_tube(closed, frame.thick, 6, paint)
+        if look.glasses == .Sun {
+            let middle = middle_of(rim)
+            let rings = Rings.new()
+            rings.add_ring(rim)
+            rings.add_ring(Vec.filled<V3>(rim.len(), v3(middle.x, middle.y, middle.z + 0.003)))
+            form.sheet(move rings, on_head(0x2c3140, .Gloss))
+        }
+        let temple = [
+            v3(side * (0.0425 + frame.wide), front + 0.006, 0.1125), v3(side * 0.113, front + 0.007, 0.075),
+            v3(side * 0.1215, front + 0.004, 0.01), v3(side * 0.119, front - 0.012, -0.012),
+        ]
+        form.tube(temple, [0.003, 0.003, 0.0028, 0.0026], 6, paint)
+    }
+    let gap = 0.0425 - frame.wide
+    let high = front + frame.arch
+    form.even_tube([v3(-gap, high, 0.1255), v3(0.0, high + 0.004, 0.1285), v3(gap, high, 0.1255)], 0.0028, 6, paint)
+}
+
+fn make_skull(mut form: Form, skin: u32, depth: f64) {
+    let round = turns(28)
+    let rings = Rings.new()
+    for height in joined([steps(-0.004, 0.034, 4), steps(0.034, CROWN, 12)[1..].to_vec()]) { rings.add(round) { turn => head_spot(turn, height, 0.0).point } }
+    rings.close()
+    let row: Vec<u32> = []
+    for turn in round {
+        let ahead = most(0.0, turn.cos())
+        row.push(blend(skin, FACE_LIGHT, 0.42 * ahead * ahead * depth))
+    }
+    form.sew(move rings, on_head(skin, .Skin), .Points([row[i % 28] for i in 0u64..19 * 28]), false)
+}
+
+fn make_head(mut form: Form, body: Body) {
+    let look = body.look
+    let depth = darkness_of(look.skin)
+    let flush = on_head(blend(look.skin, 0xc8553d, 0.16 + 0.12 * depth), .Skin)
+    let skin = on_head(look.skin, .Skin)
+    make_skull(mut form, look.skin, depth)
+    let round = turns(16)
+    let neck = Rings.new()
+    let thick = body.bulk.limbs.sqrt()
+    for (height, r) in pairs([(1.27, 0.062), (1.315, 0.053), (1.35, 0.049), (1.395, 0.048), (1.432, 0.051)]) {
+        neck.add(round) { turn => v3(turn.sin() * r * thick, height, turn.cos() * r * thick - 0.01) }
+    }
+    form.sheet(move neck, Paint { hold: .Torso, ..skin })
+    make_nose(mut form, look, on_head(blend(blend(look.skin, FACE_LIGHT, 0.6 * depth), flush.color, 0.35 * (1.0 - depth)), .Skin))
+    let count: u64 = match look.freckles { .Clear => 0, .Light => 5, .Many => 10 }
+    for side in SIDES {
+        make_eye(mut form, side, look, on_head(blend(look.skin, FACE_LIGHT, 0.36 * depth), .Skin))
+        patch(mut form, Patch { x: side * 0.066, height: 0.074, wide: 0.0155, tall: 0.0088, lift: 0.0006, sides: 12 }, flush)
+        if look.hair != .Hijab {
+            form.ball(v3(side * 0.116, NECK_BASE + 0.101, -0.012), v3(0.0126, 0.03, 0.0216), 8, 12, skin)
+            form.ball(v3(side * 0.1235, NECK_BASE + 0.103, -0.008), v3(0.0072, 0.018, 0.0112), 6, 8, flush)
+        }
+        for i in 0..count {
+            let (x, height) = FRECKLED[i]
+            patch(mut form, Patch { x: side * x + 0.001, height, wide: 0.0019, tall: 0.0017, lift: 0.0014, sides: 6 }, on_head(blend(look.skin, 0x7a4326, 0.42), .Skin))
+        }
+    }
+    let lips = blend(blend(look.skin, 0x5c1f1c, 0.68), LIP_LIGHT, depth * 0.9)
+    let smile = pairs([(-0.026, 0.05), (-0.016, 0.0435), (-0.004, 0.041), (0.009, 0.0415), (0.019, 0.0455), (0.027, 0.052)])
+    stroke(mut form, smile, 0.0027, 0.003, Paint { color: lips, fabric: .Skin, hold: .Rigid(.Smile) })
+    patch(mut form, Patch { x: 0.001, height: 0.046, wide: 0.0235, tall: 0.014, lift: 0.0075 }, Paint { color: 0x7e3732, hold: .Rigid(.Mouth) })
+    patch(mut form, Patch { x: 0.0, height: 0.04, wide: 0.011, tall: 0.005, lift: 0.0095, sides: 10 }, Paint { color: 0xd9796f, hold: .Rigid(.Mouth) })
+    make_beard(mut form, look)
+    make_glasses(mut form, look)
+}

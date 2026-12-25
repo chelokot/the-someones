@@ -1,0 +1,137 @@
+namespace server
+
+const HEAR: u32 = 0
+const SAY: u32 = 1
+const PAGE: u32 = 2
+const SPOKEN: str = "spoken"
+const TICK_MS: u64 = 50
+const SAVE_EVERY_MS: u64 = 5000
+
+service House {
+    fn comes(key: str, name: str, conn: http.ConnId);
+    fn goes(conn: http.ConnId);
+    fn says(key: str, words: str) -> bool;
+    fn ticks();
+}
+
+struct Keeper { room: Room, saved_ms: u64 }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+fn spread(line: Option<str>) needs { http.SseHub } {
+    if line is .Some(text) { let _ = http.SseHub.publish(SPOKEN, http.SseFrame { event: "line", data: text.clone() }) }
+}
+
+layer OneHouse(book: str, keeper: std.sync.Shared<std.sync.Mutex<Keeper>>): House needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.SseHub } {
+    fn comes(key: str, name: str, conn: http.ConnId) {
+        let now = now_ms()
+        let (past, line) = std.sync.Shared.with_mutex(keeper, { mut k =>
+            let (player, line) = k.room.comes(key, tidy(name), conn, now)
+            (k.room.past(player, now), line)
+        })
+        spread(line)
+        let _ = http.SseHub.subscribe(conn, SPOKEN)
+        let _ = http.SseHub.push_to(conn, http.SseFrame { event: "past", data: past })
+    }
+
+    fn goes(conn: http.ConnId) {
+        let now = now_ms()
+        http.SseHub.unsubscribe_all(conn)
+        spread(std.sync.Shared.with_mutex(keeper, { mut k => k.room.goes(conn, now) }))
+    }
+
+    fn says(key: str, words: str) -> bool {
+        let now = now_ms()
+        let say = wire.read(words) catch { _ => return false }
+        if say is .Come(_) | .Leave { return false }
+        let line = std.sync.Shared.with_mutex(keeper, { mut k => match k.room.player_of(key) {
+            .Some(player) => k.room.says(player, say, now),
+            .None => Option<str>.None,
+        } })
+        let is_heard = line.is_some()
+        spread(line)
+        is_heard
+    }
+
+    fn ticks() {
+        let now = now_ms()
+        let (clock, page) = std.sync.Shared.with_mutex(keeper, { mut k =>
+            let clock = k.room.clock(now)
+            k.room.table.runs_until(clock)
+            if now < k.saved_ms + SAVE_EVERY_MS { return (clock, Option<str>.None) }
+            k.saved_ms = now
+            (clock, .Some(k.room.save(now)))
+        })
+        let _ = http.SseHub.publish(SPOKEN, http.SseFrame { event: "clock", data: "$clock" })
+        if page is .Some(text) { std.sys.Fs.write_atomic(book, std.bytes.of_str(text)) catch { e => std.sys.Stdio.eprintln("could not save the yard: $e") } }
+    }
+}
+
+layer Doors(pages: str): http.Exchange needs { House, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/hear", HEAR)?
+        b.add(.Post, "/say", SAY)?
+        b.add(.Get, "/", PAGE)?
+        b.add(.Get, "/page.js", PAGE + 1)?
+        b.add(.Get, "/game.wasm", PAGE + 2)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == HEAR {
+            let key = asked(req, "key")
+            if key.len() < 16 { return .Reply(http.Response.status(400)) }
+            House.comes(key, asked(req, "name"), meta.conn_id)
+            return .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 16000000 } }
+        }
+        if meta.route_id == SAY {
+            let words = std.bytes.to_str(req.body_bytes()) catch { _ => return .Reply(http.Response.status(400)) }
+            return .Reply(http.Response.status(if House.says(asked(req, "key"), words) { 204 } else { 409 }))
+        }
+        if meta.match_status != 0 && meta.match_status != 200 { return .Reply(http.Response.status(meta.match_status)) }
+        let path = std.bytes.to_str(req.path()) catch { _ => return .Reply(http.Response.status(400)) }
+        .Reply(http.serve_file(std.path.OsPath.from_str(pages), path, req, http.FileOptions { cache_control: .Some("no-cache") }))
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { House.goes(meta.conn_id) }
+}
+
+layer Pulse: http.Ticker needs { House } {
+    fn on_tick(_now: u64) -> http.TickAction {
+        House.ticks()
+        .Continue
+    }
+}
+
+fn asked(req: http.Request, name: str) -> str {
+    let raw = std.bytes.to_str(req.query()) catch { _ => return "" }
+    let pairs = http.parse_query_pairs(raw) catch { _ => return "" }
+    for pair in pairs {
+        if pair.0 == name { return pair.1.clone() }
+    }
+    ""
+}
+
+fn opened(book: str) -> Room needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, wire.Rubbish } {
+    if std.sys.Fs.exists(book)? { Room.restore(std.sys.Fs.read_text(book)?, now_ms())? } else { Room.open(now_ms() % 100000, now_ms(), 0) }
+}
+
+fn kept(book: str) -> std.sync.Shared<std.sync.Mutex<Keeper>> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, wire.Rubbish } {
+    std.sync.Shared.new_mutex<Keeper>(Keeper { room: opened(book)?, saved_ms: now_ms() })
+}
+
+pub fn main()fails { std.sys.IoError, std.Malformed, std.Overflow, http.RouteConflict, wire.Rubbish } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let port = std.num.parse_u16(args.get(0) ?? "8080")?
+        let book = args.get(1) ?? "yard.txt"
+        let pages = args.get(2) ?? "pages"
+        let keeper = kept(book)?
+        defer std.sync.Shared.release_mutex(move keeper)
+        std.sys.Stdio.eprintln("http://localhost:$port")
+        provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
+            provide { OneHouse(book, keeper), Doors(pages), Pulse } {
+                http.serve_exchange(port, http.ServeOptions { tick_ms: .Some(TICK_MS) })?
+            }
+        }
+    }
+}

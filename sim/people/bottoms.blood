@@ -1,0 +1,147 @@
+namespace people
+
+const SOCK: u32 = 0xf4f1ea
+const ROLLED_END: f64 = 0.655
+const TUCK: f64 = 0.036
+const COVERED: f64 = 0.2
+
+@derive(Copy)
+struct Trousers { end: f64, thigh: f64, shin: f64, crumple: f64, tuck: f64 }
+
+fn Bottom.trousers(bottom: Bottom, tuck: f64) -> Option<Trousers> {
+    match bottom {
+        .Jeans => .Some(Trousers { end: 0.728, thigh: 0.0075, shin: 0.0135, crumple: 0.0032, tuck }),
+        .Overalls => .Some(Trousers { end: 0.722, thigh: 0.011, shin: 0.0155, crumple: 0.003, tuck }),
+        .Chinos => .Some(Trousers { end: 0.716, thigh: 0.006, shin: 0.0095, crumple: 0.0022, tuck }),
+        .Shorts => .Some(Trousers { end: 0.33, thigh: 0.0135, shin: 0.0135, crumple: 0.001, tuck }),
+        .Skirt => .None,
+    }
+}
+
+fn tucked(tuck: f64, drop: f64) -> f64 { tuck * smooth(COVERED, 0.1, drop) }
+
+fn Trousers.ease(cut: Trousers, drop: f64, turn: f64) -> f64 {
+    let Trousers { end, thigh, shin, crumple, tuck } = cut
+    let width = if drop < KNEE_DROP { thigh } else { thigh + (shin - thigh) * least(1.0, (drop - KNEE_DROP) / 0.2) }
+    let folds = if end > KNEE_DROP {
+        let knee = bump(drop, 0.35, 0.05) * (drop * 150.0 + turn.cos() * 1.5).sin()
+        let ankle = bump(drop, end - 0.055, 0.045) * (0.7 + (drop * 170.0 + turn.sin() * 1.8).sin())
+        crumple * (knee * 0.6 + ankle)
+    } else { 0.0 }
+    width + folds - tucked(tuck, drop)
+}
+
+fn make_pelvis(mut form: Form, body: Body, ease: f64, paint: Paint) {
+    let round = turns(28)
+    let rings = Rings.new()
+    for height in [0.742f64, 0.756, 0.79, 0.83, 0.87] {
+        let slice = body.slice(height, ease - 0.045 * smooth(0.81, 0.745, height))
+        rings.add(round) { turn => slice.at(turn) }
+    }
+    rings.close_low()
+    form.sheet(move rings, Paint { hold: .Torso, ..paint })
+}
+
+fn make_legs(mut form: Form, body: Body, cut: Trousers, paint: Paint) {
+    let rest = if cut.end > KNEE_DROP { joined([steps(0.11, 0.3, 4), steps(0.325, 0.45, 7), steps(0.49, cut.end, 8)]) } else { steps(0.1, cut.end, 6) }
+    let drops = joined([[-0.062, -0.05, -0.032, -0.01, 0.02, 0.06], rest])
+    let round = turns(16)
+    for side in SIDES {
+        let rings = Rings.new()
+        for drop in drops { rings.add(round) { turn => body.leg(side, drop, cut.ease(drop, turn), turn) } }
+        for up in [0.001f64, 0.03] { rings.add(round) { turn => body.leg(side, cut.end - up, cut.ease(cut.end, turn) - FOLD, turn) } }
+        rings.close_low()
+        form.sheet(move rings, Paint { hold: .Leg { side }, ..paint })
+    }
+}
+
+fn make_seams(mut form: Form, body: Body, cut: Trousers, color: u32) {
+    for side in SIDES {
+        let turn = side * PI / 2.0
+        let path = [body.leg(side, drop, cut.ease(drop, turn), turn) for drop in steps(0.02, cut.end - 0.008, 14)]
+        form.even_ribbon(path, 0.0032, 5, Paint { color, hold: .Leg { side } }, 0.6, Vec.filled<V3>(path.len(), v3(side, 0.0, 0.0)))
+    }
+}
+
+fn make_hems(mut form: Form, body: Body, cut: Trousers, tall: f64, thick: f64, color: u32) {
+    let round = turns(18)
+    for side in SIDES {
+        let rings = Rings.new()
+        for (up, ease) in pairs([(tall, thick - 0.004), (tall - 0.002, thick), (0.001, thick), (-0.002, thick - 0.004), (0.004, -FOLD)]) {
+            rings.add(round) { turn => body.leg(side, cut.end - up, cut.ease(cut.end, turn) + ease, turn) }
+        }
+        form.sheet(move rings, Paint { color, hold: .Leg { side } })
+    }
+}
+
+fn make_bare_legs(mut form: Form, body: Body, from: f64, socks: f64, lining: u32, tuck: f64) {
+    let skin = body.look.skin
+    let drops = [drop for drop in joined([steps(from, 0.31, 3), steps(0.335, 0.45, 6), steps(0.49, socks + 0.03, 5)]) if drop >= from]
+    let round = turns(16)
+    for side in SIDES {
+        let rings = Rings.new()
+        for drop in drops { rings.add(round) { turn => body.leg(side, drop, -tucked(tuck, drop), turn) } }
+        let bands = [if drops[i] < COVERED { lining } else { skin } for i in 1..drops.len()]
+        form.sew(move rings, Paint { color: skin, fabric: .Skin, hold: .Leg { side } }, .Bands(bands), false)
+        let sock = Rings.new()
+        for (drop, ease) in pairs([(socks + 0.008, 0.001), (socks, 0.0035), (socks + 0.012, 0.004), (0.72, 0.0032), (0.755, 0.003)]) {
+            sock.add(round) { turn => body.leg(side, drop, ease, turn) }
+        }
+        form.sheet(move sock, Paint { color: SOCK, hold: .Sock { side } })
+    }
+}
+
+fn make_legs_under_skirt(mut form: Form, body: Body, color: u32) {
+    let lining = blend(color, 0x000000, 0.35)
+    make_pelvis(mut form, body, 0.0, on_torso(lining))
+    make_bare_legs(mut form, body, -0.03, 0.62, lining, TUCK)
+}
+
+fn make_bib(mut form: Form, body: Body, cloth: Paint) {
+    let color = body.look.bottom_color
+    let under = body.look.top.cut()
+    let tailor = Tailor { body, cloth, cut: Cut { room: BIB, ..under }, sews_sleeves: false }
+    let columns = [turn - PI for turn in turns(36)]
+    let rings = Rings.new()
+    let rows: Vec<(f64, f64)> = [(0.04, -FOLD), (0.0, -0.003)]
+    for share in steps(0.0, 1.0, 8)[1..] { rows.push((share, 0.0)) }
+    rows.push((1.0, -0.004))
+    rows.push((0.94, -0.0065))
+    for (share, ease) in rows {
+        rings.add(columns) { turn => tailor.slice(mix(0.762, mix(0.985, 1.165, smooth(0.86, 0.56, turn.abs())), share), ease).at(turn) }
+    }
+    form.sheet(move rings, Paint { hold: .Torso, ..cloth })
+    let pocket = pairs([(-0.055, 1.125), (0.055, 1.125), (0.055, 1.05), (0.0, 1.035), (-0.055, 1.05), (-0.055, 1.125)])
+    tailor.strip(mut form, pocket, 0.0022, 0.0018, on_torso(blend(color, 0xf0d9a8, 0.55)), false)
+    for side in SIDES {
+        tailor.strap(mut form, side * 0.088, 1.14, 1.0, 0.0165, 0.004, Paint { color: blend(color, NIGHT, 0.08), hold: .Torso, ..cloth })
+        tailor.button(mut form, side * 0.088, 1.145, 0.0105, BRASS, 0.0065)
+    }
+}
+
+fn make_bottom(mut form: Form, body: Body) {
+    let look = body.look
+    let color = look.bottom_color
+    if look.top == .Dress { return make_legs_under_skirt(mut form, body, look.top_color) }
+    let .Some(trousers) = look.bottom.trousers(if look.outer == .Raincoat { TUCK } else { 0.0 }) else {
+        make_legs_under_skirt(mut form, body, color)
+        let skirt = Skirt { hem: 0.53, waist: 0.955, flare: 0.062, opens: least(look.top.cut().hem, 0.777) - 0.012, ease: 0.0035, pleats: 9.0, wraps: .Whole }
+        return make_skirt(mut form, body, Paint { color, is_second_accent: true, hold: .Skirt }, look.skirt(skirt))
+    }
+    let is_rolled = look.bottom != .Shorts && look.has_rolled_cuffs
+    let cut = if is_rolled { Trousers { end: ROLLED_END, ..trousers } } else { trousers }
+    let paint = Paint { color, fabric: if look.bottom is .Jeans | .Overalls { .Denim } else { .Cloth }, is_second_accent: true, hold: .Torso }
+    make_pelvis(mut form, body, 0.002, paint)
+    make_legs(mut form, body, cut, paint)
+    if look.bottom == .Shorts {
+        make_hems(mut form, body, cut, 0.02, 0.0025, blend(color, NIGHT, 0.08))
+        return make_bare_legs(mut form, body, 0.28, 0.64, look.skin, 0.0)
+    }
+    make_bare_legs(mut form, body, if is_rolled { 0.61 } else { 0.68 }, 0.69, look.skin, 0.0)
+    if look.has_bib() { make_bib(mut form, body, paint) }
+    if look.bottom == .Jeans {
+        let (tall, thick) = if is_rolled { (0.052f64, 0.006f64) } else { (0.036f64, 0.0035f64) }
+        make_hems(mut form, body, cut, tall, thick, blend(color, 0xdfe6ee, 0.38))
+        make_seams(mut form, body, cut, blend(color, NIGHT, 0.22))
+    } else if is_rolled { make_hems(mut form, body, cut, 0.045, 0.006, blend(color, 0xdfe6ee, 0.14)) }
+}
