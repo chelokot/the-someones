@@ -1,0 +1,88 @@
+namespace play
+
+const WHEELS: u64 = 3
+const DIGITS: u64 = 10
+pub const LOCK_TRIES: u64 = 3
+
+@derive(Copy, Eq, Show) pub struct Lock { code: [u64; 3], pub wheels: [u64; 3], pub tries: u64, luck: Luck }
+
+fn Lock.scramble(mut lock: Lock) {
+    for i in 0..WHEELS { lock.wheels[i] = (lock.code[i] + 1 + lock.luck.pick(DIGITS - 1)) % DIGITS }
+    lock.tries = LOCK_TRIES
+}
+
+pub fn Lock.new(seed: u64) -> Lock {
+    let luck = Luck.new(seed)
+    let lock = Lock { code: [luck.pick(DIGITS), luck.pick(DIGITS), luck.pick(DIGITS)], wheels: [0, 0, 0], tries: 0, luck }
+    lock.scramble()
+    lock
+}
+
+pub fn Lock.turns(mut lock: Lock, wheel: u64) -> bool {
+    lock.wheels[wheel] = (lock.wheels[wheel] + 1) % DIGITS
+    lock.wheels[wheel] == lock.code[wheel]
+}
+
+pub fn Lock.opens(mut lock: Lock) -> bool {
+    if lock.wheels == lock.code { return true }
+    lock.tries -= 1
+    if lock.tries == 0 { lock.scramble() }
+    false
+}
+
+pub const SIGNS: [str; 4] = ["Fehu", "Raido", "Algiz", "Othala"]
+pub const WAYS: u64 = 5
+pub const WORD_LONG: u64 = 4
+const WORDS: u64 = 256
+
+fn word_number(road: u64, week: u64) -> u64 {
+    let luck = Luck.new(week * 7919 + 13)
+    (luck.pick(WORDS) + road * 51) % WORDS
+}
+
+pub fn rune_word(road: u64, week: u64) -> Vec<u64> { [(word_number(road, week) >> (i * 2)) % 4 for i in 0..WORD_LONG] }
+
+@derive(Eq, Show) pub struct RuneGate { pub dialled: Vec<u64>, pub road: Option<u64> }
+
+pub fn RuneGate.new() -> RuneGate { RuneGate { dialled: [], road: .None } }
+
+pub fn RuneGate.dials(mut gate: RuneGate, sign: u64, week: u64) -> bool {
+    gate.dialled.push(sign)
+    if gate.dialled.len() < WORD_LONG { return false }
+    gate.road = .None
+    for road in 0..WAYS { if rune_word(road, week) == gate.dialled { gate.road = .Some(road) } }
+    gate.dialled.clear()
+    gate.road.is_some()
+}
+
+const FAIR_PRICE: i64 = 10000
+const FEE: u64 = 3
+const TIDES: [(u64, i64); 4] = [(97000, 2400), (41000, 1700), (13700, 900), (5300, 350)]
+
+fn tide(now: u64, period: u64, size: i64) -> i64 {
+    let at = (now % period * 4000 / period).to_i64()
+    let arch = at % 2000 * (2000 - at % 2000) * size / 1000000
+    if at < 2000 { arch } else { -arch }
+}
+
+pub fn price_at(now: u64) -> u64 {
+    let price = FAIR_PRICE
+    for (period, size) in TIDES { price += tide(now, period, size) }
+    price.to_u64()
+}
+
+@derive(Copy, Eq, Show) pub struct Purse { pub coins: u64, pub shares: u64 }
+
+pub fn Purse.buys(mut purse: Purse, coins: u64, now: u64) -> bool {
+    if coins == 0 || coins > purse.coins { return false }
+    purse.coins -= coins
+    purse.shares += coins * 1000000 / price_at(now)
+    true
+}
+
+pub fn Purse.sells(mut purse: Purse, now: u64) -> u64 {
+    let worth = purse.shares * price_at(now) * (100 - FEE) / 100000000
+    purse.coins += worth
+    purse.shares = 0
+    worth
+}

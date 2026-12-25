@@ -1,0 +1,128 @@
+namespace play
+
+const ROUNDS: u64 = 8
+const SLOP: i64 = exact(0.0004)
+const PUSH_OUT: i64 = exact(0.18)
+const FASTEST_PUSH: i64 = exact(0.6)
+const BOUNCES_FROM: i64 = exact(0.25)
+pub const STEPS_PER_SECOND: u64 = 480
+const PACE: i64 = STEPS_PER_SECOND.to_i64()
+const STANDS_UP: Span = Span { x: 0, y: WHOLE, z: 0 }
+
+@derive(Copy) struct Heft { whole: i64, across: i64, axial: i64 }
+
+@derive(Copy) pub struct Body {
+    pub at: Span
+    pub speed: Span = NOWHERE
+    pub turn: Span = NOWHERE
+    pub upright: i64 = WHOLE
+    pub axis: Span = STANDS_UP
+    spin: Span = NOWHERE
+    is_awake: bool = true
+    heft: Heft
+}
+
+fn Body.push(mut body: Body, arm: Span, push: Span) {
+    let (twist, heft) = (arm.cross(push), body.heft)
+    body.speed = body.speed.along(push, heft.whole)
+    body.spin = body.spin.along(twist, heft.across).along(body.axis, times(twist.dot(body.axis), heft.axial - heft.across))
+}
+
+fn Body.yields(body: Body, arm: Span, way: Span) -> i64 {
+    let twist = arm.cross(way)
+    let about = twist.dot(body.axis)
+    body.heft.whole + times(twist.square(), body.heft.across) + times(times(about, about), body.heft.axial - body.heft.across)
+}
+
+fn Body.slides(body: Body, arm: Span) -> Span { body.speed.plus(body.spin.cross(arm)) }
+
+fn Body.energy(body: Body) -> i64 {
+    let about = body.spin.dot(body.axis)
+    let round = times(about, about)
+    (over(body.speed.square(), body.heft.whole) + over(body.spin.square() - round, body.heft.across) + over(round, body.heft.axial)) / 2
+}
+
+fn Body.travel(mut body: Body) {
+    let (speed, half, turn, w) = (body.speed, body.spin, body.turn, body.upright)
+    let spin = span(half.x / (PACE * 2), half.y / (PACE * 2), half.z / (PACE * 2))
+    body.at = body.at.plus(span(speed.x / PACE, speed.y / PACE, speed.z / PACE))
+    let next = turn.plus(spin.scaled(w)).plus(spin.cross(turn))
+    let upright = w - spin.dot(turn)
+    let long = root(next.x * next.x + next.y * next.y + next.z * next.z + upright * upright)
+    body.turn = next.shared(long)
+    body.upright = over(upright, long)
+    let (t, u) = (body.turn, body.upright)
+    body.axis = span(2 * (times(t.x, t.y) - times(u, t.z)), WHOLE - 2 * (times(t.x, t.x) + times(t.z, t.z)), 2 * (times(t.y, t.z) + times(u, t.x)))
+}
+
+fn Body.slow(mut body: Body, share: i64) {
+    body.spin = body.spin.scaled(share)
+    body.speed = span(times(body.speed.x, share), body.speed.y, times(body.speed.z, share))
+}
+
+@derive(Copy) struct Rub { grip: i64, bounce: i64 }
+
+@derive(Copy) struct Contact {
+    one: u64
+    other: Option<u64>
+    way: Span
+    arm: Span
+    far_arm: Span
+    grip: i64
+    yields: i64
+    wanted: i64
+    pressed: i64 = 0
+    rubbed: Span = NOWHERE
+}
+
+fn Contact.gives(c: Contact, bodies: [Body], way: Span) -> i64 {
+    bodies[c.one].yields(c.arm, way) + if c.other is .Some(other) { bodies[other].yields(c.far_arm, way) } else { 0 }
+}
+
+fn Contact.slides(c: Contact, bodies: [Body]) -> Span {
+    let own = bodies[c.one].slides(c.arm)
+    if c.other is .Some(other) { own.minus(bodies[other].slides(c.far_arm)) } else { own }
+}
+
+fn Contact.apply(c: Contact, mut bodies: Vec<Body>, push: Span) {
+    bodies[c.one].push(c.arm, push)
+    if c.other is .Some(other) { bodies[other].push(c.far_arm, NOWHERE.minus(push)) }
+}
+
+fn Contact.settle(mut c: Contact, mut bodies: Vec<Body>) {
+    let before = c.pressed
+    c.pressed = std.num.max(0, before + over(c.wanted - c.slides(bodies).dot(c.way), c.yields))
+    c.apply(mut bodies, c.way.scaled(c.pressed - before))
+    let slides = c.slides(bodies)
+    let aside = slides.along(c.way, -slides.dot(c.way))
+    let slip = aside.size()
+    if slip == 0 { return }
+    let way = aside.shared(slip)
+    let rubbed = c.rubbed.along(way, -over(slip, c.gives(bodies, way)))
+    let (whole, most) = (rubbed.size(), times(c.grip, c.pressed))
+    if whole > most { rubbed = rubbed.scaled(over(most, whole)) }
+    c.apply(mut bodies, rubbed.minus(c.rubbed))
+    c.rubbed = rubbed
+}
+
+struct Touches { bodies: Vec<Body>, contacts: Vec<Contact> }
+
+fn Touches.touch(mut t: Touches, one: u64, other: Option<u64>, at: Span, way: Span, depth: i64, rub: Rub) -> i64 {
+    let far_arm = if other is .Some(body) { at.minus(t.bodies[body].at) } else { NOWHERE }
+    let c = Contact { one, other, way, arm: at.minus(t.bodies[one].at), far_arm, grip: rub.grip, yields: 0, wanted: depth * PACE }
+    c.yields = c.gives(t.bodies, way)
+    let closing = -c.slides(t.bodies).dot(way)
+    if depth >= 0 {
+        let outwards = std.num.min(FASTEST_PUSH, times(std.num.max(0, depth - SLOP), PUSH_OUT) * PACE)
+        c.wanted = std.num.max(outwards, if closing > BOUNCES_FROM { times(closing, rub.bounce) } else { 0 })
+    }
+    t.contacts.push(c)
+    closing
+}
+
+fn Touches.settle(mut t: Touches) {
+    for _ in 0..ROUNDS {
+        for contact in mut t.contacts { contact.settle(mut t.bodies) }
+    }
+    t.contacts.clear()
+}

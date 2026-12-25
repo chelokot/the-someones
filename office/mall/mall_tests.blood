@@ -1,0 +1,71 @@
+namespace mall
+
+test "every model is named once, is sound and stays within its budget" { assert food.faults_of_models(names(), model) == "" }
+
+test "one can walk from the entrance to the lever, the seats, the lift and the stairs that move" {
+    for inside_the_other in ["marble_basin", "marble_track"] {
+        let hall = atrium()
+        hall.pieces.retain({ piece => piece.model != inside_the_other })
+        assert food.faults_of_layout(hall, model) == ""
+    }
+}
+
+test "every act ends, sounds the same however time is cut, and has a spot, things and hands within reach" { assert food.faults_of_acts(acts(), names(), layouts()) == "" }
+
+test "a marble rolls down without jumps, strikes every chime in time and ends in the basin" {
+    let run = marble_run()
+    assert run.strikes.len() == HOPS * 2 && run.lasts > 45000 && run.lasts < 75000
+    let was = run.at(0)
+    assert apart(was, (0.0, TOP, CHUTE_OUT)) == 0.0 && apart(run.at(run.lasts), (0.0, BASIN_UP, 0.0)) < 0.02
+    for i in 1..=run.lasts / 10 {
+        let now = run.at(i * 10)
+        assert apart(was, now) < 0.09 && now.1 >= BASIN_UP - 0.001 && now.1 <= TOP
+        was = now
+    }
+    for i in 0..run.strikes.len() {
+        assert apart(run.at(run.strikes[i].at), run.strikes[i].place) < 0.02
+        assert i == 0 || run.strikes[i].at > run.strikes[i - 1].at
+    }
+}
+
+test "a crowd may drop a few marbles at a time, none is taken away, and every ring is heard once" {
+    let (run, marbles, dropped) = (marble_run(), Marbles.new(), 0u64)
+    let (heard, from) = (0u64, 0u64)
+    for i in 1..1200u64 {
+        let now = i * 170
+        if marbles.drop(run, now) { dropped += 1 }
+        assert marbles.out.len() <= MOST_MARBLES && marbles.pieces(run, now).len() <= MOST_MARBLES
+        heard += marbles.rings(run, from, now).len()
+        from = now
+    }
+    let left = marbles.rings(run, from, from + 100000).len()
+    assert dropped > 20 && heard + left == dropped * (HOPS * 2 + 1)
+}
+
+test "the escalators carry their riders between the floors as fast as their steps" {
+    assert (RIDE / RIDE_PACE * 1000.0).to_u64() == RIDE_LASTS
+    for escalator in ESCALATORS {
+        let (first, last) = (escalator.rider(0), escalator.rider(RIDE_LASTS))
+        assert (last.1 - first.1).abs() == STOREY && (last.2 - first.2).abs() > 10.0
+        let along = RIDE / 2.0
+        for now in [5000u64, 5333, 9999] {
+            let nearest: f64 = 9.0
+            for step in escalator.steps(now) { nearest = nearest.min((step.at.1 - softened(escalator.foot - step.at.2) - 0.006).abs()) }
+            assert nearest < 0.000001 && along > 0.0
+        }
+    }
+}
+
+test "the lift goes only when called, moves smoothly with shut doors and arrives when it says" {
+    let lift = Lift.new()
+    assert !lift.call(0, 1000) && lift.call(1, 1000) && !lift.call(0, 1500)
+    let (was, arrives) = (lift.height(1000), lift.arrives())
+    for now in 1001..arrives + 2000 {
+        let height = lift.height(now)
+        assert height >= was && height - was < 0.003
+        if height > 0.001 && height < STOREY - 0.001 { assert lift.doors(now) == 0.0 }
+        assert lift.waits_at(now).is_some() == (now >= arrives)
+        was = height
+    }
+    assert was == STOREY && lift.doors(arrives + 2000) == 1.0 && lift.call(0, arrives + 2000)
+}

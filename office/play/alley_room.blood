@@ -1,0 +1,119 @@
+namespace play
+
+const HALL_HALF: f64 = 4.84
+const HALL_HIGH: f64 = 4.4
+const HALL_BACK: f64 = -25.6
+const HALL_FRONT: f64 = -0.3
+const GALLERY_UP: f64 = 0.68
+const GALLERY_ENDS: f64 = -4.0
+const STAIRS: u64 = 4
+const STAIR_DEEP: f64 = 0.3
+const STAIRS_WIDE: f64 = 1.5
+const FOUL_LINE: f64 = -10.4
+const FIRST_LANE: f64 = HALL_HALF - 0.54 - LANE_HALF - PITCH * 3.0
+const AISLE: f64 = FIRST_LANE - LANE_HALF - CAPPING / 2.0
+const RACK_OUT: f64 = FOUL_LINE + 1.1 + RETURN_LONG / 2.0
+const LOUNGE: f64 = GALLERY_ENDS - 0.62
+const TABLE_ASIDE: f64 = 1.02
+const BOARD_OUT: f64 = FOUL_LINE - 4.6
+const SHOE_TONES: [u32; 4] = [CORAL, NAVY, MUSTARD, TEAL]
+pub const BALL_TONES: [u32; 3] = [MUSTARD, TEAL, 0x7a2f4b]
+pub const LANES: u64 = 4
+
+pub fn lane_at(lane: u64) -> f64 { FIRST_LANE + lane.to_f64() * PITCH }
+
+fn pair_at(pair: u64) -> f64 { lane_at(pair * 2) + PITCH / 2.0 }
+
+fn rib_at(rib: u64) -> f64 { GALLERY_ENDS - 1.6 - rib.to_f64() * 2.05 }
+
+pub fn alley_floor(across: f64, out: f64) -> f64 {
+    if out > GALLERY_ENDS { return GALLERY_UP }
+    let down = ((GALLERY_ENDS - out) / STAIR_DEEP).floor().to_u64() + 1
+    if across > STAIRS_WIDE - HALL_HALF || down >= STAIRS { 0.0 } else { GALLERY_UP * (1.0 - share(down, STAIRS)) }
+}
+
+pub fn on_the_lane(lane: u64, posed: Posed) -> people.V3 { people.v3(lane_at(lane) - posed.at.x, posed.at.y, FOUL_LINE - posed.at.z) }
+
+fn racked(pair: u64, ball: u64) -> food.Piece {
+    let side: f64 = if ball % 2 == 1 { 1.0 } else { -1.0 }
+    painted(stand("bowling_ball", (pair_at(pair) + side * RETURN_LANE * 0.94, RETURN_DECK + 0.08, RACK_OUT + RETURN_LONG / 2.0 - 0.52 - ball.to_f64() * 0.26), ball.to_f64() * 1.3 + pair.to_f64()), BALL_TONES[ball])
+}
+
+fn alley_pair(pair: u64) -> Vec<food.Piece> {
+    let (across, table) = (pair_at(pair), pair_at(pair) + TABLE_ASIDE)
+    let pieces: Vec<food.Piece> = [
+        stand("approach", (across, 0.006, FOUL_LINE)), stand("ball_return", (across, 0.0, RACK_OUT)),
+        painted(stand("alley_sofa", (across + 0.1, 0.0, LOUNGE), PI), [CORAL, TEAL][pair]), stand("score_table", (table, 0.0, LOUNGE - 0.95)),
+        painted(stand("soda", (table - 0.15, 0.74, LOUNGE - 0.88), 0.6), CORAL), painted(stand("soda", (table + 0.15, 0.74, LOUNGE - 1.05), 2.1), MUSTARD),
+        stand("scoreboard", (across, BOARD_UP, BOARD_OUT)), stand("alley_pendant", (table, HALL_HIGH - 0.05, LOUNGE - 0.45)),
+    ]
+    for ball in 0..BALLS.len() { pieces.push(racked(pair, ball)) }
+    for i in 0..2u64 { pieces.push(painted(stand("bowling_shoes", (across + 0.62, 0.012, RACK_OUT + 0.3 + i.to_f64() * 0.32), 2.8 - i.to_f64() * 0.5), SHOE_TONES[pair * 2 + i])) }
+    pieces
+}
+
+fn alley_lane(lane: u64) -> Vec<food.Piece> {
+    let (at, edge) = (lane_at(lane), lane_at(lane) + LANE_HALF + CAPPING / 2.0)
+    let pieces: Vec<food.Piece> = [stand("lane", (at, 0.0, FOUL_LINE)), stand("lane_capping", (edge, 0.0, FOUL_LINE)), stand("kickback", (edge, 0.0, FOUL_LINE)), stand("pin_sweep", (at, SWEEP_PARKED, FOUL_LINE - SWEEP_FROM), PI), stand("pin_table", (at, TABLE_PARKED, FOUL_LINE - TABLE_AT), PI)]
+    for (_, posed) in fresh_pins(0.0) { pieces.push(stand("pin", (at - posed.at.x, posed.at.y, FOUL_LINE - posed.at.z))) }
+    pieces
+}
+
+fn alley_walls() -> Vec<food.Piece> {
+    let pieces: Vec<food.Piece> = []
+    for rib in 0..9u64 { pieces.push(stand("ceiling_rib", (0.0, 0.0, rib_at(rib)))) }
+    for bay in 0..8u64 {
+        for side in SIDES {
+            let (wall, turn, middle) = (side * (HALL_HALF - 0.02), -side * UP, rib_at(bay) - 1.025)
+            pieces.push(stand("pennants", (wall, 3.05, middle), turn))
+            let has_neon = bay >= 2 && bay < 6
+            let photos: Vec<(f64, f64)> = if has_neon { [(-0.72, 2.32), (0.72, 1.62)] } else if bay > 5 { [(-0.45, 1.75), (0.12, 1.95), (0.62, 1.62)] } else { [] }
+            for (i, (aside, up)) in carving.numbered(photos) { pieces.push(stand(if (bay + i) % 2 == 1 { "league_photo" } else { "champion_photo" }, (wall, up, middle + aside), turn)) }
+            if !has_neon { continue }
+            let at = (side * (HALL_HALF - 0.13), 1.95f64, rib_at(bay) - 1.02)
+            pieces.push(stand("neon_disc", at, turn))
+            pieces.push(stand(if (bay % 2 == 1) == (side < 0.0) { "neon_star" } else { "neon_pin" }, at, turn))
+        }
+    }
+    pieces.push(stand("trophy_shelf", (0.14 - HALL_HALF, 2.05, (rib_at(0) + rib_at(1)) / 2.0), UP))
+    pieces.push(stand("alley_clock", (0.02 - HALL_HALF, 2.5, (rib_at(1) + rib_at(2)) / 2.0), UP))
+    pieces
+}
+
+fn shoe_corner() -> Vec<food.Piece> {
+    let middle = HALL_FRONT - 1.75
+    let pieces: Vec<food.Piece> = [stand("shoe_wall", (HALL_HALF - 0.2, GALLERY_UP, middle), -UP), stand("shoe_counter", (HALL_HALF - 1.25, GALLERY_UP, middle), -UP), stand("soda_bar", (-0.25, GALLERY_UP, HALL_FRONT - 0.62), PI)]
+    for i in 0..SHOE_COLUMNS * SHOE_ROWS {
+        let (column, row) = (i % SHOE_COLUMNS, i / SHOE_COLUMNS)
+        if (column * 5 + row * 3) % 7 == 0 { continue }
+        pieces.push(painted(stand("bowling_shoes", (HALL_HALF - 0.22, GALLERY_UP + 0.712 + row.to_f64() * SHOE_RISE, middle + (column.to_f64() - 3.5) * SHOE_CELL), -UP), SHOE_TONES[(column + row * 3) % 4]))
+    }
+    pieces
+}
+
+fn bowling_alley() -> food.Layout {
+    let room = food.Room { half_width: HALL_HALF, back: HALL_BACK, front: HALL_FRONT, height: HALL_HIGH, door: -2.3 }
+    let stairs = STAIRS_WIDE / 2.0 - HALL_HALF
+    let pieces = alley_walls()
+    pieces.append_move(shoe_corner())
+    pieces.append_move([
+        stand("lane_capping", (AISLE, 0.0, FOUL_LINE)), stand("kickback", (AISLE, 0.0, FOUL_LINE)), stand("lane_mask", (pair_at(0) + PITCH, MASK_FOOT, FOUL_LINE - HEAD_PIN + 0.74)),
+        stand("gallery_stairs", (stairs, 0.0, GALLERY_ENDS), PI), stand("gallery_railing", (STAIRS_WIDE / 2.0, GALLERY_UP, GALLERY_ENDS + 0.12)),
+    ])
+    let spots: Vec<food.Spot> = [standing("shoe_keeper", (HALL_HALF - 0.75, GALLERY_UP, HALL_FRONT - 1.75), -UP), standing("shoe_counter", (HALL_HALF - 1.95, GALLERY_UP, HALL_FRONT - 1.75), UP), standing("soda_bar", (-0.25, GALLERY_UP, HALL_FRONT - 1.35), 0.0)]
+    for pair in 0..2u64 {
+        pieces.append_move(alley_pair(pair))
+        for i in 0..3u64 { spots.push(seated("lounge", (pair_at(pair) + 0.1 + (i.to_f64() - 1.0) * 0.72, 0.42, LOUNGE - 0.05), PI)) }
+    }
+    for lane in 0..LANES {
+        pieces.append_move(alley_lane(lane))
+        let side: f64 = if lane % 2 == 1 { 0.75 } else { -0.75 }
+        spots.push(standing("ball_rack", (pair_at(lane / 2) + side, 0.0, RACK_OUT), if side > 0.0 { -UP } else { UP }))
+        spots.push(standing("foul_line", (lane_at(lane), 0.0, FOUL_LINE + 0.35), PI))
+    }
+    food.Layout {
+        name: "bowling_alley", room, outline: room.outline(), pieces, spots,
+        openings: [food.Opening { at: (-2.3, GALLERY_UP, HALL_FRONT), wide: 1.7, high: 2.3, is_door: true }, food.Opening { at: (1.35, GALLERY_UP + 0.55, HALL_FRONT), wide: 4.6, high: 1.95 }],
+        lights: [food.Light { at: (0.6, 2.6, FOUL_LINE + APPROACH + 0.8), reach: 9.0, color: 0xffc890, strength: 3.4 }, food.Light { at: (0.7, 2.2, FOUL_LINE - HEAD_PIN + 2.6), reach: 9.0, color: 0xffb98a, strength: 3.4 }],
+    }
+}

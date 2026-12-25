@@ -1,0 +1,148 @@
+namespace culture
+
+const WORD: u64 = 480
+const DRAWS_BREATH: u64 = 2200
+const LETS_IT_REST: u64 = 4000
+pub const WORDS_A_LEAF: u64 = 60
+
+@derive(Copy, Eq, Show) pub struct Reading { pub spoken: u64, pub is_over: bool }
+
+pub fn reading_lasts(words: u64) -> u64 { DRAWS_BREATH + words * WORD + LETS_IT_REST }
+
+pub fn reading_at(words: u64, since: u64) -> Reading {
+    Reading { spoken: if since < DRAWS_BREATH { 0 } else { std.num.min(words, (since - DRAWS_BREATH) / WORD + 1) }, is_over: since >= reading_lasts(words) }
+}
+
+pub fn leaves_of(book: u64) -> u64 { (words_of(BOOKS[book].text).len() + WORDS_A_LEAF - 1) / WORDS_A_LEAF }
+
+pub fn leaf_of(book: u64, leaf: u64) -> str {
+    let words = words_of(BOOKS[book].text)
+    let from = std.num.min(leaf * WORDS_A_LEAF, words.len())
+    written(words[from..std.num.min(from + WORDS_A_LEAF, words.len())])
+}
+
+@derive(Copy) pub struct ReaderPose { pub head_turn: f64, pub head_down: f64, pub hands: food.Hands }
+
+pub fn reader_pose(since: u64, spoken: u64) -> ReaderPose {
+    let now = food.seconds(since)
+    let beat = (now / food.seconds(WORD) * PI).sin()
+    ReaderPose { head_turn: 0.16 * (now * 0.9).sin(), head_down: if spoken % 9 == 8 { 0.05 } else { 0.46 + 0.03 * beat }, hands: holding_a_book(now) }
+}
+
+const ROLLS: u64 = 900
+const SINKS: u64 = 1800
+const STAYS_OPEN: u64 = 45000
+
+@derive(Copy, Eq, Show) pub struct Ladder { pub stop: u64, from: u64, at: u64 }
+
+pub fn Ladder.new() -> Ladder { Ladder { stop: RAIL_FROM, from: RAIL_FROM, at: 0 } }
+
+fn Ladder.is_at_secret(ladder: Ladder) -> bool { ladder.stop == SECRET }
+
+pub fn Ladder.stands_at(ladder: Ladder, now: u64) -> u64 { if ladder.is_at_secret() && now >= ladder.at + STAYS_OPEN { RAIL_TO } else { ladder.stop } }
+
+pub fn Ladder.push(mut ladder: Ladder, to_the_right: bool, now: u64) -> bool {
+    let from = ladder.stands_at(now)
+    if from == SECRET || now < ladder.at + ROLLS || !to_the_right && from == RAIL_FROM { return false }
+    ladder = Ladder { stop: if to_the_right { from + 1 } else { from - 1 }, from, at: now }
+    true
+}
+
+fn gone(now: u64, from: u64, lasts: u64) -> f64 { if now <= from { 0.0 } else { food.eased(share(now - from, lasts)) } }
+
+pub fn Ladder.place(ladder: Ladder, now: u64) -> f64 {
+    let rolled = play.mixed(ladder.from.to_f64(), ladder.stop.to_f64(), gone(now, ladder.at, ROLLS))
+    if ladder.is_at_secret() { rolled - gone(now, ladder.at + ROLLS + SINKS, ROLLS) } else { rolled }
+}
+
+pub fn Ladder.opened(ladder: Ladder, now: u64) -> f64 { if ladder.is_at_secret() { gone(now, ladder.at + ROLLS, SINKS) * (1.0 - gone(now, ladder.at + STAYS_OPEN - SINKS, SINKS)) } else { 0.0 } }
+
+pub fn Ladder.lets_through(ladder: Ladder, now: u64) -> bool { ladder.is_at_secret() && now >= ladder.at + ROLLS + SINKS && now < ladder.at + STAYS_OPEN - SINKS }
+
+const FEWEST_WORDS: u64 = 8
+const LONG_ENOUGH: u64 = 24
+const LONGEST: u64 = 40
+pub const OFFERS: u64 = 6
+const UNSAID: [str; 2] = ["stupid", "god"]
+const COMMON: [str; 12] = ["the", "and", "of", "a", "to", "in", "was", "it", "that", "her", "with", "nothing"]
+
+pub const LINES: [str; 8] = [
+    "On the last evening of the year the librarian put on her coat and",
+    "There was one room left that nobody had written, and in it",
+    "The letter had been a bookmark for a hundred years before",
+    "She knew every reader by the way they closed the door, but",
+    "It was so quiet in the reading room that",
+    "Somebody had returned a book that was never",
+    "The ladder had always stopped at the same shelf, because",
+    "If you read slowly enough, the night",
+]
+
+@derive(Eq, Show) pub struct Stroke { pub by: u32, pub day: u64 }
+
+@derive(Eq, Show) pub struct SharedStory { pub line: u64, pub words: Vec<str>, pub strokes: Vec<Stroke> }
+
+pub fn SharedStory.begin(line: u64) -> SharedStory { SharedStory { line, words: words_of(LINES[line % LINES.len()]), strokes: [] } }
+
+pub fn SharedStory.is_done(story: SharedStory) -> bool { story.words[story.words.len() - 1] == STOP }
+
+pub fn SharedStory.may_write(story: SharedStory, who: u32, day: u64) -> bool { !story.is_done() && !story.strokes.any({ stroke => stroke.by == who && stroke.day == day }) }
+
+fn follow(last: str, before: str) -> Vec<(str, u64)> {
+    let known: Vec<(str, u64)> = []
+    for book in BOOKS {
+        let words = words_of(book.text)
+        for i in 1..words.len() {
+            if lowered(words[i - 1]) != last || words[i] == STOP { continue }
+            let (next, worth): (str, u64) = (lowered(words[i]), if i > 1 && lowered(words[i - 2]) == before { 9 } else { 1 })
+            if known.find_index({ one => one.0 == next }) is .Some(at) { known[at].1 += worth } else { known.push((next, worth)) }
+        }
+    }
+    known
+}
+
+pub fn SharedStory.offers(story: SharedStory) -> Vec<str> {
+    if story.is_done() { return [] }
+    let added = story.strokes.len()
+    if added + 1 >= LONGEST { return [STOP.clone()] }
+    let (last, before) = (lowered(story.words[story.words.len() - 1]), lowered(story.words[story.words.len() - 2]))
+    let (seed, known) = ("$before $last $added", follow(last, before))
+    for word in COMMON { if word != last && !known.any({ one => one.0 == word }) { known.push((word.clone(), 0)) } }
+    let offers: Vec<str> = if added >= LONG_ENOUGH { [STOP.clone()] } else { [] }
+    while offers.len() < OFFERS {
+        let (best, weight): (u64, u64) = (0, 0)
+        for i in 0..known.len() {
+            let own = (known[i].1 * 4 + 1) * 1000 + told("$seed ${known[i].0}", 3) % 4000
+            if own > weight && !offers.contains(known[i].0) && !UNSAID.any({ word => word == known[i].0 }) {
+                best = i
+                weight = own
+            }
+        }
+        offers.push(known[best].0.clone())
+    }
+    if added >= FEWEST_WORDS && added < LONG_ENOUGH { offers[OFFERS - 1] = STOP.clone() }
+    offers
+}
+
+pub fn SharedStory.write(mut story: SharedStory, who: u32, day: u64, offer: u64) -> bool {
+    if !story.may_write(who, day) { return false }
+    let offers = story.offers()
+    story.words.push(offers[offer % offers.len()].clone())
+    story.strokes.push(Stroke { by: who, day })
+    true
+}
+
+fn holding_a_book(now: f64) -> food.Hands { food.both(0.15, 1.06 + 0.004 * (now * 1.7).sin(), 0.34, 0.9, 0.35) }
+
+fn turning_a_page(now: f64) -> food.Hands {
+    let over = food.eased(now * 1.6)
+    food.Hands { right: food.arm(0.18 - 0.3 * over, 1.12 + 0.07 * (over * PI).sin(), 0.36, (-0.4, -0.8, 0.0), 0.45), left: food.arm(-0.15, 1.06, 0.34, (0.5, 0.9, 0.0), 0.35) }
+}
+
+fn writing(now: f64) -> food.Hands { food.Hands { right: food.arm(0.02 + 0.09 * (now * 0.8).sin() + 0.008 * (now * 14.0).sin(), 1.02, 0.4 + 0.006 * (now * 17.0).cos(), (-0.5, -0.8, 0.0), 0.85), left: food.arm(-0.17, 1.01, 0.38, (0.0, -1.0, 0.0), 0.2) } }
+
+fn climbing(now: f64) -> food.Hands {
+    let step = (now * 3.2).sin()
+    food.Hands { right: food.arm(0.18, 1.4 + 0.18 * step, 0.4, (0.0, 0.0, 1.0), 0.95), left: food.arm(-0.18, 1.4 - 0.18 * step, 0.4, (0.0, 0.0, 1.0), 0.95) }
+}
+
+fn pushing(now: f64) -> food.Hands { food.both(0.16, 1.25, 0.34 + 0.16 * food.eased(now * 1.4), 0.0, 0.2) }

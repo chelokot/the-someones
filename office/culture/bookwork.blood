@@ -1,0 +1,143 @@
+namespace culture
+
+const PI: f64 = 3.141592653589793
+const UP: f64 = PI / 2.0
+const TAU: f64 = PI * 2.0
+const FLAT: (f64, f64, f64) = (0.0, 0.0, 0.0)
+const FACING: (f64, f64, f64) = (UP, 0.0, 0.0)
+const UPWARD: (f64, f64, f64) = (-UP, 0.0, 0.0)
+const ASIDE: (f64, f64, f64) = (0.0, UP, 0.0)
+const SIDES: [f64; 2] = [-1.0, 1.0]
+const OAK: u32 = 0x8a5a34
+const WALNUT: u32 = 0x5a3823
+const DARK: u32 = 0x38241a
+const HONEY: u32 = 0xb9803f
+const BRASS: u32 = 0xc79a4b
+const RUBBED: u32 = 0xe2bf74
+const PAPER: u32 = 0xf4e9cf
+const INK: u32 = 0x2b2622
+const LEATHER: u32 = 0x7c3b32
+const CLOTH: u32 = 0x2c5b47
+const STONE: u32 = 0xd9cfbb
+const IRON: u32 = 0x33353b
+const WAX: u32 = 0xeee7d8
+const BINDINGS: [u32; 8] = [0x8c3f34, 0x35596a, 0x4f6b41, 0x7a5a36, 0x5d4668, 0x9a7a3c, 0x2f4a44, 0x6d3340]
+const LABELS: [u32; 3] = [0x6d2a24, 0x23323c, 0x2f4a34]
+const OAKEN: carving.Finish = carving.Finish { look: .Of(.Oak) }
+const LIT: carving.Finish = carving.Finish { look: .Glow }
+const SHINY: carving.Finish = carving.Finish { look: .Chrome }
+const LAMPLIT: carving.Finish = carving.Finish { look: .Lamp(.Brake) }
+
+fn share(i: u64, count: u64) -> f64 { i.to_f64() / count.to_f64() }
+
+fn spread(i: u64, count: u64, long: f64) -> f64 { (share(i * 2 + 1, count * 2) - 0.5) * long }
+
+fn spine(mut a: carving.Carver, thick: f64, high: f64, at: (f64, f64, f64), color: u32, proud: f64 = 0.0) {
+    let bulge = (thick * 0.3).min(0.013)
+    let rows = [[(at.0 + (share(i, 4) - 0.5) * thick, at.1 - proud - bulge * (1.0 - (share(i, 2) - 1.0) * (share(i, 2) - 1.0)), at.2 + end * high / 2.0) for i in 0..5u64] for end in SIDES]
+    a.sheet(rows, (at.0, at.1 + 1.0, at.2), 80.0) { _, _ => carving.Skin { color } }
+}
+
+fn plain_book(mut a: carving.Carver, thick: f64, deep: f64, tall: f64, at: (f64, f64, f64), color: u32) {
+    spine(mut a, thick, tall, (at.0, at.1 - deep / 2.0, at.2), color)
+    a.quad(thick, deep, (at.0, at.1, at.2 + tall / 2.0 - 0.004), PAPER, turn: UPWARD)
+    for side in SIDES { a.quad(deep, tall, (at.0 + side * thick / 2.0, at.1, at.2), color, turn: (0.0, 0.0, side * UP)) }
+}
+
+fn bound_book(mut a: carving.Carver, thick: f64, deep: f64, tall: f64, at: (f64, f64, f64), color: u32) {
+    let (width, style, front, label) = (thick - 0.002, a.random(), at.1 - deep / 2.0, a.any(LABELS))
+    plain_book(mut a, width, deep, tall, at, color)
+    let bands: Vec<(f64, f64, u32)> = if style < 0.3 { [(0.74, tall * 0.17, label), (0.65, 0.004, BRASS), (0.83, 0.004, BRASS)] } else if style < 0.62 { [(0.16, 0.0045, BRASS), (0.8, 0.0045, BRASS), (0.84, 0.0045, BRASS)] } else if style < 0.8 { [(0.72, tall * 0.2, PAPER)] } else { [] }
+    for (up, high, tone) in bands { spine(mut a, width, high, (at.0, front, at.2 + tall * (up - 0.5)), tone, 0.0025) }
+}
+
+fn swept(mut a: carving.Carver, profile: [(f64, f64)], from: f64, to: f64, smooth: f64, skin: carving.Skin) {
+    let (middle, reach, up) = ((from + to) / 2.0, (profile[0].0 + profile[profile.len() / 2].0) / 2.0, (profile[0].1 + profile[profile.len() / 2].1) / 2.0)
+    let rows = [[{
+        let angle = play.mixed(from, to, share(i, 4))
+        (angle.cos() * out, angle.sin() * out, high)
+    } for i in 0..5u64] for (out, high) in profile]
+    a.sheet(rows, (middle.cos() * reach, middle.sin() * reach, up), smooth) { _, _ => skin }
+}
+
+struct Row { from: f64, to: f64, up: f64, front: f64, tallest: f64, thick: f64, near: bool }
+
+fn row_of_books(mut a: carving.Carver, row: Row) {
+    let pile = if row.near && a.random() < 0.22 { 0.2 } else { 0.0 }
+    let (x, end, binding, left) = (row.from, row.to - pile, 0u32, 0.0f64)
+    while x < end - 0.03 {
+        if left <= 0.0 {
+            binding = a.any(BINDINGS)
+            left = 2.0 + (a.random() * 9.0).floor()
+        }
+        left -= 1.0
+        let (thick, tall, deep) = ((row.thick * (0.7 + a.random() * 0.7)).min(end - x), row.tallest * (0.72 + a.random() * 0.26), 0.18 + a.random() * 0.05)
+        let (at, color) = ((x + thick / 2.0, row.front + deep / 2.0, row.up + tall / 2.0), carving.blend(binding, 0x1c1410, a.random() * 0.35))
+        if row.near { bound_book(mut a, thick, deep, tall, at, color) } else { plain_book(mut a, thick - 0.002, deep, tall, at, color) }
+        x += thick
+    }
+    if pile == 0.0 { return }
+    let high = row.up
+    for lying in 0..3u64 {
+        let (thick, color) = (0.03 + a.random() * 0.03, a.any(BINDINGS))
+        a.at((row.to - pile / 2.0, row.front + 0.1, high + thick / 2.0), ASIDE) { mut a => bound_book(mut a, thick, 0.17, 0.17 - lying.to_f64() * 0.012, FLAT, color) }
+        high += thick
+    }
+}
+
+fn closed_book(mut a: carving.Carver, size: (f64, f64, f64), color: u32) {
+    let (wide, deep, thick) = size
+    a.box((wide - 0.015, deep - 0.01, thick - 0.008), (0.003, 0.0, thick / 2.0), PAPER)
+    for up in [0.002f64, thick - 0.002] { a.box((wide, deep, 0.004), (0.0, 0.0, up), color, bevel: 0.001) }
+    a.box((0.006, deep, thick), (-wide / 2.0, 0.0, thick / 2.0), color, bevel: 0.002)
+    for y in SIDES { a.box((0.003, 0.004, thick), (-wide / 2.0 - 0.003, y * deep / 3.0, thick / 2.0), RUBBED) }
+}
+
+fn pile_of_books(mut a: carving.Carver) {
+    let up: f64 = 0.0
+    for (color, thick, turn) in [(0x8c3f34u32, 0.034f64, 0.1f64), (0x35596a, 0.05, -0.16), (0x9a7a3c, 0.026, 0.3)] {
+        a.at((0.0, 0.0, up), (0.0, 0.0, turn)) { mut a => closed_book(mut a, (0.215, 0.152, thick), color) }
+        up += thick
+    }
+}
+
+const HEAT: [u32; 4] = [0xffe9a0, 0xffc04a, 0xff8a2c, 0xe8541e]
+
+fn flames(mut a: carving.Carver, tongues: [(f64, f64, f64, f64)]) {
+    for i in 0..tongues.len() {
+        let (x, y, high, wide) = tongues[i]
+        let curl = wide * if i % 2 == 1 { 0.35 } else { -0.35 }
+        a.sheet([[{
+            let angle = share(k, 8) * TAU
+            (x + curl * (up * 4.0).sin() + angle.cos() * wide * reach, y + angle.sin() * wide * reach * 0.7, high * up)
+        } for k in 0..=8u64] for (up, reach) in [(0.0f64, 0.5f64), (0.18, 1.0), (0.45, 0.72), (0.75, 0.34), (1.0, 0.02)]], (x, y, high * 0.4), 80.0) { row, _ => carving.Skin { color: HEAT[row], look: .Lamp(.Brake) } }
+    }
+}
+
+fn embers(mut a: carving.Carver, spots: [(f64, f64, f64)], size: f64) {
+    for i in 0..spots.len() {
+        let is_hot = i % 5 != 0 && i % 7 != 2
+        a.ball(size * (0.9 + a.random() * 0.25), spots[i], if is_hot { carving.blend(0xff5a1e, 0x7a2412, a.random() * 0.7) } else { 0x2a2422 }, 1, rough: .Some(0.3), look: if is_hot { .Glow } else { .Matte })
+    }
+}
+
+fn mantel_clock(mut a: carving.Carver, at: (f64, f64, f64), wood: u32, dark: u32) {
+    a.at(at, FLAT) { mut a =>
+        a.box((0.2, 0.13, 0.03), (0.0, 0.0, 0.015), dark, bevel: 0.008)
+        a.box((0.17, 0.11, 0.2), (0.0, 0.0, 0.13), wood, play.bevelled(OAKEN, 0.012))
+        a.cylinder(0.085, 0.11, (0.0, 0.055, 0.23), wood, 20, play.facing(OAKEN, FACING))
+        a.cylinder(0.062, 0.006, (0.0, -0.056, 0.22), 0xf0e4c8, 24, bevel: 0.001, turn: FACING)
+        a.ring(0.064, 0.005, (0.0, -0.062, 0.22), RUBBED, 24, 5, FACING)
+        a.box((0.004, 0.002, 0.045), (0.0, -0.064, 0.24), INK)
+        a.box((0.004, 0.002, 0.03), (0.012, -0.064, 0.216), INK, turn: (0.0, -2.0, 0.0))
+    }
+}
+
+fn candle(mut a: carving.Carver, at: (f64, f64, f64), high: f64, lit: bool) {
+    a.at(at, FLAT) { mut a =>
+        a.lathe([(0.05, 0.0), (0.056, 0.008), (0.02, 0.014), (0.013, 0.03), (0.018, 0.04), (0.02, 0.055), (0.014, 0.055)], FLAT, BRASS, 16, play.smoothed(SHINY, 45.0))
+        a.lathe([(0.011, 0.045), (0.011, 0.05 + high), (0.007, 0.052 + high), (0.002, 0.047 + high)], FLAT, WAX, 12, play.smoothed(carving.PLAIN, 45.0))
+        a.tube([(0.0, 0.0, 0.046 + high), (0.002, 0.0, 0.062 + high)], 0.002, INK, 4)
+        if lit { a.lathe([(0.0, 0.0), (0.006, 0.008), (0.008, 0.016), (0.004, 0.032), (0.0, 0.042)], (0.002, 0.0, 0.056 + high), 0xffc04a, 10, play.smoothed(LIT, 70.0)) }
+    }
+}

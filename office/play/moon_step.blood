@@ -1,0 +1,117 @@
+namespace play
+
+pub const TICKS_PER_BEAT: u64 = 30
+const TICKS_PER_BAR: u64 = TICKS_PER_BEAT * 4
+const PERFECT_WITHIN: u64 = 4
+const GOOD_WITHIN: u64 = 8
+const COMBO_STEP: u64 = 12
+const BEST_MULTIPLIER: u64 = 4
+const DANCE: [str; 24] = [
+    "L---R---", "L---R---", "D---U---", "L-R-H---", "L-R-L-R-", "D-U-D-U-", "L-D-U-R-", "R-U-D-H-",
+    "L-L-R-R-", "D-LRU---", "R-R-L-L-", "U-RLD---", "H---V---", "H---V---", "L-D-R-U-", "LDURH---",
+    "LR-LR-U-", "DU-DU-R-", "RL-RL-D-", "UD-UD-H-", "LDUR--V-", "RUDL--V-", "LRLRDUDU", "H-V-H---",
+]
+pub const DANCE_LASTS: u64 = 26 * TICKS_PER_BAR
+
+@derive(Copy, Eq, Show) pub enum Verdict { Perfect, Good, Missed }
+
+@derive(Copy, Eq, Show) pub struct Arrow { pub tick: u64, pub lane: u64 }
+
+fn lanes_of(step: str) -> u64 { match step { "L" => LEFT, "D" => DOWN, "U" => AHEAD, "R" => RIGHT, "H" => LEFT | RIGHT, "V" => DOWN | AHEAD, _ => 0 } }
+
+pub fn arrows() -> Vec<Arrow> {
+    let all: Vec<Arrow> = []
+    for bar in 0..DANCE.len() {
+        for slot in 0..DANCE[bar].len() {
+            for lane in [LEFT, DOWN, AHEAD, RIGHT] {
+                if lanes_of(DANCE[bar][slot..slot + 1]) & lane != 0 { all.push(Arrow { tick: (bar + 1) * TICKS_PER_BAR + slot * TICKS_PER_BAR / 8, lane }) }
+            }
+        }
+    }
+    all
+}
+
+@derive(Eq, Show) pub struct Dance {
+    pub arrows: Vec<Arrow>
+    pub verdicts: Vec<Option<Verdict>>
+    pub tick: u64
+    pub score: u64
+    pub combo: u64
+    pub longest: u64
+    pub stepped: u64
+    pub last: Option<Verdict>
+    pub lanes: u64
+    held: u64
+    first: u64
+}
+
+pub fn Dance.new() -> Dance {
+    let arrows = arrows()
+    Dance { verdicts: Vec.filled(arrows.len(), .None), arrows, tick: 0, score: 0, combo: 0, longest: 0, stepped: 0, last: .None, lanes: 0, held: 0, first: 0 }
+}
+
+pub fn Dance.is_over(dance: Dance) -> bool { dance.tick >= DANCE_LASTS }
+
+pub fn Dance.multiplier(dance: Dance) -> u64 { std.num.min(BEST_MULTIPLIER, 1 + dance.combo / COMBO_STEP) }
+
+pub fn Dance.percent(dance: Dance) -> u64 {
+    let worth: u64 = 0
+    for verdict in dance.verdicts { worth += match verdict { .Some(.Perfect) => 100, .Some(.Good) => 60, _ => 0 } }
+    worth / dance.arrows.len()
+}
+
+pub fn Dance.grade(dance: Dance) -> str {
+    let share = dance.percent()
+    if share >= 95 { "S" } else if share >= 85 { "A" } else if share >= 70 { "B" } else if share >= 50 { "C" } else { "D" }
+}
+
+pub fn Dance.step(mut dance: Dance, buttons: u64) {
+    if dance.is_over() { return }
+    dance.tick += 1
+    let pressed = buttons & (dance.held ^ 15)
+    dance.held = buttons
+    if pressed & 15 != 0 { dance.tread(pressed) }
+    while dance.first < dance.arrows.len() && dance.arrows[dance.first].tick + GOOD_WITHIN < dance.tick {
+        if dance.verdicts[dance.first].is_none() { dance.judge(dance.first, .Missed) }
+        dance.first += 1
+    }
+}
+
+fn Dance.tread(mut dance: Dance, pressed: u64) {
+    let (left, best): (u64, Option<Verdict>) = (pressed, .None)
+    for i in dance.first..dance.arrows.len() {
+        let arrow = dance.arrows[i]
+        if arrow.tick > dance.tick + GOOD_WITHIN { break }
+        let away = std.num.max(arrow.tick, dance.tick) - std.num.min(arrow.tick, dance.tick)
+        if left & arrow.lane == 0 || dance.verdicts[i].is_some() || away > GOOD_WITHIN { continue }
+        left -= arrow.lane
+        let verdict: Verdict = if away <= PERFECT_WITHIN { .Perfect } else { .Good }
+        dance.judge(i, verdict)
+        best = .Some(verdict)
+    }
+    dance.stepped = dance.tick
+    dance.lanes = pressed & 15
+    dance.last = best
+}
+
+fn Dance.judge(mut dance: Dance, arrow: u64, verdict: Verdict) {
+    dance.verdicts[arrow] = .Some(verdict)
+    if verdict == .Missed {
+        dance.combo = 0
+        dance.last = .Some(.Missed)
+        return
+    }
+    dance.combo += 1
+    dance.longest = std.num.max(dance.longest, dance.combo)
+    dance.score += dance.multiplier() * if verdict == .Perfect { 100 } else { 50 }
+}
+
+pub fn dancer(skill: u64, seed: u64) -> Vec<u64> {
+    let (luck, steps) = (Luck.new(seed), [0u64 for _ in 0..=DANCE_LASTS])
+    for arrow in arrows() {
+        let spread = (MASTER - std.num.min(skill, MASTER)) / 6 + 1
+        let at = arrow.tick + luck.pick(spread) - luck.pick(spread)
+        if luck.pick(MASTER) < skill + 20 { steps[at] |= arrow.lane }
+    }
+    steps
+}

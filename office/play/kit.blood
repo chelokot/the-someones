@@ -1,0 +1,104 @@
+namespace play
+
+const WHITE: u32 = 0xffffff
+const HONEY: u32 = 0xc98f52
+const MAPLE: u32 = 0xe3bb80
+const PINE: u32 = 0xd6a566
+const WALNUT: u32 = 0x6b4430
+const DARK_WOOD: u32 = 0x4a3024
+const NIGHT: u32 = 0x1f2f4d
+const NAVY: u32 = 0x2b426b
+const TEAL: u32 = 0x2f8a86
+const CORAL: u32 = 0xe0694c
+const CREAM: u32 = 0xf3e6cd
+const MUSTARD: u32 = 0xe8ac3f
+const INK: u32 = 0x22262f
+const STEEL: u32 = 0xaeb6bd
+const BRASS: u32 = 0xc9a053
+const RUBBER: u32 = 0x2a2c33
+const PIN_WHITE: u32 = 0xfaf6ea
+const PAPER: u32 = 0xfbf4e2
+
+const PAINTED: carving.Finish = carving.Finish { look: .Paint }
+const LIT: carving.Finish = carving.Finish { look: .Glow }
+const CHROME: carving.Finish = carving.Finish { look: .Chrome }
+const FACING: (f64, f64, f64) = (UP, 0.0, 0.0)
+const UPWARD: (f64, f64, f64) = (-UP, 0.0, 0.0)
+
+const MAGNIFIED: f64 = 4.0
+
+struct Recipe { name: str, seed: u64, reach: f64 = 0.0, grown: f64 = 1.0, draw: fn(mut carving.Carver) -> () }
+
+fn Recipe.carved(recipe: Recipe) -> carving.Model {
+    let a = carving.Carver.new(recipe.seed, recipe.reach * recipe.grown)
+    a.stack[0] = carving.Frame.new(FLAT, FLAT, (recipe.grown, recipe.grown, recipe.grown))
+    let draw = recipe.draw
+    draw(mut a)
+    a.build()
+}
+
+fn bevelled(finish: carving.Finish, bevel: f64) -> carving.Finish { .{ bevel, ..finish } }
+
+fn facing(finish: carving.Finish, turn: (f64, f64, f64)) -> carving.Finish { .{ turn, ..finish } }
+
+fn smoothed(finish: carving.Finish, smooth: f64, open: bool = false) -> carving.Finish { .{ smooth: .Some(smooth), open, ..finish } }
+
+fn share(i: u64, count: u64) -> f64 { i.to_f64() / count.to_f64() }
+
+fn circle(radius: f64, count: u64) -> Vec<(f64, f64)> { carving.outline(count) { i => ((share(i, count) * TAU).cos() * radius, (share(i, count) * TAU).sin() * radius) } }
+
+fn rounded_slab(width: f64, length: f64, radius: f64) -> Vec<(f64, f64)> {
+    let (x, y) = (width / 2.0 - radius, length / 2.0 - radius)
+    let corners: [(f64, f64); 4] = [(x, y), (-x, y), (-x, -y), (x, -y)]
+    carving.outline(28) { i =>
+        let angle = ((i / 7).to_f64() + share(i % 7, 6)) * UP
+        (corners[i / 7].0 + angle.cos() * radius, corners[i / 7].1 + angle.sin() * radius)
+    }
+}
+
+fn eased_ring(points: Vec<(f64, f64)>, cuts: u64) -> Vec<(f64, f64)> {
+    let ring = points.clone()
+    for _ in 0..cuts {
+        let next: Vec<(f64, f64)> = []
+        for i in 0..ring.len() {
+            let ((x, y), (to_x, to_y)) = (ring[i], ring[(i + 1) % ring.len()])
+            next.append_copy([(x * 0.75 + to_x * 0.25, y * 0.75 + to_y * 0.25), (x * 0.25 + to_x * 0.75, y * 0.25 + to_y * 0.75)])
+        }
+        ring = next
+    }
+    ring
+}
+
+fn arched(half: f64, height: f64, steps: u64) -> Vec<(f64, f64)> {
+    carving.outline(steps + 1) { i =>
+        let angle = PI * share(i, steps)
+        let c = angle.cos()
+        (-c.signum() * c.abs().pow(0.6) * half, angle.sin().max(0.0).pow(0.6) * height)
+    }
+}
+
+const CHANNEL: u64 = 4
+
+fn upholstered(mut a: carving.Carver, width: f64, profile: [(f64, f64)], channels: u64, deep: f64, inside: (f64, f64, f64), skin: carving.Skin) {
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    for i in 0..profile.len() {
+        let (before, after) = (profile[i - std.num.min(i, 1)], profile[std.num.min(profile.len() - 1, i + 1)])
+        let (run, rise) = (after.0 - before.0, after.1 - before.1)
+        let long = run.hypot(rise)
+        rows.push(carving.path(channels * CHANNEL + 1) { k =>
+            let sunk = deep * (1.0 - (PI * share(k % CHANNEL, CHANNEL)).sin().pow(0.7))
+            ((share(k, channels * CHANNEL) - 0.5) * width, profile[i].0 + rise / long * sunk, profile[i].1 - run / long * sunk)
+        })
+    }
+    a.sheet(rows, inside, 50.0) { _, _ => skin }
+}
+
+fn stand(model: str, at: (f64, f64, f64), turn: f64 = 0.0) -> food.Piece { food.Piece { model: model.clone(), at, turn } }
+
+fn painted(move piece: food.Piece, tint: u32) -> food.Piece { food.Piece { tint: .Some(tint), ..piece } }
+
+fn stretched(move piece: food.Piece, size: (f64, f64, f64)) -> food.Piece { food.Piece { size, ..piece } }
+
+fn standing(name: str, at: (f64, f64, f64), turn: f64 = 0.0) -> food.Spot { food.Spot { name: name.clone(), at, turn } }
+
+fn seated(name: str, at: (f64, f64, f64), turn: f64 = 0.0) -> food.Spot { food.Spot { name: name.clone(), at, turn, posture: .AtTable } }

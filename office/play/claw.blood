@@ -1,0 +1,136 @@
+namespace play
+
+pub const TICKS_PER_SECOND: u64 = 60
+pub const LEFT: u64 = 1
+pub const DOWN: u64 = 2
+pub const AHEAD: u64 = 4
+pub const RIGHT: u64 = 8
+pub const PRESS: u64 = 16
+
+@derive(Copy, Eq, Show) pub struct Slot { pub across: i64, pub deep: i64 }
+
+fn slot(across: i64, deep: i64) -> Slot { Slot { across, deep } }
+
+pub const PRIZES: u64 = 8
+const PRIZE_AT: [Slot; 8] = [slot(-26, -20), slot(-9, -21), slot(9, -20), slot(26, -21), slot(-10, -3), slot(8, -2), slot(25, -4), slot(18, 15)]
+const CHUTE: Slot = slot(-24, 16)
+const REACH_ACROSS: i64 = 29 * WHOLE
+const REACH_DEEP: i64 = 21 * WHOLE
+const CLAW_PACE: i64 = exact(0.34)
+const PICKS_UP: i64 = exact(0.13)
+const PULL: i64 = exact(0.012)
+const DRAG: i64 = exact(0.982)
+const KICK: i64 = exact(1.5)
+const SETTLING: i64 = exact(0.94)
+const CLAW_PATIENCE: u64 = 20 * TICKS_PER_SECOND
+const GRASPS: i64 = exact(6.5)
+const FIRM: i64 = 3 * WHOLE
+const LOWERED: u64 = 45
+const GRIPPED: u64 = 60
+const LIFTED: u64 = 110
+const CARRIED: u64 = 170
+const CLAW_ENDS: u64 = 215
+
+@derive(Copy, Eq, Show) pub enum ClawNews { Quiet, Dropped, Gripped, Slipped, Won(u64), Missed }
+
+@derive(Copy, Eq, Show) struct Hung { at: i64, pace: i64 = 0, swing: i64 = 0, sway: i64 = 0, from: i64 = 0 }
+
+fn Hung.steer(mut hung: Hung, way: i64, most: i64) {
+    let before = hung.pace
+    let next = within(hung.at + before + times(way * CLAW_PACE - before, PICKS_UP), most)
+    hung.pace = next - hung.at
+    hung.at = next
+    hung.sway = times(hung.sway - times(hung.swing, PULL) - times(hung.pace - before, KICK), DRAG)
+    hung.swing += hung.sway
+}
+
+@derive(Copy, Eq, Show) pub struct Claw {
+    pub tick: u64
+    pub held: Option<u64>
+    pub won: Option<u64>
+    pub news: ClawNews
+    prizes: u64
+    across: Hung
+    deep: Hung
+    dropped: Option<u64>
+    slips: Option<u64>
+}
+
+pub fn prize_spot(prize: u64) -> Slot { PRIZE_AT[prize] }
+
+pub fn Claw.new(prizes: u64) -> Claw {
+    Claw { tick: 0, held: .None, won: .None, news: .Quiet, prizes, across: Hung { at: CHUTE.across * WHOLE }, deep: Hung { at: CHUTE.deep * WHOLE }, dropped: .None, slips: .None }
+}
+
+fn Claw.since_drop(claw: Claw) -> Option<u64> { if claw.dropped is .Some(at) { .Some(claw.tick - at) } else { .None } }
+
+pub fn Claw.is_over(claw: Claw) -> bool { claw.since_drop() is .Some(since) && since >= CLAW_ENDS }
+
+pub fn Claw.is_shut(claw: Claw) -> bool { claw.since_drop() is .Some(since) && since >= LOWERED && since < CARRIED }
+
+pub fn Claw.depth(claw: Claw) -> f64 {
+    let .Some(since) = claw.since_drop() else { return 0.0 }
+    loose(shared(since, 0, LOWERED) - shared(since, GRIPPED, LIFTED))
+}
+
+pub fn Claw.carriage(claw: Claw) -> (f64, f64) { (loose(claw.across.at), loose(claw.deep.at)) }
+
+pub fn Claw.hangs_at(claw: Claw) -> (f64, f64) { (loose(claw.across.at + claw.across.swing), loose(claw.deep.at + claw.deep.swing)) }
+
+fn shared(value: u64, from: u64, to: u64) -> i64 { (std.num.clamp(value, from, to) - from).to_i64() * WHOLE / (to - from).to_i64() }
+
+fn way(buttons: u64, more: u64, less: u64) -> i64 { (if buttons & more != 0 { 1i64 } else { 0 }) - if buttons & less != 0 { 1i64 } else { 0 } }
+
+pub fn Claw.step(mut claw: Claw, buttons: u64) {
+    if claw.is_over() { return }
+    claw.tick += 1
+    claw.news = .Quiet
+    if claw.since_drop() is .Some(since) {
+        claw.fetch(since)
+        return
+    }
+    claw.across.steer(way(buttons, RIGHT, LEFT), REACH_ACROSS)
+    claw.deep.steer(way(buttons, DOWN, AHEAD), REACH_DEEP)
+    if buttons & PRESS == 0 && claw.tick < CLAW_PATIENCE { return }
+    claw.dropped = .Some(claw.tick)
+    claw.across.from = claw.across.at
+    claw.deep.from = claw.deep.at
+    claw.news = .Dropped
+}
+
+fn Claw.fetch(mut claw: Claw, since: u64) {
+    if since == LOWERED { claw.grip() }
+    if claw.slips == .Some(since) {
+        claw.held = .None
+        claw.news = .Slipped
+    }
+    let carried = shared(since, LIFTED, CARRIED)
+    claw.across.at = claw.across.from + times(CHUTE.across * WHOLE - claw.across.from, carried)
+    claw.deep.at = claw.deep.from + times(CHUTE.deep * WHOLE - claw.deep.from, carried)
+    if since >= LOWERED {
+        claw.across.swing = times(claw.across.swing, SETTLING)
+        claw.deep.swing = times(claw.deep.swing, SETTLING)
+    }
+    if since == CARRIED && claw.held is .Some(prize) {
+        claw.won = .Some(prize)
+        claw.held = .None
+        claw.news = .Won(prize)
+    }
+}
+
+fn Claw.grip(mut claw: Claw) {
+    let (least, found): (i64, Option<u64>) = (GRASPS + 1, .None)
+    for i in 0..PRIZES {
+        if claw.prizes >> i & 1 == 0 { continue }
+        let off = span(PRIZE_AT[i].across * WHOLE - claw.across.at - claw.across.swing, PRIZE_AT[i].deep * WHOLE - claw.deep.at - claw.deep.swing, 0).size()
+        if off < least {
+            least = off
+            found = .Some(i)
+        }
+    }
+    claw.held = found
+    claw.news = if found.is_some() { .Gripped } else { .Missed }
+    if found.is_none() || least <= FIRM { return }
+    let holds = WHOLE - (least - FIRM) * WHOLE / (GRASPS - FIRM)
+    claw.slips = .Some(GRIPPED + (((LIFTED - GRIPPED).to_i64() * holds + WHOLE / 2) / WHOLE).to_u64() + 1)
+}

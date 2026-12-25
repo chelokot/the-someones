@@ -1,0 +1,231 @@
+namespace play
+
+const PARK_WIDE: f64 = 27.2
+const PARK_DEEP: f64 = 24.0
+const DECK_DEEP: f64 = 0.95
+const BACK_RAIL: f64 = 0.88
+const RAMP_SLICES: u64 = 18
+const PLYWOOD: u32 = 0xc7a27a
+const CONCRETE: u32 = 0xc9c4bb
+const SLATE: u32 = 0x4a5a73
+const SUN: u32 = 0xe9b44c
+const SEA: u32 = 0x5f8f8c
+
+@derive(Copy, Eq, Show) pub enum RampKind { Quarter, Kicker, Spine, Funbox, Rail }
+
+@derive(Copy) pub struct Ramp { pub kind: RampKind, pub across: f64, pub deep: f64, pub half_wide: f64, pub half_deep: f64, pub high: f64, pub toward: f64 = 1.0, pub launch: f64, pub trim: u32 = SEA }
+
+pub const RAMPS: [Ramp; 8] = [
+    Ramp { kind: .Quarter, across: 2.8 - PARK_WIDE / 2.0, deep: 0.0, half_wide: 2.15, half_deep: 7.4, high: 2.9, toward: -1.0, launch: 1.72, trim: CORAL },
+    Ramp { kind: .Kicker, across: 2.8, deep: 0.0, half_wide: 2.6, half_deep: 2.35, high: 2.05, toward: -1.0, launch: 1.58, trim: CORAL },
+    Ramp { kind: .Spine, across: -0.6, deep: -7.3, half_wide: 2.8, half_deep: 2.55, high: 1.68, launch: 1.48 },
+    Ramp { kind: .Quarter, across: PARK_WIDE / 2.0 - 2.4, deep: -7.3, half_wide: 1.8, half_deep: 3.3, high: 1.9, launch: 1.5 },
+    Ramp { kind: .Kicker, across: -6.6, deep: -7.3, half_wide: 1.9, half_deep: 2.05, high: 1.42, launch: 1.38 },
+    Ramp { kind: .Funbox, across: -0.4, deep: 6.9, half_wide: 3.9, half_deep: 2.45, high: 1.12, launch: 1.18 },
+    Ramp { kind: .Rail, across: -0.4, deep: 6.9, half_wide: 3.3, half_deep: 0.12, high: 1.46, launch: 1.15, trim: CORAL },
+    Ramp { kind: .Quarter, across: PARK_WIDE / 2.0 - 2.4, deep: 6.9, half_wide: 1.8, half_deep: 3.3, high: 1.95, launch: 1.52 },
+]
+
+@derive(Copy, Eq, Show) pub enum Footing { Ground, Slope, Lip, Deck, Rail }
+
+const LEVEL: (f64, f64) = (0.0, 0.0)
+
+@derive(Copy) pub struct Ground { pub up: f64 = 0.0, pub slope: (f64, f64) = LEVEL, pub launch: f64 = 0.0, pub footing: Footing = .Ground }
+
+fn Ramp.bend(ramp: Ramp) -> f64 { match ramp.kind { .Quarter => 2.1, .Spine => 1.85, _ => 1.55 } }
+
+fn Ramp.curve(ramp: Ramp, share: f64) -> f64 { ramp.high * share.max(0.0).min(1.0).pow(ramp.bend()) }
+
+fn Ramp.steep(ramp: Ramp, share: f64, long: f64) -> f64 { ramp.high * ramp.bend() * share.max(0.0).min(1.0).pow(ramp.bend() - 1.0) / long }
+
+pub fn Ramp.ground(ramp: Ramp, across: f64, deep: f64) -> Ground {
+    let (x, z) = (across - ramp.across, deep - ramp.deep)
+    if z.abs() > ramp.half_deep { return Ground {} }
+    let past = x * ramp.toward - ramp.half_wide
+    if ramp.kind == .Quarter && past > 0.0 && past <= DECK_DEEP { return Ground { up: ramp.high, footing: .Deck } }
+    if x.abs() > ramp.half_wide { return Ground {} }
+    match ramp.kind {
+        .Rail => Ground { up: ramp.high, launch: ramp.launch, footing: .Rail },
+        .Funbox => {
+            let (flat_x, flat_z) = (ramp.half_wide * 0.44, ramp.half_deep * 0.46)
+            let (rise_x, rise_z) = ((1.0 - (x.abs() - flat_x) / (ramp.half_wide - flat_x)).min(1.0), (1.0 - (z.abs() - flat_z) / (ramp.half_deep - flat_z)).min(1.0))
+            let rise = rise_x.min(rise_z)
+            let slope: (f64, f64) = if rise >= 1.0 { LEVEL } else if rise_x < rise_z { (-x.signum() * ramp.high / (ramp.half_wide - flat_x), 0.0) } else { (0.0, -z.signum() * ramp.high / (ramp.half_deep - flat_z)) }
+            Ground { up: ramp.high * rise, slope, launch: ramp.launch, footing: if rise > 0.72 && rise < 0.98 { .Lip } else { .Slope } }
+        },
+        .Spine => {
+            let share = 1.0 - x.abs() / ramp.half_wide
+            Ground { up: ramp.curve(share), slope: (if x >= 0.0 { -1.0 } else { 1.0 } * ramp.steep(share, ramp.half_wide), 0.0), launch: ramp.launch, footing: if share >= 0.78 { .Lip } else { .Slope } }
+        },
+        _ => {
+            let share = (x * ramp.toward + ramp.half_wide) / (ramp.half_wide * 2.0)
+            Ground { up: ramp.curve(share), slope: (ramp.toward * ramp.steep(share, ramp.half_wide * 2.0), 0.0), launch: ramp.launch, footing: if share >= 0.78 { .Lip } else { .Slope } }
+        },
+    }
+}
+
+pub fn park_ground(across: f64, deep: f64) -> Ground {
+    let best = Ground {}
+    for ramp in RAMPS {
+        let ground = ramp.ground(across, deep)
+        if ground.up > best.up { best = ground }
+    }
+    best
+}
+
+fn ramp_name(ramp: u64) -> str { ["great_quarter", "great_kicker", "spine", "quarter", "kicker", "funbox", "grind_rail", "quarter"][ramp].clone() }
+
+fn park_things() -> Vec<Recipe> {
+    [
+        Recipe { name: "great_quarter", seed: 7101, reach: 0.5, draw: great_quarter },
+        Recipe { name: "great_kicker", seed: 7102, reach: 0.5, draw: great_kicker },
+        Recipe { name: "spine", seed: 7103, reach: 0.5, draw: spine },
+        Recipe { name: "quarter", seed: 7104, reach: 0.5, draw: quarter },
+        Recipe { name: "kicker", seed: 7105, reach: 0.5, draw: kicker },
+        Recipe { name: "funbox", seed: 7106, reach: 0.5, draw: funbox },
+        Recipe { name: "grind_rail", seed: 7107, reach: 0.3, draw: grind_rail },
+        Recipe { name: "park_lamp", seed: 7108, reach: 0.3, draw: park_lamp },
+        Recipe { name: "park_slab", seed: 7109, draw: park_slab },
+    ]
+}
+
+fn sheet_seams(mut a: carving.Carver, ramp: Ramp, from: f64, to: f64, wide: f64) {
+    let (panels, side) = ((ramp.half_deep * 2.0 / 1.22).round().to_u64(), if to > from { 1.0f64 } else { -1.0 })
+    for i in 0..panels {
+        let (low, high) = (ramp.half_deep * (share(i, panels) * 2.0 - 1.0) + 0.004, ramp.half_deep * (share(i + 1, panels) * 2.0 - 1.0) - 0.004)
+        let rows = [[(from + side * wide * share(k, RAMP_SLICES), y, ramp.curve(share(k, RAMP_SLICES)) + 0.012) for k in 0..=RAMP_SLICES] for y in [low, high]]
+        let tones = [carving.blend(PLYWOOD, WALNUT, a.random() * 0.14) for _ in 0..3u64]
+        a.sheet(rows, (from + side * wide * 0.6, (low + high) / 2.0, -3.0), 50.0) { _, column => carving.Skin { color: tones[column / 6], look: .Of(.Oak) } }
+    }
+    for k in 1..3u64 {
+        let s = share(k, 3)
+        let (x, z) = (from + side * wide * s, ramp.curve(s) + 0.012)
+        for i in 0..panels * 4 { a.cylinder(0.014, 0.006, (x + side * 0.03, ramp.half_deep * (share(i * 2 + 1, panels * 8) * 2.0 - 1.0), z), STEEL, 6, facing(CHROME, (0.0, -side * ramp.steep(s, wide).atan(), 0.0))) }
+    }
+}
+
+fn ramp_cheeks(mut a: carving.Carver, ramp: Ramp, from: f64, to: f64, wide: f64) {
+    let side: f64 = if to > from { 1.0 } else { -1.0 }
+    for y in SIDES {
+        let out = y * (ramp.half_deep - 0.02)
+        for k in 0..RAMP_SLICES {
+            let (x0, x1) = (from + side * wide * share(k, RAMP_SLICES), from + side * wide * share(k + 1, RAMP_SLICES))
+            let (z0, z1) = (ramp.curve(share(k, RAMP_SLICES)), ramp.curve(share(k + 1, RAMP_SLICES)))
+            a.sheet([[(x0, out, 0.0), (x1, out, 0.0)], [(x0, out, z0), (x1, out, z1)]], (from, 0.0, 0.0), 20.0) { _, _ => carving.Skin { color: ramp.trim } }
+        }
+        a.tube([(from + side * wide * share(k, RAMP_SLICES), out, ramp.curve(share(k, RAMP_SLICES))) for k in 0..=RAMP_SLICES], 0.022, WALNUT, 5)
+    }
+}
+
+fn rolled(mut a: carving.Carver, ramp: Ramp) {
+    let (from, lip) = (-ramp.toward * ramp.half_wide, ramp.toward * ramp.half_wide)
+    let deep = ramp.half_deep * 2.0
+    sheet_seams(mut a, ramp, from, lip, ramp.half_wide * 2.0)
+    ramp_cheeks(mut a, ramp, from, lip, ramp.half_wide * 2.0)
+    a.box((0.5, deep, 0.012), (from + ramp.toward * 0.2, 0.0, 0.012), STEEL, CHROME)
+    a.cylinder(0.035, deep, (lip, deep / 2.0, ramp.high - 0.022), STEEL, 12, facing(CHROME, FACING))
+    if ramp.kind == .Kicker {
+        for i in 0..5u64 { a.box((0.07, 0.07, ramp.high - 0.1), (lip - ramp.toward * 0.05, (share(i, 4) - 0.5) * (deep - 0.16), ramp.high / 2.0 - 0.05), WALNUT, look: .Of(.Oak)) }
+        for up in [0.2f64, 0.62] { a.box((0.03, deep - 0.1, 0.12), (lip + ramp.toward * 0.005, 0.0, ramp.high * up), WALNUT, bevel: 0.006, look: .Of(.Oak)) }
+        return
+    }
+    let deck = lip + ramp.toward * DECK_DEEP / 2.0
+    carving.along((deep / 0.16).round().to_u64(), deep) { y, _ => a.box((DECK_DEEP, 0.15, 0.04), (deck, y, ramp.high - 0.02), carving.blend(SLATE, INK, a.random() * 0.25), bevel: 0.006, look: .Of(.Oak)) }
+    let (posts, back) = ((ramp.half_deep * 1.2).round().to_u64(), lip + ramp.toward * BACK_RAIL)
+    for i in 0..=posts {
+        let y = (share(i, posts) - 0.5) * (deep - 0.12)
+        a.box((0.09, 0.09, ramp.high - 0.04), (back, y, ramp.high / 2.0 - 0.02), WALNUT, bevel: 0.008, look: .Of(.Oak))
+        a.box((0.08, 0.05, ramp.high - 0.2), (lip + ramp.toward * DECK_DEEP / 2.0, y, ramp.high / 2.0 - 0.02), WALNUT, turn: (0.0, ramp.toward * (DECK_DEEP * 0.85).atan2(ramp.high), 0.0), look: .Of(.Oak))
+        a.cylinder(0.026, 0.98, (back, y, ramp.high), STEEL, 9, CHROME)
+    }
+    for up in [0.52f64, 0.98] { a.tube([(back, -deep / 2.0 + 0.06, ramp.high + up), (back, deep / 2.0 - 0.06, ramp.high + up)], 0.026, STEEL, 9, CHROME) }
+}
+
+fn great_quarter(mut a: carving.Carver) {
+    rolled(mut a, RAMPS[0])
+    a.at((RAMPS[0].half_wide * -1.0 - DECK_DEEP * 0.9, 0.0, 3.42), (0.0, 0.0, UP)) { mut a =>
+        a.box((3.6, 0.03, 0.5), FLAT, SLATE, bevel: 0.01)
+        a.print("DROP IN", 0.3, (0.0, -0.02, 0.0), SUN, FLAT, 0.03)
+    }
+}
+
+fn great_kicker(mut a: carving.Carver) { rolled(mut a, RAMPS[1]) }
+
+fn quarter(mut a: carving.Carver) { rolled(mut a, RAMPS[3]) }
+
+fn kicker(mut a: carving.Carver) { rolled(mut a, RAMPS[4]) }
+
+fn spine(mut a: carving.Carver) {
+    let ramp = RAMPS[2]
+    for side in SIDES {
+        sheet_seams(mut a, ramp, side * ramp.half_wide, 0.0, ramp.half_wide)
+        ramp_cheeks(mut a, ramp, side * ramp.half_wide, 0.0, ramp.half_wide)
+        a.box((0.5, ramp.half_deep * 2.0, 0.012), (side * (ramp.half_wide - 0.2), 0.0, 0.012), STEEL, CHROME)
+    }
+    for side in SIDES { a.cylinder(0.035, ramp.half_deep * 2.0, (side * 0.045, ramp.half_deep, ramp.high - 0.02), STEEL, 12, facing(CHROME, FACING)) }
+}
+
+fn funbox(mut a: carving.Carver) {
+    let ramp = RAMPS[5]
+    let (w, d, h) = (ramp.half_wide, ramp.half_deep, ramp.high)
+    let (tw, td) = (w * 0.44, d * 0.46)
+    let foot: [(f64, f64); 4] = [(-w, -d), (w, -d), (w, d), (-w, d)]
+    let top: [(f64, f64); 4] = [(-tw, -td), (tw, -td), (tw, td), (-tw, td)]
+    for i in 0..4u64 {
+        let (j, tone) = ((i + 1) % 4, carving.blend(PLYWOOD, WALNUT, (i % 2).to_f64() * 0.12))
+        let rows = [[(mixed(foot[k].0, top[k].0, s), mixed(foot[k].1, top[k].1, s), h * s) for k in [i, j]] for s in [0.0f64, 0.5, 1.0]]
+        a.sheet(rows, FLAT, 10.0) { _, _ => carving.Skin { color: tone, look: .Of(.Oak) } }
+        a.tube([(foot[i].0, foot[i].1, 0.0), (top[i].0, top[i].1, h)], 0.02, STEEL, 6, CHROME)
+        a.tube([(top[i].0, top[i].1, h), (top[j].0, top[j].1, h)], 0.022, STEEL, 8, CHROME)
+    }
+    carving.along(4, tw * 2.0) { x, _ => a.box((tw / 2.0 - 0.01, td * 2.0, 0.02), (x, 0.0, h - 0.008), carving.blend(PLYWOOD, HONEY, a.random() * 0.4), look: .Of(.Oak)) }
+}
+
+fn grind_rail(mut a: carving.Carver) {
+    let (rail, box) = (RAMPS[6], RAMPS[5])
+    let w = rail.half_wide
+    a.tube([(-w, 0.0, rail.high - 0.14), (0.12 - w, 0.0, rail.high - 0.03), (0.3 - w, 0.0, rail.high), (w - 0.3, 0.0, rail.high), (w - 0.12, 0.0, rail.high - 0.03), (w, 0.0, rail.high - 0.14)], 0.045, rail.trim, 12, look: .Gloss)
+    a.tube([(0.5 - w, 0.0, rail.high + 0.012), (w - 0.5, 0.0, rail.high + 0.012)], 0.036, STEEL, 9, CHROME)
+    for x in [-w * 0.72, 0.0, w * 0.72] {
+        let foot = box.ground(box.across + x, box.deep).up
+        a.cylinder(0.034, rail.high - foot, (x, 0.0, foot), SLATE, 10)
+        a.box((0.24, 0.24, 0.016), (x, 0.0, foot + 0.02), STEEL, CHROME)
+    }
+}
+
+fn park_lamp(mut a: carving.Carver) {
+    a.lathe([(0.16, 0.0), (0.16, 0.05), (0.09, 0.16), (0.07, 1.2), (0.055, 5.1)], FLAT, SLATE, 14, smoothed(carving.PLAIN, 40.0))
+    a.tube([(0.0, 0.0, 5.0), (0.0, -0.08, 5.22), (0.0, -0.3, 5.34), (0.0, -0.7, 5.36)], 0.035, SLATE, 9)
+    a.box((0.34, 0.62, 0.09), (0.0, -0.86, 5.35), SLATE, bevel: 0.035)
+    a.box((0.26, 0.5, 0.02), (0.0, -0.86, 5.3), 0xffedc2, LIT)
+}
+
+fn park_slab(mut a: carving.Carver) {
+    for x in 0..8u64 {
+        for y in 0..7u64 {
+            let (wide, deep) = (PARK_WIDE / 8.0, PARK_DEEP / 7.0)
+            a.box((wide - 0.02, deep - 0.02, 0.12), ((share(x * 2 + 1, 16) - 0.5) * PARK_WIDE, (share(y * 2 + 1, 14) - 0.5) * PARK_DEEP, -0.06), carving.blend(CONCRETE, SLATE, a.random() * 0.09), bevel: 0.01, look: .Of(.Stone))
+        }
+    }
+    for side in SIDES { a.box((PARK_WIDE + 0.3, 0.2, 0.18), (0.0, side * (PARK_DEEP / 2.0 + 0.1), -0.03), SUN, bevel: 0.03) }
+}
+
+fn skatepark() -> food.Layout {
+    let room = food.Room { half_width: PARK_WIDE / 2.0 + 0.3, back: -PARK_DEEP - 0.3, front: 0.3, height: 6.0, door: PARK_WIDE / 2.0 - 1.4 }
+    let middle = -PARK_DEEP / 2.0
+    let pieces: Vec<food.Piece> = [stand("park_slab", (0.0, 0.0, middle))]
+    for i in 0..RAMPS.len() { pieces.push(stand(ramp_name(i), (RAMPS[i].across, 0.0, middle + RAMPS[i].deep))) }
+    let lights: Vec<food.Light> = []
+    for x in SIDES {
+        for z in SIDES {
+            pieces.push(stand("park_lamp", (x * (PARK_WIDE / 2.0 - 0.4), 0.0, middle + z * (PARK_DEEP / 2.0 - 0.4)), if z > 0.0 { 0.0 } else { PI }))
+            lights.push(food.Light { at: (x * 13.0, 5.2, middle + z * 11.0), reach: 14.0, color: 0xffedc2, strength: 3.0 })
+        }
+    }
+    food.Layout {
+        name: "skatepark", room, outline: room.outline(), pieces,
+        openings: [food.Opening { at: (room.door, 0.0, room.front), wide: 2.4, high: 2.4, is_door: true }],
+        spots: [standing("drop_in", (9.0, 0.0, middle), -UP), standing("waiting", (5.5, 0.0, middle + 9.8), PI), standing("watching", (-9.5, 0.0, middle + 9.8), PI), standing("run_up", (8.6, 0.0, middle - 11.2), -UP)],
+        lights,
+    }
+}

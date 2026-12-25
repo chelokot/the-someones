@@ -1,0 +1,147 @@
+namespace mall
+
+const RAIL: u32 = 0xd9553a
+const COPPER: u32 = 0xc9804f
+const CREAM: u32 = 0xf1e6d0
+const NAVY: u32 = 0x2b3a57
+const BRASS: u32 = 0xc9a053
+const OAK: u32 = 0xa9774a
+const STEEL: u32 = 0xaeb6bd
+const IRON: u32 = 0x33353b
+const WARM: u32 = 0xffd9a0
+const GAUGE: f64 = 0.095
+const SINK: f64 = 0.108
+const POST_REACH: f64 = 2.86
+const POSTS: u64 = 4
+const RIM: f64 = 2.5
+const SEAT_UP: f64 = 0.45
+const SEAT_WIDE: f64 = 0.46
+const DRUM: f64 = 1.3
+const LIT: carving.Finish = carving.Finish { look: .Glow }
+const POLISHED: carving.Finish = carving.Finish { look: .Chrome }
+const OAKEN: carving.Finish = carving.Finish { look: .Of(.Oak) }
+const UPWARD: (f64, f64, f64) = (-UP, 0.0, 0.0)
+const FACING: (f64, f64, f64) = (UP, 0.0, 0.0)
+
+fn marble_things() -> Vec<play.Recipe> {
+    [
+        play.Recipe { name: "marble_track", seed: 3101, draw: marble_track },
+        play.Recipe { name: "marble_basin", seed: 3102, reach: 0.2, draw: marble_basin },
+        play.Recipe { name: "marble_hoist", seed: 3103, reach: 0.1, draw: marble_hoist },
+        play.Recipe { name: "marble", seed: 3104, draw: marble },
+    ]
+}
+
+fn carved(at: (f64, f64, f64)) -> (f64, f64, f64) { (at.0, -at.2, at.1) }
+
+fn MarbleRun.beside(run: MarbleRun, i: u64, out: f64, drop: f64) -> (f64, f64, f64) {
+    let (a, b, at) = (run.path[i - std.num.min(i, 1)], run.path[std.num.min(i + 1, run.path.len() - 1)], run.path[i])
+    let long = (b.0 - a.0).hypot(b.2 - a.2).max(0.000001)
+    carved((at.0 + (b.2 - a.2) / long * out, at.1 - drop, at.2 - (b.0 - a.0) / long * out))
+}
+
+fn MarbleRun.lay_rails(run: MarbleRun, mut a: carving.Carver) {
+    let from: u64 = 0
+    while from < run.path.len() {
+        let to = from
+        while to + 1 < run.path.len() && run.footings[to + 1] == run.footings[from] { to += 1 }
+        if run.footings[from] == .Track && to > from {
+            for side in SIDES {
+                let rail = [run.beside(from + k * 5, side * GAUGE, SINK) for k in 0..(to - from) / 5]
+                rail.push(run.beside(to, side * GAUGE, SINK))
+                a.tube(rail, 0.024, RAIL, 6, look: .Gloss)
+            }
+            for k in 0..(to - from) / 14 { a.tube([run.beside(from + k * 14 + 3, side * GAUGE, SINK + 0.01) for side in SIDES], 0.012, 0xa3402b, 5) }
+        }
+        from = to + 1
+    }
+}
+
+fn MarbleRun.hang_chimes(run: MarbleRun, mut a: carving.Carver) {
+    for i in 0..run.strikes.len() {
+        let on_first = i / HOPS * HOPS
+        let k = std.num.min(i, on_first + HOPS - 2)
+        let (from, to, strike) = (run.strikes[k].place, run.strikes[k + 1].place, run.strikes[i])
+        let long = 0.98 - strike.note.to_f64() * 0.028
+        a.at(carved((strike.place.0, strike.place.1 - MARBLE, strike.place.2)), (0.0, 0.0, (from.2 - to.2).atan2(to.0 - from.0))) { mut a =>
+            a.box((0.26, long, 0.03), (0.0, 0.0, -0.015), BRASS, play.bevelled(POLISHED, 0.006))
+            for side in SIDES {
+                a.ball(0.014, (0.0, side * long * 0.28, 0.0), IRON, 1)
+                a.box((0.3, 0.03, 0.04), (0.0, side * long * 0.28, -0.05), NAVY)
+            }
+        }
+    }
+}
+
+fn post_at(i: u64, reach: f64, up: f64) -> (f64, f64, f64) { carved(round(reach, (i * 2 + 1).to_f64() / (POSTS * 2).to_f64(), up)) }
+
+fn MarbleRun.brace(run: MarbleRun, mut a: carving.Carver, post: u64) {
+    let turn = (post * 2 + 1).to_f64() / (POSTS * 2).to_f64()
+    let lean = [{
+        let off = at.0.atan2(at.2) / TAU - turn
+        off - off.round()
+    } for at in run.path]
+    for k in 1..run.path.len() {
+        let at = run.path[k]
+        if run.footings[k] == .Bowl || run.footings[k] == .Fall || lean[k - 1] * lean[k] > 0.0 || (lean[k - 1] - lean[k]).abs() > 0.2 || at.0.hypot(at.2) < 1.0 { continue }
+        let (low, (x, y, _)) = (at.1 - SINK - 0.05, post_at(post, POST_REACH, 0.0))
+        a.tube([(x, y, low - 0.22), ((x + at.0) / 2.0, (y - at.2) / 2.0, low - 0.1), (at.0, -at.2, low)], 0.018, NAVY, 6)
+    }
+}
+
+fn marble_track(mut a: carving.Carver) {
+    let run = marble_run()
+    run.lay_rails(mut a)
+    run.hang_chimes(mut a)
+    let rim = BOWL_UP + bowl_height(BOWL_RIM) - MARBLE
+    let radii: [f64; 9] = [BOWL_THROAT, 0.19, 0.24, 0.32, 0.45, 0.65, 0.9, 1.2, BOWL_RIM]
+    let bowl = [(radius, bowl_height(radius) - MARBLE) for radius in radii]
+    bowl.push((BOWL_RIM + 0.05, bowl_height(BOWL_RIM) - MARBLE + 0.02))
+    for i in 0..radii.len() { bowl.push((radii[radii.len() - 1 - i] + 0.02, bowl_height(radii[radii.len() - 1 - i]) - MARBLE - 0.035)) }
+    a.lathe(bowl, (0.0, 0.0, BOWL_UP), COPPER, 48, play.smoothed(POLISHED, 60.0, true))
+    a.ring(BOWL_RIM + 0.03, 0.03, (0.0, 0.0, rim + 0.01), RAIL, 48, 8)
+    for up in [1.75f64, 4.45, 8.25] { a.ring(POST_REACH, 0.04, (0.0, 0.0, up), NAVY, 48, 8) }
+    for post in 0..POSTS {
+        a.cylinder(0.075, 9.0, post_at(post, POST_REACH, 0.0), NAVY, 12, bevel: 0.01)
+        a.cylinder(0.13, 0.05, post_at(post, POST_REACH, 0.0), NAVY, 16, bevel: 0.015)
+        a.ball(0.1, post_at(post, POST_REACH, 9.06), BRASS, 2, POLISHED)
+        run.brace(mut a, post)
+        a.tube([post_at(post, POST_REACH, rim - 0.55), post_at(post, 2.2, rim - 0.2), post_at(post, BOWL_RIM + 0.03, rim)], 0.022, NAVY, 8)
+    }
+}
+
+fn marble_basin(mut a: carving.Carver) {
+    let round_off = play.smoothed(carving.PLAIN, 30.0, true)
+    a.lathe([(RIM - 0.06, 0.0), (RIM - 0.06, 0.07), (RIM - 0.1, 0.09), (RIM - 0.1, SEAT_UP - 0.06)], FLAT, CREAM, 48, round_off)
+    a.lathe([(RIM - SEAT_WIDE, SEAT_UP - 0.06), (RIM, SEAT_UP - 0.06), (RIM + 0.02, SEAT_UP - 0.03), (RIM, SEAT_UP), (RIM - SEAT_WIDE, SEAT_UP), (RIM - SEAT_WIDE, SEAT_UP - 0.2)], FLAT, OAK, 48, play.smoothed(OAKEN, 30.0, true))
+    a.lathe([(RIM - SEAT_WIDE, SEAT_UP - 0.12), (DRUM, SEAT_UP - 0.1)], FLAT, 0x5a4632, 48, open: true)
+    a.lathe([(DRUM, 0.2), (DRUM, 0.52), (DRUM - 0.05, 0.56), (DRUM - 0.1, 0.52), (0.4, 0.44), (0.0, 0.42)], FLAT, COPPER, 48, play.smoothed(POLISHED, 40.0, true))
+    a.ring(DRUM - 0.03, 0.03, (0.0, 0.0, 0.555), BRASS, 48, 8)
+    a.ring(RIM - 0.09, 0.02, (0.0, 0.0, 0.12), WARM, 48, 5)
+}
+
+fn marble_hoist(mut a: carving.Carver) {
+    let out = -HOIST_OUT
+    for side in SIDES {
+        a.box((0.07, 0.07, TOP + 0.5), (side * 0.3, out - 0.12, (TOP + 0.5) / 2.0), NAVY, bevel: 0.008)
+        for i in 0..8u64 {
+            let up = 1.2 + i.to_f64()
+            a.tube([(-side * 0.3, out - 0.12, up), (side * 0.3, out - 0.12, up + 1.0)], 0.011, NAVY, 6)
+        }
+        for deep in SIDES { a.tube([(side * 0.12, out + deep * 0.12, 0.9), (side * 0.12, out + deep * 0.12, TOP + 0.42)], 0.008, STEEL, 6, POLISHED) }
+        a.tube([(side * 0.12, out + 0.12, TOP + 0.42), (side * 0.115, out + 0.3, TOP + 0.16), (side * GAUGE, -CHUTE_OUT, TOP - SINK)], 0.014, RAIL, 8)
+    }
+    for i in 0..13u64 { a.ring(0.172, 0.009, (0.0, out, 1.1 + i.to_f64() * 0.68), BRASS, 24, 6) }
+    a.box((0.74, 0.5, 0.9), (0.0, out, 0.47), NAVY, bevel: 0.02)
+    a.box((0.8, 0.56, 0.05), (0.0, out, 0.025), IRON, bevel: 0.01)
+    a.box((0.8, 0.56, 0.05), (0.0, out, 0.93), OAK, play.bevelled(OAKEN, 0.015))
+    a.lathe([(0.17, 0.0), (0.24, 0.05), (0.25, 0.07), (0.17, 0.02)], (0.0, out, 0.955), BRASS, 24, play.smoothed(POLISHED, 60.0, true))
+    a.box((0.5, 0.012, 0.2), (0.0, out - 0.254, 0.66), CREAM, bevel: 0.004)
+    a.write("DROP", 0.11, (0.0, out - 0.262, 0.66), NAVY, FLAT, 0.009)
+    for (i, color) in [(0.0f64, 0xe85a3cu32), (1.0, 0xf2c14a), (2.0, 0x4fa3b5), (3.0, 0x5f9a6a)] { a.ball(0.045, (-0.18 + i * 0.12, out - 0.262, 0.36), color, 2, look: .Gloss) }
+    a.box((0.06, 0.34, 0.08), (0.41, out - 0.05, 0.72), IRON, bevel: 0.01)
+    a.tube([(0.44, out - 0.1, 0.72), (0.47, out - 0.18, 0.95), (0.47, out - 0.2, 1.1)], 0.014, BRASS, 8, POLISHED)
+    a.ball(0.045, (0.47, out - 0.2, 1.13), RAIL, 2, look: .Gloss)
+}
+
+fn marble(mut a: carving.Carver) { a.ball(MARBLE, FLAT, 0xffffff, 3, look: .Paint) }

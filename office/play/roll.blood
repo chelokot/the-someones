@@ -1,0 +1,316 @@
+namespace play
+
+const INCH: f64 = 0.0254
+pub const BOARDS_HALF: f64 = 41.5 * INCH / 2.0
+pub const LANE_HALF: f64 = 60.125 * INCH / 2.0
+pub const GUTTER_DEEP: f64 = 3.5 * INCH
+pub const HEAD_PIN: f64 = 12.8
+pub const DECK_END: f64 = HEAD_PIN + 34.1875 * INCH
+pub const PIT_FLOOR: f64 = -0.16
+pub const CUSHION: f64 = DECK_END + 34.0 * INCH
+pub const BALL_RADIUS: f64 = 0.108
+pub const PIN_HEIGHT: f64 = 15.0 * INCH
+pub const PIN_MIDDLE: f64 = 5.781 * INCH
+const ROW_DEEP: f64 = 10.392 * INCH
+const PIN_SIDE: [(f64, f64); 18] = [
+    (0.0, 2.031), (0.156, 2.343), (0.75, 2.828), (2.25, 3.906), (3.375, 4.51), (4.5, 4.766), (5.875, 4.563), (7.25, 3.703), (8.625, 2.472),
+    (9.375, 1.965), (10.0, 1.797), (10.875, 1.87), (11.75, 2.094), (12.625, 2.406), (13.5, 2.547), (14.3, 2.18), (14.8, 1.25), (15.0, 0.1),
+]
+pub const PINS: u64 = 10
+pub const BALLS: [i64; 3] = [3600, 5000, 6800]
+
+const PIN_MASS: f64 = 1.5876
+const PIN_GYRATION: f64 = 13.9 * INCH * INCH
+const BALL_GYRATION: f64 = 0.4
+const DRY_FROM: i64 = exact(8.2)
+const GRAVITY: i64 = exact(9.81) / PACE
+const LONGEST: u64 = 16 * STEPS_PER_SECOND
+const SETTLES_FOR: u64 = STEPS_PER_SECOND * 35 / 100
+const STILL: i64 = exact(0.004)
+const BALL_STILL: i64 = exact(0.05)
+const NEAR: i64 = exact(0.003)
+const STANDS_ABOVE: i64 = exact(0.94)
+const LEANS_BELOW: i64 = exact(0.995)
+const SAGS: i64 = exact(0.02)
+const LEAST_LEAN: i64 = exact(0.001)
+const AT_THE_EDGE: i64 = exact(0.04)
+const IN_THE_PIT: i64 = exact(0.2)
+const AIR_KEEPS: i64 = WHOLE - exact(0.35) / PACE
+const PIT_KEEPS: i64 = WHOLE - exact(5.0) / PACE
+const LOUD_FROM: i64 = exact(0.35)
+const QUIET_FOR: u64 = STEPS_PER_SECOND * 6 / 100
+const BALL_REACH: i64 = exact(0.13)
+const PIN_REACH: i64 = exact(0.2)
+
+const HALF_BOARDS: i64 = exact(BOARDS_HALF)
+const HALF_LANE: i64 = exact(LANE_HALF)
+const GUTTER: i64 = exact(-GUTTER_DEEP)
+const DECK: i64 = exact(DECK_END)
+const FLOOR: i64 = exact(PIT_FLOOR)
+const WALL: i64 = exact(CUSHION)
+const BALL: i64 = exact(BALL_RADIUS)
+const PIN_TALL: i64 = exact(PIN_HEIGHT)
+const PIN_UP: i64 = exact(PIN_MIDDLE)
+const RIM: i64 = exact(0.004)
+const RIM_REACH: i64 = exact(2.031 * INCH / 2.0)
+const RIM_SPOTS: [(i64, i64); 3] = [(WHOLE, 0), (-WHOLE / 2, exact(0.8660254)), (-WHOLE / 2, exact(-0.8660254))]
+const SLABS: [(i64, i64, i64); 3] = [(-HALF_BOARDS, HALF_BOARDS, 0), (-HALF_LANE, -HALF_BOARDS, GUTTER), (HALF_BOARDS, HALF_LANE, GUTTER)]
+
+const OILED: Rub = Rub { grip: exact(0.04), bounce: exact(0.28) }
+const DRY: Rub = Rub { grip: exact(0.2), bounce: exact(0.28) }
+const DROPPED: Rub = Rub { grip: exact(0.7), bounce: exact(0.28) }
+const PIN_ON_DECK: Rub = Rub { grip: exact(0.26), bounce: exact(0.28) }
+const PIN_ON_PIN: Rub = Rub { grip: exact(0.16), bounce: exact(0.62) }
+const BALL_ON_PIN: Rub = Rub { grip: exact(0.14), bounce: exact(0.67) }
+const ON_THE_WALL: Rub = Rub { grip: exact(0.2), bounce: exact(0.42) }
+const ON_THE_FLOOR: Rub = Rub { grip: exact(0.7), bounce: 0 }
+const ON_THE_CUSHION: Rub = Rub { grip: exact(0.7), bounce: exact(0.05) }
+
+@derive(Copy) struct Bead { along: i64, radius: i64 }
+
+const BEADS: [Bead; 8] = beads()
+const LOWEST: i64 = BEADS[0].along
+const HIGHEST: i64 = BEADS[7].along
+const WIDEST: i64 = BEADS[2].radius
+const PIN_HEFT: Heft = Heft { whole: exact(1.0 / PIN_MASS), across: exact(1.0 / (PIN_MASS * PIN_GYRATION)), axial: exact(1.0 / (PIN_MASS * axial_gyration())) }
+
+pub fn pin_radius(height: f64) -> f64 {
+    let above: u64 = 1
+    while PIN_SIDE[above].0 * INCH < height { above += 1 }
+    let ((low, wide), (high, narrow)) = (PIN_SIDE[above - 1], PIN_SIDE[above])
+    (wide + (narrow - wide) * (height / INCH - low) / (high - low)) * INCH / 2.0
+}
+
+fn beads() -> [Bead; 8] {
+    let made: [Bead; 8] = [Bead { along: 0, radius: 0 }; 8]
+    let heights: [f64; 8] = [0.75, 2.25, 4.5, 6.4, 8.2, 10.0, 11.9, 13.55]
+    for i in 0..8 { made[i] = Bead { along: exact(heights[i] * INCH - PIN_MIDDLE), radius: exact(pin_radius(heights[i] * INCH)) } }
+    made
+}
+
+fn axial_gyration() -> f64 {
+    let (fourth, second) = (0.0f64, 0.0f64)
+    for i in 1..18 {
+        let radius = (PIN_SIDE[i - 1].1 + PIN_SIDE[i].1) * INCH / 4.0
+        let tall = (PIN_SIDE[i].0 - PIN_SIDE[i - 1].0) * INCH
+        second += radius * radius * tall
+        fourth += radius * radius * radius * radius * tall
+    }
+    fourth / second / 2.0
+}
+
+@derive(Copy, Eq, Show) pub struct Pin { pub spot: u64, pub across: i64, pub along: i64 }
+
+pub fn full_rack() -> Vec<Pin> {
+    let pins: Vec<Pin> = []
+    for row in 0..4u64 {
+        for i in 0..=row { pins.push(Pin { spot: pins.len(), across: millimetres((row.to_f64() / 2.0 - i.to_f64()) * 12.0 * INCH), along: millimetres(HEAD_PIN + row.to_f64() * ROW_DEEP) }) }
+    }
+    pins
+}
+
+fn millimetres(metres: f64) -> i64 { (metres * 1000.0).round().to_i64() }
+
+fn metres(millimetres: i64) -> i64 { millimetres * WHOLE / 1000 }
+
+@derive(Copy, Eq, Show) pub struct Shot { pub ball: u64, pub across: i64, pub slope: i64, pub speed: i64, pub hook: i64 }
+
+@derive(Copy, Eq, Show) pub enum KnockKind { Land, Pin, Clatter, Gutter, Wall, Pit }
+
+@derive(Copy) pub struct Knock { pub kind: KnockKind, pub step: u64, pub speed: i64, pub at: Span }
+
+pub struct Roll {
+    touches: Touches
+    pub spots: Vec<u64>
+    pub knocks: Vec<Knock> = []
+    pub step: u64 = 0
+    pub hit_at: Option<u64> = .None
+    pub is_over: bool = false
+    still: u64 = 0
+    heard: Vec<u64>
+}
+
+const HEARD_PIN: u64 = 11
+const HEARD_PAIR: u64 = 21
+
+pub fn Roll.new(shot: Shot, standing: [Pin]) -> Roll {
+    let light = over(1000 * WHOLE, BALLS[shot.ball] * WHOLE)
+    let turning = over(light, exact(BALL_GYRATION * BALL_RADIUS * BALL_RADIUS))
+    let slope = shot.slope * WHOLE / 10000
+    let ahead = over(shot.speed * WHOLE / 100, root(WHOLE * WHOLE + slope * slope))
+    let bodies: Vec<Body> = [Body {
+        at: span(metres(shot.across), BALL + exact(0.03), exact(0.1)), speed: span(times(slope, ahead), 0, ahead),
+        spin: span(over(times(exact(0.35), ahead), BALL), 0, -shot.hook * WHOLE / 100), heft: Heft { whole: light, across: turning, axial: turning },
+    }]
+    for pin in standing { bodies.push(Body { at: span(metres(pin.across), PIN_UP, metres(pin.along)), is_awake: false, heft: PIN_HEFT }) }
+    Roll { touches: Touches { bodies, contacts: [] }, spots: [pin.spot for pin in standing], heard: Vec.filled(HEARD_PAIR + 110, 0) }
+}
+
+pub fn Roll.ball(roll: Roll) -> Body { roll.touches.bodies[0] }
+
+pub fn Roll.pin(roll: Roll, i: u64) -> Body { roll.touches.bodies[i + 1] }
+
+fn Body.is_standing(pin: Body) -> bool { !pin.is_awake || pin.axis.y > STANDS_ABOVE && (pin.at.y - PIN_UP).abs() < SAGS && pin.at.z < DECK }
+
+fn rounded(value: i64) -> i64 { (value * 1000 + if value < 0 { -WHOLE / 2 } else { WHOLE / 2 }) / WHOLE }
+
+pub fn Roll.standing(roll: Roll) -> Vec<Pin> {
+    let left: Vec<Pin> = []
+    for i in 0..roll.spots.len() {
+        let pin = roll.pin(i)
+        if pin.is_standing() { left.push(Pin { spot: roll.spots[i], across: rounded(pin.at.x), along: rounded(pin.at.z) }) }
+    }
+    left
+}
+
+pub fn Roll.finish(mut roll: Roll) { while !roll.is_over { roll.advance() } }
+
+pub fn Roll.reaches(mut roll: Roll, since: u64) { while !roll.is_over && roll.step < since * STEPS_PER_SECOND / 1000 { roll.advance() } }
+
+pub fn Roll.lasts(roll: Roll) -> u64 { roll.step * 1000 / STEPS_PER_SECOND }
+
+pub fn Roll.advance(mut roll: Roll) {
+    if roll.is_over { return }
+    roll.step += 1
+    for body in mut roll.touches.bodies { if body.is_awake { body.speed.y -= GRAVITY } }
+    if roll.ball().is_awake { roll.lay_ball() }
+    for i in 1..roll.touches.bodies.len() {
+        if roll.ball().is_awake { roll.ball_on_pin(i) }
+        for k in 1..i { if roll.touches.bodies[i].is_awake || roll.touches.bodies[k].is_awake { roll.pin_on_pin(i, k) } }
+        if roll.touches.bodies[i].is_awake { roll.lay_pin(i) }
+    }
+    roll.touches.settle()
+    roll.still = if roll.travels() { 0 } else { roll.still + 1 }
+    roll.is_over = roll.still > SETTLES_FOR || roll.step >= LONGEST
+}
+
+fn Roll.travels(mut roll: Roll) -> bool {
+    let is_moving = false
+    let is_ball = true
+    for body in mut roll.touches.bodies {
+        if body.is_awake {
+            body.travel()
+            let is_beyond = body.at.z > DECK
+            if is_ball {
+                if is_beyond && body.at.y < BALL { body.slow(PIT_KEEPS) }
+                if body.at.z > DECK + IN_THE_PIT && body.energy() < BALL_STILL { body.is_awake = false }
+                is_moving = !is_beyond
+            } else {
+                body.slow(if is_beyond && body.at.y < 0 { PIT_KEEPS } else { AIR_KEEPS })
+                is_moving = is_moving || body.energy() > STILL
+            }
+        }
+        is_ball = false
+    }
+    is_moving
+}
+
+fn Roll.lay_ball(mut roll: Roll) {
+    let at = roll.ball().at
+    let is_on_boards = at.x.abs() <= HALF_BOARDS && at.z < DECK
+    let rub = if at.z > DECK { DROPPED } else if is_on_boards && at.z < DRY_FROM { OILED } else { DRY }
+    roll.lay_bead(0, at, BALL, rub, if is_on_boards { .Land } else if at.z > DECK { .Pit } else { .Gutter })
+}
+
+fn Roll.lay_pin(mut roll: Roll, i: u64) {
+    let (at, axis) = (roll.touches.bodies[i].at, roll.touches.bodies[i].axis)
+    if at.y > PIN_TALL + SAGS && at.x.abs() < HALF_LANE - PIN_TALL && at.z < WALL - PIN_TALL { return }
+    if axis.y < LEANS_BELOW {
+        for bead in BEADS { roll.lay_bead(i, at.along(axis, bead.along), bead.radius, PIN_ON_DECK, .Clatter) }
+    }
+    if axis.y <= 0 { return }
+    let down = axis.scaled(axis.y).minus(STANDS_UP)
+    let lean = down.size()
+    down = if lean > LEAST_LEAN { down.shared(lean) } else { span(axis.y, -axis.x, 0) }
+    let aside = axis.cross(down)
+    for (share, side) in RIM_SPOTS {
+        let out = down.scaled(share).along(aside, side)
+        roll.lay_bead(i, at.along(axis, RIM - PIN_UP).along(out, RIM_REACH), RIM, PIN_ON_DECK, .Clatter)
+    }
+}
+
+fn Roll.lay_bead(mut roll: Roll, body: u64, at: Span, radius: i64, rub: Rub, kind: KnockKind) {
+    for (from, to, top) in SLABS {
+        let near = span(std.num.clamp(at.x, from, to), std.num.min(top, at.y), std.num.min(DECK, at.z))
+        let away = at.minus(near)
+        let gap = away.size()
+        if gap >= radius + NEAR { continue }
+        if gap > 0 {
+            roll.meets(body, near, away.shared(gap), radius - gap, rub, kind)
+        } else if at.z > DECK - AT_THE_EDGE {
+            roll.touches.touch(body, .None, span(at.x, at.y, DECK), span(0, 0, WHOLE), radius + DECK - at.z, Rub { bounce: 0, ..rub })
+        } else {
+            roll.meets(body, span(at.x, top, at.z), STANDS_UP, radius + top - at.y, rub, kind)
+        }
+    }
+    let aside = at.x.abs() + radius - HALF_LANE
+    if aside > -NEAR {
+        let side: i64 = if at.x > 0 { 1 } else { -1 }
+        roll.meets(body, span(side * HALF_LANE, at.y, at.z), span(-side * WHOLE, 0, 0), aside, ON_THE_WALL, .Wall)
+    }
+    if at.z < DECK { return }
+    let (deep, far) = (FLOOR + radius - at.y, at.z + radius - WALL)
+    if deep > -NEAR { roll.meets(body, span(at.x, FLOOR, at.z), STANDS_UP, deep, ON_THE_FLOOR, .Pit) }
+    if far > -NEAR { roll.meets(body, span(at.x, at.y, WALL), span(0, 0, -WHOLE), far, ON_THE_CUSHION, .Pit) }
+}
+
+fn Roll.meets(mut roll: Roll, body: u64, at: Span, way: Span, depth: i64, rub: Rub, kind: KnockKind) {
+    let closing = roll.touches.touch(body, .None, at, way, depth, rub)
+    roll.hear(body, kind, closing, at)
+}
+
+fn Roll.ball_on_pin(mut roll: Roll, i: u64) {
+    let (ball, pin) = (roll.ball().at, roll.touches.bodies[i])
+    let off = pin.at.minus(ball)
+    if off.square() > BALL_REACH { return }
+    let (deepest, way) = (-NEAR, NOWHERE)
+    for bead in BEADS {
+        let away = off.along(pin.axis, bead.along)
+        let gap = away.size()
+        let depth = BALL + bead.radius - gap
+        if depth > deepest {
+            deepest = depth
+            way = away.shared(gap)
+        }
+    }
+    if deepest <= -NEAR { return }
+    let closing = roll.touches.touch(i, .Some(0), ball.along(way, BALL - deepest / 2), way, deepest, BALL_ON_PIN)
+    if deepest < 0 { return }
+    roll.touches.bodies[i].is_awake = true
+    if roll.hit_at.is_none() { roll.hit_at = .Some(roll.step) }
+    roll.hear(HEARD_PIN + i - 1, .Pin, closing, pin.at)
+}
+
+fn Roll.pin_on_pin(mut roll: Roll, i: u64, k: u64) {
+    let (one, other) = (roll.touches.bodies[i], roll.touches.bodies[k])
+    let off = one.at.minus(other.at)
+    if off.square() > PIN_REACH { return }
+    let (deepest, way, at) = (-NEAR, NOWHERE, NOWHERE)
+    for a in BEADS {
+        let own = off.along(one.axis, a.along)
+        let beside = own.along(other.axis, -std.num.clamp(own.dot(other.axis), LOWEST, HIGHEST))
+        let most = a.radius + WIDEST - deepest
+        if beside.square() > times(most, most) { continue }
+        for b in BEADS {
+            let away = own.along(other.axis, -b.along)
+            let both = a.radius + b.radius - deepest
+            if away.square() >= times(both, both) { continue }
+            let gap = away.size()
+            deepest = a.radius + b.radius - gap
+            way = away.shared(gap)
+            at = other.at.along(other.axis, b.along).along(way, b.radius - deepest / 2)
+        }
+    }
+    if deepest <= -NEAR { return }
+    let closing = roll.touches.touch(i, .Some(k), at, way, deepest, PIN_ON_PIN)
+    if deepest < 0 { return }
+    roll.touches.bodies[i].is_awake = true
+    roll.touches.bodies[k].is_awake = true
+    roll.hear(HEARD_PAIR + (i - 1) * PINS + k - 1, .Clatter, closing, one.at)
+}
+
+fn Roll.hear(mut roll: Roll, voice: u64, kind: KnockKind, speed: i64, at: Span) {
+    if speed < LOUD_FROM || roll.step < roll.heard[voice] { return }
+    roll.heard[voice] = roll.step + QUIET_FOR
+    roll.knocks.push(Knock { kind, step: roll.step, speed: rounded(speed), at })
+}

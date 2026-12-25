@@ -1,0 +1,213 @@
+namespace play
+
+pub struct Screen { pub wide: u64, pub high: u64, pub pixels: Vec<u32> }
+
+pub fn Screen.new(wide: u64, high: u64) -> Screen { Screen { wide, high, pixels: Vec.filled(wide * high, 0) } }
+
+fn Screen.block(mut screen: Screen, x: i64, y: i64, wide: i64, high: i64, color: u32) {
+    let (w, h) = (screen.wide.to_i64(), screen.high.to_i64())
+    for row in std.num.clamp(y, 0, h)..std.num.clamp(y + high, 0, h) {
+        for column in std.num.clamp(x, 0, w)..std.num.clamp(x + wide, 0, w) { screen.pixels[(row * w + column).to_u64()] = color }
+    }
+}
+
+fn Screen.disc(mut screen: Screen, x: i64, y: i64, radius: i64, color: u32) {
+    for row in -radius..=radius {
+        let half = root(radius * radius + radius - row * row + if row.abs() == radius { 1i64 } else { 0 })
+        screen.block(x - half, y + row, half * 2 + 1, 1, color)
+    }
+}
+
+fn Screen.moon(mut screen: Screen, x: i64, y: i64, radius: i64) {
+    screen.disc(x, y, radius, 0xfff1cc)
+    for (across, down, size) in [(-35i64, -20i64, 20i64), (30, 35, 26), (35, -40, 13)] { screen.disc(x + across * radius / 100, y + down * radius / 100, size * radius / 100, 0xecd9a6) }
+}
+
+fn ink(key: str) -> u32 { match key { "n" => 0x10122a, "g" => 0xf3bf52, "c" => 0xfff1cc, "r" => 0xe2574c, "s" => 0xc8cff2, _ => WHITE } }
+
+fn Screen.stamp(mut screen: Screen, sprite: [str], x: i64, y: i64, tone: Option<u32> = .None) {
+    for row in 0..sprite.len() {
+        for i in 0..sprite[row].len() {
+            let key = sprite[row][i..i + 1]
+            if key != "." { screen.block(x + i.to_i64(), y + row.to_i64(), 1, 1, tone ?? ink(key)) }
+        }
+    }
+}
+
+const GLYPHS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ "
+const GLYPH_BITS: [u16; 37] = [
+    0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf, 0x2bed, 0x6bae, 0x3923, 0x6b6e, 0x79a7, 0x79a4, 0x396b, 0x5bed,
+    0x7497, 0x126a, 0x5bad, 0x4927, 0x5fed, 0x6b6d, 0x2b6a, 0x6ba4, 0x2b73, 0x6bad, 0x388e, 0x7492, 0x5b6f, 0x5b6a, 0x5bfd, 0x5aad, 0x5a92, 0x72a7, 0,
+]
+
+fn Screen.write(mut screen: Screen, text: str, x: i64, y: i64, size: i64, color: u32) {
+    let from = x - text.len().to_i64() * 2 * size
+    for i in 0..text.len() {
+        let glyph = GLYPHS.find(text[i..i + 1]) ?? GLYPHS.len() - 1
+        for dot in 0..15u64 {
+            if GLYPH_BITS[glyph] >> (14 - dot).to_u16() & 1 == 0 { continue }
+            let (across, down) = (from + (i * 4 + dot % 3).to_i64() * size, y + (dot / 3).to_i64() * size)
+            screen.block(across + 1, down + 1, size, size, 0x10122a)
+            screen.block(across, down, size, size, color)
+        }
+    }
+}
+
+const GROUND: i64 = 116
+const DUSKS: [(u32, u32); 4] = [(0x2b3f9e, 0xff9d86), (0x3a2f8f, 0xff7fa8), (0x1f5a96, 0x8ff0d0), (0x5a2f7a, 0xffc46a)]
+const RUNNING: [[str; 11]; 2] = [
+    [".............n..n.", "n............nnnn.", "nn..........nnnnnn", ".nn.........ngnngn", "..n..nnnnnnnnnnnnn", "..nnnnnnnnnnnnnnn.", "...nnnnnnnnnnnn...", "...nnnnnnnnnnnn...", "..nnn.nn..nn.nnn..", ".nn....n..n....nn.", "nn...............n"],
+    [".............n..n.", ".............nnnn.", "nnn.........nnnnnn", "..nn........ngnngn", "...n.nnnnnnnnnnnnn", "...nnnnnnnnnnnnnn.", "...nnnnnnnnnnnn...", "...nnnnnnnnnnnn...", "....nnnn..nnnn....", ".....nn....nn.....", "......n....n......"],
+]
+const LEAPING: [str; 11] = [".............n..n.", ".............nnnn.", "............nnnnnn", "............ngnngn", "nnn..nnnnnnnnnnnnn", "..nnnnnnnnnnnnnnn.", "...nnnnnnnnnnnnnnn", "..nnnnnnnnnnnn..nn", ".nnnn.............", "nnn...............", ".................."]
+const SITTING: [str; 10] = ["......n..n", "......nnnn", ".....nnnnn", ".....ngngn", ".....nnnnn", "....nnnnn.", "...nnnnnn.", "..nnnnnnn.", "n.nnnnnnn.", "nnnnnnnnnn"]
+const STAR_SPRITE: [str; 5] = ["..c..", ".ccg.", "cccgg", ".cgg.", "..g.."]
+const PIGEON_SPRITE: [str; 6] = [".....ss.", ".....sng", "sssssss.", ".wsssss.", "..ssss..", "...r.r.."]
+const FLYING_SPRITE: [str; 4] = ["ss....ss", ".ss..ss.", "..ssssng", "...sss.."]
+
+fn Screen.sky(mut screen: Screen, at: i64) {
+    let (above, below) = DUSKS[(at / 2400).to_u64() % 4]
+    for row in 0..screen.high { screen.block(0, row.to_i64(), screen.wide.to_i64(), 1, carving.blend(above, below, share(row, screen.high))) }
+    let luck = Luck.new(1969)
+    for _ in 0..46u64 {
+        let (x, y) = (luck.pick(160).to_i64(), luck.pick(96).to_i64())
+        screen.block((x - at / 50 % 160 + 160) % 160, y, 1, 1, 0xfff1cc)
+    }
+    screen.moon(126, 28, 17)
+}
+
+fn Screen.town(mut screen: Screen, drift: i64, step: i64, tall: i64, color: u32, light: u32) {
+    let first = drift / step
+    for i in first..=first + screen.wide.to_i64() / step + 1 {
+        let luck = Luck.new((i % 24).to_u64() * 77 + 5)
+        let (left, height, lit) = (i * step - drift, (16 + luck.pick(34).to_i64()) * tall / 100, luck.pick(256))
+        screen.block(left, GROUND - height, step - 1, screen.high.to_i64(), color)
+        for k in 0..6i64 { if lit >> k.to_u64() & 1 == 1 { screen.block(left + 3 + k % 2 * step * 2 / 5, GROUND - height + 4 + k / 2 * 8, 3, 4, light) } }
+    }
+}
+
+fn Screen.rimmed(mut screen: Screen, sprite: [str], x: i64, y: i64) {
+    for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1)] { screen.stamp(sprite, x + dx, y + dy, .Some(0xfff1cc)) }
+    screen.stamp(sprite, x, y)
+}
+
+pub fn Cat.screen(cat: Cat) -> Screen {
+    let (screen, at) = (Screen.new(SIGHT, 128), cat.at / WHOLE)
+    screen.sky(at)
+    screen.town(at * 12 / 100, 17, 70, 0x8a5fa8, 0xe8a8c0)
+    screen.town(at * 3 / 10, 25, 98, 0x4a3a86, 0xffd98a)
+    for block in cat.blocks {
+        let (left, y, wide) = (block.at / WHOLE - at + CAT_AT, GROUND - block.top / WHOLE, block.wide / WHOLE)
+        if block.kind == .Chimney {
+            screen.block(left, y, wide, 14, 0x9c4238)
+            screen.block(left - 1, y, wide + 2, 3, 0xd9705c)
+            continue
+        }
+        screen.block(left, y, wide, 128, 0x2a2358)
+        screen.block(left - 2, y, wide + 4, 4, 0xe2574c)
+        screen.block(left - 2, y + 4, wide + 4, 2, 0xa83a42)
+        for k in 0..std.num.max(0, wide - 20) / 18 { screen.block(left + 10 + k * 18, y + 14, 7, 9, if (block.at / WHOLE + k * 3) % 5 < 2 { 0x4a3a86 } else { 0xffd98a }) }
+    }
+    for star in cat.stars {
+        let (x, y) = (star.at / WHOLE - at + CAT_AT - 2, GROUND - star.up / WHOLE - 2 + ((cat.tick / 12).to_i64() + star.at / WHOLE) % 2)
+        screen.stamp(STAR_SPRITE, x + 1, y + 1, .Some(0x4a3a86))
+        screen.stamp(STAR_SPRITE, x, y)
+    }
+    for pigeon in cat.pigeons {
+        let gone = if pigeon.left_at is .Some(left) { (cat.tick - left).to_i64() } else { 0 }
+        let (x, y) = (pigeon.at / WHOLE - at + CAT_AT - 4 + gone * 14 / 10, GROUND - pigeon.up / WHOLE - 6 - gone * 11 / 10)
+        if gone / 5 % 2 == 0 { screen.stamp(PIGEON_SPRITE, x, y) } else { screen.stamp(FLYING_SPRITE, x, y) }
+    }
+    let y = GROUND - cat.up / WHOLE - 11
+    if cat.is_grounded { screen.rimmed(RUNNING[cat.tick / 5 % 2], CAT_AT - 9, y) } else { screen.rimmed(LEAPING, CAT_AT - 9, y) }
+    screen.write("${cat.score()}", 24, 5, 2, 0xfff1cc)
+    if cat.multiplier() > 1 { screen.write("X${cat.multiplier()}", 24, 18, 2, 0xf3bf52) }
+    if cat.is_over {
+        screen.block(12, 34, 136, 50, 0x10122a)
+        screen.write("GOOD NIGHT", 80, 42, 3, 0xf3bf52)
+        screen.write("${cat.score()}", 80, 63, 3, 0xfff1cc)
+    }
+    screen
+}
+
+pub fn moon_cat_title(ms: u64) -> Screen {
+    let (screen, drift) = (Screen.new(SIGHT, 128), (ms * 26 / 1000).to_i64())
+    screen.sky(0)
+    screen.town(drift * 12 / 100, 17, 70, 0x8a5fa8, 0xe8a8c0)
+    screen.town(drift * 3 / 10, 25, 98, 0x4a3a86, 0xffd98a)
+    screen.block(0, 108, 160, 20, 0x2a2358)
+    screen.block(0, 108, 160, 4, 0xe2574c)
+    screen.rimmed(SITTING, 122, 98 - if ms % 3000 < 200 { 1i64 } else { 0 })
+    screen.write("MOON", 54, 18, 4, 0xf3bf52)
+    screen.write("CAT", 54, 42, 4, 0xf3bf52)
+    if ms % 1000 < 650 { screen.write("PRESS", 80, 115, 2, 0xfff1cc) }
+    screen
+}
+
+const ARROW_TONES: [u32; 4] = [0xf0487a, 0x4ad0d8, 0xf3bf52, 0x8ae07a]
+const TILES: [u32; 3] = [0x33265e, 0x2b2a6a, 0x4a2a62]
+const LANE_LEFT: i64 = 32
+const LANE_STEP: i64 = 25
+const GOAL: i64 = 20
+
+fn lane_slot(lane: u64) -> u64 { match lane { LEFT => 0, DOWN => 1, AHEAD => 2, _ => 3 } }
+
+fn Screen.arrow(mut screen: Screen, slot: u64, y: i64, size: i64, color: u32, edge: u32) {
+    for (reach, tone) in [(size + 1, edge), (size - 1, color)] {
+        for along in -reach..=reach {
+            let half = if along >= 0 { reach - along } else { reach * 2 / 5 }
+            let (x, middle) = (LANE_LEFT + slot.to_i64() * LANE_STEP, y)
+            match slot {
+                0 => screen.block(x - along, middle - half, 1, half * 2 + 1, tone),
+                1 => screen.block(x - half, middle + along, half * 2 + 1, 1, tone),
+                2 => screen.block(x - half, middle - along, half * 2 + 1, 1, tone),
+                _ => screen.block(x + along, middle - half, 1, half * 2 + 1, tone),
+            }
+        }
+    }
+}
+
+fn Screen.dance_floor(mut screen: Screen, beat: u64) {
+    screen.block(0, 0, 208, 120, 0x1a1440)
+    for x in 0..13u64 {
+        for y in 0..8u64 { if (x * 7 + y * 5 + beat) % 6 == 0 { screen.block((x * 16).to_i64(), (y * 16).to_i64(), 15, 15, TILES[(x + y) % 3]) } }
+    }
+}
+
+pub fn Dance.screen(dance: Dance) -> Screen {
+    let (screen, since) = (Screen.new(208, 120), dance.tick - dance.stepped)
+    screen.dance_floor(dance.tick / TICKS_PER_BEAT)
+    screen.moon(168, 30, 16 - (dance.tick % TICKS_PER_BEAT / 12).to_i64())
+    screen.block(LANE_LEFT - 15, 0, LANE_STEP * 3 + 30, 120, 0x141632)
+    for lane in [LEFT, DOWN, AHEAD, RIGHT] {
+        let is_struck = since < 9 && dance.stepped > 0 && dance.lanes & lane != 0
+        screen.arrow(lane_slot(lane), GOAL, if is_struck { 11 } else { 9 }, if is_struck { WHITE } else { 0x10122a }, 0x6a6f9c)
+    }
+    for i in dance.first..dance.arrows.len() {
+        let y = GOAL + (dance.arrows[i].tick.to_i64() - dance.tick.to_i64()) * 95 / 100
+        if y > 130 { break }
+        if dance.verdicts[i].is_none() { screen.arrow(lane_slot(dance.arrows[i].lane), y, 9, ARROW_TONES[lane_slot(dance.arrows[i].lane)], 0xfff1cc) }
+    }
+    screen.write("${dance.score}", 168, 54, 3, 0xfff1cc)
+    if dance.combo > 3 { screen.write("${dance.combo} STEPS", 168, 74, 2, 0x4ad0d8) }
+    if dance.last is .Some(verdict) && since < 26 {
+        let (word, tone): (str, u32) = match verdict { .Perfect => ("PURRFECT", 0xf3bf52u32), .Good => ("GOOD", 0x4ad0d8), .Missed => ("MISS", 0x8a90b8) }
+        screen.write(word, 70, 56 - (since / 4).to_i64(), 2, tone)
+    }
+    if dance.is_over() {
+        screen.block(10, 8, 188, 104, 0x10122a)
+        screen.write(dance.grade(), 60, 28, 9, 0xf3bf52)
+        screen.write("${dance.score}", 140, 42, 4, 0xfff1cc)
+    }
+    screen
+}
+
+pub fn moon_step_title(ms: u64) -> Screen {
+    let screen = Screen.new(208, 120)
+    screen.dance_floor(ms / 500)
+    screen.moon(168, 34, 16)
+    screen.write("MOON", 74, 14, 5, 0xf3bf52)
+    screen.write("STEP", 74, 44, 5, 0xf3bf52)
+    for slot in 0..4u64 { screen.arrow(slot, 98 - (loose(exact(((ms.to_f64() / 1000.0 + slot.to_f64() / 4.0) * PI).sin().abs())) * 6.0).to_i64(), 9, ARROW_TONES[slot], 0xfff1cc) }
+    screen
+}

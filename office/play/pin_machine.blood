@@ -1,0 +1,86 @@
+namespace play
+
+const PI: f64 = carving.PI
+const UP: f64 = carving.UP
+const TAU: f64 = carving.TAU
+const FLAT: (f64, f64, f64) = (0.0, 0.0, 0.0)
+const SIDES: [f64; 2] = [-1.0, 1.0]
+
+const SWEEP_PARKED: f64 = 0.86
+const TABLE_PARKED: f64 = 0.96
+const TABLE_ON_PINS: f64 = PIN_HEIGHT - 0.09
+const TABLE_LIFT: f64 = 0.62
+const SWEEP_FROM: f64 = HEAD_PIN - 0.42
+const SWEEP_TO: f64 = DECK_END + 0.06
+const SWEEP_AHEAD: f64 = 0.16
+const TABLE_AT: f64 = HEAD_PIN + 0.396
+const SINKING: f64 = 1.6
+pub const PAUSE: u64 = 700
+
+@derive(Copy, Eq, Show) pub enum Rack { Kept, Fresh }
+
+pub fn Rack.after(left: u64, is_turn_over: bool) -> Rack { if left == 0 || is_turn_over { .Fresh } else { .Kept } }
+
+pub fn Rack.lasts(rack: Rack) -> u64 { match rack { .Kept => 5200, .Fresh => 4600 } }
+
+@derive(Copy) struct Beat { sweep_down: f64, along: f64, table: f64, lift: f64, is_fresh: bool }
+
+fn Rack.sweeps(rack: Rack) -> (f64, f64) { match rack { .Kept => (1.95, 2.8), .Fresh => (0.5, 1.4) } }
+
+fn Rack.beat(rack: Rack, second: f64) -> Beat {
+    let ends = food.seconds(rack.lasts())
+    let (from, to) = rack.sweeps()
+    let sweep_down = during(second, 0.0, 0.45) - during(second, ends - 0.6, ends)
+    match rack {
+        .Fresh => Beat { sweep_down, along: during(second, from, to) - during(second, 1.5, 2.1), table: during(second, 2.0, 2.9) - during(second, 3.2, 4.0), lift: 0.0, is_fresh: second > 1.9 },
+        .Kept => Beat { sweep_down, along: during(second, from, to) - during(second, 2.85, 3.4), table: during(second, 0.4, 1.2) - during(second, 4.2, 4.9), lift: during(second, 1.3, 1.9) - during(second, 3.5, 4.1), is_fresh: false },
+    }
+}
+
+@derive(Copy) pub struct Posed { pub at: people.V3, pub turn: people.V3, pub upright: f64 }
+
+pub struct LaneScene { pub pins: Vec<(u64, Posed)>, pub ball: Option<Posed>, pub sweep: Posed, pub table: Posed }
+
+fn standing_at(across: f64, up: f64, along: f64) -> Posed { Posed { at: people.v3(across, up, along), turn: people.v3(0.0, 0.0, 0.0), upright: 1.0 } }
+
+fn Body.posed(body: Body) -> Posed {
+    let ((x, y, z), (a, b, c)) = (body.at.loose(), body.turn.loose())
+    Posed { at: people.v3(x, y, z), turn: people.v3(a, b, c), upright: loose(body.upright) }
+}
+
+fn fresh_pins(held: f64) -> Vec<(u64, Posed)> { [(pin.spot, standing_at(pin.across.to_f64() / 1000.0, PIN_MIDDLE + held, pin.along.to_f64() / 1000.0)) for pin in full_rack()] }
+
+pub fn resting_lane() -> LaneScene { LaneScene { pins: fresh_pins(0.0), ball: .None, sweep: standing_at(0.0, SWEEP_PARKED, SWEEP_FROM), table: standing_at(0.0, TABLE_PARKED, TABLE_AT) } }
+
+pub fn Roll.scene(roll: Roll, rack: Rack, since_over: u64) -> LaneScene {
+    let second = food.seconds(std.num.min(since_over - std.num.min(since_over, PAUSE), rack.lasts()))
+    let (beat, is_resting) = (rack.beat(second), second == 0.0)
+    let from = SWEEP_FROM
+    if !is_resting {
+        for i in 0..roll.spots.len() {
+            let pin = roll.pin(i)
+            if !pin.is_standing() { from = from.min(loose(pin.at.z) - SWEEP_AHEAD) }
+        }
+    }
+    let sweep = standing_at(0.0, SWEEP_PARKED * (1.0 - beat.sweep_down), mixed(from, SWEEP_TO, beat.along))
+    let table = standing_at(0.0, mixed(TABLE_PARKED, TABLE_ON_PINS, beat.table) + beat.lift * TABLE_LIFT, TABLE_AT)
+    if beat.is_fresh { return LaneScene { pins: fresh_pins((1.0 - during(second, 2.0, 2.9)) * (TABLE_PARKED - TABLE_ON_PINS)), ball: .None, sweep, table } }
+    let (starts, ends) = rack.sweeps()
+    let reached = if second < starts { 0.0 } else { mixed(from, SWEEP_TO, during(second, starts, ends)) + SWEEP_AHEAD }
+    let pins: Vec<(u64, Posed)> = []
+    for i in 0..roll.spots.len() {
+        let posed = roll.pin(i).posed()
+        if rack == .Kept && roll.pin(i).is_standing() { posed.at.y += beat.lift * TABLE_LIFT } else if !is_resting { posed.at = swept(posed.at, reached, during(second, ends, ends + SINKING)) }
+        pins.push((roll.spots[i], posed))
+    }
+    let ball = roll.ball().posed()
+    ball.at.y -= during(second, 0.0, 0.8) * 0.5
+    LaneScene { pins, ball: .Some(ball), sweep, table }
+}
+
+fn swept(at: people.V3, reached: f64, sunk: f64) -> people.V3 {
+    let pushed = at.z.max(reached)
+    let beyond = (pushed - DECK_END - 0.02).max(0.0)
+    let up = if at.z < DECK_END && beyond > 0.0 { (at.y - beyond * 3.0).max(PIT_FLOOR + 0.05) } else { at.y }
+    people.v3(at.x, if at.z >= DECK_END || beyond > 0.0 { up - sunk * 0.4 } else { up }, pushed)
+}

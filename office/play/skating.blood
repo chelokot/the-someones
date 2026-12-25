@@ -1,0 +1,188 @@
+namespace play
+
+@derive(Copy, Eq, Show) pub enum Move { Roll, Hop, Gap, Lip, Grind, Fall }
+
+@derive(Copy) struct Way { across: f64, deep: f64, by: Move = .Roll, lasts: u64 }
+
+pub struct Trick { pub name: str, pub by: Move, pub worth: u64, pub hard: u64, pub flips: f64 = 0.0, pub shuvs: f64 = 0.0, pub spins: f64 = 0.0 }
+
+pub const TRICKS: [Trick; 14] = [
+    Trick { name: "Ollie", by: .Hop, worth: 100, hard: 10 },
+    Trick { name: "Shuvit", by: .Hop, worth: 200, hard: 30, shuvs: 0.5 },
+    Trick { name: "Kickflip", by: .Hop, worth: 300, hard: 45, flips: 1.0 },
+    Trick { name: "Tre flip", by: .Hop, worth: 600, hard: 75, flips: 1.0, shuvs: 1.0 },
+    Trick { name: "Straight air", by: .Gap, worth: 200, hard: 20 },
+    Trick { name: "Heelflip", by: .Gap, worth: 450, hard: 50, flips: -1.0 },
+    Trick { name: "Full turn", by: .Gap, worth: 600, hard: 65, spins: 1.0 },
+    Trick { name: "Double kickflip", by: .Gap, worth: 900, hard: 85, flips: 2.0 },
+    Trick { name: "Kick turn", by: .Lip, worth: 150, hard: 15 },
+    Trick { name: "Frontside air", by: .Lip, worth: 350, hard: 40 },
+    Trick { name: "McTwist", by: .Lip, worth: 1000, hard: 90, spins: 1.0 },
+    Trick { name: "Fifty-fifty", by: .Grind, worth: 250, hard: 30 },
+    Trick { name: "Boardslide", by: .Grind, worth: 400, hard: 50, shuvs: 0.25 },
+    Trick { name: "Nose grind", by: .Grind, worth: 650, hard: 75 },
+]
+
+const LINES: [[Way; 9]; 3] = [
+    [
+        Way { across: 5.4, deep: 0.0, lasts: 800 }, Way { across: 0.25, deep: 0.0, lasts: 900 }, Way { across: -6.2, deep: 0.0, by: .Gap, lasts: 1000 },
+        Way { across: -12.9, deep: 0.0, lasts: 1150 }, Way { across: -12.9, deep: 0.0, by: .Lip, lasts: 900 }, Way { across: -7.5, deep: 0.6, lasts: 950 },
+        Way { across: -4.0, deep: 3.3, by: .Hop, lasts: 800 }, Way { across: 6.5, deep: 3.3, lasts: 1900 }, Way { across: 8.6, deep: 0.0, lasts: 800 },
+    ],
+    [
+        Way { across: 3.0, deep: -3.5, lasts: 1200 }, Way { across: -9.0, deep: -3.5, by: .Hop, lasts: 2000 }, Way { across: -11.0, deep: -7.3, lasts: 900 },
+        Way { across: -8.5, deep: -7.3, lasts: 600 }, Way { across: -4.75, deep: -7.3, lasts: 700 }, Way { across: 0.6, deep: -7.3, by: .Gap, lasts: 900 },
+        Way { across: 12.7, deep: -7.3, lasts: 2000 }, Way { across: 12.7, deep: -7.3, by: .Lip, lasts: 800 }, Way { across: 8.6, deep: -3.2, lasts: 900 },
+    ],
+    [
+        Way { across: 5.5, deep: 3.4, lasts: 900 }, Way { across: -6.0, deep: 3.4, by: .Hop, lasts: 1900 }, Way { across: -8.0, deep: 6.9, lasts: 850 },
+        Way { across: -4.6, deep: 6.9, lasts: 700 }, Way { across: 2.6, deep: 6.9, by: .Grind, lasts: 1400 }, Way { across: 9.0, deep: 6.9, lasts: 1000 },
+        Way { across: 12.7, deep: 6.9, lasts: 800 }, Way { across: 12.7, deep: 6.9, by: .Lip, lasts: 800 }, Way { across: 8.6, deep: 3.2, lasts: 900 },
+    ],
+]
+
+const STARTS: Way = Way { across: 8.6, deep: 0.0, lasts: 0 }
+const FALLS_FOR: u64 = 2400
+const ROW: u64 = 3
+const BEST_TIMES: u64 = 4
+const RAIL_GRIP: f64 = 0.16
+
+@derive(Copy, Eq, Show) pub struct Leg { pub starts: u64, pub lasts: u64, pub by: Move, pub trick: Option<u64>, pub has_landed: bool, pub points: u64, from: (u64, u64), to: (u64, u64) }
+
+@derive(Eq, Show) pub struct Run { pub legs: Vec<Leg>, pub score: u64, pub landed: u64, pub fallen: u64, pub longest: u64 }
+
+const HOME: (u64, u64) = (3, 0)
+
+fn way_at(place: (u64, u64)) -> Way { if place == HOME { STARTS } else { LINES[place.0][place.1] } }
+
+fn chosen(by: Move, skill: u64, mut luck: Luck) -> u64 {
+    let known = [i for i in 0..TRICKS.len() if TRICKS[i].by == by && TRICKS[i].hard <= skill + 25]
+    known[known.len() - 1 - std.num.min(luck.pick(known.len()), luck.pick(known.len()))]
+}
+
+fn lands(trick: Trick, skill: u64, mut luck: Luck) -> bool { luck.pick(MASTER) < std.num.min(96, 70 + std.num.min(skill, MASTER) - std.num.min(trick.hard, 69 + skill)) }
+
+pub fn Run.new(skill: u64, seed: u64, laps: u64) -> Run {
+    let (run, luck) = (Run { legs: [], score: 0, landed: 0, fallen: 0, longest: 0 }, Luck.new(seed))
+    let (now, row, from): (u64, u64, (u64, u64)) = (0, 0, HOME)
+    for _ in 0..laps {
+        let line = luck.pick(LINES.len())
+        for i in 0..LINES[line].len() {
+            let (way, to) = (LINES[line][i], (line, i))
+            let leg = Leg { starts: now, lasts: way.lasts, by: way.by, trick: .None, has_landed: true, points: 0, from, to }
+            now += way.lasts
+            from = to
+            if way.by == .Roll {
+                run.legs.push(leg)
+                continue
+            }
+            let trick = chosen(way.by, skill, mut luck)
+            leg.trick = .Some(trick)
+            leg.has_landed = lands(TRICKS[trick], skill, mut luck)
+            if leg.has_landed {
+                leg.points = TRICKS[trick].worth * std.num.min(BEST_TIMES, 1 + row / ROW)
+                row += 1
+                run.score += leg.points
+                run.landed += 1
+                run.longest = std.num.max(run.longest, row)
+                run.legs.push(leg)
+                continue
+            }
+            run.legs.push(leg)
+            run.legs.push(Leg { starts: now, lasts: FALLS_FOR, by: .Fall, trick: .None, has_landed: false, points: 0, from, to })
+            now += FALLS_FOR
+            row = 0
+            run.fallen += 1
+        }
+    }
+    run
+}
+
+pub fn Run.lasts(run: Run) -> u64 { if run.legs.len() == 0 { 0 } else { run.legs[run.legs.len() - 1].starts + run.legs[run.legs.len() - 1].lasts } }
+
+pub fn Run.leg(run: Run, now: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, run.legs.len())
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if run.legs[middle].starts <= now { low = middle } else { high = middle }
+    }
+    low
+}
+
+pub fn Run.points_by(run: Run, now: u64) -> u64 {
+    let sum: u64 = 0
+    for leg in run.legs { if leg.starts + leg.lasts <= now { sum += leg.points } }
+    sum
+}
+
+@derive(Copy) pub struct Skater { pub at: (f64, f64, f64), pub turn: f64, pub tilt: f64, pub board_turn: f64, pub board_flip: f64, pub crouch: f64, pub fallen: f64 }
+
+const ROUNDED: u64 = 240
+const SAMPLES: u64 = 6
+const GLANCE: u64 = 30
+
+fn Leg.share(leg: Leg, now: u64) -> f64 { (share(now - std.num.min(now, leg.starts), leg.lasts)).min(1.0) }
+
+fn Run.raw_plan(run: Run, now: u64) -> (f64, f64) {
+    let leg = run.legs[run.leg(now)]
+    let (from, to, s) = (way_at(leg.from), way_at(leg.to), leg.share(now))
+    (mixed(from.across, to.across, s), mixed(from.deep, to.deep, s))
+}
+
+fn Run.plan(run: Run, now: u64) -> (f64, f64) {
+    let (x, z): (f64, f64) = (0.0, 0.0)
+    for i in 0..=SAMPLES {
+        let at = run.raw_plan(now + ROUNDED - std.num.min(now + ROUNDED, i * ROUNDED * 2 / SAMPLES))
+        x += at.0 / (SAMPLES + 1).to_f64()
+        z += at.1 / (SAMPLES + 1).to_f64()
+    }
+    (x, z)
+}
+
+fn Run.heading(run: Run, now: u64) -> f64 {
+    let ((x, z), (to_x, to_z)) = (run.plan(now - std.num.min(now, GLANCE)), run.plan(now + GLANCE))
+    (to_x - x).atan2(to_z - z)
+}
+
+fn hop(share: f64, high: f64) -> f64 { 4.0 * high * share * (1.0 - share) }
+
+fn flown(leg: Leg, share: f64, at: (f64, f64)) -> f64 {
+    let ground = park_ground(at.0, at.1).up
+    match leg.by {
+        .Hop => {
+            let near = ((share - 0.5) * leg.lasts.to_f64() / 700.0 + 0.5).max(0.0).min(1.0)
+            ground + hop(near, 0.55)
+        },
+        .Gap => {
+            let (from, to) = (way_at(leg.from), way_at(leg.to))
+            mixed(park_ground(from.across, from.deep).up, park_ground(to.across, to.deep).up, share).max(ground) + hop(share, 0.85)
+        },
+        .Lip => ground + hop(share, 0.9),
+        .Grind => {
+            let on = (share * 6.0).min(1.0).min((1.0 - share) * 6.0)
+            mixed(ground, RAMPS[6].high, eased(on)) + hop((share * 6.0).min(1.0), RAIL_GRIP)
+        },
+        _ => ground,
+    }
+}
+
+pub fn Run.skater(run: Run, now: u64) -> Skater {
+    let leg = run.legs[run.leg(now)]
+    let (s, plan) = (leg.share(now), run.plan(now))
+    let ground = park_ground(plan.0, plan.1)
+    let is_up = leg.by != .Roll && leg.by != .Fall
+    let turn = match leg.by {
+        .Lip => run.heading(leg.starts) + PI * eased(s),
+        .Fall => run.heading(leg.starts - ROUNDED - GLANCE),
+        _ => run.heading(now),
+    }
+    let (flips, shuvs, spins): (f64, f64, f64) = if leg.trick is .Some(known) { (TRICKS[known].flips, TRICKS[known].shuvs, TRICKS[known].spins) } else { (0.0, 0.0, 0.0) }
+    let (body, spun) = (eased(s), eased((s * 1.4 - 0.2).max(0.0).min(1.0)))
+    let rising = ground.slope.0 * turn.sin() + ground.slope.1 * turn.cos()
+    let lying = if leg.by == .Fall { (s * 6.0).min(1.0).min((1.0 - s) * 3.0) } else { 0.0 }
+    Skater {
+        at: (plan.0, if leg.by == .Fall { ground.up } else { flown(leg, s, plan) }, plan.1), turn: turn + spins * TAU * body,
+        tilt: if is_up { rising.atan() * 0.4 } else { rising.atan() }, board_turn: shuvs * TAU * if leg.by == .Grind { (s * 5.0).min(1.0).min((1.0 - s) * 5.0) } else { spun },
+        board_flip: flips * TAU * spun, crouch: if is_up { 1.0 - (s * 2.0 - 1.0).abs() * 0.6 } else { 0.25 }, fallen: eased(lying),
+    }
+}

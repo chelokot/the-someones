@@ -1,0 +1,180 @@
+namespace mall
+
+const PI: f64 = 3.141592653589793
+const TAU: f64 = PI * 2.0
+const UP: f64 = PI / 2.0
+const FLAT: (f64, f64, f64) = (0.0, 0.0, 0.0)
+const SIDES: [f64; 2] = [-1.0, 1.0]
+const MARBLE: f64 = 0.14
+const REACH: f64 = 2.55
+const TOP: f64 = 8.95
+const BASIN_UP: f64 = 0.62
+const BOWL_UP: f64 = 5.35
+const BOWL_RIM: f64 = 1.5
+const BOWL_THROAT: f64 = 0.17
+const BOWL_DEEP: f64 = 0.8
+const BOWL_TURNS: f64 = 3.5
+const HOPS: u64 = 8
+const CHIME_DROP: f64 = 1.3
+const GRAVITY: f64 = 9.8
+const DRAG: f64 = 0.24
+const PUSH: f64 = 0.9
+const SAMPLE: f64 = 0.09
+const CHUTE_OUT: f64 = 4.45
+const SCALE: [u64; 8] = [0, 2, 4, 7, 9, 12, 14, 16]
+
+@derive(Copy, Eq, Show) enum Footing { Track, Chimes, Bowl, Fall }
+
+@derive(Copy) enum Course {
+    Straight((f64, f64, f64), (f64, f64, f64))
+    Spiral(f64, f64, (f64, f64), (f64, f64))
+    Stairs(f64, f64, f64)
+    Vortex(f64)
+    Bend((f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64))
+}
+
+@derive(Copy) struct Stretch { on: Footing, course: Course, long: f64 }
+
+@derive(Copy, Show) pub struct Strike { pub at: u64, pub note: u64, pub place: (f64, f64, f64) }
+
+pub struct MarbleRun { path: Vec<(f64, f64, f64)>, footings: Vec<Footing>, times: Vec<f64>, pub strikes: Vec<Strike>, pub lasts: u64 }
+
+fn round(radius: f64, turns: f64, up: f64) -> (f64, f64, f64) { ((turns * TAU).sin() * radius, up, (turns * TAU).cos() * radius) }
+
+fn bowl_height(radius: f64) -> f64 { BOWL_DEEP * (radius / BOWL_THROAT).ln() / (BOWL_RIM / BOWL_THROAT).ln() }
+
+fn towards(a: (f64, f64, f64), b: (f64, f64, f64), share: f64) -> (f64, f64, f64) { (play.mixed(a.0, b.0, share), play.mixed(a.1, b.1, share), play.mixed(a.2, b.2, share)) }
+
+fn apart(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 { (b.0 - a.0).hypot(b.1 - a.1).hypot(b.2 - a.2) }
+
+fn pulled(from: (f64, f64, f64), along: (f64, f64, f64), by: f64) -> (f64, f64, f64) { (from.0 + along.0 * by, from.1 + along.1 * by, from.2 + along.2 * by) }
+
+fn Course.at(course: Course, share: f64) -> (f64, f64, f64) {
+    match course {
+        .Straight(a, b) => towards(a, b, share),
+        .Spiral(from, turns, (high, low), (wide, narrow)) => round(play.mixed(wide, narrow, share), from + turns * share, play.mixed(high, low, share)),
+        .Stairs(from, turns, high) => {
+            let hop = (share * HOPS.to_f64()).floor().min(HOPS.to_f64() - 1.0)
+            let t = share * HOPS.to_f64() - hop
+            round(REACH, from + turns * share, high - CHIME_DROP / HOPS.to_f64() * (hop + t * t) + 0.64 * t * (1.0 - t))
+        },
+        .Vortex(from) => {
+            let radius = play.mixed(1.35, BOWL_THROAT, share)
+            round(radius, from + BOWL_TURNS * share, BOWL_UP + bowl_height(radius))
+        },
+        .Bend(a, b, c, d) => {
+            let (ab, bc, cd) = (towards(a, b, share), towards(b, c, share), towards(c, d, share))
+            towards(towards(ab, bc, share), towards(bc, cd, share), share)
+        },
+    }
+}
+
+fn Course.heading(course: Course, share: f64) -> (f64, f64, f64) {
+    let (a, b) = (course.at((share - 0.004).max(0.0)), course.at((share + 0.004).min(1.0)))
+    let long = apart(a, b)
+    ((b.0 - a.0) / long, (b.1 - a.1) / long, (b.2 - a.2) / long)
+}
+
+fn straight(on: Footing, a: (f64, f64, f64), b: (f64, f64, f64)) -> Stretch { Stretch { on, course: .Straight(a, b), long: apart(a, b) } }
+
+fn spiral(from: f64, turns: f64, ups: (f64, f64), radii: (f64, f64)) -> Stretch { Stretch { on: .Track, course: .Spiral(from, turns, ups, radii), long: (turns * TAU * (radii.0 + radii.1) / 2.0).hypot(ups.0 - ups.1).hypot(radii.1 - radii.0) } }
+
+fn stairs(from: f64, turns: f64, high: f64) -> Stretch { Stretch { on: .Chimes, course: .Stairs(from, turns, high), long: turns * TAU * REACH + CHIME_DROP } }
+
+fn joined(a: Stretch, b: Stretch, pull: f64) -> Stretch {
+    let (from, to) = (a.course.at(1.0), b.course.at(0.0))
+    let course = Course.Bend(from, pulled(from, a.course.heading(1.0), pull), pulled(to, b.course.heading(0.0), -pull), to)
+    let long: f64 = 0.0
+    for i in 0..24u64 { long += apart(course.at(i.to_f64() / 24.0), course.at((i + 1).to_f64() / 24.0)) }
+    Stretch { on: .Track, course, long }
+}
+
+fn stretches() -> Vec<Stretch> {
+    let chute = straight(.Track, (0.0, TOP, CHUTE_OUT), (0.0, TOP - 0.12, 3.55))
+    let (high, first_stairs, inward) = (spiral(0.12, 1.3, (8.6, 7.75), (REACH, REACH)), stairs(1.42, 0.52, 7.7), spiral(2.02, 0.35, (6.32, 6.2), (2.3, 1.75)))
+    let vortex = Stretch { on: .Bowl, course: .Vortex(2.45), long: BOWL_TURNS * TAU * (1.35 + BOWL_THROAT) / 2.0 }
+    let drop = straight(.Fall, (0.0, BOWL_UP, 0.0), (0.0, 4.72, 0.0))
+    let (low, last_stairs, home) = (spiral(0.3, 2.1, (4.35, 2.75), (1.5, REACH)), stairs(2.4, 0.56, 2.7), spiral(3.02, 0.6, (1.32, 1.12), (2.35, 1.5)))
+    [
+        chute, joined(chute, high, 0.7), high, first_stairs, joined(first_stairs, inward, 0.3), inward, joined(inward, vortex, 0.3), vortex, straight(.Fall, vortex.course.at(1.0), drop.course.at(0.0)),
+        drop, joined(drop, low, 0.5), low, last_stairs, joined(last_stairs, home, 0.3), home, straight(.Fall, home.course.at(1.0), (0.0, BASIN_UP, 0.0)),
+    ]
+}
+
+pub fn marble_run() -> MarbleRun {
+    let run = MarbleRun { path: [stretches()[0].course.at(0.0)], footings: [.Track], times: [0.0], strikes: [], lasts: 0 }
+    let (time, speed) = (0.0f64, 0.4f64)
+    for stretch in stretches() {
+        let (steps, hop) = (std.num.max(2, (stretch.long / SAMPLE).ceil().to_u64()), 0u64)
+        if stretch.on == .Chimes { speed = 1.5 }
+        for i in 1..=steps {
+            let (last, next) = (run.path[run.path.len() - 1], stretch.course.at(i.to_f64() / steps.to_f64()))
+            let long = apart(last, next)
+            if stretch.on != .Chimes { speed = (speed * speed + 2.0 * GRAVITY * (last.1 - next.1) - if stretch.on == .Fall { 0.0 } else { 2.0 * DRAG * speed * long }).max(0.0).sqrt().max(PUSH) }
+            time += long / speed
+            if stretch.on == .Chimes && i * HOPS / steps > hop {
+                hop += 1
+                run.strikes.push(Strike { at: (time * 1000.0).to_u64(), note: SCALE[HOPS - hop], place: next })
+            }
+            run.path.push(next)
+            run.footings.push(stretch.on)
+            run.times.push(time)
+        }
+    }
+    run.lasts = (time * 1000.0).to_u64()
+    run
+}
+
+pub fn MarbleRun.at(run: MarbleRun, since: u64) -> (f64, f64, f64) {
+    let (low, high, now) = (0u64, run.times.len() - 1, food.seconds(std.num.min(since, run.lasts)))
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if run.times[middle] <= now { low = middle } else { high = middle }
+    }
+    towards(run.path[low], run.path[high], (now - run.times[low]) / (run.times[high] - run.times[low]))
+}
+
+pub const MOST_MARBLES: u64 = 6
+pub const HOIST_LASTS: u64 = 2400
+const BETWEEN: u64 = 2000
+const RESTS_FOR: u64 = 4000
+const HOIST_OUT: f64 = 4.95
+const TONES: [u32; 7] = [0xe85a3c, 0xf2c14a, 0x4fa3b5, 0xf3ead8, 0x7d5aa8, 0x5f9a6a, 0xd97a94]
+
+@derive(Copy, Eq, Show) pub struct Marble { pub tone: u64, pub at: u64 }
+
+@derive(Eq, Show) pub struct Marbles { pub out: Vec<Marble>, pub dropped: u64 }
+
+pub fn Marbles.new() -> Marbles { Marbles { out: [], dropped: 0 } }
+
+pub fn Marbles.drop(mut marbles: Marbles, run: MarbleRun, now: u64) -> bool {
+    let lasts = HOIST_LASTS + run.lasts + RESTS_FOR
+    marbles.out.retain({ marble => now < marble.at + lasts })
+    if marbles.out.len() == MOST_MARBLES || marbles.out.any({ marble => now < marble.at + BETWEEN }) { return false }
+    marbles.out.push(Marble { tone: marbles.dropped % TONES.len(), at: now })
+    marbles.dropped += 1
+    true
+}
+
+fn hoisted(share: f64) -> (f64, f64, f64) {
+    if share < 0.85 { return (0.0, play.mixed(1.0, TOP + 0.45, food.eased(share / 0.85)), HOIST_OUT) }
+    towards((0.0, TOP + 0.45, HOIST_OUT), (0.0, TOP, CHUTE_OUT), (share - 0.85) / 0.15)
+}
+
+pub fn Marble.place(marble: Marble, run: MarbleRun, now: u64) -> (f64, f64, f64) {
+    let since = now - marble.at
+    if since < HOIST_LASTS { hoisted(since.to_f64() / HOIST_LASTS.to_f64()) } else { run.at(since - HOIST_LASTS) }
+}
+
+@derive(Copy, Show) pub struct Ring { pub at: u64, pub note: Option<u64>, pub place: (f64, f64, f64) }
+
+pub fn Marbles.rings(marbles: Marbles, run: MarbleRun, from: u64, to: u64) -> Vec<Ring> {
+    let rings: Vec<Ring> = []
+    for marble in marbles.out {
+        let starts = marble.at + HOIST_LASTS
+        for strike in run.strikes { rings.push(Ring { at: starts + strike.at, note: .Some(strike.note), place: strike.place }) }
+        rings.push(Ring { at: starts + run.lasts, note: .None, place: (0.0, BASIN_UP, 0.0) })
+    }
+    rings.retain({ ring => from <= ring.at && ring.at < to })
+    rings
+}

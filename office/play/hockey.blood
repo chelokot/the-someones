@@ -1,0 +1,139 @@
+namespace play
+
+pub const TABLE_HALF: (f64, f64) = (0.5, 1.0)
+pub const PUCK_RADIUS: f64 = 0.038
+pub const MALLET_RADIUS: f64 = 0.05
+pub const HOCKEY_TICKS: u64 = 120
+pub const GOALS_TO_WIN: u64 = 7
+const GOAL_HALF: i64 = exact(0.17)
+const SIDE_WALL: i64 = exact(0.5 - 0.038)
+const END_WALL: i64 = exact(1.0 - 0.038)
+const IN_THE_NET: i64 = exact(1.06)
+const MALLET_ASIDE: i64 = exact(0.5 - 0.05)
+const MALLET_BACK: i64 = exact(1.0 - 0.05)
+const MALLET_AHEAD: i64 = exact(0.07)
+const TOUCH: i64 = exact(0.038 + 0.05)
+const MALLET_PACE: i64 = exact(2.4 / 120.0)
+const PUCK_PACE: i64 = exact(6.0 / 120.0)
+const GLIDE: i64 = exact(0.9988)
+const LIVELY: i64 = exact(0.92)
+const SERVED: u64 = 90
+const HOCKEY_LASTS: u64 = 180 * HOCKEY_TICKS
+
+@derive(Copy, Eq, Show) pub enum HockeyNews { Quiet, Hit, Wall, Goal(u64) }
+
+@derive(Copy, Eq, Show) pub struct Hockey { pub puck: Span, pub mallets: [Span; 2], pub goals: [u64; 2], pub tick: u64, pub news: HockeyNews, pace: Span, waits: u64 }
+
+fn own_side(player: u64) -> i64 { if player == 0 { 1 } else { -1 } }
+
+pub fn Hockey.new() -> Hockey {
+    let table = Hockey { puck: NOWHERE, mallets: [NOWHERE; 2], goals: [0; 2], tick: 0, news: .Quiet, pace: NOWHERE, waits: 0 }
+    for player in 0..2u64 { table.mallets[player] = span(0, 0, own_side(player) * exact(0.8)) }
+    table.serve(0)
+    table
+}
+
+fn Hockey.serve(mut table: Hockey, to: u64) {
+    table.puck = span(0, 0, own_side(to) * exact(0.35))
+    table.pace = NOWHERE
+    table.waits = SERVED
+}
+
+pub fn Hockey.is_over(table: Hockey) -> bool { table.goals[0] == GOALS_TO_WIN || table.goals[1] == GOALS_TO_WIN || table.tick >= HOCKEY_LASTS }
+
+pub fn Hockey.winner(table: Hockey) -> Option<u64> { if !table.is_over() || table.goals[0] == table.goals[1] { .None } else if table.goals[0] > table.goals[1] { .Some(0) } else { .Some(1) } }
+
+pub fn Hockey.step(mut table: Hockey, wanted: [Span; 2]) {
+    if table.is_over() { return }
+    table.tick += 1
+    table.news = .Quiet
+    let moved: [Span; 2] = [NOWHERE; 2]
+    for player in 0..2u64 {
+        let from = table.mallets[player]
+        let side = own_side(player)
+        let target = span(within(wanted[player].x, MALLET_ASIDE), 0, side * std.num.clamp(wanted[player].z * side, MALLET_AHEAD, MALLET_BACK))
+        let way = target.minus(from)
+        let far = way.size()
+        moved[player] = if far > MALLET_PACE { way.scaled(over(MALLET_PACE, far)) } else { way }
+        table.mallets[player] = from.plus(moved[player])
+    }
+    if table.waits > 0 {
+        table.waits -= 1
+        return
+    }
+    table.puck = table.puck.plus(table.pace)
+    table.pace = table.pace.scaled(GLIDE)
+    for player in 0..2u64 { table.meet(table.mallets[player], moved[player]) }
+    table.rebound()
+}
+
+fn Hockey.meet(mut table: Hockey, mallet: Span, moved: Span) {
+    let off = table.puck.minus(mallet)
+    let far = off.size()
+    if far >= TOUCH || far == 0 { return }
+    let out = off.shared(far)
+    table.puck = mallet.along(out, TOUCH)
+    let closing = table.pace.minus(moved).dot(out)
+    if closing >= 0 { return }
+    table.pace = table.pace.along(out, -closing - times(closing, LIVELY))
+    let pace = table.pace.size()
+    if pace > PUCK_PACE { table.pace = table.pace.scaled(over(PUCK_PACE, pace)) }
+    table.news = .Hit
+}
+
+fn is_past(at: i64, wall: i64) -> bool { within(at, wall) != at }
+
+fn Hockey.rebound(mut table: Hockey) {
+    if is_past(table.puck.x, SIDE_WALL) {
+        table.puck.x = within(table.puck.x, SIDE_WALL)
+        table.pace.x = -times(table.pace.x, LIVELY)
+        table.news = .Wall
+    }
+    if !is_past(table.puck.z, END_WALL) { return }
+    if is_past(table.puck.x, GOAL_HALF) {
+        table.puck.z = within(table.puck.z, END_WALL)
+        table.pace.z = -times(table.pace.z, LIVELY)
+        table.news = .Wall
+        return
+    }
+    if !is_past(table.puck.z, IN_THE_NET) { return }
+    let scorer: u64 = if table.puck.z > 0 { 1 } else { 0 }
+    table.goals[scorer] += 1
+    table.news = .Goal(scorer)
+    table.serve(1 - scorer)
+}
+
+const THINKS_EVERY: u64 = 12
+const STRIKES_WITHIN: i64 = exact(0.7)
+const GUARDS: i64 = exact(0.84)
+
+@derive(Copy, Eq, Show) pub struct Rival { pub player: u64, pub skill: u64, aim: Span, luck: Luck }
+
+pub fn Rival.new(player: u64, skill: u64, seed: u64) -> Rival { Rival { player, skill, aim: NOWHERE, luck: Luck.new(seed + player) } }
+
+pub fn Rival.plays(mut rival: Rival, table: Hockey) -> Span {
+    if table.tick % THINKS_EVERY != 0 { return rival.aim }
+    let (side, own) = (own_side(rival.player), table.mallets[rival.player])
+    let stray = (rival.luck.share() - WHOLE / 2) * (MASTER - std.num.min(rival.skill, MASTER)).to_i64() / 160
+    let (depth, comes) = (table.puck.z * side, table.pace.z * side)
+    let is_behind = own.z * side > depth + TOUCH / 2
+    rival.aim = if depth > 0 && depth < STRIKES_WITHIN && is_behind && comes < PUCK_PACE / 3 {
+        table.puck.minus(span(stray / 2 + (rival.luck.share() - WHOLE / 2) / 20, 0, side * exact(0.05)))
+    } else {
+        let meets = if comes > 0 && depth < GUARDS { folded(table.puck.x + times(over(GUARDS - depth, comes), table.pace.x)) } else { table.puck.x / 2 }
+        span(within(meets + stray, GOAL_HALF), 0, side * if is_behind { GUARDS } else { MALLET_BACK })
+    }
+    rival.aim
+}
+
+fn folded(across: i64) -> i64 {
+    let at = (across + SIDE_WALL) % (SIDE_WALL * 4)
+    let along = if at < 0 { at + SIDE_WALL * 4 } else { at }
+    if along > SIDE_WALL * 2 { SIDE_WALL * 3 - along } else { along - SIDE_WALL }
+}
+
+pub fn match_of(skills: [u64; 2], seed: u64) -> Hockey {
+    let (table, first, second) = (Hockey.new(), Rival.new(0, skills[0], seed), Rival.new(1, skills[1], seed))
+    while !table.is_over() { table.step([first.plays(table), second.plays(table)]) }
+    table
+}

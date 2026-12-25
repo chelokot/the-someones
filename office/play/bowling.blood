@@ -1,0 +1,138 @@
+namespace play
+
+const FRAMES: u64 = 10
+pub const PATIENCE: u64 = 45000
+
+@derive(Eq, Show) pub struct Frame { pub rolls: Vec<u64>, pub total: Option<u64> }
+
+fn is_complete(rolls: [u64], is_last: bool) -> bool {
+    match (rolls.len(), is_last) {
+        (0, _) => false,
+        (1, false) => rolls[0] == PINS,
+        (1, true) => false,
+        (2, true) => rolls[0] + rolls[1] < PINS,
+        _ => true,
+    }
+}
+
+pub fn frames(rolls: [u64]) -> Vec<Frame> {
+    let made: Vec<Frame> = []
+    let (first, sum): (u64, Option<u64>) = (0, .Some(0))
+    while first < rolls.len() && made.len() < FRAMES {
+        let is_last = made.len() == FRAMES - 1
+        let own: Vec<u64> = []
+        while first + own.len() < rolls.len() && !is_complete(own, is_last) { own.push(rolls[first + own.len()]) }
+        let is_mark = own[0] == PINS || own.len() > 1 && own[0] + own[1] == PINS
+        let counts = if is_mark { 3 } else { own.len() }
+        let is_known = if is_mark { first + 3 <= rolls.len() } else { is_complete(own, is_last) }
+        sum = if is_known && sum is .Some(before) { .Some([rolls[first + i] for i in 0..counts].fold(before) { all, pins => all + pins }) } else { .None }
+        first += own.len()
+        made.push(Frame { rolls: own, total: sum })
+    }
+    made
+}
+
+pub fn is_turn_over(rolls: [u64]) -> bool {
+    let known = frames(rolls)
+    known.len() > 0 && is_complete(known[known.len() - 1].rolls, known.len() == FRAMES)
+}
+
+pub fn is_game_over(rolls: [u64]) -> bool { frames(rolls).len() == FRAMES && is_turn_over(rolls) }
+
+pub fn score(rolls: [u64]) -> u64 {
+    let best: u64 = 0
+    for frame in frames(rolls) { best = frame.total ?? best }
+    best
+}
+
+@derive(Copy, Eq, Show) pub enum Call { Strike, Spare, Gutter, Plain(u64) }
+
+@derive(Eq, Show) pub struct Bowler { pub id: u32, pub rolls: Vec<u64> }
+
+@derive(Eq, Show) pub struct Game { pub bowlers: Vec<Bowler>, pub due: u64, pub pins: Vec<Pin>, pub thrown_at: u64 }
+
+pub fn Game.new(bowlers: [u32]) -> Game { Game { bowlers: [Bowler { id, rolls: [] } for id in bowlers], due: 0, pins: full_rack(), thrown_at: 0 } }
+
+pub fn Game.is_over(game: Game) -> bool { !game.bowlers.any({ one => !is_game_over(one.rolls) }) }
+
+pub fn Game.may_throw(game: Game, id: u32) -> bool { !game.is_over() && game.bowlers[game.due].id == id }
+
+pub fn Game.may_pass(game: Game, now: u64) -> bool { now > game.thrown_at + PATIENCE }
+
+pub fn Game.passes(mut game: Game) {
+    game.pins = full_rack()
+    for _ in 0..game.bowlers.len() {
+        game.due = (game.due + 1) % game.bowlers.len()
+        if !is_game_over(game.bowlers[game.due].rolls) { return }
+    }
+}
+
+pub fn Game.throws(mut game: Game, shot: Shot, now: u64) -> (Roll, Call) {
+    let roll = Roll.new(shot, game.pins)
+    roll.finish()
+    let (before, left) = (game.pins.len(), roll.standing())
+    let down = before - left.len()
+    let call: Call = if down == PINS { .Strike } else if left.is_empty() { .Spare } else if roll.hit_at.is_none() { .Gutter } else { .Plain(down) }
+    game.bowlers[game.due].rolls.push(down)
+    game.thrown_at = now
+    if is_turn_over(game.bowlers[game.due].rolls) { game.passes() } else { game.pins = if left.is_empty() { full_rack() } else { left } }
+    (roll, call)
+}
+
+pub fn Game.leaves(mut game: Game, id: u32) {
+    let .Some(place) = game.bowlers.find_index({ one => one.id == id }) else { return }
+    let was_due = game.due == place
+    if was_due { game.passes() }
+    game.bowlers = [Bowler { id: one.id, rolls: one.rolls.clone() } for one in game.bowlers if one.id != id]
+    if game.due > place { game.due -= 1 }
+    if game.due == game.bowlers.len() { game.due = 0 }
+}
+
+const BACK_UNTIL: u64 = 750
+pub const BEST_RELEASE: u64 = 1080
+pub const LAST_RELEASE: u64 = 1320
+const FORGIVEN: i64 = 35
+const FASTEST_RUN: i64 = 340
+const OFF_LINE: i64 = 1100
+const WIDEST_SLOPE: i64 = 900
+const FURTHEST_ASIDE: i64 = millimetres(BOARDS_HALF - BALL_RADIUS) - 1
+
+pub struct Stand { pub aside: i64, pub heading: i64, pub run: i64, pub ball: u64, pub wrist: i64 }
+
+pub fn Stand.release(stand: Stand, at: u64) -> Shot {
+    let late = std.num.min(at, LAST_RELEASE).to_i64() - BEST_RELEASE.to_i64()
+    let missed = if late > 0 { std.num.max(0, late - FORGIVEN) } else { std.num.min(0, late + FORGIVEN) } * OFF_LINE / 1000
+    Shot {
+        ball: stand.ball, across: within(stand.aside, FURTHEST_ASIDE), slope: within(stand.heading + missed, WIDEST_SLOPE),
+        speed: 540 + std.num.clamp(stand.run, 0, FASTEST_RUN) * 105 / 100 - (BALLS[stand.ball] - BALLS[0]) * 13 / 1000,
+        hook: within(stand.wrist, 100) * 17,
+    }
+}
+
+pub const MASTER: u64 = 100
+const POCKET: i64 = 60
+const WORST_AIM: u64 = 520
+const PLAYED_FROM: i64 = 12700
+
+pub fn aimed(pins: [Pin], skill: u64, mut luck: Luck) -> Shot {
+    let aim: i64 = if pins.len() == PINS { if luck.pick(2) == 0 { POCKET } else { -POCKET } } else { nearest(pins).across }
+    let spread = (MASTER - std.num.min(skill, MASTER)) * WORST_AIM / MASTER + 24
+    let error = (luck.pick(spread) + luck.pick(spread)).to_i64() - spread.to_i64()
+    let across = within(aim / 2, FURTHEST_ASIDE)
+    Shot { ball: std.num.min(skill / 34, 2), across, slope: (aim - across) * 10000 / PLAYED_FROM + error / 2, speed: 620 + skill.to_i64() * 2 + luck.pick(60).to_i64(), hook: 0 }
+}
+
+fn nearest(pins: [Pin]) -> Pin {
+    let first = pins[0]
+    for pin in pins { if pin.along < first.along { first = pin } }
+    first
+}
+
+const REACH_BACK: f64 = -1.55
+const REACH_THROUGH: f64 = 1.0
+
+pub fn swing_at(since: u64) -> f64 {
+    if since <= BACK_UNTIL { return REACH_BACK * eased(since.to_f64() / BACK_UNTIL.to_f64()) }
+    let share = ((since - BACK_UNTIL).to_f64() / (LAST_RELEASE - BACK_UNTIL).to_f64()).min(1.0)
+    REACH_BACK + (REACH_THROUGH - REACH_BACK) * share * share * (2.93 - 1.93 * share)
+}

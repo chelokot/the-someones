@@ -1,0 +1,253 @@
+namespace culture
+
+pub const FILM_WIDE: u64 = 320
+pub const FILM_HIGH: u64 = 152
+const W: f64 = 320.0
+const H: f64 = 152.0
+const RAILS: f64 = 118.0
+const NIGHT_INK: u32 = 0x171a2c
+const REEL_CREAM: u32 = 0xf6e7c4
+const REEL_GOLD: u32 = 0xf3bf52
+const REEL_RED: u32 = 0xd2503f
+
+pub struct Pen { pub screen: play.Screen, at: (f64, f64), turn: f64, size: f64, strength: f64 }
+
+fn Pen.new() -> Pen { Pen { screen: play.Screen.new(FILM_WIDE, FILM_HIGH), at: (0.0, 0.0), turn: 0.0, size: 1.0, strength: 1.0 } }
+
+fn Pen.placed(mut pen: Pen, at: (f64, f64), turn: f64, size: f64, draw: (mut Pen) -> ()) {
+    let (before, tilted, grown) = (pen.at, pen.turn, pen.size)
+    let (c, s) = (tilted.cos() * grown, tilted.sin() * grown)
+    pen.at = (before.0 + at.0 * c - at.1 * s, before.1 + at.0 * s + at.1 * c)
+    pen.turn = tilted + turn
+    pen.size = grown * size
+    draw(mut pen)
+    pen.at = before
+    pen.turn = tilted
+    pen.size = grown
+}
+
+fn Pen.dot(mut pen: Pen, x: i64, y: i64, color: u32) {
+    if x < 0 || y < 0 || x >= FILM_WIDE.to_i64() || y >= FILM_HIGH.to_i64() { return }
+    let i = y.to_u64() * FILM_WIDE + x.to_u64()
+    pen.screen.pixels[i] = if pen.strength >= 1.0 { color } else { carving.blend(pen.screen.pixels[i], color, pen.strength) }
+}
+
+fn Pen.fill(mut pen: Pen, outline: [(f64, f64)], color: u32) {
+    let (c, s) = (pen.turn.cos() * pen.size, pen.turn.sin() * pen.size)
+    let spots = [(pen.at.0 + x * c - y * s, pen.at.1 + x * s + y * c) for (x, y) in outline]
+    let (low, high): (f64, f64) = (H, 0.0)
+    for (_, y) in spots {
+        low = low.min(y)
+        high = high.max(y)
+    }
+    for row in low.max(0.0).floor().to_i64()..high.min(H - 1.0).ceil().to_i64() + 1 {
+        let (line, crossings): (f64, Vec<i64>) = (row.to_f64() + 0.5, [])
+        for i in 0..spots.len() {
+            let (from, to) = (spots[i], spots[(i + 1) % spots.len()])
+            if (from.1 > line) != (to.1 > line) { crossings.push((from.0 + (line - from.1) / (to.1 - from.1) * (to.0 - from.0)).max(-1.0).min(W + 1.0).round().to_i64()) }
+        }
+        crossings.sort()
+        for pair in 0..crossings.len() / 2 { for x in crossings[pair * 2]..crossings[pair * 2 + 1] { pen.dot(x, row, color) } }
+    }
+}
+
+fn Pen.bar(mut pen: Pen, x: f64, y: f64, wide: f64, high: f64, color: u32) { pen.fill([(x, y), (x + wide, y), (x + wide, y + high), (x, y + high)], color) }
+
+fn Pen.oval(mut pen: Pen, x: f64, y: f64, across: f64, up: f64, color: u32) {
+    let facets: u64 = if across > 20.0 { 40 } else { 16 }
+    pen.fill([(x + (share(i, facets) * TAU).cos() * across, y + (share(i, facets) * TAU).sin() * up) for i in 0..facets], color)
+}
+
+fn Pen.disc(mut pen: Pen, x: f64, y: f64, radius: f64, color: u32) { pen.oval(x, y, radius, radius, color) }
+
+fn Pen.line(mut pen: Pen, from: (f64, f64), to: (f64, f64), wide: f64, color: u32) {
+    let (x, y) = (to.0 - from.0, to.1 - from.1)
+    let half = wide / 2.0 / x.hypot(y)
+    pen.fill([(from.0 - y * half, from.1 + x * half), (to.0 - y * half, to.1 + x * half), (to.0 + y * half, to.1 - x * half), (from.0 + y * half, from.1 - x * half)], color)
+}
+
+fn Pen.caption(mut pen: Pen, text: str, y: i64, size: i64, color: u32) { pen.screen.write(text, FILM_WIDE.to_i64() / 2, y, size, color) }
+
+fn chance(i: u64, seed: u64) -> f64 { (told("$i", seed) % 1000).to_f64() / 1000.0 }
+
+fn Pen.starry(mut pen: Pen, now: f64, drift: f64) {
+    pen.bar(0.0, 0.0, W, H, 0x1f2850)
+    for i in 0..70u64 {
+        pen.strength = 0.65 + 0.35 * (now * 2.0 + chance(i, 4) * TAU).sin()
+        let x = chance(i, 1) * W - drift
+        let (at, size) = (x - (x / W).floor() * W, (0.7 + chance(i, 3) * 1.1).round().max(1.0))
+        pen.bar(at, chance(i, 2) * H, size, size, REEL_CREAM)
+    }
+    pen.strength = 1.0
+}
+
+fn Pen.houses(mut pen: Pen, drift: f64, step: f64, scale: f64, wall: u32, light: u32) {
+    let first = (drift / step).floor().to_u64()
+    for i in first..first + (W / step).ceil().to_u64() + 1 {
+        let (tall, lit, x) = ((34.0 + chance(i % 16, 5) * 34.0) * scale, told("lit", i % 16) % 64, i.to_f64() * step - drift)
+        let top = RAILS - tall
+        pen.bar(x, top, step - 2.0, tall, wall)
+        if chance(i % 16, 6) < 0.5 { pen.fill([(x - 2.0, top), (x + step / 2.0 - 1.0, top - 14.0 * scale), (x + step, top)], wall) }
+        for k in 0..6u64 { if lit >> k & 1 == 1 { pen.bar(x + 5.0 + (k % 2).to_f64() * step * 0.42, top + 6.0 + (k / 2).to_f64() * 13.0 * scale, step * 0.2, 7.0 * scale, light) } }
+    }
+}
+
+fn Pen.cat(mut pen: Pen, now: f64, is_playing: bool) {
+    let (wag, nod) = ((now * 3.0).sin() * 3.0, if is_playing { (now * TAU).sin() * 0.12 } else { 0.0 })
+    pen.line((-5.0, -2.0), (-13.0, -4.0), 2.6, NIGHT_INK)
+    pen.line((-13.0, -4.0), (-14.0 + wag, -13.0), 2.4, NIGHT_INK)
+    pen.oval(0.0, -8.0, 7.0, 9.0, NIGHT_INK)
+    pen.placed((1.0, -19.0), nod, 1.0) { mut pen =>
+        pen.disc(0.0, 0.0, 6.0, NIGHT_INK)
+        for side in SIDES {
+            pen.fill([(side * 5.6, -2.0), (side * 5.0, -10.0), (side, -5.0)], NIGHT_INK)
+            pen.disc(side * 2.4, -0.4, 1.3, REEL_GOLD)
+        }
+    }
+    if !is_playing { return }
+    pen.placed((1.0, -7.0), -0.35, 1.0) { mut pen =>
+        pen.bar(2.0, -1.2, 19.0, 2.4, 0x7a4a2a)
+        pen.disc(-4.0, 0.0, 5.4, 0xc97f3a)
+        pen.disc(2.0, 0.0, 4.2, 0xc97f3a)
+        pen.disc(0.0, 0.0, 1.6, NIGHT_INK)
+    }
+    pen.line((-3.0, -13.0), (-1.0, -6.0 + (now * TAU * 2.0).sin() * 3.0), 2.4, NIGHT_INK)
+}
+
+fn Pen.tram(mut pen: Pen, now: f64) {
+    pen.bar(-34.0, -30.0, 68.0, 24.0, REEL_RED)
+    pen.bar(-34.0, -20.0, 68.0, 3.0, REEL_CREAM)
+    pen.bar(-36.0, -34.0, 72.0, 6.0, 0x8f2f2c)
+    for i in 0..5u64 { pen.bar(i.to_f64() * 12.6 - 30.0, -28.0, 9.0, 8.0, 0xffe3a0) }
+    pen.disc(34.0, -13.0, 2.6, 0xfff3c8)
+    for x in [-20.0f64, 20.0] {
+        pen.disc(x, -4.0, 5.0, NIGHT_INK)
+        pen.placed((x, -4.0), now * 6.0, 1.0) { mut pen => pen.bar(-4.0, -0.7, 8.0, 1.4, 0x8a90a8) }
+    }
+    pen.line((-6.0, -34.0), (2.0, -46.0), 1.6, NIGHT_INK)
+    pen.placed((18.0, -34.0), 0.0, 0.8) { mut pen => pen.cat(now, false) }
+}
+
+fn Pen.iris(mut pen: Pen, openness: f64) {
+    let radius = openness.max(0.0) * W * 0.6
+    if radius > W * 0.6 { return }
+    for y in 0..FILM_HIGH { for x in 0..FILM_WIDE { if (x.to_f64() - W / 2.0).hypot(y.to_f64() - H * 0.55) > radius { pen.dot(x.to_i64(), y.to_i64(), NIGHT_INK) } } }
+}
+
+fn countdown(mut pen: Pen, now: f64, _: f64) {
+    pen.bar(0.0, 0.0, W, H, 0xd9cba6)
+    let turned = (now - now.floor()) * TAU
+    let wedge: Vec<(f64, f64)> = [(W / 2.0, H / 2.0)]
+    for i in 0..=24u64 { wedge.push((W / 2.0 + (turned * share(i, 24)).sin() * W, H / 2.0 - (turned * share(i, 24)).cos() * W)) }
+    pen.fill(wedge, 0xbfae86)
+    for (radius, tone) in [(53.0f64, NIGHT_INK), (51.0, 0xd9cba6u32), (45.0, NIGHT_INK), (43.0, 0xd9cba6)] { pen.disc(W / 2.0, H / 2.0, radius, tone) }
+    pen.caption("${3 - now.floor().to_u64()}", 49, 11, NIGHT_INK)
+}
+
+fn title(mut pen: Pen, now: f64, _: f64) {
+    pen.starry(now, 0.0)
+    pen.disc(W / 2.0, H / 2.0, 62.0, REEL_CREAM)
+    pen.caption("NIGHT", 48, 5, NIGHT_INK)
+    pen.caption("TRAM", 82, 5, REEL_RED)
+}
+
+fn town(mut pen: Pen, now: f64, share: f64) {
+    pen.starry(now, now * 2.0)
+    pen.disc(256.0, 34.0, 17.0, REEL_CREAM)
+    pen.houses(now * 14.0, 34.0, 1.15, 0x2e3a68, 0x7d7a86)
+    pen.houses(now * 34.0, 44.0, 0.85, 0x3f3560, 0xffcf73)
+    pen.bar(0.0, RAILS, W, H - RAILS, 0x262038)
+    pen.bar(0.0, RAILS + 5.0, W, 1.6, 0x8a90a8)
+    pen.placed((share * 230.0 - 50.0, RAILS + 5.0), (now * 9.0).sin() * 0.008, 1.0) { mut pen => pen.tram(now) }
+    pen.iris(now)
+}
+
+fn ascent(mut pen: Pen, now: f64, share: f64) {
+    pen.starry(now, now * 10.0)
+    let climb = food.eased(share)
+    pen.disc(262.0, 46.0, 26.0 + climb * 16.0, 0xdccb9c)
+    pen.disc(259.0, 43.0, 24.0 + climb * 15.0, REEL_CREAM)
+    pen.strength = 0.5
+    for i in 1..9u64 {
+        let k = i.to_f64()
+        pen.disc(40.0 + climb * 150.0 - k * 11.0, 122.0 - climb * 66.0 + k * 6.0 + (now * 4.0 + k).sin() * 2.0, 3.0 - k * 0.28, REEL_GOLD)
+    }
+    pen.strength = 1.0
+    pen.placed((60.0 + climb * 150.0, 122.0 - climb * 66.0), -0.42 + (now * 1.6).sin() * 0.05, 0.9 - climb * 0.45) { mut pen => pen.tram(now) }
+}
+
+fn moonlight(mut pen: Pen, now: f64, share_of: f64) {
+    pen.starry(now, 0.0)
+    let rise = 96.0 - share_of * 58.0
+    pen.disc(70.0, rise, 20.0, 0x3f86b8)
+    for (x, y, size) in [(-6.0f64, -5.0f64, 8.0f64), (8.0, 5.0, 7.0), (-3.0, 11.0, 5.0)] { pen.disc(70.0 + x, rise + y, size, 0x6ba66a) }
+    pen.oval(W / 2.0, 176.0, 220.0, 70.0, 0xe4d5a8)
+    for i in 0..9u64 {
+        let size = 5.0 + chance(i, 9) * 9.0
+        pen.oval((i.to_f64() + chance(i, 7)) * W / 9.0, 122.0 + chance(i, 8) * 24.0, size, size * 0.35, 0xcbb985)
+    }
+    pen.placed((236.0, 118.0), -0.06, 0.8) { mut pen => pen.tram(0.0) }
+    pen.placed((150.0, 124.0), 0.0, 1.7) { mut pen => pen.cat(now, true) }
+    for i in 0..4u64 {
+        let aged = now * 0.5 + share(i, 4)
+        let age = aged - aged.floor()
+        pen.strength = (age * PI).sin()
+        pen.placed((172.0 + age * 34.0 + i.to_f64() * 4.0, 92.0 - age * 58.0), (now * 2.0 + i.to_f64()).sin() * 0.25, 1.0) { mut pen =>
+            pen.oval(0.0, 0.0, 3.6, 2.6, REEL_GOLD)
+            pen.bar(2.4, -12.0, 1.4, 12.0, REEL_GOLD)
+            pen.bar(2.4, -12.0, 6.0, 2.4, REEL_GOLD)
+        }
+    }
+    pen.strength = 1.0
+    pen.iris((1.0 - share_of) * 9.0)
+}
+
+fn ending(mut pen: Pen, _: f64, _: f64) {
+    pen.bar(0.0, 0.0, W, H, NIGHT_INK)
+    pen.caption("THE END", 63, 5, REEL_CREAM)
+}
+
+fn interval(mut pen: Pen, now: f64, _: f64) {
+    pen.bar(0.0, 0.0, W, H, 0x7a2a2c)
+    for i in 0..24u64 { pen.disc(14.0 + (i % 12).to_f64() * 26.5, if i < 12 { 12.0 } else { H - 12.0 }, 3.0, if (i + (now * 2.0).floor().to_u64()) % 3 == 0 { REEL_GOLD } else { 0xa8583c }) }
+    pen.caption("NEXT SHOW IN", 38, 4, REEL_CREAM)
+    pen.caption("${INTERVAL / 1000 - now.floor().to_u64()}", 72, 9, REEL_GOLD)
+}
+
+const INTERVAL: u64 = 18000
+const REEL: [(u64, u32); 7] = [(3000, 0xd9cba6), (5000, 0xb9b08f), (13000, 0x6a78b8), (11000, 0x5668ad), (16000, 0x9c946f), (4000, 0x3a3f58), (INTERVAL, 0xa8564a)]
+pub const FILM_LASTS: u64 = 52000
+pub const SHOW_LASTS: u64 = FILM_LASTS + INTERVAL
+const DIMS_FOR: u64 = 3000
+const GLOOM: f64 = 0.05
+
+fn scene_at(now: u64) -> (u64, u64) {
+    let (scene, since): (u64, u64) = (0, now % SHOW_LASTS)
+    while since >= REEL[scene].0 {
+        since -= REEL[scene].0
+        scene += 1
+    }
+    (scene, since)
+}
+
+pub fn film_at(now: u64) -> play.Screen {
+    let (pen, (scene, since)) = (Pen.new(), scene_at(now))
+    let scenes: [fn(mut Pen, f64, f64) -> (); 7] = [countdown, title, town, ascent, moonlight, ending, interval]
+    let draw = scenes[scene]
+    draw(mut pen, food.seconds(since), share(since, REEL[scene].0))
+    pen.screen
+}
+
+pub fn screen_light(now: u64) -> u32 { REEL[scene_at(now).0].1 }
+
+pub fn house_light(now: u64) -> f64 {
+    let time = now % SHOW_LASTS
+    if time >= FILM_LASTS { return 1.0 }
+    (1.0 - share(time, DIMS_FOR)).max(1.0 - share(FILM_LASTS - time, DIMS_FOR)).max(GLOOM)
+}
+
+pub fn next_show(now: u64) -> u64 { (now + SHOW_LASTS - 1) / SHOW_LASTS * SHOW_LASTS }
+
+@derive(Copy, Eq, Show) pub enum Mirth { Rapt, Laughing, Moved, Applauding }
+
+pub fn crowd_at(now: u64) -> Mirth { match scene_at(now) { (2, since) => if since % 6000 > 4800 { .Laughing } else { .Rapt }, (4, _) => .Moved, (5, _) => .Applauding, _ => .Rapt } }

@@ -1,0 +1,119 @@
+namespace culture
+
+fn faults(move layout: food.Layout) -> str {
+    let pieces: Vec<food.Piece> = []
+    for piece in layout.pieces {
+        let grown = scale_of(piece.model)
+        pieces.push(food.Piece { model: piece.model.clone(), at: piece.at, turn: piece.turn, pitch: piece.pitch, roll: piece.roll, tint: piece.tint, size: (piece.size.0 * grown, piece.size.1 * grown, piece.size.2 * grown) })
+    }
+    food.faults_of_layout(.{ pieces, ..layout }, model)
+}
+
+fn without(move layout: food.Layout, names: [str]) -> food.Layout {
+    layout.pieces.retain({ piece => !names.any({ name => name == piece.model }) })
+    layout
+}
+
+test "every model is named once, is sound and stays within its budget" { assert food.faults_of_models(names(), model) == "" }
+
+test "one can walk through the library from its door to every shelf and chair" { assert faults(without(library(), ["library_column", "secret_recess"])) == "" }
+
+test "one can walk through the cinema from its door to every seat" { assert faults(cinema()) == "" }
+
+test "one can walk through the church from its door to every pew" {
+    let hall = without(church(), ["church_floor", "star_window", "ship_window", "tree_window"])
+    hall.spots.retain({ spot => spot.name != "preacher" })
+    assert faults(move hall) == ""
+}
+
+test "every act ends, sounds the same however time is cut, and has a spot, things and hands within reach" { assert food.faults_of_acts(acts(), names(), layouts()) == "" }
+
+test "a book is read word by word to its end, and its leaves hold all of it" {
+    assert reading_at(5, 0).spoken == 0 && reading_at(5, DRAWS_BREATH).spoken == 1 && reading_at(5, 999999) == Reading { spoken: 5, is_over: true }
+    for book in 0..BOOKS.len() {
+        let words = 0u64
+        for leaf in 0..leaves_of(book) { words += words_of(leaf_of(book, leaf)).len() }
+        assert words == words_of(BOOKS[book].text).len() && leaf_of(book, leaves_of(book)) == ""
+    }
+    assert written(words_of("call me i said. so. ")) == "Call me I said. So."
+}
+
+test "the ladder opens the secret shelf once it is pushed to the end, and rolls back by itself" {
+    let (ladder, now) = (Ladder.new(), 1000u64)
+    assert !ladder.push(false, now)
+    while ladder.stop != SECRET {
+        assert ladder.push(true, now) && !ladder.push(true, now + ROLLS - 1)
+        now += ROLLS
+    }
+    let pushed = now - ROLLS
+    assert !ladder.lets_through(now) && ladder.lets_through(pushed + ROLLS + SINKS) && !ladder.push(false, now + 5000)
+    for at in pushed..pushed + STAYS_OPEN + 1000 { assert (ladder.opened(at + 1) - ladder.opened(at)).abs() < 0.01 && (ladder.place(at + 1) - ladder.place(at)).abs() < 0.01 }
+    assert ladder.stands_at(pushed + STAYS_OPEN) == RAIL_TO && ladder.opened(pushed + STAYS_OPEN) == 0.0 && ladder.place(pushed + STAYS_OPEN) == RAIL_TO.to_f64()
+    assert ladder.push(false, pushed + STAYS_OPEN) && ladder.stop == RAIL_TO - 1
+}
+
+test "a story grows by one word a day from each hand, only with words it was offered, and always ends" {
+    for line in 0..LINES.len() {
+        let story = SharedStory.begin(line)
+        assert story.offers().len() == OFFERS && story.write(1, 0, line) && !story.write(1, 0, 0) && story.write(2, 0, 3)
+        let day = 1u64
+        while !story.is_done() {
+            let offers = story.offers()
+            for i in 0..offers.len() { for j in 0..i { assert offers[i] != offers[j] } }
+            assert story.write(1, day, day * 7 + line)
+            day += 1
+        }
+        assert story.strokes.len() <= LONGEST && !story.may_write(3, day) && story.offers().is_empty()
+    }
+}
+
+test "the film runs from the countdown to the interval and starts again" {
+    let lasts: u64 = 0
+    for scene in REEL { lasts += scene.0 }
+    assert lasts == SHOW_LASTS && lasts - REEL[6].0 == FILM_LASTS
+    assert film_at(4000).pixels == film_at(4000 + SHOW_LASTS).pixels && film_at(4000).pixels != film_at(20000).pixels
+    assert house_light(0) == 1.0 && house_light(30000) == GLOOM && house_light(FILM_LASTS + 5) == 1.0
+    assert next_show(1) == SHOW_LASTS && next_show(SHOW_LASTS) == SHOW_LASTS
+}
+
+test "a service goes through every part in order and its hymns last as long as they are sung" {
+    let lasts: u64 = 0
+    for (part, long) in PROGRAMME {
+        assert service_at(lasts) == .Some((part, 0))
+        if part is .Hymn(number) {
+            let notes = hymn(number)
+            assert notes[notes.len() - 1].starts + notes[notes.len() - 1].lasts == long
+        }
+        lasts += long
+    }
+    assert lasts == SERVICE_LASTS && service_at(lasts).is_none()
+}
+
+test "a choir that enters together sounds better than one that drags" {
+    let (good, late, notes) = (Choir.new(1), Choir.new(1), hymn(1))
+    for note in notes {
+        assert good.sings(1, note.starts) && good.sings(2, note.starts + 40) && !good.sings(1, note.starts)
+        late.sings(1, note.starts + 260)
+    }
+    assert good.harmony() == 100 && late.harmony() > 30 && late.harmony() < 60 && Choir.new(0).harmony() == 0
+}
+
+test "the bell sounds only when it is pulled in its own time" {
+    let (bell, hasty) = (Bell.still(), Bell.still())
+    for i in 0..10u64 { assert bell.pull(1000 + i * SWING) }
+    assert bell.height == HIGHEST && bell.strikes == 8
+    for i in 0..30u64 { hasty.pull(1000 + i * 700) }
+    assert hasty.strikes == 0
+    let (watched, left) = (bell, bell)
+    for i in 0..400u64 { watched.reaches(1000 + 9 * SWING + i * 100) }
+    left.reaches(1000 + 9 * SWING + 39900)
+    assert watched == left && left.height == 0
+}
+
+test "candles fill the stand, burn down and make room" {
+    let stand = Votives.new()
+    for i in 0..VOTIVE_SLOTS { assert stand.light(i.to_u32(), i) == .Some(i) }
+    assert stand.light(99, 100).is_none() && stand.pieces(1000).len() == VOTIVE_SLOTS
+    assert stand.lit[0].tall(CANDLE_BURNS / 2) < stand.lit[0].tall(5)
+    assert stand.light(99, CANDLE_BURNS + 3) == .Some(0)
+}

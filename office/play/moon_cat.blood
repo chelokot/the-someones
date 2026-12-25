@@ -1,0 +1,231 @@
+namespace play
+
+const SIGHT: u64 = 160
+const CAT_AT: i64 = 38
+const LEAP: i64 = exact(2.9)
+const HELD_PULL: i64 = exact(0.1)
+const FREE_PULL: i64 = exact(0.24)
+const APEX: i64 = over(LEAP, HELD_PULL)
+const GRACE: i64 = 6
+const HALF_CAT: i64 = 5 * WHOLE
+const STEP_UP: i64 = 5 * WHOLE
+const FIRST_ROOF: i64 = 30 * WHOLE
+const LOWEST_ROOF: i64 = 14 * WHOLE
+const HIGHEST_ROOF: i64 = 62 * WHOLE
+const ROOF_DROP: i64 = 26 * WHOLE
+const ROOF_SPREAD: i64 = 46 * WHOLE
+const HARDEST_AT: i64 = 6000
+const CHIMNEY_WIDE: i64 = 8 * WHOLE
+const CHIMNEY_TALL: i64 = 12 * WHOLE
+const PIGEON_REACH: i64 = 9 * WHOLE
+const PIGEON_TALL: i64 = 10 * WHOLE
+const PIGEON_BOUNCE: i64 = exact(3.1)
+const STAR_REACH: i64 = 9 * WHOLE
+const STAR_ABOVE: i64 = 5 * WHOLE
+const STAR_LOST: i64 = 14 * WHOLE
+const STREAK_STEP: u64 = 8
+const MOST_TIMES: u64 = 5
+const TUMBLE: i64 = exact(2.4)
+const GONE: i64 = -30 * WHOLE
+const BEHIND: i64 = 70 * WHOLE
+const FURTHER: i64 = 240 * WHOLE
+
+@derive(Copy, Eq, Show) pub enum BlockKind { Roof, Chimney }
+
+@derive(Copy, Eq, Show) pub struct Block { pub at: i64, pub wide: i64, pub top: i64, pub kind: BlockKind }
+
+@derive(Copy, Eq, Show) pub struct Star { pub at: i64, pub up: i64 }
+
+@derive(Copy, Eq, Show) pub struct Pigeon { pub at: i64, pub up: i64, pub left_at: Option<u64> }
+
+@derive(Copy, Eq, Show) pub struct CatNews { pub jumped: bool = false, pub landed: bool = false, pub star: bool = false, pub bounced: bool = false, pub startled: bool = false, pub crashed: bool = false }
+
+@derive(Eq, Show) pub struct Cat {
+    pub blocks: Vec<Block>
+    pub stars: Vec<Star>
+    pub pigeons: Vec<Pigeon>
+    pub tick: u64
+    pub at: i64
+    pub up: i64
+    pub climb: i64
+    pub streak: u64
+    pub is_grounded: bool
+    pub is_down: bool
+    pub is_over: bool
+    pub news: CatNews
+    bonus: u64
+    was_held: bool
+    wish: i64
+    footing: i64
+    luck: Luck
+}
+
+fn pace_at(at: i64) -> i64 { std.num.min(exact(2.7), exact(1.3) + times(at, exact(0.00022))) }
+
+fn leap_height(ticks: i64) -> i64 {
+    let (rising, past) = (std.num.min(ticks, APEX), std.num.max(0, ticks - APEX))
+    times(LEAP, rising) - times(HELD_PULL / 2, times(rising, rising)) - times(FREE_PULL / 2, times(past, past))
+}
+
+pub fn Cat.new(seed: u64) -> Cat {
+    let cat = Cat {
+        blocks: [Block { at: -BEHIND, wide: 260 * WHOLE, top: FIRST_ROOF, kind: .Roof }], stars: [], pigeons: [], tick: 0, at: 0, up: FIRST_ROOF, climb: 0, streak: 0,
+        is_grounded: true, is_down: false, is_over: false, news: CatNews {}, bonus: 0, was_held: false, wish: 0, footing: GRACE, luck: Luck.new(seed),
+    }
+    cat.build()
+    cat
+}
+
+pub fn Cat.score(cat: Cat) -> u64 { (cat.at / WHOLE).to_u64() / 10 + cat.bonus }
+
+pub fn Cat.multiplier(cat: Cat) -> u64 { std.num.min(MOST_TIMES, 1 + cat.streak / STREAK_STEP) }
+
+pub fn Cat.step(mut cat: Cat, buttons: u64) {
+    if cat.is_over { return }
+    cat.tick += 1
+    cat.news = CatNews {}
+    let is_held = buttons & PRESS != 0
+    cat.wish = if is_held && !cat.was_held { GRACE } else { cat.wish - 1 }
+    cat.was_held = is_held
+    if cat.is_down {
+        cat.climb -= FREE_PULL
+        cat.up += cat.climb
+        cat.is_over = cat.up < GONE
+        return
+    }
+    cat.footing = if cat.is_grounded { GRACE } else { cat.footing - 1 }
+    if cat.wish > 0 && cat.footing > 0 {
+        cat.climb = LEAP
+        cat.is_grounded = false
+        cat.wish = 0
+        cat.footing = 0
+        cat.news.jumped = true
+    }
+    cat.climb -= if is_held && cat.climb > 0 { HELD_PULL } else { FREE_PULL }
+    let before = cat.up
+    cat.at += pace_at(cat.at)
+    cat.up += cat.climb
+    cat.meet_blocks(before)
+    cat.meet_pigeons(is_held)
+    cat.collect()
+    cat.build()
+    cat.is_over = cat.up < GONE
+}
+
+fn Cat.meet_blocks(mut cat: Cat, before: i64) {
+    let was_grounded = cat.is_grounded
+    cat.is_grounded = false
+    for block in cat.blocks.clone() {
+        if cat.at + HALF_CAT <= block.at || cat.at - HALF_CAT >= block.at + block.wide || cat.up > block.top { continue }
+        if cat.climb <= 0 && before >= block.top - STEP_UP {
+            cat.up = block.top
+            cat.climb = 0
+            cat.is_grounded = true
+            cat.news.landed = !was_grounded
+        } else if cat.up < block.top {
+            cat.is_down = true
+            cat.climb = TUMBLE
+            cat.news.crashed = true
+            return
+        }
+    }
+}
+
+fn Cat.meet_pigeons(mut cat: Cat, is_held: bool) {
+    for i in 0..cat.pigeons.len() {
+        let (pigeon, above) = (cat.pigeons[i], cat.up - cat.pigeons[i].up)
+        if pigeon.left_at.is_some() || (pigeon.at - cat.at).abs() > PIGEON_REACH || above > PIGEON_TALL || above < 0 { continue }
+        if cat.climb < 0 && !cat.is_grounded {
+            cat.climb = if is_held { PIGEON_BOUNCE } else { PIGEON_BOUNCE * 3 / 4 }
+            cat.bonus += 50 * cat.multiplier()
+            cat.news.bounced = true
+        } else if cat.is_grounded {
+            cat.streak = 0
+            cat.news.startled = true
+        } else {
+            continue
+        }
+        cat.pigeons[i].left_at = .Some(cat.tick)
+    }
+}
+
+fn Cat.collect(mut cat: Cat) {
+    let left: Vec<Star> = []
+    for star in cat.stars.clone() {
+        if (star.at - cat.at).abs() < STAR_REACH && (star.up - cat.up - STAR_ABOVE).abs() < STAR_REACH {
+            cat.bonus += 10 * cat.multiplier()
+            cat.streak += 1
+            cat.news.star = true
+        } else if star.at > cat.at - STAR_LOST {
+            left.push(star)
+        } else {
+            cat.streak = 0
+        }
+    }
+    cat.stars = left
+}
+
+fn Cat.build(mut cat: Cat) {
+    let passed = cat.at - BEHIND
+    cat.blocks.retain({ block => block.at + block.wide >= passed })
+    cat.pigeons.retain({ pigeon => pigeon.at > passed })
+    let last = cat.blocks[0]
+    for block in cat.blocks { if block.kind == .Roof { last = block } }
+    while last.at + last.wide < cat.at + FURTHER { last = cat.add_roof(last) }
+}
+
+fn Cat.add_roof(mut cat: Cat, before: Block) -> Block {
+    let edge = before.at + before.wide
+    let (pace, hardness) = (pace_at(edge), std.num.min(WHOLE, edge / HARDEST_AT))
+    let gap = 12 * WHOLE + times(cat.luck.share(), 8 * WHOLE + 12 * hardness)
+    let top = std.num.clamp(before.top - ROOF_DROP + times(cat.luck.share(), ROOF_SPREAD), LOWEST_ROOF, HIGHEST_ROOF)
+    let ticks = 60 * WHOLE + 80 * cat.luck.share()
+    let roof = Block { at: edge + times(gap, pace), wide: times(ticks, pace), top, kind: .Roof }
+    cat.blocks.push(roof)
+    for i in 0..5i64 {
+        let ahead = 5 * WHOLE + i * (gap + 4 * WHOLE) / 4
+        cat.stars.push(Star { at: edge + times(ahead, pace), up: before.top + leap_height(ahead) + STAR_ABOVE })
+    }
+    let (chance, place) = (cat.luck.share(), cat.luck.share())
+    if roof.at > 700 * WHOLE && ticks > 105 * WHOLE && chance < exact(0.55) {
+        let ahead = 50 * WHOLE + times(place, ticks - 95 * WHOLE - over(CHIMNEY_WIDE, pace))
+        cat.blocks.push(Block { at: roof.at + times(ahead, pace), wide: CHIMNEY_WIDE, top: top + CHIMNEY_TALL, kind: .Chimney })
+    } else if ticks > 70 * WHOLE && chance > exact(0.55) {
+        cat.pigeons.push(Pigeon { at: roof.at + times(roof.wide, exact(0.55) + place / 5), up: top, left_at: .None })
+    } else {
+        for i in 0..4i64 { cat.stars.push(Star { at: roof.at + times(roof.wide, exact(0.55)) + i * 11 * WHOLE, up: top + STAR_ABOVE }) }
+    }
+    roof
+}
+
+const REACTION: u64 = 6
+const HOLDS: [u64; 4] = [0, 3, 14, 32]
+
+fn Cat.is_safe(cat: Cat) -> bool { !cat.is_down && cat.up > 0 }
+
+fn Cat.leap(mut cat: Cat, hold: u64) {
+    let ticks: u64 = 0
+    while ticks == 0 || cat.is_safe() && (ticks < REACTION || !cat.is_grounded) {
+        cat.step(if ticks < hold { PRESS } else { 0 })
+        ticks += 1
+    }
+}
+
+pub fn Cat.best_hold(cat: Cat) -> u64 {
+    for hold in HOLDS {
+        let tried = cat.clone()
+        tried.leap(hold)
+        if tried.is_safe() { return hold }
+    }
+    HOLDS[3]
+}
+
+pub fn runner(skill: u64, seed: u64) -> Cat {
+    let (cat, luck) = (Cat.new(seed), Luck.new(seed + 1))
+    while cat.is_safe() && cat.tick < 180 * TICKS_PER_SECOND {
+        let hold = cat.best_hold()
+        cat.leap(if luck.pick(300 + skill * 60) < MASTER - std.num.min(skill, MASTER) + 5 { HOLDS[luck.pick(HOLDS.len())] } else { hold })
+    }
+    while !cat.is_over && cat.is_down { cat.step(0) }
+    cat
+}

@@ -1,0 +1,85 @@
+namespace culture
+
+fn uncarved(pieces: [food.Piece]) -> str {
+    let known = names()
+    for piece in pieces { if !known.any({ name => name == piece.model }) { return piece.model.clone() } }
+    ""
+}
+
+test "one can walk along the raft to the rod, the oar and the fire" { assert faults(without(raft(), ["raft_logs"])) == "" }
+
+test "one can walk from the door to the window seat, the fire and the books" { assert faults(without(window_seat(), ["window_alcove"])) == "" }
+
+test "one can walk through the counting house to everything that waits for a kindness" { assert faults(without(counting_house(), ["counting_house_walls"])) == "" }
+
+test "a fish bites once after each cast, in its own time, and only a timely pull brings it out" {
+    let caught: Vec<Catch> = []
+    for angler in 0..200u32 {
+        let (line, now) = (Line.new(), 5000u64)
+        assert line.now(now) == .Resting && line.casts(angler, now) && !line.casts(angler, now + 100)
+        let hasty = line
+        assert hasty.pulls(now + 2000).is_none() && hasty.now(now + 2001) == .Resting
+        while line.now(now) is .Waiting(_) { now += 50 }
+        assert now >= 5000 + BITES_AFTER && now <= 5050 + BITES_AFTER + BITES_WITHIN * 100
+        assert line.now(now + BITE_LASTS) == .Resting && uncarved(line.pieces(now)) == ""
+        if line.pulls(now + 1000) is .Some(what) {
+            assert line.now(now + 1500) == .Holding(what, 500) && line.now(now + 1000 + HELD_FOR) == .Resting && uncarved(line.pieces(now + 1500)) == ""
+            assert line.grams(what) >= 150 && line.grams(what) <= 100000
+            if !caught.any({ one => one == what }) { caught.push(what) }
+        }
+        assert line.pulled.is_some()
+    }
+    assert caught.len() == 6
+}
+
+test "the raft glides past each island on the side it was steered to and never jumps" {
+    let (raft, turned) = (Raft.new(), 0u64)
+    let (was, sides) = (raft.aside(0), (0u64, 0u64))
+    for tick in 1..12000u64 {
+        let now = tick * 100
+        if raft.steer(if now / 200000 % 2 == 0 { .Left } else { .Right }, now) { turned += 1 }
+        let aside = raft.aside(now)
+        assert (aside - was).abs() < 0.05
+        if island_ahead(now).abs() < 0.06 {
+            assert aside.abs() > 8.9
+            if aside < 0.0 { sides.0 += 1 } else { sides.1 += 1 }
+        }
+        was = aside
+    }
+    assert turned > 0 && sides.0 > 0 && sides.1 > 0
+}
+
+test "the river has banks on both sides from well behind to far ahead at every moment" {
+    let raft = Raft.new()
+    for now in [0u64, 7777, 203000, 3600000] {
+        let pieces = raft.surroundings(now)
+        assert uncarved(pieces) == "" && pieces.len() == 23
+        let ahead = [piece.at.2 for piece in pieces[3..23]]
+        assert ahead.any({ out => out > REACH * 2.0 }) && ahead.any({ out => out < -REACH * 5.0 })
+    }
+}
+
+test "the window gives its gifts to whoever sits still, and takes them back when they stir" {
+    let still = Stillness.new()
+    still.sits(1000)
+    still.sits(60000)
+    assert !still.brings(.Robin, 45999) && still.brings(.Robin, 46000) && !still.brings(.Tea, 110999) && still.brings(.Sun, 261000)
+    assert still.near(.Robin, 46000) == 0.0 && still.near(.Robin, 60000) == 1.0 && uncarved(still.pieces(300000)) == ""
+    still.rises(300000)
+    assert !still.brings(.Robin, 340000) && still.brings(.Robin, 345000)
+    still.rises(400000)
+    assert !still.brings(.Sun, 9999999)
+}
+
+test "five kindnesses in their order melt the chain and bring the morning" {
+    let (evening, now) = (Evening.begins(1000), 1000u64)
+    assert evening.wants(now).is_none() && evening.links(1000 + RESTS_FOR + LINK_EVERY * 90) == LINKS
+    for i in 0..KINDNESSES.len() {
+        assert !evening.gives(KINDNESSES[i], now + RESTS_FOR - 1)
+        now += RESTS_FOR + LINK_EVERY * 4
+        assert evening.wants(now) == .Some(KINDNESSES[i]) && evening.links(now) == 4 && uncarved(evening.pieces(now)) == ""
+        assert !evening.gives(KINDNESSES[(i + 1) % KINDNESSES.len()], now) && evening.gives(KINDNESSES[i], now) && evening.links(now) == 0
+        assert evening.warmth(now) <= i.to_f64() && evening.warmth(now + WARMS_IN) == (i + 1).to_f64()
+    }
+    assert evening.is_morning() && evening.wants(now + 99999).is_none() && evening.links(now + 99999) == 0 && uncarved(evening.pieces(now)) == ""
+}

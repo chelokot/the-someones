@@ -1,0 +1,207 @@
+namespace play
+
+fn drawn_to_size(move layout: food.Layout) -> food.Layout {
+    let pieces: Vec<food.Piece> = []
+    for piece in layout.pieces {
+        let grown = scale_of(piece.model)
+        pieces.push(food.Piece { model: piece.model.clone(), at: piece.at, turn: piece.turn, pitch: piece.pitch, roll: piece.roll, tint: piece.tint, size: (piece.size.0 * grown, piece.size.1 * grown, piece.size.2 * grown) })
+    }
+    .{ pieces, ..layout }
+}
+
+fn faults(move layout: food.Layout) -> str { food.faults_of_layout(drawn_to_size(move layout), model) }
+
+fn alley_level(is_upper: bool) -> food.Layout {
+    let (alley, floor) = (bowling_alley(), if is_upper { GALLERY_UP } else { 0.0 })
+    let room = if is_upper { food.Room { back: GALLERY_ENDS, ..alley.room } } else { food.Room { front: GALLERY_ENDS, ..alley.room } }
+    food.Layout {
+        name: "level", room,
+        openings: if is_upper { [food.Opening { ..alley.openings[0] }] } else { [food.Opening { at: (STAIRS_WIDE / 2.0 - HALL_HALF, 0.0, GALLERY_ENDS - STAIR_DEEP * 4.0), wide: STAIRS_WIDE, high: 2.0, is_door: true }] },
+        pieces: [food.Piece { model: piece.model.clone(), at: (piece.at.0, piece.at.1 - floor, piece.at.2), turn: piece.turn, size: piece.size, tint: piece.tint } for piece in alley.pieces if (piece.at.2 > GALLERY_ENDS) == is_upper && piece.model != "gallery_railing" && piece.model != "gallery_stairs"],
+        spots: [food.Spot { name: spot.name.clone(), at: spot.at, turn: spot.turn, posture: spot.posture } for spot in alley.spots if (spot.at.2 > GALLERY_ENDS) == is_upper],
+    }
+}
+
+test "every model is named once, is sound and stays within its budget" { assert food.faults_of_models(names(), model) == "" }
+
+test "one can walk through the alley from its door to every spot" {
+    assert faults(alley_level(true)) == ""
+    assert faults(alley_level(false)) == ""
+}
+
+test "one can walk through the arcade from its door to every spot" { assert faults(arcade()) == "" }
+
+test "one can walk through the skatepark to every spot" {
+    let park = skatepark()
+    park.pieces.retain({ piece => piece.model != "grind_rail" })
+    assert faults(move park) == ""
+}
+
+test "every act ends, sounds the same however time is cut, and has a spot, things and hands within reach" {
+    let known = names()
+    known.push("skateboard")
+    assert food.faults_of_acts(acts(), known, layouts()) == ""
+}
+
+fn thrown(seed: u64) -> Shot {
+    let luck = Luck.new(seed)
+    aimed(full_rack(), 40, mut luck)
+}
+
+test "a roll comes out the same however it is watched, and only ever knocks pins down" {
+    for seed in 0..4u64 {
+        let (whole, watched) = (Roll.new(thrown(seed), full_rack()), Roll.new(thrown(seed), full_rack()))
+        whole.finish()
+        for i in 0..60u64 { watched.reaches(i * 170) }
+        watched.finish()
+        assert whole.standing() == watched.standing() && whole.lasts() == watched.lasts()
+        for pin in whole.standing() { assert pin.spot < PINS }
+    }
+}
+
+test "a ball thrown wide falls into the gutter and touches nothing" {
+    let roll = Roll.new(Shot { ball: 1, across: 300, slope: 900, speed: 700, hook: 0 }, full_rack())
+    roll.finish()
+    assert roll.hit_at.is_none() && roll.standing().len() == PINS
+}
+
+test "bowling is scored as everywhere" {
+    let (perfect, spares, open): (Vec<u64>, Vec<u64>, Vec<u64>) = ([10 for _ in 0..12u64], [5 for _ in 0..21u64], [4 for _ in 0..20u64])
+    assert score(perfect) == 300 && score(spares) == 150 && score(open) == 80
+    assert is_game_over(perfect) && is_game_over(spares) && is_game_over(open)
+    assert !is_game_over([10 for _ in 0..11u64]) && score([10, 3]) == 0 && score([10, 3, 4]) == 24
+    let known = frames([10, 7, 3, 9, 0, 10])
+    assert [frame.total for frame in known] == [.Some(20), .Some(39), .Some(48), .None]
+}
+
+test "friends take turns to the end of the game, and one may leave" {
+    let (game, luck) = (Game.new([7, 8, 9]), Luck.new(5))
+    let (throws, seen): (u64, Vec<u32>) = (0, [])
+    while !game.is_over() {
+        let id = game.bowlers[game.due].id
+        assert game.may_throw(id)
+        if seen.len() == 0 || seen[seen.len() - 1] != id { seen.push(id) }
+        let shot = aimed(game.pins, 30 * id.to_u64() - 180, mut luck)
+        game.throws(shot, throws * 9000)
+        throws += 1
+        if throws == 4 { game.leaves(8) }
+    }
+    assert seen.len() == 21 || seen.len() == 22
+    for bowler in game.bowlers { assert frames(bowler.rolls).len() == FRAMES && score(bowler.rolls) <= 300 }
+}
+
+test "letting go late sends the ball aside, and in time sends it straight" {
+    let stand = Stand { aside: 0, heading: 0, run: 200, ball: 1, wrist: 0 }
+    assert stand.release(BEST_RELEASE).slope == 0 && stand.release(BEST_RELEASE + 30).slope == 0
+    assert stand.release(LAST_RELEASE).slope > 100 && stand.release(BEST_RELEASE - 200).slope < -100
+}
+
+fn grabbed(prize: u64, off: i64) -> Claw {
+    let claw = Claw.new(255)
+    let goal = prize_spot(prize)
+    while !claw.is_over() && claw.dropped.is_none() {
+        let (x, z) = claw.carriage()
+        let (across, deep) = ((goal.across + off).to_f64() - x, goal.deep.to_f64() - z)
+        claw.step(if claw.tick > 700 { PRESS } else { (if across > 1.5 { RIGHT } else if across < -1.5 { LEFT } else { 0 }) | if deep > 1.5 { DOWN } else if deep < -1.5 { AHEAD } else { 0 } })
+    }
+    while !claw.is_over() { claw.step(0) }
+    claw
+}
+
+test "a steady hand wins every prize, a hasty one drops it, and an empty box gives nothing" {
+    for prize in 0..PRIZES { assert grabbed(prize, 0).won == .Some(prize) }
+    let clumsy = [grabbed(prize, 5).won for prize in 0..PRIZES]
+    assert clumsy.any({ won => won.is_none() })
+    let empty = Claw.new(0)
+    empty.step(PRESS)
+    while !empty.is_over() { empty.step(0) }
+    assert empty.won.is_none()
+}
+
+fn danced(presses: [u64]) -> Dance {
+    let dance = Dance.new()
+    for buttons in presses { dance.step(buttons) }
+    dance
+}
+
+test "a dance on the beat is an S, a dance without steps a D, and skill shows" {
+    let exact_steps = [0u64 for _ in 0..DANCE_LASTS]
+    for arrow in arrows() { exact_steps[arrow.tick - 1] |= arrow.lane }
+    let best = danced(exact_steps)
+    assert best.is_over() && best.percent() == 100 && best.grade() == "S" && best.longest == arrows().len()
+    let idle = danced([0u64 for _ in 0..DANCE_LASTS])
+    assert idle.score == 0 && idle.grade() == "D"
+    let (poor, good) = (danced(dancer(10, 3)), danced(dancer(95, 3)))
+    assert poor.score < good.score && good.score <= best.score
+}
+
+test "a step counts as perfect up to four ticks off and as good up to eight, early or late" {
+    for off in 0..24u64 {
+        let away = std.num.max(off, 12) - std.num.min(off, 12)
+        let steps = [0u64 for _ in 0..DANCE_LASTS]
+        steps[arrows()[0].tick - 1 + off - 12] = arrows()[0].lane
+        assert danced(steps).score == if away <= 4 { 100 } else if away <= 8 { 50 } else { 0 }
+    }
+}
+
+test "the cat runs further with more skill, the same way every time, and always ends" {
+    let (poor, good) = (0u64, 0u64)
+    for seed in 0..6u64 {
+        poor += runner(5, seed).score()
+        good += runner(90, seed).score()
+    }
+    assert poor < good && runner(50, 4) == runner(50, 4)
+}
+
+test "screens are drawn whole at any moment" {
+    let (cat, dance) = (Cat.new(3), Dance.new())
+    for i in 0..400u64 {
+        cat.step(if i % 50 < 12 { PRESS } else { 0 })
+        dance.step(0)
+    }
+    for screen in [cat.screen(), dance.screen(), moon_cat_title(1200), moon_step_title(1200)] {
+        assert screen.pixels.len() == screen.wide * screen.high
+        let first = screen.pixels[0]
+        assert screen.pixels.any({ pixel => pixel != first })
+    }
+}
+
+test "air hockey ends with a fair winner and never loses the puck" {
+    let (wins, table, first, second) = ([0u64; 2], Hockey.new(), Rival.new(0, 60, 1), Rival.new(1, 60, 1))
+    while !table.is_over() {
+        table.step([first.plays(table), second.plays(table)])
+        let (x, _, z) = table.puck.loose()
+        assert x.abs() < TABLE_HALF.0 && z.abs() < 1.2
+    }
+    assert table.goals[0] + table.goals[1] > 0 && match_of([60, 60], 1) == table
+    for seed in 0..10u64 { if match_of([85, 15], seed).winner() is .Some(player) { wins[player] += 1 } }
+    assert wins[0] > wins[1] * 2
+}
+
+test "the ground of the park has no holes, and ramps rise the way they lean" {
+    for ramp in RAMPS {
+        if ramp.kind == .Rail { continue }
+        for i in 1..40u64 {
+            let x = ramp.across + (share(i, 40) * 2.0 - 1.0) * ramp.half_wide
+            let (here, there) = (ramp.ground(x - 0.0005, ramp.deep), ramp.ground(x + 0.0005, ramp.deep))
+            assert (there.up - here.up).abs() < 0.004 && ((there.up - here.up) / 0.001 - here.slope.0).abs() < 1.2
+            assert here.up >= 0.0 && here.up <= ramp.high
+        }
+    }
+    assert park_ground(6.0, 9.5).up == 0.0 && park_ground(-0.4, 6.9).footing == .Rail
+}
+
+test "a run is scored by what lands, skill lands more, and the skater never jumps through the air" {
+    let (poor, good) = (Run.new(5, 9, 12), Run.new(95, 9, 12))
+    assert poor.score < good.score && poor.fallen > good.fallen && good == Run.new(95, 9, 12)
+    assert good.points_by(good.lasts()) == good.score
+    for run in [poor, good] {
+        let before = run.skater(0)
+        for i in 1..run.lasts() / 20 {
+            let now = run.skater(i * 20)
+            let far = (now.at.0 - before.at.0).hypot(now.at.2 - before.at.2)
+            assert far < 0.26 && (now.at.1 - before.at.1).abs() < 0.3 && now.at.1 >= park_ground(now.at.0, now.at.2).up * 0.6
+            before = now
+        }
+    }
+}
