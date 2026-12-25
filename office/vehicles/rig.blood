@@ -1,0 +1,140 @@
+namespace vehicles
+
+const DOOR_SWING: f64 = 1.15
+const GULLWING_RISE: f64 = 1.35
+const GULLWING: (f64, f64) = (0.42, 1.46)
+const STEERS_ROUND: f64 = 4.2
+const CRANK: (f64, f64) = (-0.08, 0.28)
+const CARGO_CRANK: (f64, f64) = (-0.41, 0.27)
+const CRANK_LENGTH: f64 = 0.165
+const PEDAL_SPREAD: f64 = 0.125
+const CARGO_METRES_PER_TURN: f64 = 4.6
+const SPOKE_WHEEL: (f64, f64) = (0.34, 0.09)
+
+pub struct Vehicle { pub body: carving.Model, pub glass: Option<carving.Model>, pub doors: Vec<carving.Model>, pub helm: Option<carving.Model> }
+
+@derive(Copy, Eq, Show) pub enum Piece { Wheel(Tread), Helm, Door { leaf: u64 }, Crank, Pedal, Key }
+
+@derive(Copy) pub struct Part { pub piece: Piece, pub at: carving.Frame }
+
+@derive(Copy) pub struct Motion { pub steer: f64 = 0.0, pub travelled: f64 = 0.0, pub doors: [f64; 4] = [0.0; 4], pub wound: f64 = 0.0 }
+
+pub const AT_REST: Motion = Motion {}
+
+fn finished(make: Make, move b: Body, move doors: Vec<carving.Model>) -> Vehicle {
+    let helm: Option<carving.Model> = if make.helm is .Some(helm) { .Some(steering_wheel(helm.radius)) } else { .None }
+    if make.helm is .Some(helm) && make.dials.is_empty() {
+        b.a.at(spot(helm.ahead, helm.side, helm.up), (helm.tilt, 0.0, 0.0)) { mut a => a.tube([(0.0, 0.0, -0.03), (0.0, 0.0, -0.32)], 0.018, DARK.color, 7) }
+    }
+    let (body, glass) = b.build()
+    Vehicle { body, glass: .Some(glass), doors, helm }
+}
+
+pub fn names() -> Vec<str> { [make.name.clone() for make in makes()] }
+
+pub fn Make.vehicle(make: Make) -> Vehicle {
+    let carve = make.carve
+    carve(make).clone()
+}
+
+pub fn vehicle(name: str) -> Option<Vehicle> {
+    let make = make(name)?
+    .Some(make.vehicle())
+}
+
+pub fn Piece.model(piece: Piece) -> carving.Model {
+    let a = match piece {
+        .Key => carving.Carver.new(83, 0.15),
+        .Crank | .Pedal => carving.Carver.new(901, 0.16),
+        _ => carving.Carver.new(33, 0.2),
+    }
+    match piece {
+        .Wheel(tread) => wheel(mut a, tread),
+        .Crank => a.bike_crank(),
+        .Pedal => a.bike_pedal(),
+        .Key => clock_key(mut a),
+        .Helm | .Door(_) => {},
+    }
+    a.build()
+}
+
+pub const SHARED_PIECES: [Piece; 7] = [.Wheel(.Dish), .Wheel(.Steel), .Wheel(.Van), .Wheel(.Spoke), .Crank, .Pedal, .Key]
+
+fn about_x(angle: f64) -> carving.Frame { carving.Frame { deep: (0.0, angle.cos(), angle.sin()), up: (0.0, -angle.sin(), angle.cos()), ..carving.STILL } }
+
+pub fn about_y(angle: f64) -> carving.Frame { carving.Frame { across: (angle.cos(), 0.0, -angle.sin()), up: (angle.sin(), 0.0, angle.cos()), ..carving.STILL } }
+
+fn about_z(angle: f64) -> carving.Frame { carving.Frame { across: (angle.cos(), angle.sin(), 0.0), deep: (-angle.sin(), angle.cos(), 0.0), ..carving.STILL } }
+
+fn moved(x: f64, y: f64, z: f64) -> carving.Frame { carving.Frame { at: (x, y, z), ..carving.STILL } }
+
+fn stretched(x: f64, y: f64) -> carving.Frame { carving.Frame { across: (x, 0.0, 0.0), deep: (0.0, y, 0.0), up: (0.0, 0.0, y), at: FLAT } }
+
+pub fn posed(x: f64, y: f64, z: f64, yaw: f64, pitch: f64, roll: f64) -> carving.Frame { moved(x, y, z).times(about_y(yaw)).times(about_x(pitch)).times(about_z(roll)) }
+
+fn Wheels.rolled(wheels: Wheels, axle: Axle, side: f64, yaw: f64, travelled: f64) -> Part {
+    let (radius, width) = if wheels.tread == .Spoke { SPOKE_WHEEL } else { (WHEEL_RADIUS, WHEEL_WIDTH) }
+    let turned = about_y(yaw + if side < 0.0 { carving.PI } else { 0.0 }).times(about_x(travelled / wheels.radius * if side < 0.0 { -1.0 } else { 1.0 }))
+    Part { piece: .Wheel(wheels.tread), at: moved(axle.track * side, wheels.radius, axle.at).times(turned).times(stretched(wheels.width / width, wheels.radius / radius)) }
+}
+
+pub fn Make.wheels_at(make: Make, motion: Motion) -> Vec<Part> {
+    let wheels = make.wheels
+    let parts: Vec<Part> = []
+    for (axle, yaw) in [(wheels.front, motion.steer), (wheels.rear, 0.0)] {
+        parts.push(wheels.rolled(axle, 1.0, yaw, motion.travelled))
+        if axle.track > 0.0 { parts.push(wheels.rolled(axle, -1.0, yaw, motion.travelled)) }
+    }
+    parts
+}
+
+pub fn Helm.frame(helm: Helm, steer: f64) -> carving.Frame {
+    moved(helm.side, helm.up, helm.ahead).times(about_x(helm.tilt)).times(about_y(if helm.is_bar { steer } else { steer * STEERS_ROUND }))
+}
+
+fn Make.door_at(make: Make, door: Door, open: f64) -> carving.Frame {
+    let is_gullwing = make.name == "delorean"
+    let (x, y): (f64, f64) = if is_gullwing { (door.side * GULLWING.0, GULLWING.1) } else { (door.side * (make.size.half - 0.05), 0.0) }
+    let turn = if is_gullwing { about_z(door.side * open * GULLWING_RISE) } else { about_y(-door.side * open * DOOR_SWING) }
+    moved(x, y, door.front).times(turn).times(moved(-x, -y, -door.front))
+}
+
+fn tram_doors_at(motion: Motion) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    for (wall, facing) in [(0u64, 0.0f64), (1, carving.PI)] {
+        for middle in TRAM_DOORS {
+            for side in SIDES {
+                let ahead = middle + side * (TRAM_DOOR_LEAF + motion.doors[wall] * TRAM_DOOR_TRAVEL)
+                parts.push(Part { piece: .Door(0), at: moved(0.0, 0.0, ahead).times(about_y(facing)) })
+            }
+        }
+    }
+    parts
+}
+
+pub fn pedal_at(is_cargo: bool, side: f64, travelled: f64) -> (f64, f64, f64) {
+    let (ahead, up) = if is_cargo { CARGO_CRANK } else { CRANK }
+    let angle = travelled / CARGO_METRES_PER_TURN * TAU
+    (side * PEDAL_SPREAD, up + side * angle.cos() * CRANK_LENGTH, ahead + side * angle.sin() * CRANK_LENGTH)
+}
+
+pub fn Make.parts(make: Make, motion: Motion) -> Vec<Part> {
+    let parts = make.wheels_at(motion)
+    if make.helm is .Some(helm) { parts.push(Part { piece: .Helm, at: helm.frame(motion.steer) }) }
+    for i in 0..make.doors.len() { parts.push(Part { piece: .Door(i), at: make.door_at(make.doors[i], motion.doors[i]) }) }
+    match make.name {
+        "tram_section" => parts.append_copy(tram_doors_at(motion)),
+        "cargo_bike" => {
+            parts.push(Part { piece: .Crank, at: moved(0.0, CARGO_CRANK.1, CARGO_CRANK.0).times(about_x(motion.travelled / CARGO_METRES_PER_TURN * TAU)) })
+            for side in SIDES {
+                let (x, y, z) = pedal_at(true, side, motion.travelled)
+                parts.push(Part { piece: .Pedal, at: moved(x, y, z) })
+            }
+        },
+        "racer" => parts.push(Part { piece: .Key, at: moved(KEY_AT.0, KEY_AT.1, KEY_AT.2).times(about_x(-KEY_LEAN)).times(about_y(motion.wound * TAU)) }),
+        _ => {},
+    }
+    parts
+}
+
+pub fn Dial.needle(dial: Dial, share: f64) -> carving.Frame { moved(dial.side, dial.up, dial.ahead).times(about_x(DIAL_TILT)).times(about_y(DIAL_FROM + DIAL_SWEEP * share)) }

@@ -1,0 +1,126 @@
+namespace quarters
+
+pub const GROUND: f64 = -0.36
+pub const ROAD: f64 = GROUND + 0.045
+pub const WALK: f64 = GROUND + 0.085
+pub const BLOCK: f64 = GROUND + 0.06
+const LANE: f64 = BLOCK + 0.012
+const ROAD_WIDE: f64 = streets.ROAD_HALF
+const HILLS_FROM: f64 = CITY_END + 6.0
+const MARKET_BAY: f64 = WI + 27.0
+const BAY_REACH: f64 = 5.6
+const CHORD: f64 = 1.6
+const ROW: f64 = 2.0
+const TOES: f64 = 0.06
+
+pub struct Band { rows: Vec<(f64, f64, f64)> }
+
+@derive(Copy) enum Edge { At(f64), Beside(u64, f64, f64), Past(u64, f64, f64), Rounded(f64, f64, f64, f64) }
+
+struct Land { roads: Vec<Quad>, walks: Vec<Quad>, driveways: Vec<Quad>, ways: Vec<streets.Track>, starts: Vec<f64> }
+
+fn mile(x0: f64, x1: f64, z0: f64, z1: f64) -> Quad { quad(WI + x0, WI + x1, SO + z0, SO + z1) }
+
+fn Land.new() -> Land {
+    let (west, east, north) = (streets.WEST_END, streets.EAST_END, streets.NORTH_END)
+    Land {
+        roads: [quad(WO, WI, north, streets.ROAD_END), quad(west, east, NO, NI), quad(west, east, SI, SO)],
+        walks: [
+            quad(WI, east, NI, NI + WALK_WIDTH), quad(WI, east, SI - WALK_WIDTH, SI), quad(WI, CITY_END, SO, SO + WALK_WIDTH),
+            quad(west, WO, NO - WALK_WIDTH, NO), quad(west, WO, SO, SO + WALK_WIDTH), quad(west, WO, NI, NI + WALK_WIDTH), quad(west, WO, SI - WALK_WIDTH, SI),
+            quad(WO - WALK_WIDTH, WO, north, NO), quad(WI, WI + WALK_WIDTH, north, NO), quad(WO - WALK_WIDTH, WO, SO, streets.ROAD_END), quad(WI, WI + WALK_WIDTH, SO, streets.ROAD_END),
+            quad(WO - WALK_WIDTH, WO, NI, SI), quad(WI, CITY_END, NO - WALK_WIDTH, NO), quad(WI, WI + WALK_WIDTH, NI, SI),
+        ],
+        driveways: [mile(43.0, 46.0, 96.0, 102.0), mile(43.0, 46.0, 60.0, 66.0), mile(-106.6, -100.0, 77.0, 83.0)],
+        ways: [centre.track.clone() for centre in streets.centres()],
+        starts: [streets.ROAD_END + 147.0, 0.0, 0.0],
+    }
+}
+
+fn bays() -> Vec<Quad> {
+    [quad(MARKET_BAY - BAY_REACH, MARKET_BAY + BAY_REACH, NO - streets.BAY_DEPTH, NO), quad(WO - streets.BAY_DEPTH, WO, streets.PARK_FROM + 7.0 - BAY_REACH, streets.PARK_FROM + 13.0 + BAY_REACH)]
+}
+
+fn Land.away(land: Land, x: f64, z: f64) -> f64 {
+    let least = f64.INFINITY
+    for i in 0..land.ways.len() {
+        let track: view streets.Track = land.ways[i]
+        least = least.min(track.at(track.nearest(x, z).max(land.starts[i])).away(x, z))
+    }
+    least
+}
+
+fn Land.level(land: Land, x: f64, z: f64) -> Option<f64> {
+    if land.driveways.any({ q => q.holds(x, z) }) { return .Some(BLOCK) }
+    if bays().any({ q => q.holds(x, z) }) { return .Some(ROAD) }
+    if land.walks.any({ q => q.holds(x, z) }) { return .Some(WALK) }
+    if land.roads.any({ q => q.holds(x, z) }) { return .Some(ROAD) }
+    let away = land.away(x, z)
+    if away <= ROAD_WIDE { .Some(ROAD) } else if away <= ROAD_WIDE + WALK_WIDTH + TOES { .Some(WALK) } else { .None }
+}
+
+fn hill(x: f64, z: f64) -> f64 {
+    let away = (x - HILLS_FROM).max(0.0) * ((NO - 8.0 - z).max(z - SO - 8.0).max(x - streets.EAST_END + 70.0).max(0.0) / 26.0).min(1.0)
+    GROUND + (away / 40.0).min(1.0) * (2.1 + 1.6 * (x * 0.055 + 1.0).sin() * (z * 0.047).cos() + 0.9 * ((x + z) * 0.09).sin())
+}
+
+fn beside(track: streets.Track, side: f64, pad: f64, z: f64) -> f64 {
+    let (north, south) = (0.0f64, track.long)
+    let aside = side * (ROAD_WIDE + WALK_WIDTH + pad)
+    for _ in 0..24u64 {
+        let middle = (north + south) / 2.0
+        if track.at(middle).moved(aside, 0.0).z < z { north = middle } else { south = middle }
+    }
+    track.at(north).moved(aside, 0.0).x
+}
+
+fn Land.edge(land: Land, edge: Edge, z: f64) -> f64 {
+    match edge {
+        .At(x) => x,
+        .Beside(way, side, pad) => beside(land.ways[way], side, pad, z),
+        .Past(way, pad, x) => beside(land.ways[way], 1.0, pad, z).max(x),
+        .Rounded(x, z0, z1, radius) => {
+            let into = (z0 + radius - z).max(z - z1 + radius).max(0.0)
+            x - radius + (radius * radius - into * into).max(0.0).sqrt()
+        },
+    }
+}
+
+fn Land.band(land: Land, z0: f64, z1: f64, west: Edge, east: Edge) -> Band {
+    let rows = ((z1 - z0) / ROW).ceil().to_u64()
+    Band { rows: [{
+        let z = z0 + (z1 - z0) * i.to_f64() / rows.to_f64()
+        (z, land.edge(west, z), land.edge(east, z))
+    } for i in 0..=rows] }
+}
+
+fn Band.holds(b: Band, x: f64, z: f64) -> bool {
+    let (north, south) = (b.rows[0].0, b.rows[b.rows.len() - 1].0)
+    if z < north || z > south { return false }
+    let row = std.num.min(((z - north) / (south - north) * (b.rows.len() - 1).to_f64()).floor().to_u64(), b.rows.len() - 2)
+    let (one, two) = (b.rows[row], b.rows[row + 1])
+    let share = (z - one.0) / (two.0 - one.0)
+    x >= one.1 + (two.1 - one.1) * share && x <= one.2 + (two.2 - one.2) * share
+}
+
+fn Plan.cover(mut p: Plan, cover: Cover, b: Band, up: f64) { p.areas.push(Area { cover, shape: .Strip([(west, z) for (z, west, _) in b.rows], [(east, z) for (z, _, east) in b.rows]), up }) }
+
+fn beside_track(track: streets.Track, from: f64, to: f64, one: f64, other: f64) -> Shape {
+    let count = ((to - from) / CHORD).ceil().to_u64()
+    let marks = [track.at(from + (to - from) * i.to_f64() / count.to_f64()) for i in 0..=count]
+    let (left, right) = ([at.moved(one, 0.0) for at in marks], [at.moved(other, 0.0) for at in marks])
+    .Strip([(at.x, at.z) for at in left], [(at.x, at.z) for at in right])
+}
+
+fn Plan.pave_roads(mut p: Plan) {
+    for q in p.land.walks.clone() { p.area(.Paving, q, WALK) }
+    for i in 0..p.land.ways.len() {
+        let track = p.land.ways[i].clone()
+        let from = p.land.starts[i]
+        p.areas.push(Area { cover: .Paving, shape: beside_track(track, from, track.long, -ROAD_WIDE - WALK_WIDTH, ROAD_WIDE + WALK_WIDTH), up: WALK - 0.02 })
+        p.areas.push(Area { cover: .Asphalt, shape: beside_track(track, from, track.long, -ROAD_WIDE, ROAD_WIDE), up: ROAD })
+    }
+    for q in p.land.roads.clone() { p.area(.Asphalt, q, ROAD) }
+    for q in p.land.driveways.clone() { p.area(.Asphalt, q, LANE) }
+    for q in bays() { p.area(.Asphalt, q, ROAD) }
+}

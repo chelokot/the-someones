@@ -1,0 +1,194 @@
+namespace vehicles
+
+const GRAVITY: f64 = 9.81
+const STEP: f64 = 1.0 / 120.0
+const ROLLING_DRAG: f64 = 0.35
+const LETS_OFF: f64 = 1.5
+const STANDS_BELOW: f64 = 0.12
+const REVERSE_BELOW: f64 = 0.7
+const REVERSE_SPEED: f64 = 4.6
+const TIGHTEST: f64 = 0.62
+const STEERS_PAST_GRIP: f64 = 1.1
+const STEER_RATE: f64 = 3.6
+const STRAIGHTENS: f64 = 5.5
+const CATCHES_SLIDE: f64 = 0.85
+const SLIDES_FROM: f64 = 2.5
+const LOCKED_REAR: f64 = 0.42
+const HANDBRAKE: f64 = 0.3
+const SETTLES_SPIN: f64 = 6.4
+const SPINS_FREELY: f64 = 1.7
+const SPINNING_REAR: f64 = 0.72
+const SPRINGINESS: f64 = 0.16
+const SCRAPE: f64 = 0.3
+const INERTIA: f64 = 0.42
+const SAG: f64 = 0.0062
+const SWAY_STIFFNESS: f64 = 92.0
+const SWAY_DAMPING: f64 = 9.5
+const LONGEST_LEAN: f64 = 0.16
+const DEEPEST_LEAN: f64 = 0.62
+const HARD_LANDING: f64 = 0.35
+const LOOSE: f64 = 0.03
+const STEEPEST_CLIMB: f64 = 0.5
+const BRAKES_FROM: f64 = 1.2
+
+pub const TICKS_PER_SECOND: u64 = 120
+
+@derive(Copy) pub struct Pedals { pub drive: f64 = 0.0, pub steer: f64 = 0.0, pub handbrake: bool = false }
+
+@derive(Copy) pub struct Footing { pub up: f64 = 0.0, pub grip: f64 = 1.0, pub drag: f64 = 0.0 }
+
+@derive(Copy) pub struct Drive {
+    pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0,
+    pub yaw: f64 = 0.0, pub pitch: f64 = 0.0, pub roll: f64 = 0.0,
+    pub vx: f64 = 0.0, pub vy: f64 = 0.0, pub vz: f64 = 0.0,
+    pub spin: f64 = 0.0, pub steer: f64 = 0.0,
+    pub dip: f64 = 0.0, pub lean: f64 = 0.0, dip_rate: f64 = 0.0, lean_rate: f64 = 0.0,
+    pub push: f64 = 0.0, pub slide: f64 = 0.0, pub hit: f64 = 0.0, pub travelled: f64 = 0.0, pub is_up: bool = false,
+}
+
+fn towards(from: f64, to: f64, most: f64) -> f64 { from + within(to - from, most) }
+
+fn wrapped(angle: f64) -> f64 { (angle + carving.PI).rem_euclid(TAU) - carving.PI }
+
+pub fn Drive.speed(d: Drive) -> f64 { d.vx * d.yaw.sin() + d.vz * d.yaw.cos() }
+
+fn Drive.sideways(d: Drive) -> f64 { d.vx * d.yaw.cos() - d.vz * d.yaw.sin() }
+
+pub fn Drive.is_braking(d: Drive) -> bool { d.push * d.speed() < 0.0 && d.push.abs() > BRAKES_FROM }
+
+pub fn Drive.body(d: Drive) -> carving.Frame { posed(d.x, d.y, d.z, d.yaw, d.pitch, d.roll).times(about_x(d.dip)).times(about_z(d.lean)) }
+
+pub fn Make.block(make: Make, x: f64, z: f64, yaw: f64) -> Block { Block.new(x, z, yaw, make.size.half, make.size.long / 2.0, make.engine.round) }
+
+fn Make.inertia(make: Make) -> f64 { INERTIA * make.size.long * make.size.long / 4.0 }
+
+fn Make.leans(make: Make, sideways: f64) -> f64 { if make.leans_in() { -(sideways / GRAVITY).atan() } else { sideways * SAG * make.softness } }
+
+pub fn Make.rests(make: Make, x: f64, z: f64, yaw: f64, under: (f64, f64) -> Footing) -> (f64, f64, f64) {
+    let (sin, cos) = (yaw.sin(), yaw.cos())
+    let (base, track) = (make.wheel_base(), make.track())
+    let ups = [under(x + (cos * side * track + sin * ahead * base) / 2.0, z + (cos * ahead * base - sin * side * track) / 2.0).up for (side, ahead) in [(1.0f64, 1.0f64), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)]]
+    (
+        (ups[0] + ups[1] + ups[2] + ups[3]) / 4.0,
+        -((ups[0] + ups[1] - ups[2] - ups[3]) / (2.0 * base)).atan(),
+        ((ups[0] - ups[1] + ups[2] - ups[3]) / (2.0 * track)).atan(),
+    )
+}
+
+pub fn Drive.tick(mut d: Drive, make: Make, pedals: Pedals, others: [Block], under: (f64, f64) -> Footing) {
+    let footing = under(d.x, d.z)
+    d.hit = 0.0
+    d.turn_wheel(make, pedals, footing)
+    d.roll_on(make, pedals, footing)
+    let (x, z) = (d.x, d.z)
+    d.x += d.vx * STEP
+    d.z += d.vz * STEP
+    d.yaw += d.spin * STEP
+    for _ in 0..2 { for other in others { d.press(make, other) } }
+    d.travelled += (d.x - x) * d.yaw.sin() + (d.z - z) * d.yaw.cos()
+    d.ride(make, make.rests(d.x, d.z, d.yaw, under))
+}
+
+fn Drive.turn_wheel(mut d: Drive, make: Make, pedals: Pedals, footing: Footing) {
+    let speed = d.speed()
+    let base = make.wheel_base()
+    let grip = footing.grip * make.engine.grip * GRAVITY
+    let widest = TIGHTEST.min((base * grip * STEERS_PAST_GRIP / (speed * speed).max(1.0)).atan() + 0.02)
+    let drift: f64 = if speed > SLIDES_FROM { (d.sideways() - d.spin * base / 2.0).atan2(speed) } else { 0.0 }
+    d.steer = towards(d.steer, within(pedals.steer * widest + drift * CATCHES_SLIDE, TIGHTEST), (if pedals.steer == 0.0 { STRAIGHTENS } else { STEER_RATE }) * STEP)
+}
+
+fn Drive.roll_on(mut d: Drive, make: Make, pedals: Pedals, footing: Footing) {
+    d.slide = 0.0
+    if d.is_up { return }
+    let Pedals { drive, handbrake, .. } = pedals
+    let Engine { push, power, top_speed, brakes, .. } = make.engine
+    let grip = footing.grip * make.engine.grip * GRAVITY
+    let (sin, cos) = (d.yaw.sin(), d.yaw.cos())
+    let speed = d.speed()
+    let is_against = drive * speed < 0.0
+    let fading = 1.0 - share(speed.abs() / if drive > 0.0 { top_speed } else { REVERSE_SPEED }).pow(3.0)
+    let pull = drive * push.min(power / speed.abs().max(1.0))
+    let force = within(if is_against && speed.abs() > REVERSE_BELOW { drive * brakes } else if drive * speed > 0.0 { pull * fading } else { pull }, grip)
+    let resisting = ROLLING_DRAG + footing.drag * (1.0 + speed.abs() * 0.6) + (if drive == 0.0 { LETS_OFF } else { 0.0 }) + (if handbrake { grip * HANDBRAKE } else { 0.0 })
+    let slope = d.pitch.sin() * GRAVITY
+    let rolled = towards(speed + (force + slope) * STEP, 0.0, resisting * STEP)
+    let after = if drive == 0.0 && rolled.abs() < STANDS_BELOW && slope.abs() < resisting { 0.0 } else { rolled }
+    d.push = (after - speed) / STEP
+    d.vx += sin * (after - speed)
+    d.vz += cos * (after - speed)
+
+    let half_base = make.wheel_base() / 2.0
+    let inertia = make.inertia()
+    let transfer = within(d.push / GRAVITY * 0.32, 0.3)
+    let rear = if handbrake { LOCKED_REAR } else { 1.0 - (1.0 - SPINNING_REAR) * (force.abs() / grip).min(1.0) }
+    for (ahead, turned, most) in [(half_base, d.steer, (0.5 - transfer) * grip), (-half_base, 0.0, (0.5 + transfer) * grip * rear)] {
+        let (across_x, across_z) = ((d.yaw + turned).cos(), -(d.yaw + turned).sin())
+        let slip = (d.vx + cos * ahead * d.spin) * across_x + (d.vz - sin * ahead * d.spin) * across_z
+        let lever = ahead * turned.cos()
+        let firm = 1.0 / (1.0 + lever * lever / inertia)
+        let held = within(-slip * firm, most * STEP)
+        d.slide = d.slide.max((slip * firm + held).abs() / firm)
+        d.vx += across_x * held
+        d.vz += across_z * held
+        d.spin += held * lever / inertia
+    }
+    d.spin -= (d.spin - within(d.spin, SPINS_FREELY)) * SETTLES_SPIN * STEP
+    if handbrake { d.slide = d.slide.max(speed.abs()) }
+    if after == 0.0 && d.sideways().abs() < STANDS_BELOW {
+        d.vx = 0.0
+        d.vz = 0.0
+        d.spin = 0.0
+    }
+}
+
+fn Drive.press(mut d: Drive, make: Make, other: Block) {
+    let own = make.block(d.x, d.z, d.yaw)
+    if !own.is_near(other) { return }
+    let inertia = make.inertia()
+    for bump in own.bumps(other) {
+        let (away_x, away_z) = bump.away
+        let (arm_x, arm_z) = (bump.at.0 - d.x, bump.at.1 - d.z)
+        let (vx, vz) = (d.vx + arm_z * d.spin - other.vx, d.vz - arm_x * d.spin - other.vz)
+        let closing = vx * away_x + vz * away_z
+        d.x += away_x * bump.depth
+        d.z += away_z * bump.depth
+        if closing >= 0.0 { continue }
+        d.hit = d.hit.max(-closing)
+        let (reach, along) = (arm_z * away_x - arm_x * away_z, arm_z * away_z + arm_x * away_x)
+        let pressed = -closing * (1.0 + SPRINGINESS) / (1.0 + reach * reach / inertia)
+        let scraped = within(-(vx * away_z - vz * away_x) / (1.0 + along * along / inertia), pressed * SCRAPE)
+        d.vx += away_x * pressed + away_z * scraped
+        d.vz += away_z * pressed - away_x * scraped
+        d.spin += (reach * pressed + along * scraped) / inertia
+    }
+}
+
+fn Drive.ride(mut d: Drive, make: Make, rest: (f64, f64, f64)) {
+    let (up, pitch, roll) = rest
+    if d.is_up {
+        d.vy -= GRAVITY * STEP
+        d.y += d.vy * STEP
+        if d.y <= up {
+            d.hit = d.hit.max(-d.vy * HARD_LANDING)
+            d.dip_rate += within(d.vy * 0.12, 1.0)
+            d.y = up
+            d.vy = 0.0
+            d.is_up = false
+        }
+    } else if d.y + (d.vy - GRAVITY * STEP) * STEP > up + LOOSE {
+        d.is_up = true
+    } else {
+        d.vy = within((up - d.y) / STEP, ((d.vx * d.vx + d.vz * d.vz).sqrt() * STEEPEST_CLIMB).max(1.4))
+        d.y += d.vy * STEP
+    }
+    let settling = (if d.is_up { 0.6 } else { 14.0 }) * STEP
+    d.pitch += (pitch - d.pitch) * settling
+    d.roll += (roll - d.roll) * settling
+    let sideways: f64 = if d.is_up { 0.0 } else { d.spin * d.speed() }
+    d.dip_rate += ((-d.push * SAG * make.softness - d.dip) * SWAY_STIFFNESS - d.dip_rate * SWAY_DAMPING) * STEP
+    d.lean_rate += ((make.leans(sideways) - d.lean) * SWAY_STIFFNESS - d.lean_rate * SWAY_DAMPING) * STEP
+    d.dip = within(d.dip + d.dip_rate * STEP, LONGEST_LEAN)
+    d.lean = within(d.lean + d.lean_rate * STEP, if make.leans_in() { DEEPEST_LEAN } else { LONGEST_LEAN })
+    d.yaw = wrapped(d.yaw)
+}

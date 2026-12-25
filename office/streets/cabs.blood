@@ -1,0 +1,158 @@
+namespace streets
+
+const CAB: u64 = 6
+const PULLED_OUT: f64 = 9.0
+const WALKS_FURTHER: f64 = 12.0
+const WAYS_TRIED: u64 = 3
+const GOALS_TRIED: u64 = 3
+const WAITS_TRIED: u64 = 40
+const WAIT_STEP: u64 = 1000
+const HAILED_SECONDS: f64 = 30.0
+const BOARDED_SECONDS: f64 = 7.0
+const ARRIVED_SECONDS: f64 = 14.0
+const CAB_LONG: f64 = 4.5
+const CAB_EDGE: f64 = 0.85 * 2.0 + KERB_GAP - LANE_WIDTH / 2.0 - OVER_KERB
+const ELBOW_ROOM: f64 = 0.15
+const MAKES_WAY_FROM: f64 = 9.0
+const MAKES_WAY_BY: f64 = 2.0
+const BERTH_LONG: f64 = 8.0
+const BERTH_FADES: f64 = 5.0
+const CAB_SEAT: vehicles.Seat = vehicles.Seat { ahead: -0.92, side: -0.36, up: 0.5 }
+const STEPS_OUT: f64 = 0.6
+
+@derive(Copy) struct Berth { kerb: Kerb, share: f64 }
+
+struct Errand { route: Route, kerbs: Vec<Kerb>, start: Mover }
+
+pub struct Fare { pub trip: Trip, route: Route, moments: Vec<Moment>, delays: Vec<Delayed>, pub starts: u64, pub until: u64 = u64.MAX, pub kerbs: Vec<Kerb> }
+
+@derive(Copy, Eq, Show) pub enum Stage { Coming, Waiting, Gone }
+
+fn Timetable.errand(t: Timetable, way: Way, skip: u64, move kerbs: Vec<Kerb>, holds: [f64], stopped: Option<f64>) -> Option<Errand> {
+    let half = t.casts[CAB].build.half
+    let stays = [Stay.Kerb { lane: kerbs[i].lane, along: kerbs[i].along, half, hold: holds[i] } for i in 0..kerbs.len()]
+    let route = t.road.streets.route(Journey { legs: way.legs.clone(), skip, handling: CAR_HANDLING, stays })
+    if route.calls.len() < kerbs.len() { return .None }
+    let start = Mover { id: 0, route: 0, build: t.casts[CAB].build }
+    if stopped is .Some(short) {
+        let at = route.calls[0].at + short
+        start = Mover { at, stood: TICK, segment: route.segment_at(at), is_berthed: true, ..start }
+    }
+    .Some(Errand { route, kerbs, start })
+}
+
+fn Timetable.first_to_go(mut t: Timetable, errands: [Errand], millis: u64, hailed: Option<u64>, mut fares: Vec<Fare>) -> bool {
+    let recorded = t.road.routes.len()
+    for fare in fares { t.road.routes.push(fare.route.clone()) }
+    let found = Option<Fare>.None
+    let soonest = (millis + SAMPLE_MILLIS - 1) / SAMPLE_MILLIS * SAMPLE_MILLIS
+    if hailed is .Some(cab) { fares[cab].until = soonest }
+    for i in 0..WAITS_TRIED * errands.len() {
+        let errand: view Errand = errands[i % errands.len()]
+        let waits = i / errands.len()
+        let (route, starts) = (errand.route.clone(), if hailed == .None { soonest + waits * WAIT_STEP } else { soonest })
+        if hailed is .Some(_) { route.calls[0].hold += waits.to_f64() }
+        t.road.routes.push(route.clone())
+        let trip = Trip { trip: t.trips.len(), run: starts + fares.len() }
+        let played = t.play(Mover { route: recorded + fares.len(), ..errand.start }, trip, errand.kerbs, starts, fares)
+        t.road.routes.truncate(recorded + fares.len())
+        if played is .Some(outcome) {
+            found = .Some(Fare { trip, route, moments: outcome.moments.clone(), delays: outcome.delays.clone(), starts, kerbs: errand.kerbs.clone() })
+            break
+        }
+    }
+    t.road.routes.truncate(recorded)
+    t.road.movers = []
+    t.road.passing = []
+    let is_found = found is .Some(_)
+    if found is .Some(fare) { fares.push(fare.clone()) } else if hailed is .Some(cab) { fares[cab].until = u64.MAX }
+    is_found
+}
+
+pub fn Timetable.hail(mut t: Timetable, x: f64, z: f64, millis: u64, mut fares: Vec<Fare>) -> bool {
+    let kerbs = [kerb for kerb in t.road.streets.kerbs(x, z) if t.road.streets.goes_on(kerb)]
+    let errands: Vec<Errand> = []
+    for kerb in kerbs {
+        if kerb.walk > kerbs[0].walk + WALKS_FURTHER { break }
+        let ways: Vec<Way> = []
+        for lane in 0..t.road.streets.lanes.len() {
+            if !t.road.streets.comes_from_afar(lane) { continue }
+            if t.road.streets.way_past([Leg { lane }], 0.0, kerb) is .Some(way) { ways.push(Way { legs: way.legs.clone(), long: way.long }) }
+        }
+        ways.sort_by { one, other => rising(one.long, other.long) }
+        for i in 0..std.num.min(ways.len(), WAYS_TRIED) {
+            if t.errand(ways[i], 0, [kerb], [HAILED_SECONDS], .None) is .Some(errand) { errands.push(errand.clone()) }
+        }
+    }
+    t.first_to_go(errands, millis, .None, mut fares)
+}
+
+pub fn Timetable.drives_to(mut t: Timetable, hailed: u64, x: f64, z: f64, millis: u64, mut fares: Vec<Fare>) -> bool {
+    let goal = fares[hailed].goal()
+    let Option.Some(there) = fares[hailed].now(millis) else { return false }
+    if there.called != goal || there.stood == 0.0 { return false }
+    let (from, stopped) = (fares[hailed].kerbs[goal], there.at - fares[hailed].route.calls[goal].at)
+    let skip = t.road.streets.features[from.lane].filter { stretch => stretch.to < from.along }.len()
+    let errands: Vec<Errand> = []
+    for goal in t.road.streets.kerbs(x, z) {
+        if errands.len() == GOALS_TRIED { break }
+        let Option.Some(way) = t.road.streets.way_past([Leg { lane: from.lane }], from.along + PULLED_OUT, goal) else { continue }
+        if t.errand(way, skip, [from, goal], [BOARDED_SECONDS, ARRIVED_SECONDS], .Some(stopped)) is .Some(errand) { errands.push(errand.clone()) }
+    }
+    t.first_to_go(errands, millis, .Some(hailed), mut fares)
+}
+
+fn Fare.now(fare: Fare, millis: u64) -> Option<Reading> { if millis < fare.until { read_until(fare.moments, fare.starts, millis) } else { .None } }
+
+fn Fare.goal(fare: Fare) -> u64 { fare.kerbs.len() - 1 }
+
+pub fn Fare.arrives(fare: Fare) -> u64 { fare.starts + (arrival(fare.moments, fare.goal()) ?? 0) }
+
+pub fn Fare.stage(fare: Fare, millis: u64) -> Stage {
+    if millis < fare.arrives() { return .Coming }
+    if fare.now(millis) is .Some(now) && now.called == fare.goal() { .Waiting } else { .Gone }
+}
+
+pub fn Fare.car(fare: Fare, t: Timetable, millis: u64) -> Option<Car> { .Some(t.casts[CAB].car(fare.route, fare.trip, fare.now(millis)?, 0, 0)) }
+
+pub fn Fare.seat(fare: Fare, t: Timetable, millis: u64) -> Option<Aboard> {
+    let car = fare.car(t, millis)?
+    .Some(Aboard { at: Pose { x: car.x, z: car.z, yaw: car.yaw }.moved(CAB_SEAT.side, CAB_SEAT.ahead), up: CAB_SEAT.up, posture: CAB_SEAT.posture })
+}
+
+pub fn Fare.doorstep(fare: Fare, t: Timetable, millis: u64) -> Option<Pose> {
+    let car = fare.car(t, millis)?
+    if car.speed.abs() > 0.1 { .None } else { .Some(Pose { x: car.x, z: car.z, yaw: car.yaw }.moved(-t.casts[CAB].build.half - STEPS_OUT, CAB_SEAT.ahead)) }
+}
+
+fn Route.berth(route: Route, at: f64, kerbs: [Kerb]) -> Option<Berth> {
+    let call = route.calls.find_index { call => (at - call.at).abs() < BERTH_LONG }?
+    .Some(Berth { kerb: kerbs[call], share: share_of((BERTH_LONG - (at - route.calls[call].at).abs()) / BERTH_FADES) })
+}
+
+fn berths(fares: [Fare], millis: u64) -> Vec<Berth> {
+    let found: Vec<Berth> = []
+    for fare in fares { if fare.now(millis) is .Some(now) && fare.route.berth(now.at, fare.kerbs) is .Some(berth) { found.push(berth) } }
+    found
+}
+
+fn Road.makes_way(r: Road, route: u64, build: Build, at: f64, aside: f64, berths: [Berth]) -> f64 {
+    let most: f64 = 0.0
+    for berth in berths { most = most.max(r.passes(route, build, at, aside, berth.kerb.lane, berth.kerb.along) * berth.share) }
+    most
+}
+
+fn Road.passes(r: Road, route: u64, build: Build, at: f64, aside: f64, lane: u64, along: f64) -> f64 {
+    let features: view Vec<Stretch> = r.streets.features[lane]
+    let part = features.filter { stretch => stretch.to < along }.len()
+    let from = if part == 0 { 0.0 } else { features[part - 1].to }
+    let Option.Some(place) = r.routes[route].places[r.streets.lane_part(lane, part)] else { return 0.0 }
+    let gap = (place.start + along - from - at).abs() - (build.long + CAB_LONG) / 2.0
+    let hugging = if build.hugs_kerb { BICYCLE_HANDLING.aside } else { 0.0 }
+    (CAB_EDGE + ELBOW_ROOM + build.half - hugging - aside).max(0.0) * share_of((MAKES_WAY_FROM - gap) / (MAKES_WAY_FROM - MAKES_WAY_BY))
+}
+
+fn share_of(x: f64) -> f64 {
+    let t = x.min(1.0).max(0.0)
+    t * t * (3.0 - 2.0 * t)
+}

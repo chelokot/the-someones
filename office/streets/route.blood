@@ -1,0 +1,230 @@
+namespace streets
+
+const TAIL_CLEARS_AFTER: f64 = 6.0
+const SIGNAL_AHEAD: f64 = 24.0
+const PULL_IN: f64 = 9.5
+const PULL_OUT: f64 = 8.5
+const STANDS_WITHIN: f64 = 1.0
+const LEAVES_AFTER: f64 = 0.3
+const BAY_RADIUS: f64 = 7.0
+const KERB_GAP: f64 = 0.1
+const OVER_KERB: f64 = 0.5
+const BERTH_FROM: f64 = 1.5
+const BERTH_FULL: f64 = 6.5
+const BERTH_RADIUS: f64 = 24.0
+const SIDE_PULL: f64 = 2.6
+const STRAIGHTEST: f64 = 0.001
+const ALWAYS: f64 = 1000000000.0
+const PASSES: u64 = 0
+const ARRIVES: u64 = 1
+const STANDS: u64 = 2
+const LEAVES: u64 = 3
+
+@derive(Copy) enum Stay { Rest { lane: u64, along: f64, hold: f64 }, Kerb { lane: u64, along: f64, half: f64, hold: f64 }, Park { bay: u64, spot: u64, half: f64, hold: f64 } }
+
+@derive(Copy) struct Leg { lane: u64, junction: Option<u64> = .None }
+
+struct Journey { legs: Vec<Leg>, skip: u64 = 0, handling: Handling, stays: Vec<Stay> = [], limits: Vec<Limit> = [] }
+
+@derive(Copy) struct Gate { junction: u64, from: u64, to: u64, axis: Axis, turn: Turn, swing: f64, line: f64 = 0.0, clear: f64 = 0.0, pace: f64 = 0.0 }
+
+@derive(Copy) struct Segment { number: u64, start: f64, skipped: f64 }
+
+@derive(Copy) struct Call { at: f64, hold: f64, is_aside: bool }
+
+@derive(Copy) struct Signal { turn: Turn, from: f64, to: f64 }
+
+@derive(Copy) struct Likeness { start: f64, until: f64 }
+
+pub struct Route { pub track: Track, segments: Vec<Segment>, gates: Vec<Gate>, calls: Vec<Call>, signals: Vec<Signal>, limits: Vec<Limit>, places: Vec<Option<Likeness>>, narrows: Vec<(f64, f64)> }
+
+@derive(Copy, Eq) enum Feature { Junction(u64), Bay(u64) }
+
+@derive(Copy) struct Stretch { feature: Feature, from: f64, to: f64 }
+
+struct Draft {
+    aside: f64,
+    corners: Vec<Corner> = [],
+    cuts: Vec<(u64, u64, f64)> = [],
+    bends: Vec<u64> = [],
+    likenesses: Vec<(u64, u64, f64, f64)> = [],
+    gates: Vec<(Gate, u64, u64)> = [],
+    calls: Vec<(u64, f64, bool)> = [],
+    last: Option<(u64, f64)> = .None,
+}
+
+fn Bay.reach(bay: Bay) -> (f64, f64) {
+    let (first, last) = (f64.INFINITY, -f64.INFINITY)
+    for along in bay.spots {
+        first = first.min(along)
+        last = last.max(along)
+    }
+    (first, last)
+}
+
+fn rising(one: f64, other: f64) -> Ordering { if one < other { .Less } else if one > other { .Greater } else { .Equal } }
+
+fn Streets.features_of(s: Streets, index: u64) -> Vec<Stretch> {
+    let lane: view Lane = s.lanes[index]
+    let features: Vec<Stretch> = []
+    for j in 0..s.junctions.len() {
+        if !lane.crosses(s.junctions[j]) { continue }
+        let (from, to) = lane.span(s.junctions[j])
+        features.push(Stretch { feature: .Junction(j), from: from - STOP_SETBACK, to: to + STOP_SETBACK })
+    }
+    for i in 0..s.bays.len() {
+        let (first, last) = s.bays[i].reach()
+        if s.bays[i].lane == index { features.push(Stretch { feature: .Bay(i), from: first - PULL_IN, to: last + PULL_OUT }) }
+    }
+    features.sort_by { one, other => rising(one.from, other.from) }
+    features
+}
+
+fn Draft.put(mut d: Draft, s: Streets, lane: u64, along: f64, shift: f64 = 0.0, radius: f64 = 0.0) -> u64 {
+    if d.last is .Some((same, from)) && same == lane {
+        for bend in s.lanes[lane].bends(from, along, d.aside) {
+            d.bends.push(d.corners.len())
+            d.corners.push(bend)
+        }
+    }
+    d.last = .Some((lane, along))
+    d.corners.push(s.lanes[lane].corner(along, d.aside + shift, radius))
+    d.corners.len() - 1
+}
+
+fn Draft.cut(mut d: Draft, number: u64, mark: u64) { d.cuts.push((number, mark, 0.0)) }
+
+fn Draft.resembles(mut d: Draft, number: u64, mark: u64, offset: f64 = 0.0, until: f64 = ALWAYS) { d.likenesses.push((number, mark, offset, until)) }
+
+fn Draft.rest(mut d: Draft, s: Streets, stays: [Stay], lane: u64, from: f64, to: f64) {
+    for stay in stays {
+        if stay is .Rest { lane: on, along, hold } && on == lane && along > from && along < to { d.calls.push((d.put(s, lane, along), hold, false)) }
+        if stay is .Kerb { lane: on, along, half, hold } && on == lane && along > from && along < to {
+            let shift = d.pull_in(s, lane, along, half, OVER_KERB)
+            d.calls.push((d.put(s, lane, along, shift), hold, true))
+            d.put(s, lane, along + LEAVES_AFTER, shift, BAY_RADIUS)
+            d.put(s, lane, along + 6.5, 0.0, BAY_RADIUS)
+        }
+    }
+}
+
+fn Draft.pull_in(mut d: Draft, s: Streets, lane: u64, along: f64, half: f64, depth: f64) -> f64 {
+    let shift = half + KERB_GAP - LANE_WIDTH / 2.0 - depth
+    d.put(s, lane, along - 9.0, 0.0, BAY_RADIUS)
+    d.put(s, lane, along - 4.6, shift * 0.8, BAY_RADIUS)
+    d.put(s, lane, along - 1.8, shift, BAY_RADIUS)
+    shift
+}
+
+fn Draft.pass_bay(mut d: Draft, s: Streets, stays: [Stay], index: u64, stretch: Stretch, berth: f64) {
+    let bay: view Bay = s.bays[index]
+    let mark = d.put(s, bay.lane, stretch.from)
+    let part = s.bay_part(index, 0, PASSES)
+    for stay in stays {
+        let Stay.Park { bay: at, spot, half, hold } = stay else { continue }
+        if at != index { continue }
+        let along = bay.spots[spot]
+        d.cut(part + spot * 3 + ARRIVES, mark)
+        d.resembles(part, mark)
+        let shift = d.pull_in(s, bay.lane, along, half, bay.depth)
+        let arrival = d.put(s, bay.lane, along - STANDS_WITHIN, shift)
+        d.cut(part + spot * 3 + STANDS, arrival)
+        for other in 0..bay.spots.len() { d.resembles(part + other * 3 + STANDS, arrival, bay.spots[other] - along) }
+        d.calls.push((d.put(s, bay.lane, along, shift), hold, true))
+        d.cut(part + spot * 3 + LEAVES, d.put(s, bay.lane, along + LEAVES_AFTER, shift, BAY_RADIUS))
+        d.put(s, bay.lane, along + 6.5, 0.0, BAY_RADIUS)
+        return
+    }
+    d.cut(part, mark)
+    for spot in 0..bay.spots.len() {
+        d.resembles(part + spot * 3 + ARRIVES, mark)
+        d.resembles(part + spot * 3 + LEAVES, mark, bay.spots[spot] + LEAVES_AFTER - stretch.from)
+    }
+    for (along, shift) in [(stretch.from + BERTH_FROM, 0.0f64), (stretch.from + BERTH_FULL, berth), (stretch.to - BERTH_FULL, berth), (stretch.to - BERTH_FROM, 0.0)] { d.put(s, bay.lane, along, shift, BERTH_RADIUS) }
+}
+
+fn Streets.route(s: Streets, journey: Journey) -> Route {
+    let handling = journey.handling
+    let d = Draft { aside: handling.aside }
+    let first = journey.legs[0].lane
+    let start = if journey.skip == 0 { 0.0 } else { s.features[first][journey.skip - 1].to }
+    d.cut(s.lane_part(first, journey.skip), d.put(s, first, start))
+    for i in 0..journey.legs.len() {
+        let lane = journey.legs[i].lane
+        let features: view Vec<Stretch> = s.features[lane]
+        for k in 0..features.len() {
+            let stretch = features[k]
+            if stretch.from < start { continue }
+            d.rest(s, journey.stays, lane, start, stretch.from)
+            let free = start
+            start = stretch.to
+            let j = match stretch.feature {
+                .Bay(bay) => {
+                    d.pass_bay(s, journey.stays, bay, stretch, handling.berth)
+                    d.cut(s.lane_part(lane, k + 1), d.put(s, lane, start))
+                    continue
+                },
+                .Junction(j) => j,
+            }
+            let to = if i + 1 < journey.legs.len() && s.turns_here(journey.legs[i + 1], j) { journey.legs[i + 1].lane } else { lane }
+            let bend = s.bend(lane, to, j, handling, free.max(s.lanes[lane].straight_before(stretch.from)) + 1.0)
+            if bend.drift > 0.0 {
+                d.put(s, lane, bend.entry - SWING_FROM, 0.0, SWING_RADIUS)
+                d.put(s, lane, bend.entry - SWING_FULL, bend.drift, SWING_RADIUS)
+            }
+            let mark = d.put(s, lane, stretch.from, bend.drift)
+            d.cut(s.movement(j, lane, to), mark)
+            for other in 0..s.lanes.len() { d.resembles(s.movement(j, lane, other), mark, 0.0, TAIL_CLEARS_AFTER) }
+            d.corners.append_copy(bend.corners)
+            start = bend.leave + STOP_SETBACK
+            let end = d.put(s, to, start)
+            d.gates.push((Gate { junction: j, from: lane, to, axis: s.lanes[lane].axis(s.junctions[j]), turn: bend.turn, swing: bend.drift }, mark, end))
+            d.cut(s.lane_part(to, (s.features[to].find_index { other => other.feature == .Junction(j) } ?? 0) + 1), end)
+            if to != lane { break }
+        }
+    }
+    let last = journey.legs[journey.legs.len() - 1].lane
+    d.rest(s, journey.stays, last, start, ALWAYS)
+    d.put(s, last, s.lanes[last].track.long)
+    d.finished(s, journey.limits)
+}
+
+fn Streets.turns_here(s: Streets, next: Leg, junction: u64) -> bool {
+    let b = s.junctions[junction]
+    (next.junction == .None || next.junction == .Some(junction)) && s.lanes[next.lane].crosses(b) && !s.lanes[next.lane].ends_in(b)
+}
+
+fn Draft.finished(d: Draft, s: Streets, ordered: Vec<Limit>) -> Route {
+    let track = Track.new(d.corners)
+    let marks = track.marks.clone()
+    let segments = [Segment { number, start: marks[mark], skipped } for (number, mark, skipped) in d.cuts]
+    let gates = [Gate { line: marks[mark], clear: marks[end], pace: (SIDE_PULL / track.sharpest_bend(marks[mark], marks[end]).max(STRAIGHTEST)).sqrt(), ..gate } for (gate, mark, end) in d.gates]
+    let limits = [{
+        let (from, to) = track.piece_around(marks[mark])
+        Limit { from, to, pace: (SIDE_PULL * d.corners[mark].radius).sqrt() }
+    } for mark in d.bends]
+    limits.append_copy(ordered)
+    let calls = [Call { at: marks[mark], hold, is_aside } for (mark, hold, is_aside) in d.calls]
+    let signals = [Signal { turn: gate.turn, from: gate.line - SIGNAL_AHEAD, to: gate.clear - 1.0 } for gate in gates if gate.turn != .Straight]
+    for call in calls {
+        if call.is_aside { signals.append_copy([Signal { turn: .Right, from: call.at - SIGNAL_AHEAD, to: call.at - 0.4 }, Signal { turn: .Left, from: call.at, to: call.at + PULL_OUT }]) }
+    }
+    let places: Vec<Option<Likeness>> = Vec.filled(s.bay_part(s.bays.len(), 0, 0), .None)
+    for (number, mark, offset, until) in d.likenesses { places[number] = .Some(Likeness { start: marks[mark] + offset, until }) }
+    for segment in segments { places[segment.number] = .Some(Likeness { start: segment.start - segment.skipped, until: ALWAYS }) }
+    let first_junction = s.movement(0, 0, 0)
+    let narrows = [(segments[i].start, segments[i + 1].start) for i in 0..segments.len() - 1 if segments[i].number >= first_junction]
+    Route { track, segments, gates, calls, signals, limits, places, narrows }
+}
+
+fn Route.segment_at(route: Route, at: f64) -> u64 {
+    let i = route.segments.len() - 1
+    while i > 0 && route.segments[i].start > at { i -= 1 }
+    i
+}
+
+fn Route.locate(route: Route, segment: Segment, at: f64, tail: f64) -> Option<f64> {
+    let place = route.places[segment.number]?
+    let along = at - segment.start + segment.skipped
+    if along - tail < place.until { .Some(place.start + along) } else { .None }
+}

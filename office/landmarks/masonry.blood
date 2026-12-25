@@ -1,0 +1,157 @@
+namespace landmarks
+
+const SMALLER: f64 = 0.5
+const UP: f64 = carving.UP
+const PI: f64 = carving.PI
+const TAU: f64 = carving.TAU
+const FLAT: (f64, f64, f64) = carving.FLAT
+const FACING: (f64, f64, f64) = (UP, 0.0, 0.0)
+const SIDES: [f64; 2] = [-1.0, 1.0]
+const HEWN: carving.Finish = carving.Finish { look: .Of(.Stone) }
+const PLAIN: carving.Finish = carving.PLAIN
+
+const TRIM: u32 = 0xe6dccb
+const FOOTING: u32 = 0xb9ae9c
+const LEAD: u32 = 0x4d5a5a
+const GILT: u32 = 0xc09a4e
+const VERDIGRIS: u32 = 0x7fa694
+const TILE: u32 = 0x9a5f4a
+const SLATE: u32 = 0x55606f
+const GLAZED: u32 = 0x46566b
+const LANTERN: u32 = 0xffc878
+const PLANKS: u32 = 0x5b3a26
+
+fn small(at: (f64, f64, f64)) -> (f64, f64, f64) { (at.0 * SMALLER, at.1 * SMALLER, at.2 * SMALLER) }
+
+fn share(i: u64, count: u64) -> f64 { i.to_f64() / count.to_f64() }
+
+fn within(mut a: carving.Carver, x: f64, y: f64, turn: f64, draw: (mut carving.Carver) -> ()) { a.at(small((x, y, 0.0)), (0.0, 0.0, turn), draw) }
+
+fn on_four_sides(mut a: carving.Carver, x: f64, y: f64, draw: (mut carving.Carver) -> ()) { for side in 0..4u64 { within(mut a, x, y, side.to_f64() * UP, draw) } }
+
+fn block(mut a: carving.Carver, size: (f64, f64, f64), foot: (f64, f64, f64), color: u32, finish: carving.Finish = HEWN) {
+    a.box(small(size), small((foot.0, foot.1, foot.2 + size.2 / 2.0)), color, finish)
+}
+
+fn line(mut a: carving.Carver, path: [(f64, f64, f64)], radius: f64, color: u32, facets: u64 = 6) { a.tube([small(at) for at in path], radius * SMALLER, color, facets) }
+
+fn spun(mut a: carving.Carver, profile: [(f64, f64)], x: f64, y: f64, color: u32, facets: u64, finish: carving.Finish = PLAIN) {
+    a.lathe([(radius * SMALLER, z * SMALLER) for (radius, z) in profile], small((x, y, 0.0)), color, facets, .{ open: true, ..finish })
+}
+
+fn cut_out(mut a: carving.Carver, outline: [(f64, f64)], thick: f64, y: f64, color: u32, finish: carving.Finish = HEWN) {
+    a.plate([(x * SMALLER, z * SMALLER) for (x, z) in outline], thick * SMALLER, small((0.0, y, 0.0)), color, .{ turn: FACING, ..finish })
+}
+
+fn finial(mut a: carving.Carver, x: f64, y: f64, z: f64, tall: f64) {
+    line(mut a, [(x, y, z - 0.2), (x, y, z + tall)], 0.06, GILT)
+    a.ball(0.2 * SMALLER, small((x, y, z + tall * 0.45)), GILT, 2, look: .Chrome)
+}
+
+fn spire(mut a: carving.Carver, half: f64, x: f64, y: f64, z: f64, tall: f64, color: u32) {
+    within(mut a, x, y, PI / 4.0) { mut a =>
+        spun(mut a, [(half * 1.4142, z), (half * 1.05, z + tall * 0.24), (0.04, z + tall)], 0.0, 0.0, color, 4)
+        for i in 0..4u64 { line(mut a, [((share(i, 4) * TAU).cos() * r, (share(i, 4) * TAU).sin() * r, z + up) for (r, up) in [(half * 1.4142, 0.0f64), (half * 1.05, tall * 0.24), (0.04, tall)]], 0.09, carving.blend(color, TRIM, 0.35)) }
+    }
+    finial(mut a, x, y, z + tall, 1.3)
+}
+
+fn arched(wide: f64, tall: f64, x: f64, z: f64) -> Vec<(f64, f64)> {
+    let line: Vec<(f64, f64)> = [(x - wide / 2.0, z), (x + wide / 2.0, z)]
+    for (across, up) in carving.arc(wide / 2.0, 0.0, PI, 8) { line.push((x + across, z + tall - wide / 2.0 + up)) }
+    line
+}
+
+fn surround(mut a: carving.Carver, edge: [(f64, f64)], y: f64, radius: f64, color: u32) {
+    let path = [(x, y, z) for (x, z) in edge[1..]]
+    path.push((edge[0].0, y, edge[0].1))
+    line(mut a, path, radius, color, 5)
+}
+
+fn lancet(mut a: carving.Carver, x: f64, y: f64, z: f64, wide: f64, tall: f64, glass: u32 = GLAZED) {
+    let edge = arched(wide, tall, x, z)
+    cut_out(mut a, edge, 0.1, y + 0.04, glass, look: .Gloss)
+    surround(mut a, edge, y - 0.04, 0.1, TRIM)
+    block(mut a, (0.08, 0.1, tall - 0.05), (x, y - 0.07, z), LEAD, PLAIN)
+    for i in 1..(tall / 1.1).to_u64() + 1 { block(mut a, (wide, 0.08, 0.07), (x, y - 0.07, z + i.to_f64() * 1.0), LEAD, PLAIN) }
+    block(mut a, (wide + 0.4, 0.3, 0.16), (x, y - 0.1, z - 0.16), TRIM)
+}
+
+fn portal(mut a: carving.Carver, x: f64, y: f64, wide: f64, tall: f64) {
+    cut_out(mut a, arched(wide, tall, x, 0.0), 0.12, y + 0.06, PLANKS, look: .Of(.Oak))
+    for (k, room) in carving.numbered([0.14f64, 0.42, 0.7]) { surround(mut a, arched(wide + room, tall + room / 2.0, x, 0.0), y - 0.02 - k.to_f64() * 0.16, 0.15, if k == 1 { FOOTING } else { TRIM }) }
+    block(mut a, (0.05, 0.05, tall - 0.2), (x, y - 0.08, 0.0), LEAD, PLAIN)
+    for s in SIDES { a.ball(0.09 * SMALLER, small((x + s * 0.2, y - 0.12, tall * 0.42)), GILT, 2, look: .Chrome) }
+    block(mut a, (wide + 1.4, 1.1, 0.22), (x, y - 0.5, 0.0), FOOTING)
+}
+
+fn clock(mut a: carving.Carver, y: f64, z: f64, radius: f64) {
+    a.at(small((0.0, y, z)), FACING) { mut a =>
+        a.cylinder(radius * SMALLER, 0.08, FLAT, 0xf7f0e3, 28)
+        a.ring(radius * SMALLER, 0.045, (0.0, 0.0, 0.07), GILT, 28, 6)
+        for i in 0..12u64 {
+            let turn = share(i, 12) * TAU
+            a.box((0.03, if i % 3 == 0 { 0.13 } else { 0.07 }, 0.01), (turn.sin() * radius * 0.4, turn.cos() * radius * 0.4, 0.085), 0x2a2e36, turn: (0.0, 0.0, -turn))
+        }
+        for (long, turn) in [(0.22f64, 5.24f64), (0.34, 1.05)] { a.box((0.035, long * radius, 0.012), (turn.sin() * long * radius * 0.45, turn.cos() * long * radius * 0.45, 0.095), 0x2a2e36, turn: (0.0, 0.0, -turn)) }
+    }
+}
+
+fn bands(mut a: carving.Carver, x: f64, y: f64, half: f64, heights: [f64]) { for z in heights { block(mut a, (half * 2.0 + 0.5, half * 2.0 + 0.5, 0.35), (x, y, z), TRIM) } }
+
+fn slab(mut a: carving.Carver, high: (f64, f64), low: (f64, f64), front: f64, back: f64, color: u32) {
+    let (across, drop) = (low.0 - high.0, high.1 - low.1)
+    let (long, lean) = (across.hypot(drop), across.signum() * drop.atan2(across.abs()))
+    a.at(small(((high.0 + low.0) / 2.0, (front + back) / 2.0, (high.1 + low.1) / 2.0)), (0.0, lean, 0.0)) { mut a =>
+        a.box(small((long, back - front, 0.24)), FLAT, color)
+        let rows = (long / 0.8).to_u64()
+        for i in 0..rows { a.box(small((0.12, back - front + 0.02, 0.1)), small(((share(i, rows) + 0.5 / rows.to_f64() - 0.5) * long, 0.0, 0.14)), carving.blend(color, 0x20242a, 0.18)) }
+    }
+}
+
+fn gable(mut a: carving.Carver, wide: f64, front: f64, back: f64, eaves: f64, rise: f64, wall: u32, tiles: u32) {
+    cut_out(mut a, [(-wide / 2.0, eaves), (wide / 2.0, eaves), (0.0, eaves + rise)], back - front - 0.1, back - 0.05, wall)
+    let out = 0.4 / (wide / 2.0)
+    for s in SIDES { slab(mut a, (0.0, eaves + rise + 0.1), (s * (wide / 2.0) * (1.0 + out), eaves + 0.1 - rise * out), front - 0.35, back + 0.35, tiles) }
+    line(mut a, [(0.0, front - 0.4, eaves + rise + 0.22), (0.0, back + 0.4, eaves + rise + 0.22)], 0.16, carving.blend(tiles, 0x20242a, 0.25), 8)
+}
+
+fn hipped(mut a: carving.Carver, wide: f64, deep: f64, y: f64, eaves: f64, rise: f64, ridge: f64, color: u32) {
+    let (x, half) = (wide / 2.0 + 0.4, deep / 2.0 + 0.4)
+    let low = [small(at) for at in [(-x, y - half, eaves), (x, y - half, eaves), (x, y + half, eaves), (-x, y + half, eaves), (-x, y - half, eaves)]]
+    let high = [small((across * ridge / 2.0, y, eaves + rise)) for across in [-1.0f64, 1.0, 1.0, -1.0, -1.0]]
+    a.sheet([low.clone(), high.clone()], small((0.0, y, eaves - 6.0)), 1.0) { _, _ => carving.Skin { color } }
+    for i in 0..4u64 { a.tube([low[i], high[i]], 0.12 * SMALLER, carving.blend(color, TRIM, 0.3), 6) }
+    a.tube([high[0], high[1]], 0.14 * SMALLER, carving.blend(color, TRIM, 0.3), 6)
+    block(mut a, (wide + 0.7, deep + 0.7, 0.3), (0.0, y, eaves - 0.3), TRIM)
+}
+
+fn bays(mut a: carving.Carver, half: f64, front: f64, back: f64, count: u64, window: (f64, f64, f64), buttress: f64, color: u32) {
+    let (z, wide, tall) = window
+    for s in SIDES { within(mut a, 0.0, 0.0, s * UP) { mut a =>
+        for i in 0..count {
+            let step = (back - front) / count.to_f64()
+            lancet(mut a, s * (front + (i.to_f64() + 0.5) * step), -half, z, wide, tall)
+            if buttress == 0.0 { continue }
+            let x = s * (front + i.to_f64() * step)
+            block(mut a, (0.7, 1.1, buttress * 0.6), (x, -half - 0.5, 0.0), color)
+            block(mut a, (0.7, 0.7, buttress), (x, -half - 0.3, 0.0), color)
+            for (out, top) in [(0.5f64, buttress * 0.6), (0.3, buttress)] { block(mut a, (0.85, if out > 0.4 { 1.2 } else { 0.85 }, 0.16), (x, -half - out, top), TRIM) }
+        }
+    } }
+}
+
+fn pinnacles(mut a: carving.Carver, x: f64, y: f64, half: f64, z: f64, tall: f64) {
+    for sx in SIDES { for sy in SIDES { within(mut a, x + sx * half, y + sy * half, PI / 4.0) { mut a =>
+        spun(mut a, [(0.4, z), (0.4, z + tall * 0.4), (0.52, z + tall * 0.42), (0.02, z + tall)], 0.0, 0.0, TRIM, 4)
+        a.ball(0.12 * SMALLER, small((0.0, 0.0, z + tall)), GILT, 1, look: .Chrome)
+    } } }
+}
+
+fn casement(mut a: carving.Carver, x: f64, y: f64, z: f64, wide: f64, tall: f64) {
+    block(mut a, (wide + 0.24, 0.16, tall + 0.24), (x, y - 0.02, z - 0.12), TRIM)
+    block(mut a, (wide, 0.06, tall), (x, y - 0.1, z), GLAZED, look: .Gloss)
+    block(mut a, (0.07, 0.08, tall), (x, y - 0.12, z), TRIM, PLAIN)
+    block(mut a, (wide, 0.08, 0.07), (x, y - 0.12, z + tall * 0.6), TRIM, PLAIN)
+    block(mut a, (wide + 0.4, 0.34, 0.12), (x, y - 0.12, z - 0.22), TRIM)
+}

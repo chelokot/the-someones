@@ -1,0 +1,155 @@
+namespace vehicles
+
+const ROBOT_ORANGE: u32 = 0xe0703a
+const TEAL: u32 = 0x74f0dc
+const TUB_LINING: u32 = 0xe9d9b8
+const LINING: f64 = 0.03
+const TWO_TONE: f64 = 0.64
+
+fn Body.tub(mut b: Body, floor: f64) {
+    let (cowl, boot) = (b.cowl(), b.boot())
+    let cuts: Vec<f64> = [cowl]
+    for arch in b.arches {
+        for edge in [arch.at + arch.radius, arch.at - arch.radius] {
+            if edge < cowl && edge > boot { cuts.push(edge) }
+        }
+    }
+    cuts.push(boot)
+    for i in 1..cuts.len() { b.tub_between(cuts[i - 1], cuts[i], floor) }
+    b.mirrored { mut b =>
+        for end in [cowl, boot] {
+            let deck = follow(b.shape.deck, end)
+            b.a.box((b.rim_at(end).0 * 2.0, 0.05, deck - floor), spot(end, 0.0, (deck + floor) / 2.0), TUB_LINING)
+        }
+        b.a.tube(b.rim(cowl, boot), 0.026, ROBOT_ORANGE, 5)
+    }
+}
+
+fn Body.rim(b: Body, from: f64, to: f64) -> Vec<(f64, f64, f64)> { [b.rim_at(ahead) for ahead in steps(((from - to) / 0.3).ceil().to_u64(), from, to)] }
+
+fn Body.tub_between(mut b: Body, from: f64, to: f64, floor: f64) {
+    let middle = (from + to) / 2.0
+    let rim = b.rim(from, to)
+    let arch = b.arches.find { arch => (arch.at - middle).abs() < arch.radius }
+    let base = if arch is .Some(over) { over.up + over.radius + LINING } else { floor }
+    let reach = b.half - if arch.is_some() { WELL_DEPTH + LINING } else { 0.08 }
+    b.mirrored { mut b =>
+        b.a.sheet([rim.clone(), [(side - LINING, y, base) for (side, y, _) in rim]], spot(middle, b.half * 9.0, floor), 42.0) { _, _ => plain(TUB_LINING) }
+        b.a.box((reach * 2.0, from - to, 0.03), spot(middle, 0.0, floor), 0x4d5a78)
+        if arch.is_some() {
+            let width = b.rim_at(middle).0 - reach
+            b.a.box((width, from - to, LINING), spot(middle, reach + width / 2.0, base), TUB_LINING)
+            b.a.box((LINING, from - to, base - floor), spot(middle, reach, (base + floor) / 2.0), TUB_LINING)
+            for end in [from, to] { b.a.box((width, LINING, base - floor), spot(end, reach + width / 2.0, (base + floor) / 2.0), TUB_LINING) }
+        }
+    }
+}
+
+fn antenna(mut a: carving.Carver, foot: (f64, f64, f64), height: f64, lean: f64) {
+    let tip = (foot.0, foot.1 + lean, foot.2 + height)
+    a.tube([foot, (foot.0, foot.1 + lean * 0.35, foot.2 + height * 0.55), tip], 0.011, CHROME.color, 4, look: .Chrome)
+    a.ball(0.055, tip, TEAL, 2, look: .Glow)
+}
+
+fn Body.autopilot(mut b: Body) {
+    let cowl = b.cowl()
+    let up = follow(b.shape.deck, cowl) + b.shape.crown
+    b.a.box((b.rim_at(cowl).0 * 2.0 - 0.06, 0.2, 0.16), spot(cowl - 0.06, 0.0, up - 0.07), ROBOT_ORANGE, bevel: 0.06)
+    b.a.at(spot(cowl - 0.12, 0.0, up + 0.07), (0.24, 0.0, 0.0)) { mut a =>
+        a.box((0.42, 0.06, 0.2), FLAT, DARK.color, bevel: 0.028, look: .Gloss)
+        for s in SIDES { a.box((0.045, 0.012, 0.08), (s * 0.075, 0.032, 0.01), TEAL, bevel: 0.005, look: .Glow) }
+    }
+}
+
+fn Body.checks(mut b: Body, from: f64, to: f64, up: f64, cell: (f64, f64), color: u32) {
+    let (long, tall) = cell
+    b.mirrored { mut b =>
+        for i in 0..((from - to) / long).floor().to_u64() {
+            let at = b.flank(from - (i.to_f64() + 0.5) * long, up + (if i % 2 == 0 { tall } else { -tall }) / 2.0)
+            b.a.box((0.012, long, tall), at, color)
+        }
+    }
+}
+
+fn Body.smile(mut b: Body, half: f64, up: f64, curl: f64) {
+    b.a.tube([b.face(.Nose, side, up + curl * (side / half) * (side / half), 0.012) for side in steps(8, -half, half)], 0.02, CHROME.color, 5, look: .Chrome)
+}
+
+fn open_robot(make: Make, shape: Shape, gap: f64, floor: f64, seating: Seating, dress: (mut Body) -> ()) -> Vehicle {
+    let b = Body.new(39, 0.5, make.size, shape, make.arches(gap, 9.0))
+    b.tub(floor)
+    b.windscreen()
+    dress(mut b)
+    for i in 0..make.seats.len() / 2 { row_of_seats(mut b.a, seating, make.seats[i * 2].ahead, i > 0) }
+    b.autopilot()
+    finished(make, move b, [])
+}
+
+fn robot_cab(make: Make) -> Vehicle {
+    let shape = Shape {
+        nose: Corner { depth: 0.52, square: 2.6 }, tail: Corner { depth: 0.46, square: 2.8 },
+        waist: [(-1.99, 0.92), (-0.8, 1.0), (0.7, 1.0), (1.99, 0.88)],
+        deck: [(-1.99, 0.66), (-1.7, 0.82), (-1.32, 0.93), (-0.95, 0.88), (-0.55, 0.75), (0.3, 0.73), (0.62, 0.84), (0.8, 0.9), (1.3, 0.86), (1.7, 0.75), (1.99, 0.58)],
+        sill: [(-1.99, 0.32), (-1.5, 0.24), (1.4, 0.22), (1.99, 0.3)],
+        rails: [rail for rail in FLARED], crown: 0.06, coat: .TwoTone,
+        foot: Hoop { front: 0.98, rear: -1.42, half: 0.93, half_rear: 0.89, bow: Corner { depth: 0.2, square: 3.0 }, stern: Corner { depth: 0.1, square: 3.0 } },
+        top: Hoop { front: 0.64, rear: -1.3, half: 0.78, half_rear: 0.76, bow: Corner { depth: 0.16, square: 3.0 }, stern: Corner { depth: 0.1, square: 3.0 } },
+        cant: [(-1.0, 1.36), (1.0, 1.36)], windscreen: 0.8,
+    }
+    open_robot(make, shape, 0.05, 0.36, seating(make, 0.56, 0.42, ROBOT_ORANGE)) { mut b =>
+        b.headlamps(0.52, 0.64, 0.14, 0.03)
+        b.indicators(.Nose, 0.6, 0.41, 0.045)
+        b.tail_lamps(0.62, 0.62, 0.06)
+        b.indicators(.Tail, 0.62, 0.48, 0.045)
+        b.smile(0.3, 0.44, 0.09)
+        b.band(.Nose, 0.27, 0.35, 0.07, 0.05, CHROME, 0.94)
+        b.band(.Tail, 0.29, 0.37, 0.07, 0.05, CHROME, 0.94)
+        b.slats(.Tail, 0.34, 0.5, 0.64, 4)
+        b.plate(.Tail, 0.42, 0.03)
+        b.tone_seam(0.78, 0.014)
+        b.checks(0.72, -0.72, 0.41, (0.09, 0.09), ROBOT_ORANGE)
+        antenna(mut b.a, spot(-1.55, 0.6, 0.86), 0.82, 0.16)
+    }
+}
+
+fn Body.tone_seam(mut b: Body, reach: f64, radius: f64) {
+    let (sill, deck) = (b.shape.sill.clone(), b.shape.deck.clone())
+    b.strip(reach, -reach, radius, CHROME, 8) { ahead => mix(follow(sill, ahead), follow(deck, ahead), TWO_TONE) }
+}
+
+fn robot_bus(make: Make) -> Vehicle {
+    let shape = Shape {
+        nose: Corner { depth: 0.8, square: 2.8 }, tail: Corner { depth: 0.55, square: 3.0 },
+        waist: [(-3.7, 0.93), (-2.5, 1.0), (2.2, 1.0), (3.7, 0.92)],
+        deck: [(-3.7, 1.14), (-3.35, 1.32), (-2.9, 1.36), (2.2, 1.34), (2.75, 1.44), (3.2, 1.38), (3.7, 1.12)],
+        sill: [(-3.7, 0.42), (-2.9, 0.34), (3.0, 0.34), (3.7, 0.42)],
+        rails: [rail for rail in FLARED], crown: 0.06, coat: .TwoTone,
+        foot: Hoop { front: 3.05, rear: -3.45, half: 1.15, half_rear: 1.12, bow: Corner { depth: 0.35, square: 3.0 }, stern: Corner { depth: 0.12, square: 4.0 } },
+        top: Hoop { front: 2.74, rear: -3.3, half: 1.0, half_rear: 1.0, bow: Corner { depth: 0.3, square: 3.0 }, stern: Corner { depth: 0.1, square: 4.0 } },
+        cant: [(-3.0, 2.14), (3.0, 2.14)], windscreen: 0.86,
+    }
+    let seating = Seating { hip: 1.04, side: 0.0, width: 2.06, back: 0.46, color: ROBOT_ORANGE }
+    open_robot(make, shape, 0.06, 0.6, seating) { mut b =>
+        b.headlamps(0.64, 0.86, 0.17, 0.03)
+        b.indicators(.Nose, 0.78, 0.6, 0.055)
+        b.tail_lamps(0.8, 0.82, 0.075)
+        b.indicators(.Tail, 0.8, 0.64, 0.055)
+        b.slats(.Nose, 0.34, 0.68, 0.98, 5)
+        b.smile(0.42, 0.56, 0.05)
+        b.band(.Nose, 0.38, 0.5, 0.08, 0.1, CHROME, 0.94)
+        b.band(.Tail, 0.38, 0.5, 0.08, 0.1, CHROME, 0.94)
+        b.slats(.Tail, 0.5, 0.62, 0.86, 5)
+        b.plate(.Tail, 0.96, 0.03)
+        b.tone_seam(1.64, 0.02)
+        b.checks(1.5, -1.5, 0.72, (0.15, 0.15), ROBOT_ORANGE)
+        b.a.tube([b.screen_point(0.0, v) for v in [0.0f64, 0.5, 1.0]], 0.018, CHROME.color, 4, look: .Chrome)
+        b.a.at(spot(2.55, 0.0, 2.28), (0.1, 0.0, 0.0)) { mut a =>
+            a.box((1.5, 0.14, 0.32), FLAT, DARK.color, bevel: 0.05)
+            a.print("ROBOTS", 0.16, (0.0, -0.073, 0.0), TEAL, FLAT, 0.013)
+        }
+        b.a.mirrored { mut a =>
+            a.tube([spot(2.62, 0.62, 2.1), spot(2.56, 0.62, 2.2)], 0.02, CHROME.color, 6, look: .Chrome)
+            antenna(mut a, spot(2.5, 0.66, 2.42), 0.42, 0.1)
+        }
+    }
+}

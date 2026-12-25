@@ -1,0 +1,164 @@
+namespace quarters
+
+pub const PARK: Quad = Quad { x0: WI + WALK_WIDTH, x1: 51.85, z0: NI + WALK_WIDTH, z1: SI - WALK_WIDTH }
+pub const POND: (f64, f64, f64, f64) = (8.0, 24.0, 7.6, 4.8)
+pub const MOORING: (f64, f64, f64) = (37.0, 2.5, 3.2)
+const PLAZA: (f64, f64, f64) = (24.0, 14.0, 4.6)
+const GLADE: (f64, f64, f64) = (14.5, -0.6, 2.8)
+const LOOKOUT_SPOT: (f64, f64, f64) = (21.6, 27.5, 1.9)
+const TERRACE: Quad = Quad { x0: 3.0, x1: 12.0, z0: 5.2, z1: 10.6 }
+const BOULES: Quad = Quad { x0: -2.6, x1: 0.0, z0: -1.6, z1: 7.0 }
+const LAWN: Quad = Quad { x0: 29.6, x1: 43.0, z0: 18.6, z1: 31.0 }
+const ALLOTMENT: Quad = Quad { x0: 21.4, x1: 29.0, z0: -3.6, z1: 3.4 }
+const BY_FENCE: f64 = EAST_EDGE - 2.2
+const BROAD: f64 = 2.0
+const NARROW: f64 = 1.5
+const WILD: [str; 9] = ["grand_oak", "maple", "linden", "birch", "birch_gold", "cherry", "plane", "oak_a", "robinia"]
+const LOW: [str; 8] = ["bush_a", "hydrangea", "dogwood", "echinacea", "feather_reed", "allium", "yarrow", "salvia"]
+
+pub struct Walk { pub track: streets.Track, pub wide: f64 }
+
+fn corner(x: f64, z: f64, radius: f64 = 0.0) -> streets.Corner { streets.Corner { x, z, radius } }
+
+pub fn park_walks() -> Vec<Walk> {
+    let lines: Vec<(f64, Vec<streets.Corner>)> = [
+        (BROAD, [corner(-6.0, 14.0), corner(-6.0, -6.0, 9.0), corner(46.0, -6.0, 9.0), corner(46.0, 34.0, 9.0), corner(-6.0, 34.0, 9.0), corner(-6.0, 14.0)]),
+        (BROAD, [corner(PARK.x0, 14.0), corner(PLAZA.0 - PLAZA.2 + 0.3, 14.0)]),
+        (BROAD, [corner(PLAZA.0 + PLAZA.2 - 0.3, 14.0), corner(PARK.x1, 14.0)]),
+        (BROAD, [corner(3.375, PARK.z0), corner(3.375, -6.0)]),
+        (BROAD, [corner(33.6, PARK.z1), corner(33.6, 34.0)]),
+        (NARROW, [corner(33.6, 34.0), corner(27.0, 24.0, 7.0), corner(PLAZA.0, PLAZA.1 + PLAZA.2 - 0.3)]),
+        (NARROW, [corner(PLAZA.0, PLAZA.1 - PLAZA.2 + 0.3), corner(18.4, 4.6, 5.0), corner(18.4, -6.0)]),
+        (NARROW, [corner(18.4, -0.6), corner(GLADE.0 + GLADE.2 - 0.6, GLADE.1)]),
+        (NARROW, [corner(LOOKOUT_SPOT.0 + 1.6, LOOKOUT_SPOT.1), corner(27.6, 26.4)]),
+        (NARROW, [corner(MOORING.0, MOORING.1 + MOORING.2 - 0.6), corner(MOORING.0, 14.0)]),
+        (NARROW, [corner(1.4, 14.0), corner(1.4, 1.6, 1.2), corner(BOULES.x1, 1.6)]),
+        (NARROW, [corner(7.5, 14.0), corner(7.5, TERRACE.z1)]),
+        (NARROW, [corner(18.4, 0.4), corner(ALLOTMENT.x0, 0.4)]),
+        (NARROW, [corner(PARK.x1, 14.0), corner(BY_FENCE, 14.0)]),
+        (NARROW, [corner(BY_FENCE, PARK.z0), corner(BY_FENCE, PARK.z1)]),
+    ]
+    [Walk { track: streets.Track.new(corners), wide } for (wide, corners) in lines]
+}
+
+pub fn pond_shore() -> Vec<(f64, f64)> {
+    [{
+        let turn = i.to_f64() / 48.0 * carving.PI * 2.0
+        let reach = 1.0 + 0.09 * ((turn * 2.0 + 0.8).sin() * 0.6 + (turn * 3.0 + 1.84).sin() * 0.4)
+        (POND.0 + turn.cos() * POND.2 * reach, POND.1 + turn.sin() * POND.3 * reach)
+    } for i in 0..48u64]
+}
+
+fn disc(x: f64, z: f64, radius: f64) -> Shape {
+    .Strip([(x + (i.to_f64() / 16.0 * carving.PI).cos() * radius, z - (i.to_f64() / 16.0 * carving.PI).sin() * radius) for i in 0..17u64], [(x + (i.to_f64() / 16.0 * carving.PI).cos() * radius, z + (i.to_f64() / 16.0 * carving.PI).sin() * radius) for i in 0..17u64])
+}
+
+fn is_off(walks: [Walk], x: f64, z: f64, room: f64) -> bool { walks.all { walk => walk.track.at(walk.track.nearest(x, z)).away(x, z) >= walk.wide / 2.0 + room } }
+
+fn Plan.has_room(p: Plan, walks: [Walk], x: f64, z: f64, room: f64) -> bool {
+    let (px, pz) = ((x - POND.0) / (POND.2 + room), (z - POND.1) / (POND.3 + room))
+    if px * px + pz * pz < 1.2 { return false }
+    for (cx, cz, radius) in [PLAZA, GLADE, LOOKOUT_SPOT, (MOORING.0, MOORING.1, MOORING.2 + 2.6)] { if distance((x, z), (cx, cz)) < radius + room { return false } }
+    for q in [TERRACE, BOULES, LAWN, ALLOTMENT] { if quad(q.x0 - room, q.x1 + room, q.z0 - room, q.z1 + room).holds(x, z) { return false } }
+    if (x - 7.5).abs() < 2.0 + room && z > 2.0 - room && z < TERRACE.z0 { return false }
+    is_off(walks, x, z, room) && p.things.all { thing => !PARK.holds(thing.at.x, thing.at.z) || thing.at.away(x, z) > room }
+}
+
+fn Plan.lay_park(mut p: Plan) {
+    let walks = park_walks()
+    p.dice = carving.Dice.new(411)
+    p.area(.Lawn, PARK, GROUND)
+    for walk in walks {
+        p.areas.push(Area { cover: .Gravel, shape: beside_track(walk.track, 0.0, walk.track.long, -walk.wide / 2.0, walk.wide / 2.0), up: GROUND + 0.025 })
+        p.walks.push(walk.clone())
+    }
+    let shore = pond_shore()
+    p.areas.push(Area { cover: .Water, shape: .Strip([shore[(48 - i) % 48] for i in 0..25u64], [shore[i] for i in 0..25u64]), up: GROUND + 0.03 })
+    for (cover, (x, z, radius)) in [(Cover.Brick, PLAZA), (Cover.Sand, GLADE), (Cover.Gravel, LOOKOUT_SPOT), (Cover.Gravel, MOORING)] { p.areas.push(Area { cover, shape: disc(x, z, radius), up: GROUND + 0.035 }) }
+    p.area(.Deck, TERRACE, GROUND + 0.08)
+    p.area(.Sand, BOULES, GROUND + 0.04)
+    p.area(.Soil, ALLOTMENT, GROUND + 0.02)
+    p.furnish_park()
+    p.furnish_pond(shore)
+    p.light_walks(walks)
+    p.plant_park(walks)
+    p.plant_orchard()
+}
+
+fn Plan.furnish_park(mut p: Plan) {
+    p.put("round_bed", PLAZA.0, PLAZA.1, 0.0, 1.3)
+    for k in 0..4u64 {
+        let turn = (k.to_f64() + 0.5) * EAST
+        p.put("bench", PLAZA.0 + turn.sin() * 3.7, PLAZA.1 + turn.cos() * 3.7, turn + NORTH)
+    }
+    p.set_out((TERRACE.x0 + TERRACE.x1) / 2.0, TERRACE.z0, [
+        ("picnic_table", -3.0, 2.1, -0.09, 1.0), ("picnic_table", 0.0, 2.1, 0.0, 1.0), ("picnic_table", 3.0, 2.1, 0.09, 1.0), ("parasol", -3.0, 2.1, 1.0, 1.0), ("parasol", 3.0, 2.1, 2.0, 1.0),
+        ("planter", -3.0, 4.7, 0.0, 1.0), ("planter", 3.0, 4.7, 0.0, 1.0), ("food_truck", 0.6, -2.2, 0.0, 1.0),
+    ])
+    p.set_out(BOULES.x1, BOULES.z1, [("boule_rack", 0.6, -1.4, WEST, 1.0), ("bench", -3.5, -4.3, EAST, 1.0)])
+    p.set_out(GLADE.0, GLADE.1, [("bird_bath", 0.0, 0.0, 0.0, 1.0), ("deck_chair", -1.35, 1.45, NORTH + 0.35, 1.0), ("deck_chair", 1.35, 1.45, NORTH - 0.35, 1.0), ("book_box", 0.0, 2.3, NORTH, 1.0), ("log_seat", -2.1, -1.2, 1.0, 1.0)])
+    for i in 0..5u64 {
+        let turn = NORTH + (i.to_f64() - 2.0) * 0.42
+        p.put("hedge", GLADE.0 + turn.sin() * 3.5, GLADE.1 + turn.cos() * 3.5, turn, 0.85)
+    }
+    p.set_out(LOOKOUT_SPOT.0, LOOKOUT_SPOT.1, [("coin_telescope", -0.9, -0.6, WEST, 1.0), ("bench", 0.2, 1.2, NORTH, 1.0)])
+    p.set_out(MOORING.0, MOORING.1, [("balloon", 0.0, 0.0, 0.0, 1.0), ("bench", 4.4, 2.6, WEST, 1.0), ("notice_board", -2.0, 5.4, 0.3, 1.0)])
+    p.set_out(LAWN.x0, LAWN.z0, [("picnic_blanket", 4.0, 4.0, 0.4, 1.0), ("picnic_blanket", 9.6, 7.6, 1.9, 1.0), ("picnic_table", 8.0, 1.8, 0.2, 1.0)])
+    for i in 0..4u64 { p.put("vegetable_bed", ALLOTMENT.x0 + 1.6 + (i % 2).to_f64() * 3.2, ALLOTMENT.z0 + 1.6 + (i / 2).to_f64() * 3.4) }
+    p.set_out(ALLOTMENT.x1, ALLOTMENT.z0, [("compost_bin", -0.7, 1.2, WEST, 1.0), ("tool_rack", -0.6, 3.4, WEST, 1.0), ("wheelbarrow", -1.4, 5.6, 2.5, 1.0)])
+    for i in 0..4u64 { p.put(if i % 2 == 0 { "cherry" } else { "robinia" }, LAWN.x1 - 1.0 - i.to_f64() * 0.3, LAWN.z0 + 1.6 + i.to_f64() * 3.3 + 0.6, i.to_f64(), 0.8) }
+    p.park_bikes(PARK.x0 + 1.2, 10.6, EAST)
+    for (x, z, turn) in [(PARK.x0 + 0.4, 14.0f64, EAST), (PARK.x1 - 0.4, 14.0, EAST), (3.375, PARK.z0 + 0.4, 0.0f64), (33.6, PARK.z1 - 0.4, 0.0)] { p.put("park_gate", x, z, turn) }
+    for (from, to) in [
+        ((PARK.x0, PARK.z0), (1.6f64, PARK.z0)), ((5.2, PARK.z0), (PARK.x1, PARK.z0)), ((PARK.x1, PARK.z0), (PARK.x1, 12.2)), ((PARK.x1, 15.8), (PARK.x1, PARK.z1)),
+        ((PARK.x1, PARK.z1), (35.4, PARK.z1)), ((31.8, PARK.z1), (PARK.x0, PARK.z1)), ((PARK.x0, PARK.z1), (PARK.x0, 15.8)), ((PARK.x0, 12.2), (PARK.x0, PARK.z0)),
+    ] { p.panels("railing", from, to, 2.4) }
+}
+
+fn Plan.furnish_pond(mut p: Plan, shore: [(f64, f64)]) {
+    for i in 0..24u64 {
+        let turn = i.to_f64() / 24.0 * carving.PI * 2.0
+        let (x, z) = between((POND.0, POND.1), shore[i * 2], 1.05)
+        if turn.sin() < -0.75 { continue }
+        let name = if turn.sin() > 0.3 && i % 3 != 0 { "reeds" } else if i % 2 == 0 { "rocks_a" } else { "rocks_b" }
+        p.put(name, x, z, turn * 3.0, if name == "reeds" { 1.1 } else { 0.5 + p.dice.roll() * 0.4 })
+    }
+    p.set_out(POND.0, POND.1, [("lily", -4.2, 1.6, 0.4, 1.2), ("lily", 4.0, 1.9, 2.4, 1.0), ("lily", 1.0, 2.8, 4.4, 1.1), ("jetty", 0.0, -5.4, 0.0, 1.0), ("bench", -4.6, -6.6, 0.0, 1.0), ("bench", 4.6, -6.6, 0.0, 1.0), ("duck_feed", 2.0, -6.6, NORTH, 1.0), ("willow", -10.0, 3.6, 0.0, 0.9)])
+}
+
+fn Plan.light_walks(mut p: Plan, walks: [Walk]) {
+    for walk in walks {
+        if walk.wide != BROAD { continue }
+        for i in 0..(walk.track.long / 10.0).floor().to_u64() {
+            let at = walk.track.at(5.0 + i.to_f64() * 10.0)
+            let side: f64 = if i % 2 == 0 { 1.0 } else { -1.0 }
+            let (lamp, bench) = (at.moved(side * (BROAD / 2.0 + 0.45), 0.0), at.moved(side * (BROAD / 2.0 + 0.75), 2.2))
+            if is_off(walks, lamp.x, lamp.z, 0.2) { p.lamp(lamp.x, lamp.z, at.yaw) }
+            if i % 3 == 1 && p.has_room(walks, bench.x, bench.z, 0.7) { p.put("bench", bench.x, bench.z, at.yaw - side * EAST) }
+            if i % 9 == 4 && p.has_room(walks, bench.x, bench.z, 0.3) {
+                let bin = at.moved(side * (BROAD / 2.0 + 0.6), 4.0)
+                p.put("litter_bin", bin.x, bin.z, at.yaw)
+            }
+        }
+    }
+}
+
+fn Plan.plant_park(mut p: Plan, walks: [Walk]) {
+    for (names, tries, room, apart) in [(WILD[..], 500u64, 1.9f64, 3.6f64), (LOW[..], 700, 0.8, 0.8)] {
+        for _ in 0..tries {
+            let (x, z) = (PARK.x0 + 1.2 + p.dice.roll() * (PARK.x1 - PARK.x0 - 2.4), PARK.z0 + 1.2 + p.dice.roll() * (PARK.z1 - PARK.z0 - 2.4))
+            let name = p.pick(names)
+            let (turn, scale) = (p.dice.roll() * 6.0, 0.8 + p.dice.roll() * 0.35)
+            if p.has_room(walks, x, z, room) && p.things.all({ thing => thing.at.away(x, z) > apart || !names.any({ kin => kin == thing.name }) }) { p.put(name, x, z, turn, scale) }
+        }
+    }
+}
+
+fn Plan.plant_orchard(mut p: Plan) {
+    for i in 0..33u64 {
+        let (x, z) = (PARK.x1 + 3.4 + (i % 3).to_f64() * 4.1, PARK.z0 + 3.0 + (i / 3).to_f64() * 4.5)
+        if (z - 14.0).abs() < 2.4 { continue }
+        p.put(["cherry", "robinia", "cherry", "birch"][(i + i / 3) % 4], x, z, i.to_f64() * 1.7, 0.72 + (i % 4).to_f64() * 0.04)
+        p.put(LOW[i % 8], x + 1.9, z + 1.6, i.to_f64(), 0.9)
+    }
+}

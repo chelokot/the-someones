@@ -1,0 +1,139 @@
+namespace streets
+
+const LONGEST_DELAY: u64 = 6000
+const MOST_DELAYS: u64 = 16
+const FAR_OFF: f64 = 16.0
+
+struct Delayed { trip: Trip, starts: u64, moments: Vec<Moment> }
+
+struct Live { trip: Trip, starts: u64, mover: Mover, log: Running, is_gone: bool = false }
+
+struct Outcome { moments: Vec<Moment>, delays: Vec<Delayed> }
+
+fn read_until(moments: [Moment], starts: u64, millis: u64) -> Option<Reading> {
+    if moments.len() > 1 && millis >= starts && millis - starts < (moments.len() - 1) * SAMPLE_MILLIS { .Some(read(moments, millis - starts)) } else { .None }
+}
+
+fn Timetable.runs(t: Timetable, millis: u64, fares: [Fare]) -> Vec<(Trip, Reading)> {
+    let runs = t.underway(millis)
+    for fare in fares {
+        for delayed in fare.delays {
+            if delayed.starts > millis { continue }
+            runs.retain { run => run.0 != delayed.trip }
+            if read_until(delayed.moments, delayed.starts, millis) is .Some(now) { runs.push((delayed.trip, now)) }
+        }
+    }
+    runs
+}
+
+fn Timetable.reading(t: Timetable, trip: Trip, millis: u64, fares: [Fare]) -> Option<Reading> {
+    for i in 0..fares.len() {
+        let fare: view Fare = fares[fares.len() - 1 - i]
+        if fare.trip == trip { return fare.now(millis) }
+        for delayed in fare.delays { if delayed.trip == trip && delayed.starts <= millis { return read_until(delayed.moments, delayed.starts, millis) } }
+    }
+    .Some(read(t.trips[trip.trip], t.since(trip, millis)?))
+}
+
+fn Timetable.arrives(t: Timetable, trip: Trip, call: u64, fares: [Fare]) -> Option<u64> {
+    let comes = t.leaves(trip.trip) + trip.run * PERIOD_MILLIS + arrival(t.trips[trip.trip], call)?
+    for fare in fares {
+        for delayed in fare.delays { if delayed.trip == trip && arrival(delayed.moments, call) is .Some(late) && delayed.moments[0].called.to_u64() <= call { comes = delayed.starts + PERIOD_MILLIS + late } }
+    }
+    .Some(comes)
+}
+
+fn Timetable.cast_of(t: Timetable, trip: Trip) -> view Cast { t.casts[if trip.trip < t.trips.len() { t.services[trip.trip].cast } else { CAB }] }
+
+fn Timetable.keeps_time(t: Timetable, trip: Trip) -> bool { trip.trip == t.trips.len() || t.services[trip.trip].cast == BAKERY_VAN }
+
+fn Timetable.mover(t: Timetable, id: u64, trip: Trip, route: u64, now: Reading) -> Mover {
+    Mover { id, route, build: t.cast_of(trip).build, at: now.at, speed: now.speed, granted: now.granted, called: now.called, stood: now.stood, segment: t.road.routes[route].segment_at(now.at), is_berthed: trip.trip == t.trips.len() && now.stood > 0.0 }
+}
+
+fn Road.is_held_up(r: Road, me: Mover, granted: u64, live: u64, seconds: f64) -> bool {
+    if me.stood > 0.0 { return false }
+    let gate: Option<Gate> = if me.granted > granted { r.gate_inside(me) } else { .None }
+    for i in 0..live {
+        let other = r.movers[i]
+        if other.is_berthed { continue }
+        if gate is .Some(gate) && r.is_in_the_way(me, gate, other, light(gate.axis, seconds), seconds) { return true }
+        let Option.Some(spot) = r.where_is(other, me.route) else { continue }
+        let lead = Lead { room: spot - me.at - me.lengths(other), speed: other.speed }
+        if spot > me.at && lead.room < me.needs(lead) && !r.is_passable(me, other, spot - me.at) { return true }
+    }
+    false
+}
+
+fn Timetable.is_struck(t: Timetable, trips: [Trip], asides: [f64], live: u64, berths: [Berth]) -> bool {
+    let spots = [t.road.routes[m.route].track.at(m.at) for m in t.road.movers]
+    for i in 0..live {
+        let blocks: Vec<vehicles.Block> = []
+        for k in i + 1..trips.len() {
+            if (spots[i].x - spots[k].x).abs() + (spots[i].z - spots[k].z).abs() > FAR_OFF { continue }
+            if blocks.is_empty() { blocks = t.blocks(trips[i], t.road.movers[i], asides[i], berths) }
+            for theirs in t.blocks(trips[k], t.road.movers[k], asides[k], berths) { if blocks.any({ mine => mine.touches(theirs) }) { return true } }
+        }
+    }
+    false
+}
+
+fn Timetable.blocks(t: Timetable, trip: Trip, m: Mover, aside: f64, berths: [Berth]) -> Vec<vehicles.Block> {
+    let way = if trip.trip == t.trips.len() { 0.0 } else { t.road.makes_way(m.route, m.build, m.at, aside, berths) }
+    t.cast_of(trip).blocks(t.road.routes[m.route], m.at, aside + way)
+}
+
+fn Timetable.play(mut t: Timetable, cab: Mover, trip: Trip, kerbs: [Kerb], starts: u64, fares: [Fare]) -> Option<Outcome> {
+    let live: Vec<Live> = [Live { trip, starts, mover: cab, log: Running { id: 0, departure: 0, is_logged: true } }]
+    let known = t.road.routes.len() - 1 - fares.len()
+    for tick in 0..LONGEST_DELAY {
+        let now = starts + tick * 100
+        let (seconds, is_sampled) = (now.to_f64() / 1000.0, tick % TICKS_PER_SAMPLE == 0)
+        let going = [i for i in 0..live.len() if !live[i].is_gone]
+        if going.is_empty() { return .Some(Outcome { moments: live[0].log.log.clone(), delays: [Delayed { trip: live[i].trip, starts: live[i].starts, moments: live[i].log.log.clone() } for i in 1..live.len()] }) }
+        if live.len() > MOST_DELAYS { return .None }
+        let runs = t.runs(now, fares)
+        runs.retain { run => !live.any { each => each.trip == run.0 } }
+        t.road.movers = [live[i].mover for i in going]
+        for run in runs { t.road.movers.push(t.mover(1 + fares.len() + run.0.trip * 2 + run.0.run % 2, run.0, t.services[run.0.trip].route, run.1)) }
+        for i in 0..fares.len() {
+            let Option.Some(there) = fares[i].now(now) else { continue }
+            t.road.movers.push(t.mover(1 + i, fares[i].trip, known + i, there))
+            runs.push((fares[i].trip, there))
+        }
+        if tick == 0 && cab.stood == 0.0 {
+            if t.road.traffic(cab).any({ lead => lead.room < ENTRY_ROOM }) { return .None }
+            t.road.movers[0] = t.road.enters(0, cab.route, cab.build)
+        }
+        for k in 0..going.len() {
+            t.road.advance(k, seconds, TICK)
+            let mover = t.road.movers[k]
+            if going[k] == 0 { mover.is_berthed = mover.stood > 0.0 }
+            t.road.movers[k] = mover
+            live[going[k]].mover = mover
+            if is_sampled { live[going[k]].log.logs(t.road, mover) }
+            live[going[k]].is_gone = mover.at >= t.road.routes[mover.route].track.long
+        }
+        if is_sampled {
+            let (trips, asides) = ([live[i].trip for i in going], [live[i].log.aside for i in going])
+            for run in runs {
+                trips.push(run.0)
+                asides.push(run.1.aside)
+            }
+            let around = berths(fares, now)
+            if t.road.routes[cab.route].berth(live[0].mover.at, kerbs) is .Some(berth) { around.push(berth) }
+            if t.is_struck(trips, asides, going.len(), around) { return .None }
+        }
+        for i in 0..runs.len() {
+            let (trip, there) = runs[i].clone()
+            let me = t.road.movers[going.len() + i]
+            let granted = if now > starts && t.reading(trip, now - 100, fares) is .Some(before) { before.granted } else { me.granted }
+            if !t.road.is_held_up(me, granted, going.len(), seconds) { continue }
+            if t.keeps_time(trip) { return .None }
+            let log = Running { id: 0, departure: 0, is_logged: true, aside: there.aside }
+            if is_sampled { log.logs(t.road, me) }
+            live.push(Live { trip, starts: if is_sampled { now } else { now + 100 }, mover: Mover { granted: std.num.min(me.granted, granted), ..me }, log })
+        }
+    }
+    .None
+}

@@ -1,0 +1,71 @@
+namespace park
+
+const CHAIN: f64 = 1.8
+const REST: f64 = 0.004
+const LADDER: i64 = 2400
+const SITS_DOWN: i64 = 700
+const SLIDES: i64 = 1500
+const LANDS: i64 = 600
+const RUNGS: i64 = 6
+
+@derive(Copy, Eq, Show) pub enum Rope { Swing, Hammock }
+
+@derive(Copy) pub struct Carried { pub side: f64 = 0.0, pub ahead: f64 = 0.0, pub lift: f64 = 0.0, pub lean: f64 = 0.0 }
+
+@derive(Copy, Eq, Show) pub struct Swaying { pub sat: i64, pub left: Option<i64> = .None }
+
+fn Rope.nature(rope: Rope) -> (f64, f64, f64, f64) {
+    match rope {
+        .Swing => (pavement.SWING_BEAM, 0.5, (9.8 / CHAIN).sqrt(), 0.45),
+        .Hammock => (1.24, 0.17, 1.55, 0.9),
+    }
+}
+
+pub fn Rope.hangs_from(rope: Rope) -> f64 { rope.nature().0 }
+
+fn fades(since: i64, pace: f64) -> f64 { (-seconds(since) * pace).exp() }
+
+fn Rope.gathered(rope: Rope, swaying: Swaying, now: i64) -> f64 {
+    let (_, _, _, pace) = rope.nature()
+    match swaying.left {
+        .Some(left) if now > left => (1.0 - fades(left - swaying.sat, pace)) * fades(now - left, pace),
+        _ => 1.0 - fades(now - swaying.sat, pace),
+    }
+}
+
+pub fn Rope.is_still(rope: Rope, swaying: Swaying, now: i64) -> bool { swaying.left is .Some(_) && rope.gathered(swaying, now) < REST }
+
+pub fn Rope.angle(rope: Rope, swaying: Swaying, now: i64) -> f64 {
+    let (_, wide, speed, _) = rope.nature()
+    (seconds(now - swaying.sat) * speed).sin() * wide * rope.gathered(swaying, now)
+}
+
+pub fn Rope.carries(rope: Rope, angle: f64) -> Carried {
+    match rope {
+        .Swing => Carried { ahead: -angle.sin() * CHAIN, lift: (1.0 - angle.cos()) * CHAIN, lean: angle },
+        .Hammock => Carried { side: angle * 0.7 },
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum Slider { Climbing, Sitting, Sliding, Landed }
+
+@derive(Copy) pub struct Slid { pub by: Slider, pub ahead: f64, pub up: f64, pub lean: f64 = 0.0, pub is_over: bool = false }
+
+pub fn slide_down(since: i64) -> Slid {
+    if since < LADDER {
+        let step = seconds(since * RUNGS) / seconds(LADDER)
+        let up = step.floor() + smooth((step - step.floor()) * 1.6)
+        return Slid { by: .Climbing, ahead: -1.72 + up * 0.075, up: up * 1.52 / RUNGS.to_f64() }
+    }
+    let on_top = since - LADDER
+    if on_top < SITS_DOWN {
+        let share = smooth(seconds(on_top) / seconds(SITS_DOWN))
+        return Slid { by: .Sitting, ahead: -1.27 + share * 1.15, up: 1.52 }
+    }
+    let gone = seconds(on_top - SITS_DOWN) / seconds(SLIDES)
+    let share = (gone * gone).min(1.0)
+    let ((y, z), (next_y, next_z)) = (pavement.chute(share), pavement.chute((share + 0.02).min(1.02)))
+    if gone < 1.0 { return Slid { by: .Sliding, ahead: -y, up: z, lean: (z - next_z).atan2(y - next_y) } }
+    let stands = smooth(seconds(on_top - SITS_DOWN - SLIDES) / seconds(LANDS))
+    Slid { by: .Landed, ahead: -y + stands * 0.35, up: z * (1.0 - stands), is_over: on_top >= SITS_DOWN + SLIDES + LANDS }
+}

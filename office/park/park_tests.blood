@@ -1,0 +1,114 @@
+namespace park
+
+const START: i64 = 1798000000000
+const STEP: i64 = 50
+
+fn has_model(name: str) -> bool { pavement.model(name) is .Some(_) || carving.model(name) is .Some(_) }
+
+fn is_near(one: f64, other: f64, room: f64 = 0.001) -> bool { (one - other).abs() < room }
+
+fn fastest(flight: Flight) -> f64 {
+    let most = 0.0f64
+    for i in 0..2600i64 { most = most.max((flight.pose(START + (i + 1) * STEP).lift - flight.pose(START + i * STEP).lift).abs() / seconds(STEP)) }
+    most
+}
+
+test "the balloon goes up to the top, comes down by itself and never jerks" {
+    let flight = pull_cord(.None, START)
+    assert is_near([flight.pose(START + i * 1000).lift for i in 0..100i64].fold(0.0f64, { most, lift => most.max(lift) }), TOP)
+    assert flight.lands_at() == START + 99000 && flight.pose(flight.lands_at()).lift == 0.0
+    assert fastest(flight) < 2.2
+}
+
+test "a pull at the top brings everybody down earlier, on the way up it only roars" {
+    let flight = pull_cord(.None, START)
+    assert pull_cord(.Some(flight), START + 10000).lowered == .None
+    let lowered = pull_cord(.Some(flight), START + 30000)
+    assert lowered.pose(START + 58500).lift == 0.0 && fastest(lowered) < 2.2
+    assert pull_cord(.Some(lowered), START + 40000).lowered == lowered.lowered
+    assert flight.flame(START + 500) == 1.0 && flight.flame(START + 3000) == 0.0 && flight.flame(START + 5000) == 1.0
+    assert pull_cord(.Some(flight), START + 120000) == Flight { launched: START + 120000, pulled: START + 120000 }
+}
+
+test "everybody agrees on one flight in whatever order the news comes" {
+    let first = pull_cord(.None, START)
+    let (lowered, late) = (pull_cord(.Some(first), START + 40000), pull_cord(.None, START + 3000))
+    let agreed = agree_on([first, lowered, late], START + 41000)
+    assert agreed == .Some(Flight { launched: START, lowered: .Some(START + 40000), pulled: START + 40000 })
+    for order in [[late, lowered, first], [lowered, first, late], [first, late, lowered]] { assert agree_on(order, START + 41000) == agreed }
+    assert agree_on([first, lowered], START + 200000) == .None
+}
+
+test "four people find four places in the basket and step out clear of it" {
+    let taken: Vec<u64> = []
+    while free_place(0.4, 1.6, taken) is .Some(place) { taken.push(place) }
+    assert taken.len() == 4 && taken[0] == 0 && free_place(3.0, 0.0, []) == .None
+    for place in taken {
+        let ((side, up, ahead), _) = Afloat {}.stands(place)
+        assert side.abs() < pavement.BASKET.half && ahead.abs() < pavement.BASKET.half && up == pavement.BASKET.floor
+        assert steps_out(place).0.hypot(steps_out(place).1) > pavement.BASKET.half * 1.5
+    }
+}
+
+test "the fountain pours from the bowl into the pool and never below the water" {
+    for jet in 0..JETS {
+        for i in 0..40u64 {
+            let clock = 1000.0 + i.to_f64() * 0.13
+            let water = stream(jet, clock)
+            assert is_near(water[0].at.1, SPOUT.1) && is_near(water[0].at.0.hypot(water[0].at.2), SPOUT.0)
+            for bead in water { assert bead.at.1 > POOL.1 && bead.at.0.hypot(bead.at.2) < POOL.0 && bead.half >= 0.0 }
+            for bead in splashes(jet, clock) { assert bead.at.1 >= POOL.1 && bead.at.0.hypot(bead.at.2) < POOL.0 + 0.3 }
+            for bead in drops(jet, clock) { assert bead.at.1 > POOL.1 - 0.01 }
+        }
+    }
+}
+
+test "a swing gathers, keeps its rope as long, and comes to rest after one gets off" {
+    for rope in [Rope.Swing, .Hammock] {
+        let used = Swaying { sat: 0 }
+        assert rope.angle(used, 0) == 0.0 && !rope.is_still(used, 20000)
+        let (early, late) = ([rope.angle(used, i * 20).abs() for i in 0..60i64], [rope.angle(used, 20000 + i * 20).abs() for i in 0..300i64])
+        assert early.fold(0.0f64, { most, x => most.max(x) }) < late.fold(0.0f64, { most, x => most.max(x) })
+        let left = Swaying { sat: 0, left: .Some(20000) }
+        assert rope.is_still(left, 40000) && is_near(rope.angle(left, 20000), rope.angle(used, 20000))
+    }
+    let carried = Rope.Swing.carries(0.4)
+    assert is_near(carried.ahead.hypot(CHAIN - carried.lift), CHAIN)
+}
+
+test "a slide leads from the ladder over the top down to the ground without a jump" {
+    let was = slide_down(0)
+    for i in 1..300i64 {
+        let at = slide_down(i * 20)
+        assert (at.ahead - was.ahead).abs() < 0.13 && (at.up - was.up).abs() < 0.09
+        was = at
+    }
+    assert was.is_over && was.up == 0.0 && was.ahead > 2.4 && slide_down(0).up == 0.0
+}
+
+test "moving parts exist, change over without a jump and stand where the next state begins" {
+    for name in pavement.names() {
+        for state in 0..states(name) {
+            let (ends, begins) = (parts(name, state, 5.0, 7.0), parts(name, (state + 1) % states(name), 0.0, 7.0))
+            assert ends.len() == begins.len()
+            for i in 0..ends.len() {
+                assert has_model(ends[i].model)
+                if states(name) > 1 { assert is_near(ends[i].at.0, begins[i].at.0) && is_near(ends[i].at.1, begins[i].at.1) && is_near(ends[i].at.2, begins[i].at.2) }
+            }
+        }
+    }
+}
+
+test "every act ends, sounds the same however time is cut, happens at a thing that exists and keeps hands within reach" {
+    let seen: Vec<str> = []
+    for act in acts() {
+        assert has_model(act.spot) && !seen.contains(act.name) && act.sounds_the_same()
+        seen.push(act.name.clone())
+        for i in 0..std.num.min(act.lasts(), 12000) / 50 {
+            let hands = act.hands(i * 50)
+            for hand in [hands.right, hands.left] {
+                if hand is .Some(pose) { assert pose.at.x.hypot(pose.at.z) < 0.7 && (pose.is_by_head || pose.at.y > 0.9 && pose.at.y < 1.75) }
+            }
+        }
+    }
+}

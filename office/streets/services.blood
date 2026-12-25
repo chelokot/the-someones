@@ -1,0 +1,157 @@
+namespace streets
+
+const PERIOD: f64 = 240.0
+const HEADWAY: f64 = 18.0
+const TRAMS: u64 = 3
+const HALT_SECONDS: f64 = 10.0
+const CLEARANCE: f64 = 6.5
+const TRAM_CLEARANCE: f64 = 10.0
+const LONGEST_ERRAND: f64 = 90.0
+const TWINS_APART: f64 = 14.0
+const NEW_CAR: f64 = 2.0
+const NEVER: f64 = 1000.0
+const STRAIGHT_SHARE: f64 = 0.62
+const LONGEST_DETOUR: f64 = 420.0
+const TRAM_CRUISE: f64 = 13.0
+const TRAM_CALM: f64 = 6.6
+const TRAM_SECTION: f64 = 6.1 + vehicles.TRAM_COUPLING
+const RIDERS_OUT: u64 = 12
+const BAKERY_VAN: u64 = 8
+const FIRST_RIDER: u64 = 9
+const TRAM: u64 = 14
+
+struct Cast { name: str, make: str, build: Build, rear: f64, base: f64, softness: f64 = 0.0, leans: bool = false }
+
+@derive(Copy) struct Service { vehicle: u64, cast: u64, route: u64, entry: u64, at: f64, until: f64 }
+
+struct Dispatcher { road: Road, casts: Vec<Cast>, vehicles: Vec<u64> = [], services: Vec<Service> = [] }
+
+fn casts() -> Vec<Cast> {
+    let casts: Vec<Cast> = []
+    for name in ["bambino", "escargot", "cooper", "teardrop", "quatrelle", "wagon", "taxi", "camper", "bakery_van"] {
+        if vehicles.make(name) is .Some(make) { casts.push(Cast { name: name.clone(), make: name.clone(), build: Build { long: make.size.long, half: make.size.half, pace: make.speed }, rear: make.wheels.rear.at, base: make.wheel_base(), softness: make.softness }) }
+    }
+    for (name, pace) in [("student", 5.2f64), ("nurse", 4.7), ("professor", 4.3)] { casts.push(Cast { name: name.clone(), make: "bicycle".clone(), build: Build { long: 1.8, half: 0.3, pace, hugs_kerb: true }, rear: -0.53, base: 1.09, leans: true }) }
+    casts.push(Cast { name: "father".clone(), make: "cargo_bike".clone(), build: Build { long: 2.5, half: 0.36, pace: 4.2, hugs_kerb: true }, rear: -0.86, base: 1.84, leans: true })
+    casts.push(Cast { name: "diva".clone(), make: "scooter".clone(), build: Build { long: 1.75, half: 0.36, pace: 7.8 }, rear: -0.6, base: 1.24, leans: true })
+    casts.push(Cast { name: "tram".clone(), make: "tram_section".clone(), build: Build { long: TRAM_SECTION * 2.0, half: 1.1, pace: TRAM_CRUISE }, rear: 0.0, base: 6.1, softness: 0.25 })
+    casts
+}
+
+fn wrap(time: f64) -> f64 { time.rem_euclid(PERIOD) }
+
+fn wrapped_apart(one: f64, other: f64) -> f64 { wrap(one - other).min(wrap(other - one)) }
+
+fn Dispatcher.send(mut d: Dispatcher, cast: u64, at: f64, lanes: [u64], stays: Vec<Stay>, limits: Vec<Limit>) {
+    let build = d.casts[cast].build
+    let handling = if cast == TRAM { TRAM_HANDLING } else if build.hugs_kerb { BICYCLE_HANDLING } else { CAR_HANDLING }
+    let held: f64 = 0.0
+    for stay in stays { held += match stay { .Rest { hold, .. } => hold, .Kerb { hold, .. } => hold, .Park { hold, .. } => hold } }
+    let route = d.road.streets.route(Journey { legs: [Leg { lane } for lane in lanes], handling, stays: stays.clone(), limits: limits.clone() })
+    let until = at + route.track.long / build.pace * 1.25 + 80.0 + route.gates.len().to_f64() * 12.0 + held
+    let vehicle = 0u64
+    while vehicle < d.vehicles.len() && !d.is_free(vehicle, cast, at, until - at) { vehicle += 1 }
+    if vehicle == d.vehicles.len() { d.vehicles.push(cast) }
+    d.services.push(Service { vehicle, cast, route: d.road.routes.len(), entry: lanes[0], at, until })
+    d.road.routes.push(route)
+}
+
+fn Dispatcher.is_free(d: Dispatcher, vehicle: u64, cast: u64, at: f64, lasts: f64) -> bool {
+    d.vehicles[vehicle] == cast && d.services.all { other => other.vehicle != vehicle || wrap(at - other.at) >= other.until - other.at && wrap(other.at - at) >= lasts }
+}
+
+fn Dispatcher.is_busy(d: Dispatcher, lane: u64, at: f64) -> bool {
+    d.services.any { other => other.entry == lane && wrapped_apart(other.at, at) < if other.cast == TRAM { TRAM_CLEARANCE } else { CLEARANCE } }
+}
+
+fn Dispatcher.pick_car(d: Dispatcher, at: f64, mut dice: carving.Dice) -> u64 {
+    let (best, least) = (0u64, f64.INFINITY)
+    for cast in 0..BAKERY_VAN {
+        let is_near = d.services.any { other => other.cast == cast && wrapped_apart(other.at, at) < TWINS_APART }
+        let outings = d.services.filter { other => other.cast == cast }.len().to_f64()
+        let is_idle = false
+        for vehicle in 0..d.vehicles.len() { is_idle = is_idle || d.is_free(vehicle, cast, at, LONGEST_ERRAND) }
+        let cost = outings + (if is_near { NEVER } else { 0.0 }) + (if is_idle { 0.0 } else { NEW_CAR }) + dice.roll()
+        if cost < least {
+            best = cast
+            least = cost
+        }
+    }
+    best
+}
+
+fn Streets.leaves_town(s: Streets, lane: u64) -> bool { !s.junctions.any { b => s.lanes[lane].ends_in(b) } }
+
+fn Streets.comes_from_afar(s: Streets, lane: u64) -> bool { !s.junctions.any { b => s.lanes[lane].starts_in(b) } }
+
+fn Streets.next_junction(s: Streets, lane: u64, from: f64) -> Option<(u64, f64)> {
+    let (next, nearest) = (Option<(u64, f64)>.None, f64.INFINITY)
+    for j in 0..s.junctions.len() {
+        let along = s.lanes[lane].meets(s.junctions[j])
+        if s.lanes[lane].crosses(s.junctions[j]) && along > from + 1.0 && along < nearest {
+            next = .Some((j, along))
+            nearest = along
+        }
+    }
+    next
+}
+
+fn Streets.wander(s: Streets, entry: u64, mut dice: carving.Dice) -> Vec<u64> {
+    let lanes: Vec<u64> = [entry]
+    let (lane, from, travelled) = (entry, 0.0f64, 0.0f64)
+    while s.next_junction(lane, from) is .Some((junction, along)) {
+        let b = s.junctions[junction]
+        travelled += along - from
+        from = along
+        let goes_on = !s.lanes[lane].ends_in(b)
+        if goes_on && (travelled > LONGEST_DETOUR || dice.roll() < STRAIGHT_SHARE) { continue }
+        let side: f64 = if dice.roll() < 0.5 { 1.0 } else { -1.0 }
+        let first = s.turning(lanes, lane, b, side)
+        let turned = if first == .None && !goes_on { s.turning(lanes, lane, b, -side) } else { first }
+        let Option.Some(next) = turned else { continue }
+        from = s.lanes[next].meets(b)
+        lane = next
+        lanes.push(next)
+    }
+    lanes
+}
+
+fn Streets.turning(s: Streets, driven: Vec<u64>, lane: u64, b: Box, side: f64) -> Option<u64> {
+    for i in 0..s.lanes.len() {
+        if !driven.contains(i) && s.lanes[i].crosses(b) && !s.lanes[i].ends_in(b) && (s.lanes[i].yaw_in(b) - s.lanes[lane].yaw_in(b)).sin() * side > 0.5 { return .Some(i) }
+    }
+    .None
+}
+
+fn dispatch(move streets: Streets) -> Dispatcher {
+    let dice = carving.Dice.new(515)
+    let d = Dispatcher { road: Road { streets, routes: [] }, casts: casts() }
+    for line in 0..2u64 {
+        let stays = [Stay.Rest { lane: halt.lane, along: halt.along, hold: HALT_SECONDS } for halt in d.road.streets.halts if halt.lane == line]
+        let limits = [limit for (lane, limit) in d.road.streets.calm if lane == line]
+        for k in 0..TRAMS { d.send(TRAM, (k.to_f64() + line.to_f64() * 0.5) * PERIOD / TRAMS.to_f64() + 4.0, [line], stays.clone(), limits.clone()) }
+    }
+    let (market, park) = (d.road.streets.bays[0].lane, d.road.streets.bays[1].lane)
+    d.send(BAKERY_VAN, 20.0, [market], [Stay.Park { bay: 0, spot: 0, half: d.casts[BAKERY_VAN].build.half, hold: 75.0 }], [])
+    for (cast, at, spot, hold) in [(0u64, 30.0f64, 1u64, 85.0f64), (2, 72.0, 0, 85.0), (1, 172.0, 1, 60.0)] { d.send(cast, at, [park], [Stay.Park { bay: 1, spot, half: d.casts[cast].build.half, hold }], []) }
+    let entries = [lane for lane in 0..d.road.streets.lanes.len() if d.road.streets.comes_from_afar(lane)]
+    let quiet = [lane for lane in entries if lane != market && d.road.streets.leaves_town(lane)]
+    for k in 0..RIDERS_OUT {
+        let lane = quiet[(k + k / 5 * 2) % quiet.len()]
+        let at = (k.to_f64() + dice.roll() * 0.4) * PERIOD / RIDERS_OUT.to_f64()
+        while d.is_busy(lane, at) { at += 1.0 }
+        d.send(FIRST_RIDER + k % 5, wrap(at), [lane], [], [])
+    }
+    for entry in entries {
+        let at = dice.roll() * HEADWAY
+        while at < PERIOD - CLEARANCE {
+            if !d.is_busy(entry, at) {
+                let cast = d.pick_car(at, mut dice)
+                let lanes = d.road.streets.wander(entry, mut dice)
+                d.send(cast, at, lanes, [], [])
+            }
+            at += HEADWAY * (0.75 + dice.roll() * 0.5)
+        }
+    }
+    d
+}

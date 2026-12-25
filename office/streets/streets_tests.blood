@@ -1,0 +1,156 @@
+namespace streets
+
+const PLACES: [(f64, f64); 8] = [(20.0, -11.0), (-12.0, 20.0), (60.0, 43.0), (-60.0, -18.0), (20.0, 60.0), (100.0, 44.0), (-20.0, -60.0), (-38.0, 48.0)]
+
+fn collisions(cars: [Car], others: [Car], millis: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    for one in cars {
+        for other in others {
+            if one.trip != other.trip && one.block().touches(other.block()) { found.push("${one.name} ${one.trip.trip} and ${other.name} ${other.trip.trip} at ${one.x} ${one.z}, $millis") }
+        }
+    }
+    found
+}
+
+fn few(wrong: Vec<str>) -> str { std.text.join([wrong[i].clone() for i in 0..std.num.min(wrong.len(), 12)], "\n") }
+
+fn unsteady(t: Timetable, fares: [Fare], from: u64, to: u64) -> Vec<str> {
+    let wrong: Vec<str> = []
+    let before = t.cars(from, fares)
+    for step in 1..(to - from) / 400 {
+        let now = from + step * 400
+        let cars = t.cars(now, fares)
+        wrong.append_move(move collisions(cars, cars, now))
+        for car in before {
+            let Option.Some(later) = cars.find { other => other.trip == car.trip && other.coach == car.coach } else { continue }
+            let moved = Pose { x: car.x, z: car.z }.away(later.x, later.z)
+            if moved > 0.4 * car.speed.abs().max(later.speed.abs()) + 0.7 { wrong.push("${car.name} ${car.trip.trip} jumps from ${car.x} ${car.z} to ${later.x} ${later.z} at $now") }
+        }
+        before = cars
+    }
+    wrong
+}
+
+test "every trip of the rehearsal arrives and two rehearsals are the same" {
+    let (one, other) = (rehearse(streets()), rehearse(streets()))
+    for i in 0..one.trips.len() {
+        assert !one.trips[i].is_empty()
+        assert one.trips[i].len() == other.trips[i].len()
+        for k in 0..one.trips[i].len() { assert one.trips[i][k].at == other.trips[i][k].at && one.trips[i][k].aside == other.trips[i][k].aside }
+    }
+}
+
+test "cars never touch each other, whenever one looks" {
+    let t = rehearse(streets())
+    let wrong: Vec<str> = []
+    for step in 0..600u64 {
+        let cars = t.cars(step * 400, [])
+        assert cars.len() > 10
+        wrong.append_move(move collisions(cars, cars, step * 400))
+    }
+    assert few(wrong) == ""
+}
+
+test "traffic flows from one period into the next without a jump" {
+    let t = rehearse(streets())
+    for start in [0u64, 60000, PERIOD_MILLIS - 500, PERIOD_MILLIS * 7 - 300] {
+        for step in 0..20u64 {
+            let (before, after) = (t.cars(start + step * 50, []), t.cars(start + step * 50 + 50, []))
+            for car in before {
+                let Option.Some(later) = after.find { other => other.trip == car.trip && other.coach == car.coach } else { continue }
+                assert Pose { x: car.x, z: car.z }.away(later.x, later.z) < 0.05 * car.speed.abs() + 0.12
+            }
+        }
+    }
+    let (now, later) = (t.cars(33333, []), t.cars(33333 + PERIOD_MILLIS, []))
+    assert now.len() == later.len()
+    for car in now { assert later.any { other => other.x == car.x && other.z == car.z && other.trip.trip == car.trip.trip && other.trip.run == car.trip.run + 1 } }
+}
+
+test "nobody enters a junction on red" {
+    let t = rehearse(streets())
+    let wrong: Vec<str> = []
+    for i in 0..t.trips.len() {
+        let half = t.casts[t.services[i].cast].build.long / 2.0
+        for gate in t.route_of(i).gates {
+            let Option.Some(k) = t.trips[i].find_index { moment => moment.at.to_f64() / 1000.0 + half >= gate.line } else { continue }
+            let seconds = (t.leaves(i) + k * SAMPLE_MILLIS).to_f64() / 1000.0
+            if light(gate.axis, seconds) == .Stop && light(gate.axis, seconds - 0.4) == .Stop { wrong.push("trip $i at $seconds") }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a tram comes to every stop, takes passengers to the next one and lets them out there" {
+    let t = rehearse(streets())
+    for halt in 0..t.road.streets.halts.len() {
+        assert t.wait(halt, 12345, []) < 90000
+        let Option.Some(next) = t.next_halt(halt) else { continue }
+        let comes = t.wait(halt, 0, []) + 2000
+        let (stop, there) = (t.road.streets.halts[halt].clone(), t.road.streets.halts[next].clone())
+        let arrives = comes + t.wait(next, comes, []) + 2000
+        let taken: Vec<Ticket> = []
+        for (trip, now) in t.underway(comes) {
+            if t.services[trip.trip].entry != stop.lane || t.services[trip.trip].cast != TRAM || now.stood == 0.0 || now.called != t.halt_call(halt).1 { continue }
+            for (coach, door) in [(0u64, vehicles.TRAM_DOORS[0]), (1, vehicles.TRAM_DOORS[1])] {
+                let step = t.route_of(trip.trip).kerb(now.called, coach, door)
+                assert t.boards(step.x, step.z, comes, taken, []) is .Some(ticket) && !taken.contains(ticket)
+                if t.boards(step.x, step.z, comes, taken, []) is .Some(ticket) { taken.push(ticket) }
+            }
+        }
+        assert taken.len() == 2
+        for ticket in taken {
+            assert t.seat(ticket, comes, []) is .Some(seat) && seat.at.away(stop.x, stop.z) < 14.0
+            assert t.doorstep(ticket, comes + 11000, []) is .None
+            assert t.doorstep(ticket, arrives, []) is .Some(out) && out.away(there.x, there.z) < 14.0
+        }
+    }
+}
+
+test "the porter brings every crate the market sells before the next delivery" {
+    let t = rehearse(streets())
+    let (most, was) = (0u64, t.crates(0))
+    for step in 1..=PERIOD_MILLIS / 200 {
+        let crates = t.crates(step * 200)
+        assert crates <= was || crates == was + 1 && t.porter(step * 200) is .Some(_)
+        most = std.num.max(most, crates)
+        was = crates
+    }
+    assert most == std.num.min(CRATES, (BAKER_HOLDS / t.porter_trip()).floor().to_u64())
+    assert t.crates(0) == t.crates(PERIOD_MILLIS)
+}
+
+test "a cab comes to anyone by a road, drives them where they want and never touches the traffic" {
+    let t = rehearse(streets())
+    let wrong: Vec<str> = []
+    for i in 0..PLACES.len() {
+        let ((x, z), (to_x, to_z)) = (PLACES[i], PLACES[(i + 3) % PLACES.len()])
+        let called = 1000 + i * 31000
+        let fares: Vec<Fare> = []
+        if !t.hail(x, z, called, mut fares) {
+            wrong.push("no cab comes to $x $z")
+            continue
+        }
+        let arrives = fares[0].arrives()
+        if arrives - called > 150000 { wrong.push("the cab to $x $z takes ${arrives - called}") }
+        assert fares[0].stage(arrives - 200) == .Coming && fares[0].stage(arrives + 1000) == .Waiting && fares[0].stage(arrives + 200000) == .Gone
+        assert fares[0].doorstep(t, arrives + 1000) is .Some(step) && step.away(x, z) < fares[0].kerbs[0].walk + 4.0
+        if !t.drives_to(0, to_x, to_z, arrives + 5000, mut fares) {
+            wrong.push("no ride from $x $z to $to_x $to_z")
+            continue
+        }
+        if fares[1].arrives() - arrives > 240000 { wrong.push("the ride from $x $z takes ${fares[1].arrives() - arrives}") }
+        assert fares[0].seat(t, arrives + 4900) is .Some(before) && fares[1].seat(t, arrives + 5100) is .Some(after) && before.at.away(after.at.x, after.at.z) < 0.01
+        wrong.append_move(move unsteady(t, fares, called, fares[1].arrives() + 30000))
+        assert t.road.movers.is_empty()
+    }
+    assert few(wrong) == ""
+}
+
+test "several cabs ride at once and everyone they hold up drives on" {
+    let t = rehearse(streets())
+    let fares: Vec<Fare> = []
+    for i in 0..5u64 { assert t.hail(PLACES[i].0, PLACES[i].1, 20000 + i * 9000, mut fares) }
+    for i in 0..5u64 { assert t.drives_to(i, PLACES[7 - i].0, PLACES[7 - i].1, fares[i].arrives() + 4000, mut fares) }
+    assert few(unsteady(t, fares, 20000, 260000)) == ""
+}

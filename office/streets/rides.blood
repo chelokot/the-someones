@@ -1,0 +1,255 @@
+namespace streets
+
+const STEER_FROM: f64 = 0.3
+const STEER_TO: f64 = 1.3
+const GRAVITY: f64 = 9.81
+const ROLL_PER_ACCELERATION: f64 = 0.011
+const PITCH_PER_ACCELERATION: f64 = 0.006
+const BRAKES_FROM: f64 = 0.7
+const HOLDS_BELOW: f64 = 0.15
+const DOOR_SECONDS: f64 = 1.3
+const COACH_LONG: f64 = 6.1
+const COACH_AHEAD: f64 = COACH_LONG / 2.0 + vehicles.TRAM_COUPLING
+const ROUNDED: f64 = 0.3
+const STEPS_DOWN: f64 = 0.75
+const TRAM_HALF: f64 = 1.1
+const BOARDS_WITHIN: f64 = 1.4
+const RATHER_SITS: f64 = 3.0
+const RATHER_HERE: f64 = 10.0
+const PORTER_PACE: f64 = 1.25
+const HANDLING_SECONDS: f64 = 1.3
+const PORTER_STARTS: f64 = 1.5
+const TAKEN_EVERY: f64 = 16.0
+const CRATES: u64 = 6
+const PORTER_TRAIL: [(f64, f64); 4] = [(0.0, -1.9), (-2.8, -1.9), (-2.9, -3.7), (-0.6, -3.95)]
+
+@derive(Copy, Eq, Show) pub struct Trip { pub trip: u64, pub run: u64 }
+
+pub struct Car {
+    pub trip: Trip, pub coach: u64, pub name: str, pub make: str, pub paint: u64,
+    pub x: f64, pub z: f64, pub yaw: f64, pub pitch: f64, pub roll: f64, pub speed: f64,
+    pub half: f64, pub long: f64,
+    pub motion: vehicles.Motion, pub brakes: bool, pub signal: Option<Turn>,
+}
+
+@derive(Copy, Eq, Show) pub struct Ticket { pub trip: Trip, pub coach: u64, pub seat: u64 }
+
+@derive(Copy) pub struct Aboard { pub at: Pose, pub up: f64, pub posture: vehicles.Posture }
+
+@derive(Copy) pub struct Porter { pub at: Pose, pub walked: f64, pub carries: bool }
+
+fn millis_of(seconds: f64) -> u64 { (seconds * 1000.0).round().to_u64() }
+
+fn Timetable.leaves(t: Timetable, trip: u64) -> u64 { millis_of((t.services[trip].at / SAMPLE_SECONDS).round() * SAMPLE_SECONDS) }
+
+fn Timetable.lasts(t: Timetable, trip: u64) -> u64 { if t.trips[trip].is_empty() { 0 } else { (t.trips[trip].len() - 1) * SAMPLE_MILLIS } }
+
+fn Timetable.since(t: Timetable, trip: Trip, millis: u64) -> Option<u64> {
+    let start = t.leaves(trip.trip) + trip.run * PERIOD_MILLIS
+    let now = millis + PERIOD_MILLIS
+    if now >= start && now - start < t.lasts(trip.trip) { .Some(now - start) } else { .None }
+}
+
+fn Timetable.underway(t: Timetable, millis: u64) -> Vec<(Trip, Reading)> {
+    let found: Vec<(Trip, Reading)> = []
+    let now = millis + PERIOD_MILLIS
+    for i in 0..t.trips.len() {
+        let latest = (now - t.leaves(i)) / PERIOD_MILLIS
+        for back in 0..2u64 {
+            if back > latest { continue }
+            let trip = Trip { trip: i, run: latest - back }
+            if t.since(trip, millis) is .Some(since) { found.push((trip, read(t.trips[i], since))) }
+        }
+    }
+    found
+}
+
+fn door_share(stood: f64, hold: f64) -> f64 { if stood <= 0.0 { 0.0 } else { (stood / DOOR_SECONDS).min((hold - DOOR_SECONDS - stood) / DOOR_SECONDS).min(1.0).max(0.0) } }
+
+fn Route.bend(route: Route, at: f64) -> f64 { (route.track.at(at + STEER_TO).yaw - route.track.at(at - STEER_FROM).yaw) / (STEER_TO + STEER_FROM) }
+
+fn Route.signal(route: Route, at: f64) -> Option<Turn> {
+    let signal = route.signals.find { signal => at >= signal.from && at < signal.to }?
+    .Some(signal.turn)
+}
+
+pub fn Car.block(car: Car) -> vehicles.Block { Pose { x: car.x, z: car.z, yaw: car.yaw }.block(car.half, car.long).moving(car.speed) }
+
+fn Pose.block(at: Pose, half: f64, long: f64) -> vehicles.Block { vehicles.Block.new(at.x, at.z, at.yaw, half, long / 2.0, half * ROUNDED) }
+
+fn Cast.is_tram(cast: Cast) -> bool { cast.make == "tram_section" }
+
+fn Cast.coaches(cast: Cast) -> u64 { if cast.is_tram() { 2 } else { 1 } }
+
+fn Cast.long(cast: Cast) -> f64 { if cast.is_tram() { COACH_LONG } else { cast.build.long } }
+
+fn Cast.place(cast: Cast, route: Route, at: f64, aside: f64, coach: u64) -> Pose {
+    let shift = if !cast.is_tram() { 0.0 } else if coach == 1 { -COACH_AHEAD } else { COACH_AHEAD }
+    route.track.at(at + cast.rear + shift).moved(aside, -cast.rear)
+}
+
+fn Cast.blocks(cast: Cast, route: Route, at: f64, aside: f64) -> Vec<vehicles.Block> { [cast.place(route, at, aside, coach).block(cast.build.half, cast.long()) for coach in 0..cast.coaches()] }
+
+fn Cast.car(cast: Cast, route: Route, trip: Trip, now: Reading, coach: u64, paint: u64) -> Car {
+    let facing: f64 = if coach == 1 { -1.0 } else { 1.0 }
+    let Pose { x, z, yaw } = cast.place(route, now.at, now.aside, coach)
+    let bend = route.bend(now.at + cast.rear)
+    let sideways = now.speed * now.speed * bend
+    let doors: [f64; 4] = [0.0; 4]
+    if cast.is_tram() && now.stood > 0.0 { doors[coach] = door_share(now.stood, route.calls[now.called].hold) }
+    Car {
+        trip, coach, name: cast.name.clone(), make: cast.make.clone(), paint, x, z, yaw: yaw + if coach == 1 { carving.PI } else { 0.0 }, speed: now.speed * facing,
+        pitch: -now.gains * PITCH_PER_ACCELERATION * cast.softness * facing, roll: (if cast.leans { -(sideways / GRAVITY).atan() } else { sideways * ROLL_PER_ACCELERATION * cast.softness }) * facing,
+        half: cast.build.half, long: cast.long(),
+        motion: vehicles.Motion { steer: (cast.base * bend).atan(), travelled: now.at * facing, doors },
+        brakes: -now.gains > BRAKES_FROM || now.speed < HOLDS_BELOW, signal: route.signal(now.at),
+    }
+}
+
+pub fn Timetable.cars(t: Timetable, millis: u64, fares: [Fare]) -> Vec<Car> {
+    let cars: Vec<Car> = []
+    let berths = berths(fares, millis)
+    for (trip, recorded) in t.runs(millis, fares) {
+        let service = t.services[trip.trip]
+        let now = Reading { aside: recorded.aside + t.road.makes_way(service.route, t.casts[service.cast].build, recorded.at, recorded.aside, berths), ..recorded }
+        for coach in 0..t.casts[service.cast].coaches() { cars.push(t.casts[service.cast].car(t.road.routes[service.route], trip, now, coach, service.vehicle)) }
+    }
+    for fare in fares { if fare.car(t, millis) is .Some(car) { cars.push(car.clone()) } }
+    cars
+}
+
+fn Timetable.route_of(t: Timetable, trip: u64) -> view Route { t.road.routes[t.services[trip].route] }
+
+fn Timetable.halt_call(t: Timetable, halt: u64) -> (u64, u64) {
+    let line = t.road.streets.halts[halt].lane
+    let call = 0u64
+    for i in 0..halt {
+        if t.road.streets.halts[i].lane == line { call += 1 }
+    }
+    (line, call)
+}
+
+pub fn Timetable.wait(t: Timetable, halt: u64, millis: u64, fares: [Fare]) -> u64 {
+    let (line, call) = t.halt_call(halt)
+    let (now, soonest) = (millis + PERIOD_MILLIS, millis + PERIOD_MILLIS * 3)
+    for trip in 0..t.trips.len() {
+        if t.services[trip].cast != TRAM || t.services[trip].entry != line { continue }
+        for run in millis / PERIOD_MILLIS..millis / PERIOD_MILLIS + 3 {
+            if t.arrives(Trip { trip, run }, call, fares) is .Some(comes) && comes >= now { soonest = std.num.min(soonest, comes) }
+        }
+    }
+    soonest - now
+}
+
+pub fn Timetable.next_halt(t: Timetable, halt: u64) -> Option<u64> {
+    if halt + 1 < t.road.streets.halts.len() && t.road.streets.halts[halt + 1].lane == t.road.streets.halts[halt].lane { .Some(halt + 1) } else { .None }
+}
+
+fn Route.kerb(route: Route, call: u64, coach: u64, door: f64) -> Pose {
+    let ahead = if coach == 1 { -COACH_AHEAD - door } else { COACH_AHEAD + door }
+    route.track.at(route.calls[call].at + ahead).moved(-TRAM_HALF - STEPS_DOWN, 0.0)
+}
+
+fn tram_seat(seat: u64) -> vehicles.Seat { vehicles.tram_seats()[seat] }
+
+fn nearest_door(ahead: f64) -> f64 { if ahead > (vehicles.TRAM_DOORS[0] + vehicles.TRAM_DOORS[1]) / 2.0 { vehicles.TRAM_DOORS[0] } else { vehicles.TRAM_DOORS[1] } }
+
+pub fn Timetable.seat(t: Timetable, ticket: Ticket, millis: u64, fares: [Fare]) -> Option<Aboard> {
+    let car = t.casts[TRAM].car(t.route_of(ticket.trip.trip), ticket.trip, t.reading(ticket.trip, millis, fares)?, ticket.coach, 0)
+    let seat = tram_seat(ticket.seat)
+    let at = Pose { x: car.x, z: car.z, yaw: car.yaw }.moved(seat.side, seat.ahead)
+    .Some(Aboard { at: Pose { yaw: at.yaw + seat.yaw, ..at }, up: seat.up, posture: seat.posture })
+}
+
+pub fn Timetable.boards(t: Timetable, x: f64, z: f64, millis: u64, taken: [Ticket], fares: [Fare]) -> Option<Ticket> {
+    for (trip, now) in t.runs(millis, fares) {
+        let route = t.route_of(trip.trip)
+        if t.services[trip.trip].cast != TRAM || now.stood == 0.0 || now.called + 1 >= route.calls.len() || door_share(now.stood, route.calls[now.called].hold) < 0.9 { continue }
+        let (nearest, at) = (BOARDS_WITHIN, Option<(u64, f64)>.None)
+        for coach in 0..2u64 {
+            for door in vehicles.TRAM_DOORS {
+                let away = route.kerb(now.called, coach, door).away(x, z)
+                if away > nearest { continue }
+                nearest = away
+                at = .Some((coach, door))
+            }
+        }
+        if at is .Some((coach, door)) { return best_seat(trip, coach, door, taken) }
+    }
+    .None
+}
+
+fn best_seat(trip: Trip, near: u64, door: f64, taken: [Ticket]) -> Option<Ticket> {
+    let (best, least) = (Option<Ticket>.None, f64.INFINITY)
+    let seats = vehicles.tram_seats()
+    for coach in 0..2u64 {
+        for i in 0..seats.len() {
+            let ticket = Ticket { trip, coach, seat: i }
+            let cost = (if coach == near { 0.0 } else { RATHER_HERE }) + (if seats[i].posture == .Holding { RATHER_SITS } else { 0.0 }) + (seats[i].ahead - door).abs()
+            if cost >= least || taken.any({ other => other == ticket }) { continue }
+            best = .Some(ticket)
+            least = cost
+        }
+    }
+    best
+}
+
+pub fn Timetable.doorstep(t: Timetable, ticket: Ticket, millis: u64, fares: [Fare]) -> Option<Pose> {
+    let route = t.route_of(ticket.trip.trip)
+    let door = nearest_door(tram_seat(ticket.seat).ahead)
+    let Option.Some(now) = t.reading(ticket.trip, millis, fares) else { return .Some(route.kerb(route.calls.len() - 1, ticket.coach, door)) }
+    if now.stood > 0.0 && door_share(now.stood, route.calls[now.called].hold) > 0.9 { .Some(route.kerb(now.called, ticket.coach, door)) } else { .None }
+}
+
+pub fn Timetable.is_last_stop(t: Timetable, ticket: Ticket, millis: u64, fares: [Fare]) -> bool {
+    let Option.Some(now) = t.reading(ticket.trip, millis, fares) else { return true }
+    let calls = t.route_of(ticket.trip.trip).calls.len()
+    now.called >= calls || now.called + 1 == calls && now.stood > DOOR_SECONDS
+}
+
+fn Timetable.delivery(t: Timetable, millis: u64) -> Option<f64> {
+    let trip = t.services.find_index { service => service.cast == BAKERY_VAN }?
+    let came = (t.leaves(trip) + arrival(t.trips[trip], 0)?) % PERIOD_MILLIS
+    .Some(((millis % PERIOD_MILLIS + PERIOD_MILLIS - came) % PERIOD_MILLIS).to_f64() / 1000.0)
+}
+
+fn Timetable.trail(t: Timetable) -> Vec<Pose> {
+    let bay: view Bay = t.road.streets.bays[MARKET]
+    [t.road.streets.lanes[bay.lane].spot(bay.spots[0] + ahead, aside) for (ahead, aside) in PORTER_TRAIL]
+}
+
+fn trail_long(trail: [Pose]) -> f64 {
+    let long: f64 = 0.0
+    for i in 1..trail.len() { long += trail[i].away(trail[i - 1].x, trail[i - 1].z) }
+    long
+}
+
+fn Timetable.porter_trip(t: Timetable) -> f64 { (trail_long(t.trail()) / PORTER_PACE + HANDLING_SECONDS) * 2.0 }
+
+const BAKER_HOLDS: f64 = 75.0
+
+pub fn Timetable.crates(t: Timetable, millis: u64) -> u64 {
+    let Option.Some(since) = t.delivery(millis) else { return 0 }
+    let trip = t.porter_trip()
+    let brought = (((since - PORTER_STARTS).max(0.0) + trip / 2.0) / trip).floor().min((BAKER_HOLDS / trip).floor()).min(CRATES.to_f64())
+    (brought - ((since - BAKER_HOLDS) / TAKEN_EVERY).floor().max(0.0)).max(0.0).to_u64()
+}
+
+pub fn Timetable.porter(t: Timetable, millis: u64) -> Option<Porter> {
+    let (trail, trip) = (t.trail(), t.porter_trip())
+    let working = t.delivery(millis)? - PORTER_STARTS
+    if working <= 0.0 || working >= trip * (BAKER_HOLDS / trip).floor().min(CRATES.to_f64()) { return .None }
+    let (time, long) = (working.rem_euclid(trip), trail_long(trail))
+    let is_back = time > trip / 2.0
+    let walked = ((if is_back { time - trip / 2.0 } else { time }) * PORTER_PACE).min(long)
+    let left = if is_back { long - walked } else { walked }
+    let leg = 1u64
+    while leg + 1 < trail.len() && left > trail[leg].away(trail[leg - 1].x, trail[leg - 1].z) {
+        left -= trail[leg].away(trail[leg - 1].x, trail[leg - 1].z)
+        leg += 1
+    }
+    let (from, to) = (trail[leg - 1], trail[leg])
+    let share = left / to.away(from.x, from.z)
+    let facing: f64 = if is_back { -1.0 } else { 1.0 }
+    .Some(Porter { at: Pose { x: from.x + (to.x - from.x) * share, z: from.z + (to.z - from.z) * share, yaw: ((to.x - from.x) * facing).atan2((to.z - from.z) * facing) }, walked, carries: !is_back })
+}

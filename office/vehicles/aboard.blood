@@ -1,0 +1,126 @@
+namespace vehicles
+
+const DOOR_STAYS: f64 = 0.5
+const DOOR_RATE: f64 = 7.0
+const STEPS_OUT: f64 = 0.5
+const HANDS_APART: f64 = 1.15
+const HANDS_FOLLOW: f64 = 0.95
+const RIM: f64 = 0.014
+const LAID_OVER: f64 = 0.6
+const NECK: f64 = 0.6
+const EYES_UP: f64 = 0.24
+const EYES_AHEAD: f64 = 0.06
+const SPARE_SCALE: f64 = 1.15
+const PULLS_HARD: f64 = 1.0
+const TURNED: f64 = 0.16
+const STRAIGHT: f64 = 0.03
+const BLINK_MILLIS: u64 = 740
+const CALL_MILLIS: u64 = 6660
+const SPRING_TURNS: f64 = 8.0
+const METRES_PER_TURN: f64 = 22.0
+const WEAKEST: f64 = 0.45
+const GEARS_HOLD: f64 = 0.4
+const CREEPS: f64 = 0.6
+
+pub const STEP_OUT: Boarding = Boarding { walks: 0.35, swings: 0.25, slides: 0.65 }
+
+@derive(Copy) pub struct Limbs { pub back: f64, pub thigh: f64, pub shin: f64, pub arm: f64, pub elbow: f64 }
+
+@derive(Copy) pub struct Hand { pub at: (f64, f64, f64), pub palm: (f64, f64, f64), pub fingers: (f64, f64, f64) }
+
+@derive(Copy) pub struct Boarding { pub walks: f64, pub swings: f64, pub slides: f64 }
+
+@derive(Copy) pub struct Settling { pub at: (f64, f64, f64), pub seated: f64, pub door: f64, pub is_done: bool }
+
+@derive(Copy, Eq, Show) pub enum Side { Left, Right }
+
+@derive(Copy) pub struct Signal { pub side: Option<Side> = .None, has_turned: bool = false }
+
+pub fn Posture.limbs(posture: Posture) -> Limbs {
+    let high = Limbs { back: -0.16, thigh: -1.58, shin: -0.72, arm: 0.02, elbow: -1.05 }
+    match posture {
+        .Upright => high,
+        .Reclined => Limbs { back: -0.3, thigh: -1.72, shin: -0.98, arm: 0.12, elbow: -1.0 },
+        .Astride => Limbs { back: 0.02, thigh: -1.38, shin: -0.12, arm: 0.0, elbow: -0.8 },
+        .Perched => Limbs { back: -0.04, shin: -0.5, arm: 0.1, ..high },
+        .Cycling => Limbs { back: 0.12, thigh: -1.1, shin: -0.4, arm: -0.75, elbow: -0.35 },
+        .Holding => Limbs { back: 0.0, thigh: 0.0, shin: 0.0, arm: -2.5, elbow: -0.4 },
+    }
+}
+
+pub fn Make.beside(make: Make, seat: Seat) -> (f64, f64) { ((if seat.side < 0.0 { -1.0 } else { 1.0 }) * (make.size.half + STEPS_OUT), seat.ahead + 0.1) }
+
+pub fn door_open(since: f64) -> f64 {
+    if since <= 0.0 { 0.0 } else if since < DOOR_STAYS { 1.0 - (-since * DOOR_RATE).exp() } else { (1.0 - (-DOOR_STAYS * DOOR_RATE).exp()) * (-(since - DOOR_STAYS) * DOOR_RATE).exp() }
+}
+
+pub fn Make.boards(make: Make, seat: Seat, seconds: f64) -> Settling {
+    let Boarding { walks, swings, slides } = STEP_OUT
+    let (side, ahead) = make.beside(seat)
+    let inside = share((seconds - walks - swings) / slides)
+    let eased = inside * inside * (3.0 - 2.0 * inside)
+    Settling {
+        at: (mix(side, seat.side, eased), 0.0, mix(ahead, seat.ahead, eased)), seated: eased,
+        door: if seat.door is .Some(_) { door_open(seconds - walks) } else { 0.0 },
+        is_done: seconds >= walks + swings + slides,
+    }
+}
+
+pub fn Helm.hand(helm: Helm, right: bool, steer: f64) -> Hand {
+    let hand: f64 = if right { 1.0 } else { -1.0 }
+    let angle = if helm.is_bar { -hand * UP - steer } else { -hand * HANDS_APART - within(steer * STEERS_ROUND, HANDS_FOLLOW) }
+    let (across, along) = (-angle.sin(), angle.cos())
+    let wheel = helm.frame(0.0)
+    if helm.is_bar {
+        return Hand { at: wheel.puts((across * helm.radius, RIM, along * helm.radius)), palm: wheel.turns((0.0, -1.0, 0.0)), fingers: wheel.turns((along * -hand, 0.0, across * hand)) }
+    }
+    let reach = helm.radius + RIM
+    let long = (1.0 + LAID_OVER * LAID_OVER).sqrt()
+    Hand { at: wheel.puts((across * reach, 0.0, along * reach)), palm: wheel.turns((-across / long, -LAID_OVER / long, -along / long)), fingers: wheel.turns((0.0, -1.0, 0.0)) }
+}
+
+pub fn Seat.eyes(seat: Seat) -> (f64, f64, f64) {
+    let back = seat.posture.limbs().back
+    (seat.side, seat.up + NECK * back.cos() + EYES_UP, seat.ahead + NECK * back.sin() + EYES_AHEAD)
+}
+
+pub fn Engine.revs(engine: Engine, speed: f64, push: f64) -> (f64, u64) {
+    let Voice { idle, redline, gears, .. } = engine.voice
+    let pace = speed.abs()
+    let eager = if push > PULLS_HARD { 1.0 } else { 0.82 }
+    let gear = 0u64
+    while gear < 3 && pace >= gears[gear] * eager && gears[gear] < gears[3] { gear += 1 }
+    let from = if gear == 0 { 0.0 } else { gears[gear - 1] * 0.5 }
+    (idle + (redline - idle) * share((pace - from) / (gears[gear] - from)) * 0.94 + (if push > PULLS_HARD { 250.0 } else { 0.0 }), gear)
+}
+
+pub fn Engine.dials(engine: Engine, speed: f64, push: f64) -> (f64, f64) {
+    ((speed.abs() / (engine.top_speed * SPARE_SCALE)).min(1.0), engine.revs(speed, push).0 / (engine.voice.redline * SPARE_SCALE))
+}
+
+pub fn Signal.press(mut signal: Signal, side: Side) {
+    signal.side = if signal.side == .Some(side) { .None } else { .Some(side) }
+    signal.has_turned = false
+}
+
+pub fn Signal.follow(mut signal: Signal, steer: f64) {
+    let Option.Some(side) = signal.side else { return }
+    let towards = if side == .Left { steer } else { -steer }
+    if towards > TURNED { signal.has_turned = true }
+    if signal.has_turned && towards < STRAIGHT { signal = Signal {} }
+}
+
+pub fn is_flashing(millis: u64) -> bool { millis % BLINK_MILLIS <= BLINK_MILLIS / 2 }
+
+pub fn is_calling(millis: u64) -> bool { millis % CALL_MILLIS < BLINK_MILLIS * 2 }
+
+pub fn wind_up(wound: f64) -> f64 { (wound + 1.0).min(SPRING_TURNS) }
+
+pub fn unwound(wound: f64, metres: f64) -> f64 { (wound - metres.abs() / METRES_PER_TURN).max(0.0) }
+
+pub fn spring_pull(wound: f64, pedals: Pedals, speed: f64) -> Pedals {
+    let drive = pedals.drive
+    if drive * speed < 0.0 { return pedals }
+    if wound == 0.0 { return Pedals { drive: if speed > CREEPS { -GEARS_HOLD } else if speed < -CREEPS { GEARS_HOLD } else { 0.0 }, ..pedals } }
+    Pedals { drive: drive * (WEAKEST + (1.0 - WEAKEST) * wound / SPRING_TURNS), ..pedals }
+}

@@ -1,0 +1,299 @@
+namespace vehicles
+
+const WELL_DEPTH: f64 = 0.3
+const PASSAGE: f64 = 0.2
+const PATCH_STEP: f64 = 0.035
+const ARCH_BENDS: u64 = 8
+const ROUND_CORNER: [f64; 7] = [0.0, 0.14, 0.28, 0.42, 0.56, 0.7, 0.85]
+const SQUARE_CORNER: [f64; 7] = [0.0, 0.2, 0.36, 0.5, 0.64, 0.78, 0.9]
+const DECK_SHARES: [f64; 9] = [1.0, 0.86, 0.6, 0.3, 0.0, -0.3, -0.6, -0.86, -1.0]
+const BAND_TURNS: [f64; 8] = [0.0, 0.25, 0.42, 0.56, 0.7, 0.82, 0.92, 1.0]
+
+@derive(Copy, Eq) enum End { Nose, Tail, Side }
+
+@derive(Copy) struct Arch { at: f64, radius: f64, up: f64, skirt: f64 }
+
+@derive(Copy) struct Station { end: End, at: f64, ahead: f64, half: f64, low: f64, high: f64, far: f64, wide: f64 }
+
+@derive(Copy) struct Tip { at: f64, half: f64, edge: Station }
+
+struct Body {
+    a: carving.Carver,
+    glass: carving.Carver,
+    long: f64,
+    half: f64,
+    shape: Shape,
+    arches: Vec<Arch>,
+    inside: (f64, f64, f64),
+    nose: Tip,
+    tail: Tip,
+    stations: Vec<Station>,
+}
+
+fn Body.new(seed: u64, reach: f64, size: Size, shape: Shape, arches: Vec<Arch>) -> Body {
+    let (long, half) = (size.long, size.half)
+    let body = Body {
+        a: carving.Carver.new(seed, reach), glass: carving.Carver.new(seed + 1, 0.0), long, half, inside: spot(0.0, 0.0, follow(shape.deck, 0.0) * 0.7),
+        nose: shape.tip(half, long / 2.0, shape.nose.depth), tail: shape.tip(half, -long / 2.0, -shape.tail.depth), shape: shape.clone(), arches: arches.clone(), stations: [],
+    }
+    body.stations = body.survey()
+    body.mirrored { mut b =>
+        b.sides()
+        b.decks()
+    }
+    body
+}
+
+fn Body.mirrored(mut b: Body, draw: (mut Body) -> ()) {
+    b.a.is_mirrored = true
+    b.glass.is_mirrored = true
+    draw(mut b)
+    b.a.is_mirrored = false
+    b.glass.is_mirrored = false
+}
+
+fn Body.both(mut b: Body, skin: carving.Skin, draw: (mut Body, f64, carving.Skin) -> ()) {
+    if skin.look is .Lamp(.Left) {
+        draw(mut b, 1.0, skin)
+        draw(mut b, -1.0, carving.Skin { color: skin.color, look: .Lamp(.Right) })
+        return
+    }
+    b.mirrored { mut b => draw(mut b, 1.0, skin) }
+}
+
+fn Shape.alongside(shape: Shape, half: f64, ahead: f64) -> Station {
+    Station { end: .Side, at: ahead, ahead, half: half * follow(shape.waist, ahead), low: follow(shape.sill, ahead), high: follow(shape.deck, ahead), far: 0.0, wide: 1.0 }
+}
+
+fn Shape.tip(shape: Shape, half: f64, edge: f64, depth: f64) -> Tip {
+    let at = edge - depth
+    Tip { at, half: half * follow(shape.waist, at), edge: shape.alongside(half, edge) }
+}
+
+fn Body.tip(b: Body, end: End) -> Tip { if end == .Nose { b.nose } else { b.tail } }
+
+fn Body.corner(b: Body, end: End) -> Corner { if end == .Nose { b.shape.nose } else { b.shape.tail } }
+
+fn Body.alongside(b: Body, ahead: f64) -> Station { b.shape.alongside(b.half, ahead) }
+
+fn Body.around(b: Body, end: End, at: f64) -> Station {
+    let tip = b.tip(end)
+    let (far, wide) = b.corner(end).round(at)
+    let ahead = tip.at + (tip.edge.ahead - tip.at) * far
+    Station { end, at, ahead, half: tip.half, low: follow(b.shape.sill, ahead), high: follow(b.shape.deck, ahead), far, wide }
+}
+
+fn Body.inset(b: Body, face: End, station: Station, up: f64) -> f64 {
+    let share = ((up - station.low) / (station.high - station.low)).min(1.0).max(0.0)
+    let next: u64 = 1
+    while b.shape.rails[next].at < share { next += 1 }
+    let (from, to) = (b.shape.rails[next - 1], b.shape.rails[next])
+    let t = (share - from.at) / (to.at - from.at)
+    match face {
+        .Side => mix(from.side, to.side, t),
+        .Nose => mix(from.front, to.front, t),
+        .Tail => mix(from.rear, to.rear, t),
+    }
+}
+
+fn Body.skin(b: Body, station: Station, up: f64, out: f64) -> (f64, f64, f64) {
+    let side = station.half - b.inset(.Side, station, up) + out
+    if station.end == .Side { return spot(station.ahead, side, up) }
+    let reach = (b.corner(station.end).depth - b.inset(station.end, station, up) + out) * station.far
+    spot(b.tip(station.end).at + (if station.end == .Nose { reach } else { -reach }), side * station.wide, up)
+}
+
+fn Body.flank(b: Body, ahead: f64, up: f64, out: f64 = 0.0) -> (f64, f64, f64) { b.skin(b.alongside(ahead), up, out) }
+
+fn Body.face(b: Body, end: End, side: f64, up: f64, out: f64 = 0.0) -> (f64, f64, f64) {
+    let tip = b.tip(end)
+    let share = (side.abs() / (tip.half - b.inset(.Side, tip.edge, up) + out)).min(1.0)
+    let at = b.skin(b.around(end, share.pow(b.corner(end).square / 2.0).asin() / UP), up, out)
+    if side < 0.0 { flip(at) } else { at }
+}
+
+fn Body.arch_at(b: Body, ahead: f64) -> f64 {
+    let floor = follow(b.shape.sill, ahead)
+    for arch in b.arches {
+        let off = ahead - arch.at
+        if off.abs() <= arch.radius { floor = floor.max(arch.skirt.min(arch.up + (arch.radius * arch.radius - off * off).max(0.0).sqrt())) }
+    }
+    floor
+}
+
+fn Arch.edge(arch: Arch) -> Vec<f64> { [arch.at + arch.radius * (i.to_f64() / ARCH_BENDS.to_f64() * carving.PI).cos() for i in 0..=ARCH_BENDS] }
+
+fn Body.door_edges(b: Body) -> Vec<f64> {
+    let edges: Vec<f64> = []
+    for at in b.shape.doorways { edges.append_copy([at + b.shape.doorway, at - b.shape.doorway]) }
+    edges
+}
+
+fn Body.survey(b: Body) -> Vec<Station> {
+    let (front, rear) = (b.nose.at, b.tail.at)
+    let along = b.door_edges()
+    for arch in b.arches {
+        along.append_copy([arch.at + arch.radius + 0.004, arch.at - arch.radius - 0.004])
+        along.append_copy(arch.edge())
+    }
+    along.append_copy([b.cowl(), b.boot(), front, rear])
+    let cuts = along.clone()
+    let count = std.num.max(1, carving.rounded((front - rear) / 0.18).to_u64())
+    for i in 0..count {
+        let ahead = mix(front, rear, i.to_f64() / count.to_f64())
+        let is_clear = b.arches.all { arch => (ahead - arch.at).abs() > arch.radius + 0.03 }
+        let is_apart = cuts.all { cut => (cut - ahead).abs() > 0.045 }
+        if is_clear && is_apart { along.push(ahead) }
+    }
+    along.sort_by { one, other => rising(other, one) }
+    let nose = if b.shape.nose.square > 3.0 { SQUARE_CORNER } else { ROUND_CORNER }
+    let tail = if b.shape.tail.square > 3.0 { SQUARE_CORNER } else { ROUND_CORNER }
+    let stations = [b.around(.Nose, at) for at in nose]
+    for ahead in along {
+        if ahead <= front && ahead >= rear { stations.push(b.alongside(ahead)) }
+    }
+    for i in 0..tail.len() { stations.push(b.around(.Tail, tail[tail.len() - 1 - i])) }
+    stations
+}
+
+fn Body.opens(b: Body, ahead: f64) -> bool { b.shape.doorways.any { at => (ahead - at).abs() < b.shape.doorway } }
+
+fn Body.leads_through(b: Body, end: End, at: f64) -> bool { b.shape.is_coupled && end == .Tail && at <= PASSAGE }
+
+fn Body.sides(mut b: Body) {
+    let floors = [if station.end == .Side { b.arch_at(station.ahead) } else { -1.0 } for station in b.stations]
+    let rows = [whole([b.skin(b.stations[i], mix(b.stations[i].low, b.stations[i].high, rail.at).max(floors[i]), 0.0) for i in 0..b.stations.len()]) for rail in b.shape.rails]
+    let count = b.stations.len() - 1
+    let middles = [(b.stations[i].ahead + b.stations[i + 1].ahead) / 2.0 for i in 0..count]
+    let is_open = [{
+        let (one, other) = (b.stations[i], b.stations[i + 1])
+        b.opens(middles[i]) || b.leads_through(one.end, one.at) && b.leads_through(other.end, other.at)
+    } for i in 0..count]
+    let (coat, rails) = (b.shape.coat, b.shape.rails.clone())
+    panels(mut b.a, rows, b.inside, 50.0) { row, column =>
+        let panel = if column < count { column } else { count * 2 - 1 - column }
+        if is_open[panel] { .None } else { .Some(coat.skin(rails[row].at, middles[panel])) }
+    }
+    for i in 0..b.arches.len() { b.well(b.arches[i]) }
+    let floor = follow(b.shape.sill, 0.0) + 0.05
+    b.a.box(((b.half - WELL_DEPTH) * 2.0, b.long - 0.4, 0.05), (0.0, 0.0, floor), DARK.color)
+    if b.arches.is_empty() { return }
+    let (first, last) = (b.arches[0].at - b.arches[0].radius, b.arches[1].at + b.arches[1].radius)
+    b.a.box(((b.half - 0.04) * 2.0, first - last, 0.05), spot((first + last) / 2.0, 0.0, floor), DARK.color)
+}
+
+fn Body.well(mut b: Body, arch: Arch) {
+    let edge = [b.flank(ahead, b.arch_at(ahead)) for ahead in arch.edge()]
+    let deep = [(x - WELL_DEPTH, y, z) for (x, y, z) in edge]
+    let base = [(x, y, arch.up - 0.05) for (x, y, _) in deep]
+    b.a.tube(edge, 0.014, PAINTED.color, 4, look: .Paint)
+    b.a.sheet([edge, deep, base], spot(arch.at, b.half, arch.up), 60.0) { _, _ => DARK }
+}
+
+fn Body.level(b: Body, ahead: f64, share: f64) -> f64 { mix(follow(b.shape.sill, ahead), follow(b.shape.deck, ahead), share) }
+
+fn Body.cowl(b: Body) -> f64 { b.shape.foot.front - b.shape.foot.bow.depth }
+
+fn Body.boot(b: Body) -> f64 { b.shape.foot.rear + b.shape.foot.stern.depth }
+
+fn Body.deck_at(b: Body, ahead: f64, share: f64) -> f64 { follow(b.shape.deck, ahead) + b.shape.crown * (1.0 - share * share) }
+
+fn Body.sheet_over(mut b: Body, from: f64, to: f64) {
+    let row = [station for station in b.stations if station.ahead <= from && station.ahead >= to]
+    if row.len() < 2 { return }
+    let coat = b.shape.coat
+    let rows = [{
+        let (side, y, up) = b.skin(station, station.high, 0.0)
+        [(side * share, y, up + b.shape.crown * (1.0 - share * share)) for share in DECK_SHARES]
+    } for station in row]
+    b.a.sheet(rows, b.inside, 50.0) { at, _ => coat.skin(1.0, row[at].ahead) }
+}
+
+fn Body.decks(mut b: Body) {
+    let (cowl, boot, edge) = (b.cowl(), b.boot(), b.long)
+    b.sheet_over(edge, cowl - 0.0001)
+    if !b.shape.is_coupled { b.sheet_over(boot + 0.0001, -edge) }
+    let open = [station for station in b.stations if station.ahead <= cowl + 0.0001 && station.ahead >= boot - 0.0001]
+    let outer = [b.skin(station, station.high, 0.0) for station in open]
+    let inner = [b.rim_at(station.ahead) for station in open]
+    let coat = b.shape.coat
+    let is_open = [b.opens((open[i].ahead + open[i + 1].ahead) / 2.0) for i in 0..open.len() - 1]
+    panels(mut b.a, [outer, inner], b.inside, 50.0) { _, column => if is_open[column] { .None } else { .Some(coat.skin(1.0, open[column].ahead)) } }
+}
+
+fn Body.share(b: Body, ahead: f64) -> f64 { (b.cowl() - ahead) / (b.cowl() - b.boot()) }
+
+fn Body.cabin_point(b: Body, is_top: bool, u: f64) -> (f64, f64, f64) {
+    let hoop = if is_top { b.shape.top } else { b.shape.foot }
+    let ahead = mix(hoop.front - hoop.bow.depth, hoop.rear + hoop.stern.depth, u)
+    spot(ahead, mix(hoop.half, hoop.half_rear, u), if is_top { follow(b.shape.cant, ahead) } else { follow(b.shape.deck, ahead) })
+}
+
+fn Body.rim_at(b: Body, ahead: f64) -> (f64, f64, f64) {
+    spot(ahead, mix(b.shape.foot.half, b.shape.foot.half_rear, b.share(ahead)) - 0.03, follow(b.shape.deck, ahead) + 0.006)
+}
+
+fn Body.screen_point(b: Body, t: f64, v: f64) -> (f64, f64, f64) {
+    let (far, wide) = b.shape.foot.bow.round(t.abs())
+    let low = b.shape.foot.front - b.shape.foot.bow.depth * (1.0 - far)
+    let high = b.shape.top.front - b.shape.top.bow.depth * (1.0 - far)
+    let side = if t < 0.0 { -wide } else { wide }
+    between(spot(low + 0.022, b.shape.foot.half * side, b.deck_at(low, wide)), spot(high + 0.022, b.shape.top.half * side, follow(b.shape.cant, high)), v)
+}
+
+fn Body.band(mut b: Body, end: End, low: f64, high: f64, out: f64, wrap: f64, skin: carving.Skin, span: f64 = 1.0) {
+    let half = [b.around(end, at * span) for at in BAND_TURNS]
+    if wrap > 0.0 { half.push(b.alongside(b.tip(end).at + if end == .Nose { -wrap } else { wrap })) }
+    let edge = (out * 0.4).min((high - low) * 0.25)
+    let rows = [{
+        let left = [b.skin(station, up, reach) for station in half]
+        let row = [flip(left[left.len() - 1 - i]) for i in 0..left.len() - 1]
+        row.append_copy(left)
+        row
+    } for (up, reach) in [(low, 0.0f64), (low, out - edge), (low + edge, out), (high - edge, out), (high, out - edge), (high, 0.0)]]
+    let cap = [row[row.len() - 1] for row in rows]
+    b.mirrored { mut b =>
+        b.a.sheet(rows, b.inside, 60.0) { _, _ => skin }
+        b.a.sheet([[cap[0], cap[1], cap[2]], [cap[5], cap[4], cap[3]]], (0.0, 0.0, cap[0].2), 42.0) { _, _ => skin }
+    }
+}
+
+fn Body.patch(mut b: Body, end: End, sides: (f64, f64), ups: (f64, f64), out: f64, skin: carving.Skin, across: u64 = 4) {
+    let levels = ((ups.1 - ups.0) / PATCH_STEP).ceil().to_u64()
+    b.both(skin) { mut b, s, skin =>
+        let rows = [[b.face(end, s * side, up, out) for side in steps(across, sides.0, sides.1)] for up in steps(levels, ups.0, ups.1)]
+        b.a.sheet(rows, b.inside, 42.0) { _, _ => skin }
+    }
+}
+
+fn Body.seam(mut b: Body, points: [(f64, f64, f64)], radius: f64 = 0.0075, skin: carving.Skin = DARK) { b.a.tube(points, radius, skin.color, 3, look: skin.look) }
+
+fn Body.door(mut b: Body, ahead: f64, low: f64) {
+    let station = b.alongside(ahead)
+    let high = station.high - 0.005
+    let ups: Vec<f64> = [low]
+    for rail in b.shape.rails {
+        let up = mix(station.low, station.high, rail.at)
+        if up > low + 0.01 && up < high - 0.01 { ups.push(up) }
+    }
+    ups.push(high)
+    b.mirrored { mut b => b.seam([b.skin(station, up, 0.003) for up in ups]) }
+}
+
+fn Body.strip(mut b: Body, from: f64, to: f64, radius: f64, skin: carving.Skin, bends: u64, up_at: f64 -> f64) {
+    let path = [b.flank(ahead, up_at(ahead), radius * 0.5) for ahead in steps(bends, from, to)]
+    b.mirrored { mut b => b.a.tube(path, radius, skin.color, 4, look: skin.look) }
+}
+
+fn Body.level_strip(mut b: Body, from: f64, to: f64, up: f64, radius: f64, skin: carving.Skin, bends: u64 = 8) { b.strip(from, to, radius, skin, bends) { _ => up } }
+
+fn Body.on_bonnet(b: Body, ahead: f64, share: f64, lift: f64) -> (f64, f64, f64) {
+    spot(ahead, b.flank(ahead, follow(b.shape.deck, ahead)).0 * share, b.deck_at(ahead, share) + lift)
+}
+
+fn Body.bonnet_seam(mut b: Body, points: [(f64, f64)]) {
+    let path = [b.on_bonnet(ahead, share, 0.003) for (ahead, share) in points]
+    b.mirrored { mut b => b.seam(path) }
+}
+
+fn Body.build(move b: Body) -> (carving.Model, carving.Model) { (b.a.build(), b.glass.build()) }

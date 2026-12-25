@@ -1,0 +1,101 @@
+namespace streets
+
+const STRAIGHT: f64 = 0.000001
+
+@derive(Copy) pub struct Corner { pub x: f64, pub z: f64, pub radius: f64 = 0.0 }
+
+@derive(Copy) pub struct Pose { pub x: f64, pub z: f64, pub yaw: f64 = 0.0 }
+
+@derive(Copy) struct Piece { from: f64, x: f64, z: f64, yaw: f64, bend: f64 }
+
+pub struct Track { pub long: f64, pieces: Vec<Piece>, marks: Vec<f64> }
+
+fn apart(dx: f64, dz: f64) -> f64 { (dx * dx + dz * dz).sqrt() }
+
+fn turn_from(from: f64, to: f64) -> f64 { (to - from).sin().atan2((to - from).cos()) }
+
+pub fn Pose.moved(p: Pose, aside: f64, ahead: f64) -> Pose {
+    let (sin, cos) = (p.yaw.sin(), p.yaw.cos())
+    Pose { x: p.x + cos * aside + sin * ahead, z: p.z - sin * aside + cos * ahead, ..p }
+}
+
+pub fn Pose.away(p: Pose, x: f64, z: f64) -> f64 { apart(p.x - x, p.z - z) }
+
+fn Piece.reach(p: Piece, long: f64) -> Pose {
+    if p.bend == 0.0 { return Pose { x: p.x + p.yaw.sin() * long, z: p.z + p.yaw.cos() * long, yaw: p.yaw } }
+    let end = p.yaw + p.bend * long
+    Pose { x: p.x + (p.yaw.cos() - end.cos()) / p.bend, z: p.z + (end.sin() - p.yaw.sin()) / p.bend, yaw: end }
+}
+
+fn Piece.along(p: Piece, x: f64, z: f64) -> f64 {
+    let (dx, dz) = (x - p.x, z - p.z)
+    if p.bend == 0.0 { return dx * p.yaw.sin() + dz * p.yaw.cos() }
+    let (middle_x, middle_z) = (p.yaw.cos() / p.bend, -p.yaw.sin() / p.bend)
+    let outward = p.bend.signum()
+    turn_from(p.yaw, (outward * (dz - middle_z)).atan2(-outward * (dx - middle_x))) / p.bend
+}
+
+fn Track.roll(mut t: Track, from: Pose, long: f64, bend: f64) -> Pose {
+    let piece = Piece { from: t.long, x: from.x, z: from.z, yaw: from.yaw, bend }
+    t.pieces.push(piece)
+    t.long += long
+    piece.reach(long)
+}
+
+pub fn Track.new(corners: [Corner]) -> Track {
+    let t = Track { long: 0.0, pieces: [], marks: [0.0] }
+    let at = Pose { x: corners[0].x, z: corners[0].z, yaw: (corners[1].x - corners[0].x).atan2(corners[1].z - corners[0].z) }
+    for i in 1..corners.len() {
+        let corner = corners[i]
+        let turn = if i + 1 < corners.len() { turn_from(at.yaw, (corners[i + 1].x - corner.x).atan2(corners[i + 1].z - corner.z)) } else { 0.0 }
+        let is_bent = turn.abs() >= STRAIGHT
+        let cut = if is_bent { corner.radius * ((turn.abs() / 2.0).sin() / (turn.abs() / 2.0).cos()) } else { 0.0 }
+        at = t.roll(at, at.away(corner.x, corner.z) - cut, 0.0)
+        let arc = if is_bent { corner.radius * turn.abs() } else { 0.0 }
+        t.marks.push(t.long + arc / 2.0)
+        if is_bent { at = t.roll(at, arc, turn / arc) }
+    }
+    t
+}
+
+fn Track.ends(t: Track, piece: u64) -> f64 { if piece + 1 < t.pieces.len() { t.pieces[piece + 1].from } else { t.long } }
+
+fn Track.piece_at(t: Track, along: f64) -> u64 {
+    let i = t.pieces.len() - 1
+    while i > 0 && t.pieces[i].from > along { i -= 1 }
+    i
+}
+
+pub fn Track.at(t: Track, along: f64) -> Pose {
+    let piece = t.pieces[t.piece_at(along)]
+    piece.reach(along - piece.from)
+}
+
+pub fn Track.nearest(t: Track, x: f64, z: f64) -> f64 {
+    let (nearest, least) = (0.0f64, f64.INFINITY)
+    for i in 0..t.pieces.len() {
+        let piece = t.pieces[i]
+        let along = piece.along(x, z).min(t.ends(i) - piece.from).max(0.0)
+        let away = piece.reach(along).away(x, z)
+        if away < least {
+            nearest = piece.from + along
+            least = away
+        }
+    }
+    nearest
+}
+
+fn Track.piece_around(t: Track, along: f64) -> (f64, f64) {
+    let i = t.piece_at(along)
+    (t.pieces[i].from, t.ends(i))
+}
+
+fn Track.bent(t: Track) -> Vec<(f64, f64)> { [(t.pieces[i].from, t.ends(i)) for i in 0..t.pieces.len() if t.pieces[i].bend != 0.0] }
+
+fn Track.sharpest_bend(t: Track, from: f64, to: f64) -> f64 {
+    let sharpest: f64 = 0.0
+    for i in 0..t.pieces.len() {
+        if t.ends(i) >= from && t.pieces[i].from <= to { sharpest = sharpest.max(t.pieces[i].bend.abs()) }
+    }
+    sharpest
+}

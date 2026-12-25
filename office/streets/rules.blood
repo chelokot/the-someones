@@ -1,0 +1,259 @@
+namespace streets
+
+const PHASE_SECONDS: f64 = 12.0
+const CLEAR_SECONDS: f64 = 2.4
+const LIGHTS_CYCLE: f64 = 24.0
+const SETS_OFF_SECONDS: f64 = 1.2
+const DECIDES_WITHIN: f64 = 26.0
+const SLOWEST_APPROACH: f64 = 4.0
+const ONCOMING_SECONDS: f64 = 3.6
+const ONCOMING_ROOM: f64 = 6.0
+const LET_THROUGH_AFTER: f64 = 7.0
+const YIELDS_FIRST: f64 = 1.5
+const QUEUE_SPEED: f64 = 1.5
+const LINE_MARGIN: f64 = 0.7
+const CORNER_BRAKING: f64 = 2.0
+const GENTLE_BRAKING: f64 = 2.5
+const COMMITS_SECONDS: f64 = 0.4
+const CORNER_LOOKAHEAD: f64 = 26.0
+const BAY_PACE: f64 = 3.4
+const BAY_REACH: f64 = 10.0
+const BACK_IN_LANE_BEFORE: f64 = 12.0
+const MERGE_SECONDS: f64 = 3.2
+const MERGE_ROOM: f64 = 2.0
+const ENTERS_BEHIND: f64 = 2.5
+const ARRIVED_WITHIN: f64 = 0.12
+const STANDS_BELOW: f64 = 0.12
+const PASS_ASIDE: f64 = 0.42
+const MEETS_WITHIN: f64 = 22.0
+const BESIDE: f64 = 0.6
+const SHIFTS_WITHIN: f64 = 6.0
+const BUMPER_GAP: f64 = 0.9
+const HEADWAY_SECONDS: f64 = 0.9
+const ACCELERATION: f64 = 3.4
+const COMFORT_BRAKING: f64 = 4.5
+const HARD_BRAKING: f64 = 11.0
+const REACTION_SECONDS: f64 = 0.35
+
+@derive(Copy) pub struct Build { pub long: f64, pub half: f64, pub pace: f64, pub hugs_kerb: bool = false }
+
+@derive(Copy) struct Lead { room: f64, speed: f64 }
+
+@derive(Copy) struct Mover {
+    id: u64, route: u64, build: Build,
+    at: f64 = 0.0, speed: f64 = 0.0, alarm: f64 = 0.0, granted: u64 = 0, called: u64 = 0, stood: f64 = 0.0, waited: f64 = 0.0, has_met: bool = false, is_berthed: bool = false, segment: u64 = 0,
+}
+
+struct Road { streets: Streets, routes: Vec<Route>, movers: Vec<Mover> = [], passing: Vec<(u64, u64)> = [] }
+
+@derive(Copy, Eq, Show) pub enum Light { Go, Clear, Stop }
+
+pub fn light(axis: Axis, seconds: f64) -> Light {
+    let cycle = seconds.rem_euclid(LIGHTS_CYCLE)
+    if (cycle < PHASE_SECONDS) != (axis == .Z) { return .Stop }
+    if cycle.rem_euclid(PHASE_SECONDS) < PHASE_SECONDS - CLEAR_SECONDS { .Go } else { .Clear }
+}
+
+fn Mover.nose(m: Mover) -> f64 { m.at + m.build.long / 2.0 }
+
+fn Mover.tail(m: Mover) -> f64 { m.at - m.build.long / 2.0 }
+
+fn Mover.lengths(m: Mover, other: Mover) -> f64 { (m.build.long + other.build.long) / 2.0 }
+
+fn Mover.passes_bicycles(m: Mover) -> bool { m.build.half <= 1.0 && !m.build.hugs_kerb }
+
+fn Mover.needs(m: Mover, lead: Lead) -> f64 { (m.speed * HEADWAY_SECONDS + m.speed * (m.speed - lead.speed) / (2.0 * (ACCELERATION * COMFORT_BRAKING).sqrt())).max(0.0) + BUMPER_GAP }
+
+fn Mover.drive(mut m: Mover, cruise: f64, leads: [Lead], dt: f64) {
+    let held: f64 = 0.0
+    for lead in leads { held = held.max(m.needs(lead) / lead.room.max(0.05)) }
+    let share = m.speed / cruise
+    let change = ACCELERATION * (1.0 - share * share * share * share - held * held)
+    m.alarm = if change < -COMFORT_BRAKING { m.alarm + dt } else { 0.0 }
+    m.speed = (m.speed + change.max(if m.alarm > REACTION_SECONDS { -HARD_BRAKING } else { -COMFORT_BRAKING }) * dt).max(0.0)
+}
+
+fn slowing_to(pace: f64, room: f64) -> f64 { (pace * pace + 2.0 * CORNER_BRAKING * room.max(0.0)).sqrt() }
+
+fn Road.gate(r: Road, m: Mover, number: u64) -> Option<Gate> { if number < r.routes[m.route].gates.len() { .Some(r.routes[m.route].gates[number]) } else { .None } }
+
+fn Road.gate_inside(r: Road, m: Mover) -> Option<Gate> { if m.granted == 0 { .None } else { .Some(r.routes[m.route].gates[m.granted - 1]) } }
+
+fn Road.where_is(r: Road, other: Mover, route: u64) -> Option<f64> { r.routes[route].locate(r.routes[other.route].segments[other.segment], other.at, other.build.long / 2.0) }
+
+fn Road.cross(r: Road, gate: Gate, mover: Mover, other: Gate, owner: Mover) -> bool {
+    if gate.junction != other.junction { return false }
+    let (lanes, moves) = (r.streets.lanes.len(), r.streets.movements())
+    let (one, two) = (gate.from * lanes + gate.to, other.from * lanes + other.to)
+    if gate.from != other.from { r.streets.conflicts[(gate.junction * moves + one) * moves + two] } else { mover.build.hugs_kerb != owner.build.hugs_kerb && one != two }
+}
+
+fn Road.is_granted(r: Road, m: Mover, junction: u64) -> bool {
+    for i in 0..m.granted {
+        if r.routes[m.route].gates[i].junction == junction { return true }
+    }
+    false
+}
+
+fn Road.may_enter(r: Road, me: Mover, gate: Gate, seconds: f64) -> bool {
+    let room = gate.line - me.nose()
+    if room > DECIDES_WITHIN { return false }
+    let now = light(gate.axis, seconds)
+    let is_late = gate.turn == .Left || room < 0.0
+    if now != .Go && !(now == .Clear && is_late) { return false }
+    let then = light(gate.axis, seconds + room / me.speed.max(SLOWEST_APPROACH) + if is_late { SETS_OFF_SECONDS } else { 0.0 })
+    if then == .Stop || then == .Clear && !is_late { return false }
+    for other in r.movers {
+        if other.id != me.id && !other.is_berthed && r.is_in_the_way(me, gate, other, now, seconds) { return false }
+    }
+    true
+}
+
+fn Road.is_in_the_way(r: Road, me: Mover, gate: Gate, other: Mover, now: Light, seconds: f64) -> bool {
+    let spot = r.where_is(other, me.route)
+    if spot is .Some(at) {
+        if at > me.at && at < gate.line && !r.is_granted(other, gate.junction) { return true }
+        if at > gate.clear - 1.0 && other.speed < QUEUE_SPEED && at - other.build.long / 2.0 - gate.clear < me.build.long + 1.0 { return true }
+    }
+    if r.gate_inside(other) is .Some(inside) && other.tail() < inside.clear && r.cross(gate, me, inside, other) { return true }
+    let Option.Some(coming) = r.gate(other, other.granted) else { return false }
+    if now != .Go || !r.cross(gate, me, coming, other) { return false }
+    if gate.turn == .Left && other.speed < STANDS_BELOW && light(gate.axis, seconds - YIELDS_FIRST) == .Go { return false }
+    if me.waited.max(other.waited) > LET_THROUGH_AFTER && coming.axis == gate.axis {
+        return if coming.from == gate.from { spot is .Some(at) && at > me.at } else { me.waited < other.waited }
+    }
+    if gate.turn != .Left || coming.turn == .Left { return false }
+    coming.line - other.nose() <= ONCOMING_ROOM + other.speed * ONCOMING_SECONDS
+}
+
+fn Road.may_pull_out(r: Road, me: Mover) -> bool {
+    r.movers.all { other =>
+        if other.id == me.id { return true }
+        let Option.Some(spot) = r.where_is(other, me.route) else { return true }
+        if r.where_is(me, other.route) is .Some(mine) && mine > other.at { return true }
+        me.at - spot - me.lengths(other) > (if other.speed < STANDS_BELOW { 0.0 } else { MERGE_ROOM + other.speed * MERGE_SECONDS }) || spot - me.at > me.lengths(other) + MERGE_ROOM * 2.0
+    }
+}
+
+fn Road.is_passed(r: Road, me: Mover, bicycle: Mover) -> bool { r.passing.any { pair => pair.0 == me.id && pair.1 == bicycle.id } }
+
+fn Road.is_passable(r: Road, me: Mover, bicycle: Mover, ahead: f64) -> bool {
+    if !me.passes_bicycles() || !bicycle.build.hugs_kerb { return false }
+    if ahead.abs() < me.lengths(bicycle) || r.is_passed(me, bicycle) { return true }
+    let done = me.at + ((ahead + me.lengths(bicycle)) * me.build.pace / (me.build.pace - bicycle.build.pace)).max(0.0) + BACK_IN_LANE_BEFORE
+    let route: view Route = r.routes[me.route]
+    let turns_first = route.gates.find { gate => gate.clear > me.at } is .Some(gate) && gate.turn != .Straight && gate.line <= done
+    let narrows_first = route.narrows.find { narrow => narrow.1 > me.at } is .Some(narrow) && narrow.0 <= done
+    !turns_first && !narrows_first
+}
+
+fn Road.swing(r: Road, me: Mover) -> f64 {
+    let Option.Some(gate) = r.routes[me.route].gates.find { gate => gate.clear > me.at } else { return 0.0 }
+    let out = (me.at - gate.line + SWING_FROM - STOP_SETBACK) / (SWING_FROM - SWING_FULL)
+    gate.swing * out.min((gate.clear - me.at) / (gate.clear - gate.line)).min(1.0).max(0.0)
+}
+
+fn Road.meets_someone(r: Road, me: Mover) -> bool {
+    let here = r.routes[me.route].track.at(me.at)
+    let (sin, cos) = (here.yaw.sin(), here.yaw.cos())
+    r.movers.any { other =>
+        if other.build.hugs_kerb { return false }
+        let spot = r.routes[other.route].track.at(other.at)
+        let (dx, dz) = (spot.x - here.x, spot.z - here.z)
+        let ahead = dx * sin + dz * cos
+        (spot.yaw - here.yaw).cos() < 0.0 && (dx * cos - dz * sin - LANE_WIDTH).abs() < LANE_WIDTH / 2.0 && ahead < MEETS_WITHIN && ahead > -me.lengths(other)
+    }
+}
+
+fn Road.look_around(mut r: Road, mut me: Mover) {
+    let beside: Vec<(u64, u64)> = []
+    if me.passes_bicycles() {
+        for other in r.movers {
+            if !other.build.hugs_kerb { continue }
+            if r.where_is(other, me.route) is .Some(spot) && (spot - me.at).abs() < me.lengths(other) + BESIDE + SHIFTS_WITHIN && r.is_passable(me, other, spot - me.at) { beside.push((me.id, other.id)) }
+        }
+    }
+    r.passing.retain { pair => pair.0 != me.id }
+    r.passing.append_copy(beside)
+    me.has_met = r.swing(me) > 0.0 && (me.has_met || r.meets_someone(me))
+}
+
+fn Road.traffic(r: Road, me: Mover) -> Vec<Lead> {
+    let leads: Vec<Lead> = []
+    for other in r.movers {
+        if other.id == me.id || other.is_berthed { continue }
+        let Option.Some(spot) = r.where_is(other, me.route) else { continue }
+        if spot <= me.at || r.is_passable(me, other, spot - me.at) { continue }
+        let room = spot - me.at - me.lengths(other)
+        let is_beside_car = me.build.hugs_kerb && !other.build.hugs_kerb
+        if is_beside_car && room < -0.5 { continue }
+        leads.push(Lead { room: if is_beside_car { room + (other.speed - me.speed).max(0.0) } else { room }, speed: other.speed })
+    }
+    leads
+}
+
+fn Road.aside(r: Road, me: Mover) -> f64 {
+    if me.is_berthed { return 0.0 }
+    let aside: f64 = 0.0
+    for other in r.movers {
+        if !r.is_passed(me, other) { continue }
+        if r.where_is(other, me.route) is .Some(spot) { aside = aside.max(PASS_ASIDE * ((BESIDE + SHIFTS_WITHIN - (spot - me.at).abs() + me.lengths(other)) / SHIFTS_WITHIN).min(1.0)) }
+    }
+    if me.has_met { aside - r.swing(me) } else { (aside - r.swing(me)).max(0.0) }
+}
+
+fn Road.corner_pace(r: Road, me: Mover) -> f64 {
+    let pace = me.build.pace
+    let route: view Route = r.routes[me.route]
+    for gate in route.gates {
+        if gate.turn != .Straight && gate.clear + me.build.long / 3.0 >= me.at && gate.line <= me.at + CORNER_LOOKAHEAD { pace = pace.min(slowing_to(gate.pace, gate.line - me.at)) }
+    }
+    for limit in route.limits {
+        if me.tail() < limit.to { pace = pace.min(slowing_to(limit.pace, limit.from - me.at)) }
+    }
+    for call in route.calls {
+        if call.is_aside && me.at < call.at + BAY_REACH { pace = pace.min(slowing_to(BAY_PACE, call.at - BAY_REACH - me.at)) }
+    }
+    pace
+}
+
+fn Road.enters(r: Road, id: u64, route: u64, build: Build) -> Mover {
+    let me = Mover { id, route, build }
+    let line = if r.gate(me, 0) is .Some(gate) { slowing_to(0.0, gate.line - me.nose()) } else { ALWAYS }
+    me.speed = r.corner_pace(me).min(line)
+    for lead in r.traffic(me) { me.speed = me.speed.min(slowing_to(lead.speed, lead.room - ENTERS_BEHIND)) }
+    me
+}
+
+fn Road.advance(mut r: Road, index: u64, seconds: f64, dt: f64) {
+    let me = r.movers[index]
+    let leads = r.traffic(me)
+    if r.gate_inside(me) is .Some(entered) && entered.line - me.nose() - me.speed * COMMITS_SECONDS > me.speed * me.speed / (2.0 * GENTLE_BRAKING) { me.granted -= 1 }
+    r.look_around(mut me)
+    r.movers[index] = r.moved(me, mut leads, seconds, dt)
+}
+
+fn Road.moved(r: Road, start: Mover, mut leads: Vec<Lead>, seconds: f64, dt: f64) -> Mover {
+    let me = start
+    let route: view Route = r.routes[me.route]
+    let gate = r.gate(me, me.granted)
+    let call: Option<Call> = if me.called < route.calls.len() { .Some(route.calls[me.called]) } else { .None }
+    if gate is .Some(gate) && !(call is .Some(call) && call.at < gate.line) {
+        if r.may_enter(me, gate, seconds) { me.granted += 1 } else { leads.push(Lead { room: gate.line - me.nose() + LINE_MARGIN, speed: 0.0 }) }
+    }
+    if call is .Some(call) {
+        let room = call.at - me.at
+        if me.stood > 0.0 || room < ARRIVED_WITHIN && me.speed < STANDS_BELOW {
+            me.stood += dt
+            me.speed = 0.0
+            if me.stood < call.hold || call.is_aside && !r.may_pull_out(me) { return me }
+            me.called += 1
+            me.stood = 0.0
+        } else { leads.push(Lead { room: room + 0.9, speed: 0.0 }) }
+    }
+    me.drive(r.corner_pace(me), leads, dt)
+    me.at += me.speed * dt
+    me.segment = route.segment_at(me.at)
+    me.waited = if gate is .Some(gate) && gate.line - me.nose() < 1.0 { me.waited + if me.speed < STANDS_BELOW { dt } else { 0.0 } } else { 0.0 }
+    me
+}

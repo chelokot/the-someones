@@ -1,0 +1,124 @@
+namespace streets
+
+const TICK: f64 = 0.1
+const TICKS_PER_SAMPLE: u64 = 2
+const PERIOD_TICKS: u64 = 2400
+const SAMPLE_MILLIS: u64 = 200
+const SAMPLE_SECONDS: f64 = 0.2
+const ENTRY_ROOM: f64 = 3.0
+const SAME_PLACE: f64 = 0.05
+const MOST_PERIODS: u64 = 12
+const ASIDE_RATE: f64 = 4.0
+const STEEPEST_DRIFT: f64 = 0.3
+const STEEPEST_WITHOUT_TURNING_BACK: f64 = 3.0
+
+pub const PERIOD_MILLIS: u64 = 240000
+
+@derive(Copy) struct Moment { at: u32, speed: u16, stood: u16, aside: i16, granted: u8, called: u8 }
+
+@derive(Copy) struct Reading { at: f64, speed: f64, stood: f64, aside: f64, granted: u64, called: u64, gains: f64 }
+
+@derive(Copy) struct Standing { departure: u64, at: f64 }
+
+struct Running { id: u64, departure: u64, is_logged: bool, aside: f64 = 0.0, log: Vec<Moment> = [] }
+
+struct Rehearsal { road: Road, casts: Vec<Cast>, services: Vec<Service>, trips: Vec<Vec<Moment>>, running: Vec<Running> = [], entered: u64 = 0, periods: u64 = 0, last: Vec<Standing> = [], before: Vec<Standing> = [], cancelled: Vec<u64> = [], is_repeating: bool = false }
+
+pub struct Timetable { road: Road, casts: Vec<Cast>, vehicles: Vec<u64>, services: Vec<Service>, trips: Vec<Vec<Moment>> }
+
+fn Standing.is_among(one: Standing, others: [Standing]) -> bool { others.any { other => other.departure == one.departure && (other.at - one.at).abs() < SAME_PLACE } }
+
+fn is_alike(some: [Standing], others: [Standing]) -> bool {
+    if some.is_empty() || some.len() != others.len() { return false }
+    for i in 0..some.len() {
+        if !some[i].is_among(others[i..i + 1]) { return false }
+    }
+    true
+}
+
+fn Rehearsal.starts_period(mut r: Rehearsal) {
+    let standing = [Standing { departure: r.running[i].departure, at: r.road.movers[i].at } for i in 0..r.running.len()]
+    r.periods += 1
+    r.is_repeating = r.periods > MOST_PERIODS || is_alike(standing, r.last)
+    if r.is_repeating { return }
+    for i in 0..r.running.len() { r.running[i].is_logged = false }
+    if is_alike(standing, r.before) {
+        let last = r.last.clone()
+        let wavering = standing.find { one => !one.is_among(last) } ?? (last.find { one => !one.is_among(standing) } ?? standing[0])
+        r.cancelled.push(wavering.departure)
+        r.last = []
+        r.before = []
+    } else {
+        r.before = r.last.clone()
+        r.last = standing
+    }
+}
+
+fn Rehearsal.departs(mut r: Rehearsal, departure: u64) {
+    let service = r.services[departure]
+    r.entered += 1
+    let mover = r.road.enters(r.entered, service.route, r.casts[service.cast].build)
+    if !r.is_repeating { r.trips[departure] = [] }
+    if r.cancelled.contains(departure) || r.road.traffic(mover).any({ lead => lead.room < ENTRY_ROOM }) { return }
+    r.running.push(Running { id: r.entered, departure, is_logged: !r.is_repeating })
+    r.road.movers.push(mover)
+}
+
+fn Running.logs(mut running: Running, road: Road, m: Mover) {
+    let furthest = m.speed * SAMPLE_SECONDS * STEEPEST_DRIFT
+    let wanted = road.aside(m)
+    running.aside = if running.log.is_empty() { wanted } else { running.aside + ((wanted - running.aside) * SAMPLE_SECONDS * ASIDE_RATE).min(furthest).max(-furthest) }
+    running.log.push(Moment { at: (m.at * 1000.0).round().to_u32(), speed: (m.speed * 1000.0).round().to_u16(), stood: (m.stood * 100.0).round().to_u16(), aside: (running.aside * 1000.0).round().to_i16(), granted: m.granted.to_u8(), called: m.called.to_u8() })
+}
+
+fn Rehearsal.steps(mut r: Rehearsal, tick: u64) {
+    for i in 0..r.running.len() {
+        r.road.advance(i, tick.to_f64() * TICK, TICK)
+        if r.running[i].is_logged && tick % TICKS_PER_SAMPLE == 0 { r.running[i].logs(r.road, r.road.movers[i]) }
+    }
+    let arrived = [m.id for m in r.road.movers if m.at >= r.road.routes[m.route].track.long]
+    if arrived.is_empty() { return }
+    for running in r.running {
+        if running.is_logged && arrived.contains(running.id) { r.trips[running.departure] = running.log.clone() }
+    }
+    r.running.retain { running => !arrived.contains(running.id) }
+    r.road.movers.retain { m => !arrived.contains(m.id) }
+}
+
+pub fn rehearse(move streets: Streets) -> Timetable {
+    let d = dispatch(move streets)
+    let leaves = [(service.at / SAMPLE_SECONDS).round().to_u64() * TICKS_PER_SAMPLE % PERIOD_TICKS for service in d.services]
+    let count = d.services.len()
+    let r = Rehearsal { road: d.road, casts: d.casts, services: d.services, trips: [[] for _ in 0..count] }
+    let tick = 0u64
+    while !(r.is_repeating && r.running.all { running => !running.is_logged }) {
+        if tick == 0 { r.starts_period() }
+        for departure in 0..count {
+            if leaves[departure] == tick { r.departs(departure) }
+        }
+        r.steps(tick)
+        tick = (tick + 1) % PERIOD_TICKS
+    }
+    let Rehearsal { road, casts, services, trips, .. } = r
+    Timetable { road, casts, vehicles: d.vehicles, services, trips }
+}
+
+fn read(trip: [Moment], millis: u64) -> Reading {
+    let i = std.num.min(millis / SAMPLE_MILLIS, trip.len() - 2)
+    let t = ((millis - i * SAMPLE_MILLIS).to_f64() / SAMPLE_MILLIS.to_f64()).min(1.0)
+    let u = 1.0 - t
+    let (one, two) = (trip[i], trip[i + 1])
+    let (at0, at1) = (one.at.to_f64() / 1000.0, two.at.to_f64() / 1000.0)
+    let (v0, v1) = (one.speed.to_f64() / 1000.0, two.speed.to_f64() / 1000.0)
+    let steepest = (at1 - at0) * STEEPEST_WITHOUT_TURNING_BACK
+    let (leaves, arrives) = ((v0 * SAMPLE_SECONDS).min(steepest), (v1 * SAMPLE_SECONDS).min(steepest))
+    Reading {
+        at: at0 * (1.0 + 2.0 * t) * u * u + leaves * t * u * u + at1 * t * t * (3.0 - 2.0 * t) - arrives * t * t * u,
+        speed: v0 * u + v1 * t, gains: (v1 - v0) / SAMPLE_SECONDS,
+        stood: if one.stood > 0 { one.stood.to_f64() / 100.0 + t * SAMPLE_SECONDS } else { 0.0 },
+        aside: (one.aside.to_f64() * u + two.aside.to_f64() * t) / 1000.0,
+        granted: one.granted.to_u64(), called: one.called.to_u64(),
+    }
+}
+
+fn arrival(trip: [Moment], call: u64) -> Option<u64> { trip.find_index { moment => moment.stood > 0 && moment.called.to_u64() == call }.map { move i => i * SAMPLE_MILLIS } }

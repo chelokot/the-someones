@@ -1,0 +1,169 @@
+namespace quarters
+
+const EVERY: f64 = 3.0
+const JOINS: f64 = 2.3
+const KERB_STEP: f64 = 0.9
+const MIDDLE: f64 = WALK_WIDTH / 2.0
+
+pub struct Walks { pub spots: Vec<(f64, f64)>, pub links: Vec<Vec<u64>> }
+
+fn sampled(line: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let spots: Vec<(f64, f64)> = [line[0]]
+    for i in 1..line.len() {
+        let count = (distance(line[i - 1], line[i]) / EVERY).ceil().max(1.0)
+        for k in 1..=count.to_u64() { spots.push(between(line[i - 1], line[i], k.to_f64() / count)) }
+    }
+    spots
+}
+
+fn centre_line(q: Quad) -> Vec<(f64, f64)> {
+    let (x, z) = ((q.x0 + q.x1) / 2.0, (q.z0 + q.z1) / 2.0)
+    if q.x1 - q.x0 > q.z1 - q.z0 { [(q.x0, z), (q.x1, z)] } else { [(x, q.z0), (x, q.z1)] }
+}
+
+fn tracked(track: streets.Track, from: f64, aside: f64) -> Vec<(f64, f64)> {
+    let count = ((track.long - from) / EVERY).ceil()
+    [{
+        let at = track.at(from + (track.long - from) * k.to_f64() / count).moved(aside, 0.0)
+        (at.x, at.z)
+    } for k in 0..=count.to_u64()]
+}
+
+fn Plan.kerbs(p: Plan) -> Vec<Vec<(f64, f64)>> {
+    let kerbs = [sampled(centre_line(q)) for q in p.land.walks]
+    for i in 0..p.land.ways.len() { for side in [-1.0f64, 1.0] { kerbs.push(tracked(p.land.ways[i], p.land.starts[i], side * (ROAD_WIDE + MIDDLE))) } }
+    let lines: Vec<Vec<(f64, f64)>> = []
+    for kerb in kerbs {
+        let line: Vec<(f64, f64)> = []
+        for (x, z) in kerb {
+            if p.level(x, z) != ROAD || p.yards.any({ yard => yard.holds(x, z) }) {
+                line.push((x, z))
+                continue
+            }
+            if line.len() > 1 { lines.push(line.clone()) }
+            line = []
+        }
+        if line.len() > 1 { lines.push(line.clone()) }
+    }
+    lines
+}
+
+fn town_paths() -> Vec<Vec<(f64, f64)>> {
+    let (market, bay) = (UPPER_SOUTH, streets.BAY_DEPTH + MIDDLE)
+    let (south, north) = (streets.PARK_FROM + 13.0 + BAY_REACH, streets.PARK_FROM + 7.0 - BAY_REACH)
+    let (stop, reach) = (MARKET_BAY, BAY_REACH)
+    [
+        [(WI + MIDDLE, market + 11.0), (WI + 8.0, market + 11.0), (WI + 14.0, NO - MIDDLE)],
+        [(WI + 14.0, NO - MIDDLE), (WI + 27.0, market + 12.0), (WI + 27.0, market + 2.0), (WI + 20.0, UPPER_MIDDLE)],
+        [(PLAZA.0 - PLAZA.2, PLAZA.1), (PLAZA.0, PLAZA.1 + 2.6), (PLAZA.0 + PLAZA.2, PLAZA.1)],
+        [(PLAZA.0 - PLAZA.2, PLAZA.1), (PLAZA.0, PLAZA.1 - 2.6), (PLAZA.0 + PLAZA.2, PLAZA.1)],
+        [(PLAZA.0, PLAZA.1 + PLAZA.2), (PLAZA.0, PLAZA.1 + 2.6)],
+        [(PLAZA.0, PLAZA.1 - PLAZA.2), (PLAZA.0, PLAZA.1 - 2.6)],
+        [(WO - MIDDLE, SKATEPARK.z1 + 1.3), (SQUARE_WEST, SKATEPARK.z1 + 1.3), (SQUARE_WEST, SKATEPARK.z0 - 1.0)],
+        [(WO - MIDDLE, north - 1.6), (WO - bay, north - 0.4), (WO - bay, south + 0.4), (WO - MIDDLE, south + 1.6)],
+        [(stop - reach - 1.6, NO - MIDDLE), (stop - reach - 0.4, NO - bay), (stop + reach + 0.4, NO - bay), (stop + reach + 1.6, NO - MIDDLE)],
+    ]
+}
+
+fn Land.mile_paths(land: Land) -> Vec<Vec<(f64, f64)>> {
+    let paths: Vec<Vec<(f64, f64)>> = [
+        [(-9.5, 99.05), land.kerb(MAIN, -1.0, 99.05)],
+        [(-86.0, 99.05), land.kerb(RING, 1.0, 99.05)],
+        [(-38.6, 99.05), (-38.6, 76.5), (-41.0, 76.5), (-46.5, 71.5), (-41.0, 66.5), (-35.5, 71.5), (-38.6, 76.5)],
+        [(-46.3, 99.05), (-46.3, 154.0)],
+        [(-46.3, 125.6), (-60.4, 125.6), (-60.4, 168.6), land.kerb(RING, 1.0, 168.6)],
+        [(-60.4, 142.0), (-70.0, 142.0), (-70.0, 128.0)],
+        [land.kerb(MAIN, 1.0, 164.0), (-1.6, 164.0), (-1.6, 182.4), (29.0, 182.4)],
+        [land.kerb(MAIN, 1.0, 182.4), (-1.6, 182.4)],
+    ]
+    [[(WI + x, SO + z) for (x, z) in path] for path in paths]
+}
+
+fn Land.kerb(land: Land, way: u64, side: f64, z: f64) -> (f64, f64) { (land.edge(.Beside(way, side, -MIDDLE), SO + z) - WI, z) }
+
+fn crossings() -> Vec<Vec<(f64, f64)>> {
+    [{
+        let at = streets.Pose { x: b.x, z: b.z, yaw: b.turn }
+        let (one, other) = (at.moved(-b.half - KERB_STEP, 0.0), at.moved(b.half + KERB_STEP, 0.0))
+        [(one.x, one.z), (other.x, other.z)]
+    } for b in streets.streets().crossings]
+}
+
+pub fn Plan.walkways(p: Plan) -> Walks {
+    let lines = p.kerbs()
+    for area in p.areas { if area.shape is .Path(spots, _) { lines.push(spots.clone()) } }
+    for walk in p.walks { lines.push(tracked(walk.track, 0.0, 0.0)) }
+    lines.append_move(move town_paths())
+    lines.append_move(move p.land.mile_paths())
+    lines.append_move(move crossings())
+    let walks = Walks { spots: [], links: [] }
+    let owners: Vec<u64> = []
+    for i in 0..lines.len() {
+        let spots = sampled(lines[i])
+        for k in 0..spots.len() {
+            walks.spots.push(spots[k])
+            walks.links.push([])
+            owners.push(i)
+            if k > 0 { walks.join(walks.spots.len() - 2, walks.spots.len() - 1) }
+        }
+    }
+    for i in 0..walks.spots.len() {
+        for k in i + 1..walks.spots.len() {
+            let (one, other) = (walks.spots[i], walks.spots[k])
+            if owners[i] == owners[k] || (one.0 - other.0).abs() > JOINS || distance(one, other) > JOINS { continue }
+            let (x, z) = between(one, other, 0.5)
+            if p.level(x, z) != ROAD { walks.join(i, k) }
+        }
+    }
+    walks
+}
+
+fn Walks.join(mut w: Walks, one: u64, other: u64) {
+    w.links[one].push(other)
+    w.links[other].push(one)
+}
+
+pub fn Walks.nearest(w: Walks, x: f64, z: f64) -> u64 {
+    let (best, least) = (0u64, f64.INFINITY)
+    for i in 0..w.spots.len() {
+        let away = distance(w.spots[i], (x, z))
+        if away < least {
+            best = i
+            least = away
+        }
+    }
+    best
+}
+
+pub fn Walks.distances(w: Walks, to: u64) -> Vec<f64> {
+    let far = Vec.filled(w.spots.len(), f64.INFINITY)
+    let edge: Vec<u64> = [to]
+    far[to] = 0.0
+    while !edge.is_empty() {
+        let next: Vec<u64> = []
+        for at in edge {
+            for link in w.links[at] {
+                let long = far[at] + distance(w.spots[at], w.spots[link])
+                if long < far[link] - 0.000001 {
+                    far[link] = long
+                    next.push(link)
+                }
+            }
+        }
+        edge = next
+    }
+    far
+}
+
+pub fn Walks.way(w: Walks, from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
+    let far = w.distances(w.nearest(to.0, to.1))
+    let at = w.nearest(from.0, from.1)
+    let way: Vec<(f64, f64)> = [w.spots[at]]
+    while far[at] > 0.0 && far[at] < f64.INFINITY {
+        let best = at
+        for link in w.links[at] { if (far[link] + distance(w.spots[at], w.spots[link]) - far[at]).abs() < 0.0001 && far[link] < far[best] { best = link } }
+        at = best
+        way.push(w.spots[at])
+    }
+    way
+}

@@ -1,0 +1,95 @@
+namespace park
+
+const LID_LIFTS: f64 = 0.9
+const BEES_RISE: f64 = 1.6
+const HEAP_TURNS: f64 = 1.5
+const WATER_RUNS: f64 = 1.8
+const SEEDS_FALL: f64 = 0.4
+
+pub struct Part { pub model: str, pub at: (f64, f64, f64), pub turn: (f64, f64, f64) = carving.FLAT }
+
+fn part(model: str, side: f64, up: f64, ahead: f64, turn: (f64, f64, f64) = carving.FLAT) -> Part { Part { model: model.clone(), at: (side, up, ahead), turn } }
+
+fn lid(share: f64) -> Part {
+    let (up, over) = (smooth(share / 0.4), smooth((share - 0.3) / 0.7))
+    part("bee_hive_lid", -0.48 * over, 1.11 + 0.28 * up - 1.09 * over, 0.0, (0.0, 0.0, 1.25 * over))
+}
+
+fn swarm(out: f64, clock: f64, pace: f64, up: f64) -> Part {
+    let wide = out * 0.14
+    part("bees", wide * (clock * 1.7 * pace).sin(), up + out * 0.72 + wide * (clock * 2.3 * pace).sin(), wide * (clock * 1.3 * pace).cos(), (0.0, if out > 0.0 { clock * 3.1 * pace } else { 0.0 }, 0.0))
+}
+
+pub fn states(name: str) -> u64 { match name { "bee_hive" => 3, "bird_bath" | "bird_house" | "compost_bin" => 2, _ => 1 } }
+
+pub fn parts(name: str, state: u64, since: f64, clock: f64) -> Vec<Part> {
+    match name {
+        "bee_hive" => {
+            let share = match state { 0 => 1.0 - since / LID_LIFTS, 1 => since / LID_LIFTS, _ => 1.0 }
+            let out = match state { 0 => 1.0 - smooth(since / LID_LIFTS), 1 => smooth(since / BEES_RISE), _ => 1.0 }
+            [lid(share), swarm(out, clock, 1.0, 0.7), swarm(out, clock, 0.7, 0.76)]
+        },
+        "bird_bath" => [part("bird_bath_water", 0.0, 0.848 - 0.05 * if state == 0 { 1.0 - smooth(since / WATER_RUNS) } else { smooth(since / WATER_RUNS) }, 0.0)],
+        "bird_house" => [part("bird_house_seeds", 0.0, 2.098 - 0.12 * if state == 1 { 1.0 - smooth(since / SEEDS_FALL) } else { smooth(since / SEEDS_FALL) }, 0.2)],
+        "compost_bin" => {
+            let share = (since / HEAP_TURNS).min(1.0)
+            let turned = if state == 1 { smooth(share) } else { 1.0 - smooth(share) }
+            [part("compost_heap", 0.0, 0.44 + 0.12 * (share * carving.PI * 3.0).sin().abs() * (1.0 - share), 0.0, (0.0, 2.1 * turned, 0.0))]
+        },
+        "windmill" => [part("windmill_sails", pavement.WINDMILL_HUB.0, pavement.WINDMILL_HUB.1, pavement.WINDMILL_HUB.2, (0.0, 0.0, clock * TAU / 15.0 % TAU))],
+        "swing_set" => [part("swing", side * 0.7, 0.0, 0.0) for side in pavement.SIDES],
+        "hammock" => [part("hammock_sling", 0.0, 0.0, 0.0)],
+        "balloon" => [part(model, 0.0, 0.0, 0.0) for model in ["balloon_mooring", "balloon_basket", "balloon_canopy"]],
+        _ => [],
+    }
+}
+
+fn digging(now: f64) -> food.Hands {
+    let dips = (now * 4.2).sin().max(0.0)
+    food.Hands { right: food.arm(0.06, 0.98 - 0.05 * dips, 0.42 + 0.06 * dips, (-0.5, 0.8, 0.0), 0.9), left: food.arm(-0.1, 1.2 - 0.06 * dips, 0.36, (0.4, -0.9, 0.0), 0.9) }
+}
+
+fn tossing(now: f64) -> food.Hands {
+    let away = smooth(now * 2.6)
+    food.Hands { right: food.arm(0.16, 1.02 + 0.3 * away, 0.22 + 0.36 * away, (0.0, 1.0 - away, away), 0.7 - 0.6 * away), left: food.arm(-0.14, 1.05, 0.32, (0.6, 0.8, 0.0), 0.5) }
+}
+
+fn on_the_ropes(_: f64) -> food.Hands { food.both(0.265, 1.24, 0.14, 0.0, 0.95) }
+
+fn peering(_: f64) -> food.Hands { food.both(0.12, 1.56, 0.3, -0.2, 0.7) }
+
+fn leafing(now: f64) -> food.Hands {
+    let over = (now % 3.0 * 1.4).min(1.0)
+    food.Hands { right: food.arm(0.14 - 0.24 * smooth(over) * (1.0 - smooth(now % 3.0 - 1.0)), 1.14 + 0.05 * (over * carving.PI).sin(), 0.36, (-0.6, 0.7, 0.0), 0.4), left: food.arm(-0.14, 1.12, 0.36, (0.6, 0.7, 0.0), 0.4) }
+}
+
+fn conducting(now: f64) -> food.Hands { food.Hands { right: food.arm(0.26 + 0.12 * (now * 3.1).sin(), 1.32 + 0.12 * (now * 6.2).cos(), 0.36, (-0.3, -0.9, 0.0), 0.7), left: food.arm(-0.26 - 0.08 * (now * 3.1).sin(), 1.26 + 0.06 * (now * 6.2).cos(), 0.34, (0.3, -0.9, 0.0), 0.2) } }
+
+pub fn acts() -> Vec<food.Act> {
+    [
+        food.Act { name: "feed_ducks", spot: "duck_feed", needs: ["bread"], gives: ["fed_ducks"], steps: [food.step("tear", 900, food.pinching, "rustle"), food.step("throw", 700, tossing, "splash"), food.step("watch", 2400, food.resting, "quack")] },
+        food.Act { name: "turn_compost", spot: "compost_bin", gives: ["compost"], steps: [food.step("dig", 1500, digging, "dig"), food.step("rest", 600, food.resting)] },
+        food.Act { name: "fill_barrow", spot: "wheelbarrow", needs: ["compost"], gives: ["full_barrow"], steps: [food.step("shovel", 3000, digging, "dig"), food.step("pat", 700, food.kneading, "pat")] },
+        food.Act { name: "plant_bed", spot: "vegetable_bed", needs: ["full_barrow"], gives: ["tomato"], steps: [food.step("dig", 2400, digging, "dig"), food.step("plant", 2200, food.pinching, "rustle"), food.step("water", 1900, food.pouring, "pour")] },
+        food.Act { name: "fill_bird_bath", spot: "bird_bath", gives: ["birds"], steps: [food.step("pour", 1800, food.pouring, "pour"), food.step("step_back", 500, food.resting)] },
+        food.Act { name: "put_seeds", spot: "bird_house", gives: ["birds"], steps: [food.step("scatter", 900, food.shaking, "seeds"), food.step("listen", 1600, food.resting, "chirp")] },
+        food.Act { name: "take_honey", spot: "bee_hive", gives: ["honeycomb"], steps: [food.step("lift_lid", 900, food.carrying, "clack"), food.step("wait", 700, food.resting, "bees"), food.step("take", 900, food.pinching), food.step("close", 900, food.setting_down, "clack")] },
+        food.Act { name: "swing", spot: "swing", gives: ["fun"], steps: [food.step("push_off", 900, on_the_ropes, "creak"), food.step("swing", 24000, on_the_ropes, "creak"), food.step("stop", 900, on_the_ropes)] },
+        food.Act { name: "swing_in_hammock", spot: "hammock", gives: ["rest"], steps: [food.step("lie_down", 1200, food.resting, "creak"), food.step("doze", 45000, food.resting), food.step("get_up", 1200, food.resting, "creak")] },
+        food.Act { name: "read_a_book", spot: "bench", needs: ["book"], gives: ["fun"], steps: [food.step("open", 700, food.carrying, "paper"), food.step("read", 30000, leafing, "paper"), food.step("close", 600, food.carrying, "paper")] },
+        food.Act { name: "sit_and_look", spot: "bench", gives: ["rest"], steps: [food.step("sit", 700, food.resting), food.step("look", 15000, food.resting), food.step("stand", 700, food.resting)] },
+        food.Act { name: "borrow_book", spot: "book_box", gives: ["book"], steps: [food.step("choose", 1500, food.pointing), food.step("take", 700, food.reaching, "paper")] },
+        food.Act { name: "return_book", spot: "book_box", needs: ["book"], steps: [food.step("put", 900, food.setting_down, "paper")] },
+        food.Act { name: "picnic", spot: "picnic_blanket", needs: ["bread"], gives: ["meal", "fun"], steps: [food.step("unpack", 2400, food.setting_down, "rustle"), food.step("eat", 1800, food.eating, "crunch"), food.step("sip", 2400, food.sipping, "sip"), food.step("eat_more", 1800, food.eating, "crunch"), food.step("pack", 1800, food.pinching, "rustle")] },
+        food.Act { name: "look_far", spot: "coin_telescope", needs: ["coin"], gives: ["view"], steps: [food.step("insert", 600, food.reaching, "coin"), food.step("look", 20000, peering), food.step("shut", 400, food.resting, "clack")] },
+        food.Act { name: "throw_coin", spot: "fountain", needs: ["coin"], gives: ["wish"], steps: [food.step("wish", 1400, food.carrying), food.step("throw", 700, tossing, "splash"), food.step("look", 1200, food.resting)] },
+        food.Act { name: "take_boules", spot: "boule_rack", gives: ["boule"], steps: [food.step("feel", 900, food.pointing), food.step("lift", 600, food.reaching, "clink")] },
+        food.Act { name: "post_letter", spot: "mailbox", needs: ["letter"], gives: ["posted_letter"], steps: [food.step("open", 500, food.reaching, "clack"), food.step("drop", 700, food.setting_down, "paper")] },
+        food.Act { name: "read_notices", spot: "notice_board", gives: ["news"], steps: [food.step("read", 5000, food.pointing, "paper")] },
+        food.Act { name: "buy_taco", spot: "food_truck", needs: ["coin"], gives: ["taco"], steps: [food.step("choose", 1400, food.pointing), food.step("pay", 700, food.reaching, "coin"), food.step("wait", 5000, food.resting, "sizzle"), food.step("take", 600, food.reaching)] },
+        food.Act { name: "eat_taco", spot: "picnic_table", needs: ["taco"], gives: ["meal"], steps: [food.step("bite", 900, food.eating, "crunch"), food.step("chew", 900, food.resting), food.step("bite_again", 900, food.eating, "crunch"), food.step("wipe", 700, food.scrubbing)] },
+        food.Act { name: "buy_balloon", spot: "balloon_stand", needs: ["coin"], gives: ["party_balloon"], steps: [food.step("choose", 1200, food.pointing), food.step("pay", 700, food.reaching, "coin"), food.step("take", 700, food.reaching, "squeak")] },
+        food.Act { name: "conduct", spot: "bandstand", gives: ["music", "fun"], steps: [food.step("bow", 1200, food.resting, "clap"), food.step("conduct", 30000, conducting, "band"), food.step("bow_again", 1500, food.resting, "clap")] },
+        food.Act { name: "fly_balloon", spot: "balloon_basket", gives: ["view", "fun"], steps: [food.step("climb_in", 900, food.reaching, "creak"), food.step("fly", 99000, holding_on, "burner"), food.step("climb_out", 900, food.reaching, "creak")] },
+    ]
+}

@@ -1,0 +1,99 @@
+namespace quarters
+
+const ON_THE_ROAD: [str; 2] = ["sinking_bollard", "yard_gate"]
+const SPANS_THE_ROAD: [str; 5] = ["west gate", "skybridge", "south gate", "mill gate", "old town gate"]
+
+fn is_vehicle(name: str) -> bool { vehicles.make(name) is .Some(_) }
+
+fn report(wrong: Vec<str>) -> str { std.text.join([wrong[i].clone() for i in 0..std.num.min(wrong.len(), 8)], "; ") }
+
+test "houses stand off the road and out of each other" {
+    let p = town()
+    let wrong: Vec<str> = []
+    for i in 0..p.houses.len() {
+        let house: view House = p.houses[i]
+        if SPANS_THE_ROAD.any({ name => name == house.name }) { continue }
+        for across in [-0.48f64, 0.0, 0.48] { for back in [0.02f64, 0.5, 0.98] {
+            let spot = house.at.moved(across * house.wide, -back * house.deep)
+            if p.level(spot.x, spot.z) == ROAD { wrong.push("${house.name} on the road at ${spot.x} ${spot.z}") }
+            for k in 0..p.houses.len() {
+                let (aside, out) = p.houses[k].local(spot.x, spot.z)
+                if k != i && aside.abs() < p.houses[k].wide / 2.0 - 0.3 && out < -0.3 && out > -p.houses[k].deep + 0.3 { wrong.push("${house.name}|${p.houses[k].name} at ${spot.x} ${spot.z}") }
+            }
+        } }
+    }
+    assert report(wrong) == ""
+}
+
+test "only traffic things stand on the road and nothing blocks a door" {
+    let p = town()
+    let wrong: Vec<str> = []
+    for thing in p.things {
+        let is_hung = ["string_lights", "street_bunting", "laundry"].any({ name => name == thing.name })
+        if p.level(thing.at.x, thing.at.z) == ROAD && !is_hung && !is_vehicle(thing.name) && !ON_THE_ROAD.any({ name => name == thing.name }) { wrong.push("${thing.name} ${thing.at.x} ${thing.at.z}") }
+        if p.is_in_the_way(thing.at.x, thing.at.z) { wrong.push("${thing.name} in a doorway") }
+    }
+    assert report(wrong) == ""
+}
+
+test "a walker reaches every door, seat, stop and gate from the park" {
+    let p = town()
+    let walks = p.walkways()
+    let far = walks.distances(walks.nearest(PARK.x0, 14.0))
+    let wrong: Vec<str> = []
+    for house in p.houses {
+        let is_backdrop = house.kind == .Backdrop || house.kind == .Horizon || house.at.x > CITY_END
+        let Option.Some(door) = house.door() else { continue }
+        let step = house.at.moved(door, 1.2)
+        let at = walks.nearest(step.x, step.z)
+        if !is_backdrop && (far[at] == f64.INFINITY || distance(walks.spots[at], (step.x, step.z)) > 13.0) { wrong.push("door of ${house.name} ${step.x} ${step.z}") }
+    }
+    for seat in p.seats() {
+        let at = walks.nearest(seat.at.x, seat.at.z)
+        if far[at] == f64.INFINITY || distance(walks.spots[at], (seat.at.x, seat.at.z)) > 21.0 { wrong.push("seat ${p.things[seat.thing].name} ${seat.at.x} ${seat.at.z}") }
+    }
+    for halt in streets.streets().halts { if far[walks.nearest(halt.x, halt.z)] == f64.INFINITY { wrong.push("stop ${halt.name}") } }
+    assert report(wrong) == ""
+}
+
+test "walkways cross the road only on a crossing and never a house" {
+    let p = town()
+    let walks = p.walkways()
+    let crossings = streets.streets().crossings
+    let wrong: Vec<str> = []
+    for (x, z) in walks.spots {
+        if p.level(x, z) == ROAD && !p.yards.any({ yard => yard.holds(x, z) }) && !crossings.any({ box => distance((box.x, box.z), (x, z)) < box.half + 2.0 }) { wrong.push("road $x $z") }
+        if p.houses.any({ house => {
+            let (across, out) = house.local(x, z)
+            house.kind != .Landmark && across.abs() < house.wide / 2.0 && out < -0.1 && out > -house.deep
+        } }) { wrong.push("house $x $z") }
+    }
+    assert report(wrong) == ""
+}
+
+test "a way through town is a chain of neighbouring spots" {
+    let walks = town().walkways()
+    let way = walks.way((10.0, 34.0), (WI - 9.0, SO + 170.0))
+    assert way.len() > 40
+    for i in 1..way.len() { assert distance(way[i - 1], way[i]) < 12.0 }
+}
+
+test "the park keeps its walks and water clear" {
+    let p = town()
+    let wrong: Vec<str> = []
+    for thing in p.things {
+        if !PARK.holds(thing.at.x, thing.at.z) || thing.name == "park_gate" { continue }
+        for walk in p.walks { if walk.track.at(walk.track.nearest(thing.at.x, thing.at.z)).away(thing.at.x, thing.at.z) < walk.wide / 2.0 - 0.1 { wrong.push("${thing.name} on a walk ${thing.at.x} ${thing.at.z}") } }
+        let (px, pz) = ((thing.at.x - POND.0) / POND.2, (thing.at.z - POND.1) / POND.3)
+        if px * px + pz * pz < 0.75 && thing.name != "lily" { wrong.push("${thing.name} in the pond") }
+    }
+    assert report(wrong) == ""
+}
+
+test "gate bollards sink for a car and rise again" {
+    let sunk: f64 = 0.0
+    for _ in 0..60u64 { sunk = sunk_bollard(sunk, 3.0, 1.0 / 60.0) }
+    assert sunk == SINKS_BY
+    for _ in 0..60u64 { sunk = sunk_bollard(sunk, 30.0, 1.0 / 60.0) }
+    assert sunk == 0.0
+}

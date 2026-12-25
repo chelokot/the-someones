@@ -1,0 +1,252 @@
+namespace quarters
+
+const WO: f64 = streets.WO
+const WI: f64 = streets.WI
+const NO: f64 = streets.NO
+const NI: f64 = streets.NI
+const SI: f64 = streets.SI
+const SO: f64 = streets.SO
+const CITY_END: f64 = 74.0
+const EAST_EDGE: f64 = 70.0
+const SQUARE_WEST: f64 = -51.9
+const NORTH_GATE: f64 = -30.0
+const UPPER_NORTH: f64 = NO - 29.5
+const UPPER_SOUTH: f64 = NO - 23.1
+const WEST_STREET_EAST: f64 = SQUARE_WEST - 19.7
+const WEST_STREET_WEST: f64 = WEST_STREET_EAST - 6.4
+const GARDEN_SOUTH: f64 = SO + 33.0
+const WALK_WIDTH: f64 = 1.55
+const FRONT: f64 = WALK_WIDTH + 0.35
+const HIGH_FRONT: f64 = FRONT + 1.4
+const DEPTH: f64 = 6.6
+const CORNER: f64 = DEPTH + 0.1
+const GAP: f64 = 3.2
+const PARTY_GAP: f64 = 0.06
+const NARROWEST: f64 = 4.6
+const PANEL: f64 = 3.0
+const HEDGE: f64 = 1.5
+const LAMPS_APART: f64 = 4.9
+const ROPE: f64 = 6.4
+const BOLLARDS_APART: f64 = 0.88
+const BOLLARD_INSET: f64 = 0.3
+const DOOR_WAY: (f64, f64) = (1.5, 1.4)
+const AT_WALL: f64 = 0.6
+const RACK_SLOTS: [f64; 3] = [-0.92, -0.02, 0.88]
+const STREET_TREES: [str; 4] = ["linden", "robinia", "cherry", "birch"]
+
+pub const EAST: f64 = carving.UP
+pub const NORTH: f64 = carving.PI
+pub const WEST: f64 = -carving.UP
+
+@derive(Copy) pub struct Quad { pub x0: f64, pub x1: f64, pub z0: f64, pub z1: f64 }
+
+@derive(Copy, Eq, Show) pub enum Cover { Asphalt, Paving, Pavers, Brick, Cobble, Lawn, Gravel, Sand, Soil, Court, Skate, Paint, Deck, Water }
+
+pub enum Shape { Rect(Quad), Strip(Vec<(f64, f64)>, Vec<(f64, f64)>), Path(Vec<(f64, f64)>, f64) }
+
+pub struct Area { pub cover: Cover, pub shape: Shape, pub up: f64 }
+
+pub struct Thing { pub name: str, pub at: streets.Pose, pub up: f64, pub scale: (f64, f64), pub tint: u64 = 0 }
+
+@derive(Copy, Eq, Show) pub enum Kind { House, Cinema, Hall, Backdrop, Horizon, Landmark }
+
+pub struct House {
+    pub kind: Kind, pub name: str, pub style: str, pub wall: str, pub roof: str, pub color: u32,
+    pub at: streets.Pose, pub wide: f64, pub deep: f64, pub floors: u64, pub seed: u64,
+}
+
+pub struct Plan {
+    pub areas: Vec<Area> = [], pub houses: Vec<House> = [], pub things: Vec<Thing> = [],
+    pub walks: Vec<Walk> = [], blocks: Vec<Quad> = [], bands: Vec<Band> = [], yards: Vec<Quad> = [],
+    dice: carving.Dice, land: Land,
+}
+
+fn distance(one: (f64, f64), other: (f64, f64)) -> f64 { ((one.0 - other.0) * (one.0 - other.0) + (one.1 - other.1) * (one.1 - other.1)).sqrt() }
+
+fn between(from: (f64, f64), to: (f64, f64), share: f64) -> (f64, f64) { (from.0 + (to.0 - from.0) * share, from.1 + (to.1 - from.1) * share) }
+
+fn along(from: (f64, f64), to: (f64, f64)) -> f64 { (from.1 - to.1).atan2(to.0 - from.0) }
+
+fn quad(x0: f64, x1: f64, z0: f64, z1: f64) -> Quad { Quad { x0, x1, z0, z1 } }
+
+fn Quad.across(q: Quad, share: f64) -> f64 { q.x0 + (q.x1 - q.x0) * share }
+
+pub fn Quad.holds(q: Quad, x: f64, z: f64) -> bool { x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1 }
+
+pub fn Quad.meets(q: Quad, other: Quad) -> bool { q.x0 < other.x1 && other.x0 < q.x1 && q.z0 < other.z1 && other.z0 < q.z1 }
+
+fn Quad.without(q: Quad, hole: Quad) -> Vec<Quad> {
+    if !q.meets(hole) { return [q] }
+    let (x0, x1, z0, z1) = (q.x0.max(hole.x0), q.x1.min(hole.x1), q.z0.max(hole.z0), q.z1.min(hole.z1))
+    [part for part in [quad(q.x0, q.x1, q.z0, z0), quad(q.x0, q.x1, z1, q.z1), quad(q.x0, x0, z0, z1), quad(x1, q.x1, z0, z1)] if part.x0 < part.x1 && part.z0 < part.z1]
+}
+
+fn bounds(at: streets.Pose, least: f64, most: f64, back: f64, front: f64) -> Quad {
+    let q = quad(f64.INFINITY, -f64.INFINITY, f64.INFINITY, -f64.INFINITY)
+    for (aside, ahead) in [(least, back), (least, front), (most, back), (most, front)] {
+        let spot = at.moved(aside, ahead)
+        q = quad(q.x0.min(spot.x), q.x1.max(spot.x), q.z0.min(spot.z), q.z1.max(spot.z))
+    }
+    q
+}
+
+pub fn House.ground(house: House) -> Quad { bounds(house.at, -house.wide / 2.0, house.wide / 2.0, -house.deep, 0.0) }
+
+fn House.local(house: House, x: f64, z: f64) -> (f64, f64) {
+    let (dx, dz, sin, cos) = (x - house.at.x, z - house.at.z, house.at.yaw.sin(), house.at.yaw.cos())
+    (dx * cos - dz * sin, dx * sin + dz * cos)
+}
+
+pub fn House.door(house: House) -> Option<f64> {
+    if house.kind == .Hall { return .Some(0.0) }
+    if house.name == "" || house.kind == .Landmark { return .None }
+    let dice = carving.Dice.new(house.seed + 17)
+    let cells = ((house.wide - 0.4) / 2.15).round().max(2.0)
+    .Some(((dice.roll() * cells).floor() + 0.5 - cells / 2.0) * (house.wide - 0.4) / cells)
+}
+
+fn House.is_in_the_way(house: House, x: f64, z: f64) -> bool {
+    let Option.Some(door) = house.door() else { return false }
+    let (across, out) = house.local(x, z)
+    out > -house.deep && ((across - door).abs() < DOOR_WAY.0 && out > 0.0 && out < DOOR_WAY.1 || across.abs() < house.wide / 2.0 && out < AT_WALL)
+}
+
+fn House.is_touched(house: House, spot: (f64, f64)) -> bool {
+    let (across, out) = house.local(spot.0, spot.1)
+    across.abs() < house.wide / 2.0 - 0.3 && out.abs() < 0.4
+}
+
+fn Plan.is_in_the_way(p: Plan, x: f64, z: f64) -> bool { p.houses.any { house => house.is_in_the_way(x, z) } }
+
+fn Plan.pick(mut p: Plan, names: [str]) -> str { names[(p.dice.roll() * names.len().to_f64()).floor().to_u64()].clone() }
+
+pub fn Plan.level(p: Plan, x: f64, z: f64) -> f64 {
+    if p.yards.any({ yard => yard.holds(x, z) }) { return ROAD }
+    if p.land.level(x, z) is .Some(up) { return up }
+    if p.blocks.any({ block => block.holds(x, z) }) || p.bands.any({ band => band.holds(x, z) }) { BLOCK } else { hill(x, z) }
+}
+
+fn Plan.put(mut p: Plan, name: str, x: f64, z: f64, turn: f64 = 0.0, scale: f64 = 1.0) { p.things.push(Thing { name: name.clone(), at: streets.Pose { x, z, yaw: turn }, up: p.level(x, z), scale: (scale, scale) }) }
+
+fn Plan.park(mut p: Plan, vehicle: str, x: f64, z: f64, turn: f64) {
+    let paints = vehicles.make(vehicle).map({ move make => make.paints.len() }) ?? 1
+    p.put(vehicle, x, z, turn)
+    p.things[p.things.len() - 1].tint = (p.dice.roll() * paints.to_f64()).floor().to_u64()
+}
+
+fn Plan.stretch(mut p: Plan, name: str, from: (f64, f64), to: (f64, f64), scale: f64) {
+    let (x, z) = between(from, to, 0.5)
+    p.things.push(Thing { name: name.clone(), at: streets.Pose { x, z, yaw: along(from, to) }, up: p.level(x, z), scale: (scale, 1.0) })
+}
+
+fn Plan.set_out(mut p: Plan, x: f64, z: f64, props: [(str, f64, f64, f64, f64)]) {
+    for (name, dx, dz, turn, scale) in props {
+        match name {
+            "lamp" => p.lamp(x + dx, z + dz, turn),
+            "planter" => p.plant(x + dx, z + dz, turn, scale),
+            "bakery_van" | "camper" => p.park(name, x + dx, z + dz, turn),
+            _ => p.put(name, x + dx, z + dz, turn, scale),
+        }
+    }
+}
+
+fn Plan.plant_trees(mut p: Plan, x: f64, z: f64, trees: [(str, f64, f64, f64, f64)]) {
+    for (name, dx, dz, turn, scale) in trees { p.tree(name, x + dx, z + dz, turn, scale) }
+}
+
+fn Plan.area(mut p: Plan, cover: Cover, q: Quad, up: f64) { p.areas.push(Area { cover, shape: .Rect(q), up }) }
+
+fn Plan.block(mut p: Plan, q: Quad) { p.block_around(q, []) }
+
+fn Plan.block_around(mut p: Plan, q: Quad, holes: [Quad]) {
+    let parts: Vec<Quad> = [q]
+    for hole in holes {
+        let left: Vec<Quad> = []
+        for part in parts { left.append_move(move part.without(hole)) }
+        parts = left
+    }
+    for part in parts {
+        p.blocks.push(part)
+        p.area(.Pavers, part, BLOCK)
+    }
+}
+
+fn Plan.courtyard(mut p: Plan, q: Quad, trees: u64) {
+    p.area(.Lawn, q, LANE)
+    let is_wide = q.x1 - q.x0 > q.z1 - q.z0
+    for i in 0..trees {
+        let t = (i.to_f64() + 0.3 + p.dice.roll() * 0.4) / trees.to_f64()
+        let off = 0.35 + p.dice.roll() * 0.3
+        let (u, v) = if is_wide { (t, off) } else { (off, t) }
+        let name = p.pick(STREET_TREES)
+        let turn = p.dice.roll() * 6.0
+        p.put(name, q.x0 + (q.x1 - q.x0) * u, q.z0 + (q.z1 - q.z0) * v, turn,0.75 + p.dice.roll() * 0.2)
+    }
+}
+
+fn Plan.lane(mut p: Plan, spots: Vec<(f64, f64)>, wide: f64) { p.areas.push(Area { cover: .Cobble, shape: .Path(spots.clone(), wide), up: LANE }) }
+
+fn Plan.path(mut p: Plan, spots: Vec<(f64, f64)>, wide: f64) { p.areas.push(Area { cover: .Gravel, shape: .Path(spots.clone(), wide), up: GROUND + 0.025 }) }
+
+fn Plan.lamp(mut p: Plan, x: f64, z: f64, turn: f64 = 0.0) {
+    if p.is_in_the_way(x, z) || p.things.any({ thing => thing.name == "street_lamp" && thing.at.away(x, z) < LAMPS_APART }) { return }
+    p.put("street_lamp", x, z, turn)
+}
+
+fn Plan.tree(mut p: Plan, name: str, x: f64, z: f64, turn: f64, scale: f64) {
+    p.put(name, x, z, turn, scale)
+    p.put("tree_pit", x, z)
+}
+
+fn Plan.plant(mut p: Plan, x: f64, z: f64, turn: f64, scale: f64 = 1.0) {
+    p.put("planter", x, z, turn, scale)
+    for side in [-0.6f64, 0.6] {
+        let up = p.level(x, z) + 0.4 * scale
+        p.things.push(Thing { name: "hydrangea".clone(), at: streets.Pose { x: x + side * scale * turn.cos(), z: z - side * scale * turn.sin(), yaw: side * 3.0 }, up, scale: (0.62 * scale, 0.62 * scale) })
+    }
+}
+
+fn Plan.park_bikes(mut p: Plan, x: f64, z: f64, turn: f64 = 0.0) {
+    p.put("bike_rack", x, z, turn)
+    for i in 0..RACK_SLOTS.len() {
+        let spot = streets.Pose { x, z, yaw: turn }.moved(RACK_SLOTS[i], 0.0)
+        p.put("bicycle", spot.x, spot.z, if i == 1 { turn + NORTH } else { turn })
+    }
+}
+
+fn Plan.panels(mut p: Plan, name: str, from: (f64, f64), to: (f64, f64), panel: f64, is_rounded: bool = false) {
+    let long = distance(from, to)
+    let count = if is_rounded { (long / panel).round() } else { (long / panel).ceil() }
+    for i in 0..count.to_u64() { p.stretch(name, between(from, to, i.to_f64() / count), between(from, to, (i + 1).to_f64() / count), long / count / panel) }
+}
+
+fn Plan.fence(mut p: Plan, from: (f64, f64), to: (f64, f64)) { p.panels("fence", from, to, PANEL) }
+
+fn Plan.hedge(mut p: Plan, from: (f64, f64), to: (f64, f64)) { p.panels("hedge", from, to, HEDGE, true) }
+
+fn bollards(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
+    let long = distance(from, to)
+    let count = (long / BOLLARDS_APART).ceil().to_u64()
+    let inset = BOLLARD_INSET / long
+    [between(from, to, inset + (1.0 - 2.0 * inset) * i.to_f64() / count.to_f64()) for i in 0..=count]
+}
+
+fn Plan.overhead(mut p: Plan, name: str, near: (f64, f64), far: (f64, f64)) {
+    if p.houses.any({ house => house.is_touched(near) }) && p.houses.any({ house => house.is_touched(far) }) { p.stretch(name, near, far, distance(near, far) / ROPE) }
+}
+
+fn Plan.landmark(mut p: Plan, name: str, x: f64, z: f64, turn: f64, wide: f64, deep: f64, color: u32) {
+    let body = p.design("cinema")
+    p.houses.push(House { kind: .Landmark, name: name.clone(), wall: "stone".clone(), color, at: streets.Pose { x, z, yaw: turn }, wide, deep, ..body })
+}
+
+fn Plan.furnish(mut p: Plan, joints: [streets.Pose], out: f64, names: [str]) {
+    for i in 0..joints.len() {
+        let (name, at) = (names[i % names.len()].clone(), joints[i])
+        let spot = at.moved(0.0, out)
+        if name == "" || p.is_in_the_way(spot.x, spot.z) { continue }
+        if name == "lamp" { p.lamp(spot.x, spot.z, at.yaw) } else if name == "planter" {
+            if !p.things.any({ thing => thing.name != "fence" && thing.at.away(spot.x, spot.z) < 1.8 }) { p.plant(spot.x, spot.z, at.yaw, 0.62) }
+        } else if STREET_TREES.any({ tree => tree == name }) { p.tree(name, spot.x, spot.z, at.yaw, 0.74) } else { p.put(name, spot.x, spot.z, at.yaw) }
+    }
+}

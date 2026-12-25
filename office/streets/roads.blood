@@ -1,0 +1,97 @@
+namespace streets
+
+pub const WO: f64 = -19.0
+pub const WI: f64 = -13.4
+pub const NO: f64 = -19.0
+pub const NI: f64 = -13.4
+pub const SI: f64 = 41.4
+pub const SO: f64 = 47.0
+pub const WEST_END: f64 = -147.0
+pub const EAST_END: f64 = 172.0
+pub const NORTH_END: f64 = -147.0
+pub const ROAD_END: f64 = 85.85
+const MIDDLE: f64 = -16.2
+pub const ROAD_HALF: f64 = 2.8
+const ZEBRA_DEEP: f64 = 0.7
+const ZEBRA_AWAY: f64 = 1.05
+pub const PARK_FROM: f64 = 2.0
+const MARKET_BAY: f64 = 27.0
+pub const BAY_DEPTH: f64 = 1.45
+const BESIDE_DOORS: (f64, f64) = (0.0, 1.65)
+const BEHIND_TRAM: (f64, f64) = (7.2, 0.88)
+
+pub const MARKET: u64 = 0
+pub const PARK: u64 = 1
+
+pub fn centres() -> Vec<Lane> {
+    [
+        Lane.new([Corner { x: MIDDLE, z: NORTH_END }, Corner { x: WI - ROAD_HALF, z: SO + 150.0, radius: 45.0 }, Corner { x: WI - 42.8, z: SO + 190.0, radius: 45.0 }, Corner { x: WI - 42.8, z: SO + 314.8 }]),
+        Lane.new([Corner { x: WI - 115.2, z: SO - ROAD_HALF }, Corner { x: WI - 115.2, z: SO + 66.0, radius: 60.0 }, Corner { x: WI - 88.0, z: SO + 122.0, radius: 60.0 }, Corner { x: WI - 112.8, z: SO + 178.0, radius: 60.0 }, Corner { x: WI - 112.8, z: SO + 314.8 }]),
+        Lane.new([Corner { x: WI - 115.2, z: SO + 43.2 }, Corner { x: WI + 48.8, z: SO + 43.2, radius: 10.0 }, Corner { x: WI + 48.8, z: SO + 214.8, radius: 10.0 }, Corner { x: WI - 112.8, z: SO + 214.8 }]),
+    ]
+}
+
+fn lanes() -> Vec<Lane> {
+    let centres = centres()
+    let lanes = centres[0].both_ways()
+    for (north, south) in [(NO, NI), (SI, SO)] {
+        lanes.push(Lane.straight((WEST_END, south - LANE_WIDTH / 2.0), (EAST_END, south - LANE_WIDTH / 2.0)))
+        lanes.push(Lane.straight((EAST_END, north + LANE_WIDTH / 2.0), (WEST_END, north + LANE_WIDTH / 2.0)))
+    }
+    for centre in centres[1..] { lanes.append_move(move centre.both_ways()) }
+    lanes
+}
+
+fn square(x: f64, z: f64) -> Box { Box { x, z, half: ROAD_HALF, deep: ROAD_HALF } }
+
+fn junctions() -> Vec<Box> {
+    [
+        square(MIDDLE, (NO + NI) / 2.0), square(MIDDLE, (SI + SO) / 2.0), square(WI - 115.2, SO - ROAD_HALF), square(WI - 115.2, SO + 43.2), square(WI - ROAD_HALF, SO + 43.2),
+        square(WI - 42.8, SO + 214.8), square(WI - 112.8, SO + 214.8),
+    ]
+}
+
+fn zebras(centre: Lane, from: f64, junctions: [Box]) -> Vec<Box> {
+    let zebras: Vec<Box> = []
+    for junction in junctions {
+        let along = centre.track.nearest(junction.x, junction.z)
+        if centre.track.at(along).away(junction.x, junction.z) > 1.0 { continue }
+        for side in [-1.0f64, 1.0] {
+            let spot = along + side * (ROAD_HALF + ZEBRA_AWAY)
+            if spot <= from || spot >= centre.track.long { continue }
+            let Pose { x, z, yaw } = centre.track.at(spot)
+            zebras.push(Box { x, z, turn: yaw, half: ROAD_HALF, deep: ZEBRA_DEEP })
+        }
+    }
+    zebras
+}
+
+fn crossings(centres: [Lane], junctions: [Box]) -> Vec<Box> {
+    let found = zebras(centres[0], 0.0, junctions)
+    for z in [(NO + NI) / 2.0, (SI + SO) / 2.0] { found.append_copy(zebras(Lane.straight((WEST_END, z), (EAST_END, z)), 0.0, junctions[..2])) }
+    for centre in centres[1..] { found.append_copy(zebras(centre, 0.0, junctions)) }
+    for (x, z) in [(WI + 16.775, (NO + NI) / 2.0), (WI + 47.0, (SI + SO) / 2.0)] { found.push(Box { x, z, turn: carving.UP, half: ROAD_HALF, deep: 1.1 }) }
+    found
+}
+
+fn halts(lanes: [Lane]) -> Vec<Halt> {
+    let halts = [{
+        let (x, z) = if lane == 0 { (WO - from_kerb, stop - before) } else { (WI + from_kerb, stop + before) }
+        Halt { name: name.clone(), lane, x, z, along: lanes[lane].track.nearest(x, stop) }
+    } for (name, lane, stop, (before, from_kerb)) in [
+        ("the park", 0u64, PARK_FROM - 5.7, BESIDE_DOORS), ("the High Street", 0, SO + 18.0, BEHIND_TRAM), ("The Mile", 0, SO + 64.0, BEHIND_TRAM), ("Town Hall Square", 0, SO + 122.0, BEHIND_TRAM),
+        ("Town Hall Square", 1, SO + 116.0, BEHIND_TRAM), ("The Mile", 1, SO + 58.0, BEHIND_TRAM), ("the High Street", 1, SO + 10.0, BEHIND_TRAM), ("the market", 1, NO - 12.0, BESIDE_DOORS),
+    ]]
+    halts
+}
+
+pub fn streets() -> Streets {
+    let lanes = lanes()
+    let junctions = junctions()
+    let calm = [(0u64, Limit { from: 0.0, to: lanes[0].track.nearest(WO, ROAD_END), pace: TRAM_CALM }), (1, Limit { from: lanes[1].track.nearest(WI, ROAD_END), to: lanes[1].track.long, pace: TRAM_CALM })]
+    Streets {
+        crossings: crossings(centres(), junctions), halts: halts(lanes), calm: [limit for limit in calm],
+        bays: [Bay { lane: 3, spots: [EAST_END - WI - MARKET_BAY], depth: BAY_DEPTH }, Bay { lane: 0, spots: [PARK_FROM + z - NORTH_END for z in [7.0f64, 13.0]], depth: BAY_DEPTH }],
+        lanes, junctions,
+    }.surveyed()
+}

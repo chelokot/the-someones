@@ -1,0 +1,85 @@
+namespace vehicles
+
+const TOUCHING: f64 = 0.000001
+const CORNERS: [(f64, f64); 4] = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)]
+const CRAWLS: f64 = 0.8
+const ELBOW_ROOM: f64 = 0.55
+const SEES_COMING: f64 = 0.8
+const MAKES_UP_MIND: f64 = 0.3
+const CLEARS_BEHIND: f64 = 0.6
+
+@derive(Copy) pub struct Block { pub x: f64, pub z: f64, pub half: f64, pub long: f64, pub round: f64, pub sin: f64, pub cos: f64, pub vx: f64 = 0.0, pub vz: f64 = 0.0 }
+
+@derive(Copy) struct Bump { at: (f64, f64), away: (f64, f64), depth: f64 }
+
+pub fn Block.new(x: f64, z: f64, yaw: f64, half: f64, long: f64, round: f64) -> Block {
+    Block { x, z, half: half - round, long: long - round, round, sin: yaw.sin(), cos: yaw.cos() }
+}
+
+pub fn Block.moving(b: Block, speed: f64) -> Block { Block { vx: b.sin * speed, vz: b.cos * speed, ..b } }
+
+pub fn Block.corners(b: Block) -> Vec<(f64, f64)> {
+    [(b.x + b.cos * b.half * side + b.sin * b.long * ahead, b.z - b.sin * b.half * side + b.cos * b.long * ahead) for (side, ahead) in CORNERS]
+}
+
+fn within(x: f64, most: f64) -> f64 { x.min(most).max(-most) }
+
+fn Block.presses(b: Block, px: f64, pz: f64, reach: f64) -> Option<Bump> {
+    let (dx, dz) = (px - b.x, pz - b.z)
+    let side = dx * b.cos - dz * b.sin
+    let ahead = dx * b.sin + dz * b.cos
+    let aside = side - within(side, b.half)
+    let beyond = ahead - within(ahead, b.long)
+    let away = (aside * aside + beyond * beyond).sqrt()
+    if away >= reach { return .None }
+    let (out_side, out_ahead) = (b.half - side.abs(), b.long - ahead.abs())
+    let (to_side, to_ahead, depth): (f64, f64, f64) = if away > TOUCHING {
+        (aside / away, beyond / away, reach - away)
+    } else if out_side < out_ahead {
+        (if side < 0.0 { -1.0 } else { 1.0 }, 0.0, out_side + reach)
+    } else {
+        (0.0, if ahead < 0.0 { -1.0 } else { 1.0 }, out_ahead + reach)
+    }
+    .Some(Bump { at: (px, pz), away: (to_side * b.cos + to_ahead * b.sin, to_ahead * b.cos - to_side * b.sin), depth })
+}
+
+pub fn Block.is_near(b: Block, other: Block) -> bool {
+    let reach = b.half + b.long + b.round + other.half + other.long + other.round
+    (b.x - other.x).abs() < reach && (b.z - other.z).abs() < reach
+}
+
+fn Block.bumps(b: Block, other: Block) -> Vec<Bump> {
+    let reach = b.round + other.round
+    let bumps: Vec<Bump> = []
+    for (x, z) in b.corners() {
+        if other.presses(x, z, reach) is .Some(bump) { bumps.push(bump) }
+    }
+    for (x, z) in other.corners() {
+        if b.presses(x, z, reach) is .Some(bump) { bumps.push(Bump { away: (-bump.away.0, -bump.away.1), ..bump }) }
+    }
+    bumps
+}
+
+pub fn Block.touches(b: Block, other: Block) -> bool { b.is_near(other) && !b.bumps(other).is_empty() }
+
+fn share(x: f64) -> f64 { x.min(1.0).max(0.0) }
+
+pub fn step_aside(x: f64, z: f64, cars: [Block]) -> (f64, f64) {
+    let (aside_x, aside_z) = (0.0f64, 0.0f64)
+    for car in cars {
+        let speed = (car.vx * car.vx + car.vz * car.vz).sqrt()
+        if speed < CRAWLS { continue }
+        let (ahead_x, ahead_z) = (car.vx / speed, car.vz / speed)
+        let (dx, dz) = (x - car.x, z - car.z)
+        let ahead = dx * ahead_x + dz * ahead_z
+        let side = dx * ahead_z - dz * ahead_x
+        let missing = car.half + car.round + ELBOW_ROOM - side.abs()
+        if missing <= 0.0 { continue }
+        let nose = car.long + car.round + ELBOW_ROOM
+        let urgency = share((nose + speed * SEES_COMING - ahead) / (nose + speed * MAKES_UP_MIND)) * share((ahead + nose + CLEARS_BEHIND) / CLEARS_BEHIND)
+        let step = missing * urgency * if side < 0.0 { -1.0 } else { 1.0 }
+        aside_x += ahead_z * step
+        aside_z -= ahead_x * step
+    }
+    (aside_x, aside_z)
+}

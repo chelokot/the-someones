@@ -1,0 +1,185 @@
+namespace vehicles
+
+const MOST_CORNERS: u64 = 81000
+const MOTIONS: [Motion; 3] = [AT_REST, Motion { steer: 0.5, travelled: 0.7, doors: [1.0; 4], wound: 0.3 }, Motion { steer: -0.5, travelled: 3.1, doors: [0.4; 4], wound: 0.8 }]
+const HALL: [Block; 2] = [Block { x: 0.0, z: 30.0, half: 500.0, long: 0.5, round: 0.0, sin: 0.0, cos: 1.0 }, Block { x: 0.0, z: -30.0, half: 500.0, long: 0.5, round: 0.0, sin: 0.0, cos: 1.0 }]
+
+fn is_sound(m: carving.Model) -> bool {
+    let count = m.position.len() / 4
+    m.normal.len() == count * 4 && m.tone.len() == count * 4 && m.index.len() % 3 == 0 && m.index.all { corner => corner.to_u64() < count }
+}
+
+fn cushion_under(m: carving.Model, x: f64, z: f64, ceiling: f64) -> f64 {
+    let highest: f64 = 0.0
+    for i in 0..m.index.len() / 3 {
+        let (a, b, c) = (m.spot(m.index[i * 3].to_u64()), m.spot(m.index[i * 3 + 1].to_u64()), m.spot(m.index[i * 3 + 2].to_u64()))
+        let area = (b.0 - a.0) * (c.2 - a.2) - (c.0 - a.0) * (b.2 - a.2)
+        if area.abs() < 0.0000001 { continue }
+        let far = ((x - a.0) * (c.2 - a.2) - (c.0 - a.0) * (z - a.2)) / area
+        let aside = ((b.0 - a.0) * (z - a.2) - (x - a.0) * (b.2 - a.2)) / area
+        let y = a.1 + far * (b.1 - a.1) + aside * (c.1 - a.1)
+        if far >= 0.0 && aside >= 0.0 && far + aside <= 1.0 && y < ceiling { highest = highest.max(y) }
+    }
+    highest
+}
+
+fn flat(_: f64, _: f64) -> Footing { Footing {} }
+
+fn driven(make: Make, ticks: u64, pedals: Pedals, others: [Block]) -> Drive {
+    let d = Drive {}
+    for _ in 0..ticks { d.tick(make, pedals, others, flat) }
+    d
+}
+
+fn motors() -> Vec<Make> { [make.clone() for make in makes() if !make.dials.is_empty()] }
+
+test "every vehicle is sound, as long and wide as its make says, and not too heavy to draw" {
+    let wrong: Vec<str> = []
+    for make in makes() {
+        let whole = make.vehicle()
+        let (glass, helm) = (whole.glass is .Some(glass) && !is_sound(glass), whole.helm is .Some(helm) && !is_sound(helm))
+        let Wheels { front, rear, radius, .. } = make.wheels
+        let is_long = (whole.body.high.2.max(front.at + radius) - whole.body.low.2.min(rear.at - radius) - make.size.long).abs() < 0.45
+        let is_wide = whole.body.high.0 < make.size.half + 0.35 && whole.body.high.0 > make.size.half - 0.12
+        if glass || helm || !is_sound(whole.body) || !whole.doors.all(is_sound) || whole.body.index.len() > MOST_CORNERS || !is_long || !is_wide {
+            wrong.push("${make.name} ${whole.body.index.len()} ${whole.body.low} ${whole.body.high}")
+        }
+        assert whole.doors.len() >= make.doors.len()
+    }
+    for piece in SHARED_PIECES { assert is_sound(piece.model()) }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "wheels stand on the road however they turn" {
+    for make in makes() {
+        let m = Piece.Wheel(make.wheels.tread).model()
+        for motion in MOTIONS {
+            for part in make.wheels_at(motion) {
+                let lowest = f64.INFINITY
+                for vertex in 0..m.position.len() / 4 { lowest = lowest.min(part.at.puts(m.spot(vertex)).1) }
+                assert lowest.abs() < 0.03
+            }
+        }
+    }
+}
+
+test "closed doors stay where they were cut and open ones swing outwards" {
+    for make in motors() {
+        for i in 0..make.doors.len() {
+            let door = make.doors[i]
+            let handle = (door.side * make.size.half, 0.6f64, door.rear)
+            assert make.door_at(door, 0.0).puts(handle) == handle || (make.door_at(door, 0.0).puts(handle).0 - handle.0).abs() < 0.0001
+            assert (make.door_at(door, 1.0).puts(handle).0 - handle.0) * door.side > 0.3 || make.name == "delorean"
+        }
+    }
+}
+
+test "everybody aboard sits on a cushion" {
+    let missed: Vec<str> = []
+    for make in makes() {
+        let body = make.vehicle().body
+        for seat in make.seats {
+            if seat.posture == .Holding || seat.posture == .Cycling { continue }
+            let up = cushion_under(body, seat.side, seat.ahead, seat.up + 0.08)
+            if (up - seat.up).abs() > 0.13 { missed.push("${make.name} ${seat.ahead} ${seat.side}: sits at ${seat.up}, cushion at $up") }
+        }
+    }
+    assert std.text.join(missed, "\n") == ""
+}
+
+test "a car reaches its top speed, brakes to a stand and stays" {
+    for make in motors() {
+        let d = driven(make, 3600, Pedals { drive: 1.0 }, [])
+        assert d.speed() < make.engine.top_speed && d.speed() > make.engine.top_speed * 0.55
+        assert d.x.abs() < 0.001
+        let braked = 0u64
+        while d.speed() > REVERSE_BELOW {
+            d.tick(make, Pedals { drive: -1.0 }, [], flat)
+            braked += 1
+        }
+        assert braked < 400
+        for _ in 0..240 { d.tick(make, Pedals {}, [], flat) }
+        let at = d.z
+        for _ in 0..240 { d.tick(make, Pedals {}, [], flat) }
+        assert d.z == at && d.speed() == 0.0
+    }
+}
+
+test "no wall is driven through and a crash is felt" {
+    for make in motors() {
+        for steer in [0.0f64, 0.4, -0.7] {
+            let d = Drive {}
+            let hardest: f64 = 0.0
+            for tick in 0..2400u64 {
+                d.tick(make, Pedals { drive: if tick / 600 % 2 == 0 { 1.0 } else { -1.0 }, steer }, HALL, flat)
+                hardest = hardest.max(d.hit)
+                assert d.z.abs() < 30.0
+            }
+            if steer == 0.0 { assert hardest > 4.0 }
+        }
+    }
+}
+
+test "wheel in hand: a turn leads where it points and the hands never leave the rim" {
+    for make in motors() {
+        let d = driven(make, 240, Pedals { drive: 0.6, steer: 1.0 }, [])
+        assert d.x > 0.5 && d.yaw != 0.0
+        let Option.Some(helm) = make.helm else { continue }
+        for steer in [-0.6f64, 0.0, 0.3] {
+            for right in [true, false] {
+                let (x, y, z) = helm.hand(right, steer).at
+                let away = ((x - helm.side) * (x - helm.side) + (y - helm.up) * (y - helm.up) + (z - helm.ahead) * (z - helm.ahead)).sqrt()
+                assert (away - helm.radius).abs() < RIM + 0.001
+            }
+        }
+    }
+}
+
+test "getting in ends on the seat with the door shut again" {
+    for make in motors() {
+        for seat in make.seats {
+            let start = make.boards(seat, 0.0)
+            assert start.seated == 0.0 && start.at.0.abs() > make.size.half
+            let end = make.boards(seat, 6.0)
+            assert end.is_done && end.seated == 1.0 && (end.at.0 - seat.side).abs() + (end.at.2 - seat.ahead).abs() < 0.0001 && end.door < 0.001
+            assert seat.door == .None || make.boards(seat, STEP_OUT.walks + STEP_OUT.swings + 0.2).door > 0.8
+        }
+    }
+}
+
+test "the clockwork racer runs down and stands until it is wound" {
+    let racer = [make.clone() for make in makes() if make.name == "racer"][0].clone()
+    let wound = wind_up(wind_up(0.0))
+    let d = Drive {}
+    for _ in 0..7200 {
+        let before = d.travelled
+        d.tick(racer, spring_pull(wound, Pedals { drive: 1.0 }, d.speed()), [], flat)
+        wound = unwound(wound, d.travelled - before)
+    }
+    assert wound == 0.0 && d.speed().abs() < 0.7
+    assert d.travelled > METRES_PER_TURN * 2.0 && d.travelled < METRES_PER_TURN * 5.0
+    assert wind_up(SPRING_TURNS) == SPRING_TURNS
+}
+
+test "dials and lamps follow the drive" {
+    for make in motors() {
+        let (slow, _) = make.engine.dials(1.0, 0.0)
+        let (fast, revs) = make.engine.dials(make.engine.top_speed, 0.0)
+        assert slow < fast && fast < 1.0 && revs < 1.0
+    }
+    let signal = Signal {}
+    signal.press(.Left)
+    signal.follow(0.0)
+    assert signal.side == .Some(.Left)
+    signal.follow(0.3)
+    signal.follow(0.0)
+    assert signal.side == .None
+}
+
+test "people step out of the way of a moving car and ignore a parked one" {
+    let car = Block.new(0.0, 0.0, 0.0, 0.8, 2.0, 0.2)
+    assert step_aside(0.3, 4.0, [car]) == (0.0, 0.0)
+    assert step_aside(0.3, 4.0, [car.moving(6.0)]).0 > 0.3
+    assert step_aside(-0.3, 4.0, [car.moving(6.0)]).0 < -0.3
+    assert step_aside(3.0, 4.0, [car.moving(6.0)]) == (0.0, 0.0)
+}

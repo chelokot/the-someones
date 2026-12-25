@@ -1,0 +1,121 @@
+namespace quarters
+
+const SOUTH_STREET_SEED: u64 = 95094
+const STEPS_ASIDE: f64 = 1.5
+
+struct Shell { wall: str, roof: str, colors: Vec<u32>, wide: (f64, f64), floors: (f64, f64) }
+
+fn shell(wall: str, roof: str, wide: (f64, f64), floors: (f64, f64), colors: Vec<u32>) -> Shell { Shell { wall: wall.clone(), roof: roof.clone(), colors: colors.clone(), wide, floors } }
+
+fn bricks() -> Vec<u32> { [0xa8674f, 0xb98767, 0x8d5f52, 0xc39a7a, 0x9c7a68] }
+
+fn plasters() -> Vec<u32> { [0xd8cbb3, 0xe3d3b4] }
+
+fn shells(style: str) -> Vec<Shell> {
+    match style {
+        "terrace" => [
+            shell("brick", "gable", (5.0, 6.4), (2.0, 3.0), bricks()),
+            shell("stucco", "flat", (5.6, 7.4), (3.0, 4.0), [0xe3d3b4, 0xc9d3c6, 0xdfb9a2]),
+            shell("brick", "mansard", (5.6, 7.4), (3.0, 4.0), bricks()),
+        ],
+        "boulevard" => [shell("stone", "mansard", (7.0, 8.7), (4.0, 5.0), [0xd8d0c4, 0xcbc3b6, 0xddd5c9])],
+        "canal" => [shell("brick", "step", (4.8, 5.8), (3.0, 4.0), [0x8c4a3a, 0x6f4036, 0x9a5b42]), shell("brick", "bell", (4.8, 5.6), (3.0, 4.0), [0x7a4438, 0x4f4a48, 0xa06848])],
+        "painted" => [shell("clapboard", "gable", (5.4, 6.6), (3.0, 4.0), [0x8fb0ba, 0xd9a7a0, 0xa9b98d, 0xe0c27a, 0x9d93b8])],
+        "deco" => [shell("stucco", "crown", (6.6, 8.4), (3.0, 4.0), [0xe9c9b4, 0xbfd6cc, 0xefe0bf, 0xc9d4e0])],
+        "loft" => [shell("brick", "flat", (7.2, 8.7), (3.0, 5.0), [0x8d5545, 0x74493f, 0xa3694f])],
+        "timber" => [shell("stucco", "gable", (5.0, 6.4), (2.0, 3.0), [0xeadfc6, 0xe3cfa6, 0xd9b48f])],
+        _ => [
+            shell("stucco", "gable", (7.0, 11.0), (3.0, 5.0), [0xe3d3b4, 0xdfb9a2, 0xc9d3c6, 0xe8dcc0, 0xd9a98c]), shell("brick", "gable", (7.0, 10.0), (3.0, 5.0), bricks()),
+            shell("brick", "step", (6.4, 8.0), (3.0, 4.0), bricks()), shell("stone", "mansard", (8.0, 12.0), (4.0, 5.0), [0xcfc5b3, 0xbfb6a6]),
+        ],
+    }
+}
+
+fn hall_size(trade: str) -> Option<(f64, f64)> {
+    match trade { "bowling" => .Some((10.0, 26.0)), "pottery" => .Some((8.4, 9.6)), "the lantern" => .Some((40.0, 30.0)), "library" => .Some((16.0, 16.0)), _ => .None }
+}
+
+fn pick_from<T: std.Copy>(mut dice: carving.Dice, list: Vec<T>) -> T { list[(dice.roll() * list.len().to_f64()).floor().to_u64()] }
+
+fn Plan.design(mut p: Plan, plot: str) -> House {
+    let parts = std.text.split(plot, ":")
+    let (style, name) = (parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "".clone() })
+    let at = streets.Pose { x: 0.0, z: 0.0 }
+    if name == "home" { return House { kind: .House, name: "".clone(), style, wall: "brick".clone(), roof: "mansard".clone(), color: bricks()[0], at, wide: 7.3, deep: DEPTH, floors: 3, seed: SOUTH_STREET_SEED } }
+    let seed = 1 + (p.dice.roll() * 99991.0).floor().to_u64()
+    if style == "cinema" {
+        let deep = 7.8 + p.dice.roll() * 0.4
+        return House { kind: .Cinema, name: "cinema".clone(), style: "deco".clone(), wall: "stucco".clone(), roof: "flat".clone(), color: pick_from(mut p.dice, plasters()), at, wide: 9.6, deep, floors: 3, seed }
+    }
+    if hall_size(name) is .Some((wide, deep)) { return House { kind: .Hall, name, style: "deco".clone(), wall: "stucco".clone(), roof: "flat".clone(), color: pick_from(mut p.dice, plasters()), at, wide, deep, floors: 2, seed } }
+    let options = shells(style)
+    let Shell { wall, roof, colors, wide, floors } = options[(p.dice.roll() * options.len().to_f64()).floor().to_u64()].clone()
+    let color = pick_from(mut p.dice, colors)
+    let width = wide.0 + p.dice.roll() * (wide.1 - wide.0)
+    let is_backdrop = style == "backdrop"
+    if is_backdrop { style = "terrace".clone() }
+    House {
+        kind: if is_backdrop { .Backdrop } else if name == "pets" || name == "records" { .Hall } else { .House },
+        name, wall, roof, color, at, wide: width, deep: if is_backdrop { 9.0 } else { DEPTH }, floors: (floors.0 + (p.dice.roll() * (floors.1 - floors.0)).round()).to_u64(), seed, style,
+    }
+}
+
+fn House.is_stretched(house: House) -> bool { house.kind == .House && house.seed != SOUTH_STREET_SEED }
+
+fn Plan.row(mut p: Plan, from: (f64, f64), to: (f64, f64), plots: [str]) -> Vec<streets.Pose> {
+    let long = distance(from, to)
+    let start = streets.Pose { x: from.0, z: from.1, yaw: along(from, to) }
+    let line: Vec<Option<House>> = []
+    let (spare, i) = (long, 0u64)
+    while spare >= NARROWEST {
+        let plot = if i >= plots.len() && plots[i % plots.len()] == "terrace:home" { "terrace".clone() } else { plots[i % plots.len()].clone() }
+        i += 1
+        if plot == "gap" {
+            if spare < GAP + NARROWEST { continue }
+            line.push(.None)
+            spare -= GAP
+            continue
+        }
+        let house = p.design(plot)
+        if !house.is_stretched() && house.wide + PARTY_GAP > spare { continue }
+        house.wide = house.wide.min(spare - PARTY_GAP)
+        spare -= house.wide + PARTY_GAP
+        line.push(.Some(house))
+    }
+    let stretched = line.filter { item => item is .Some(house) && house.is_stretched() }.len().to_f64()
+    let joints: Vec<streets.Pose> = []
+    let at: f64 = 0.0
+    for item in line {
+        if at > 0.0 { joints.push(start.moved(at, 0.0)) }
+        if item is .Some(house) {
+            let wide = if house.is_stretched() { house.wide + spare / stretched } else { house.wide }
+            p.houses.push(House { at: start.moved(at + (wide + PARTY_GAP) / 2.0, 0.0), wide, ..house.clone() })
+            at += wide + PARTY_GAP
+            continue
+        }
+        let (tree, spot) = (p.pick(STREET_TREES), start.moved(at + GAP / 2.0, -1.8))
+        let turn = p.dice.roll() * 6.0
+        p.put(tree, spot.x, spot.z, turn, 0.86)
+        let (one, other) = (start.moved(at, -0.3), start.moved(at + GAP, -0.3))
+        p.fence((one.x, one.z), (other.x, other.z))
+        at += GAP
+    }
+    joints
+}
+
+fn Plan.skyline(mut p: Plan, from: (f64, f64), to: (f64, f64), lift: u64, closed: f64 = 0.7) {
+    let long = distance(from, to)
+    let start = streets.Pose { x: from.0, z: from.1, yaw: along(from, to) }
+    let at: f64 = 0.0
+    loop {
+        let design = p.design("backdrop")
+        if at + design.wide > long { return }
+        let house = House { kind: if lift == 0 { .Backdrop } else { .Horizon }, at: start.moved(at + design.wide / 2.0, 0.0), floors: design.floors + lift, ..design }
+        if p.houses.any({ other => other.ground().meets(house.ground()) }) {
+            at += STEPS_ASIDE
+            continue
+        }
+        at += house.wide + if p.dice.roll() < closed { PARTY_GAP } else { 2.0 + p.dice.roll() * 4.0 }
+        p.houses.push(house)
+    }
+}

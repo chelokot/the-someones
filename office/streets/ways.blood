@@ -1,0 +1,66 @@
+namespace streets
+
+const FIRST_KERB_LANE: u64 = 2
+const PULLS_IN: f64 = 10.0
+const PULLS_OUT: f64 = 16.0
+const LIGHTS_COST: f64 = 110.0
+const TURNING_COST: f64 = 12.0
+const MOST_TURNS: u64 = 6
+
+@derive(Copy) pub struct Kerb { pub lane: u64, pub along: f64, pub walk: f64 }
+
+struct Way { legs: Vec<Leg>, long: f64 }
+
+fn Streets.kerbs(s: Streets, x: f64, z: f64) -> Vec<Kerb> {
+    let kerbs: Vec<Kerb> = []
+    for lane in FIRST_KERB_LANE..s.lanes.len() {
+        let taken = [(stretch.from, stretch.to) for stretch in s.features[lane]]
+        taken.append_copy(s.lanes[lane].track.bent())
+        taken.push((s.lanes[lane].track.long, f64.INFINITY))
+        taken.sort_by { one, other => rising(one.0, other.0) }
+        let (from, wanted) = (0.0f64, s.lanes[lane].track.nearest(x, z))
+        for (to, next) in taken {
+            if to - from > PULLS_IN + PULLS_OUT {
+                let along = wanted.max(from + PULLS_IN).min(to - PULLS_OUT)
+                kerbs.push(Kerb { lane, along, walk: s.lanes[lane].spot(along, -LANE_WIDTH / 2.0).away(x, z) })
+            }
+            from = from.max(next)
+        }
+    }
+    kerbs.sort_by { one, other => rising(one.walk, other.walk) }
+    kerbs
+}
+
+fn Streets.goes_on(s: Streets, kerb: Kerb) -> bool { s.turnings[kerb.lane].any { turning => turning.from > kerb.along } }
+
+fn Streets.explore(s: Streets, lane: u64, along: f64, goal: Option<Kerb>, legs: Vec<Leg>, long: f64, mut best: Way) {
+    if long >= best.long || legs.len() > MOST_TURNS { return }
+    let end: Option<f64> = if goal is .Some(kerb) { if kerb.lane == lane && kerb.along >= along { .Some(kerb.along) } else { .None } } else if s.leaves_town(lane) { .Some(s.lanes[lane].track.long) } else { .None }
+    let (passed, lights) = (0.0f64, along)
+    for turning in s.turnings[lane] {
+        if turning.from < along { continue }
+        if end is .Some(at) && at < turning.from { break }
+        if turning.from > lights || passed == 0.0 { passed += 1.0 }
+        lights = turning.from
+        if legs.any({ leg => leg.lane == turning.to }) { continue }
+        let onward = legs.clone()
+        onward.push(Leg { lane: turning.to, junction: .Some(turning.junction) })
+        s.explore(turning.to, turning.then, goal, onward, long + turning.from - along + TURNING_COST + passed * LIGHTS_COST, mut best)
+    }
+    if end is .Some(at) {
+        let whole = long + at - along + passed * LIGHTS_COST
+        if whole < best.long { best = Way { legs: legs.clone(), long: whole } }
+    }
+}
+
+fn Streets.way(s: Streets, from: Vec<Leg>, along: f64, goal: Option<Kerb>) -> Option<Way> {
+    let best = Way { legs: [], long: f64.INFINITY }
+    s.explore(from[from.len() - 1].lane, along, goal, from, 0.0, mut best)
+    if best.long == f64.INFINITY { .None } else { .Some(best) }
+}
+
+fn Streets.way_past(s: Streets, from: Vec<Leg>, along: f64, goal: Kerb) -> Option<Way> {
+    let there = s.way(from, along, .Some(goal))?
+    let out = s.way(there.legs, goal.along, .None)?
+    .Some(Way { legs: out.legs.clone(), long: there.long })
+}

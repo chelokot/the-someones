@@ -1,0 +1,76 @@
+namespace quarters
+
+const RENTAL: Quad = Quad { x0: WI + 71.1, x1: WI + 83.8, z0: SO + FRONT, z1: SO + 30.9 }
+const YARD: Quad = Quad { x0: WI + 72.6, x1: WI + 83.0, z0: SO + 9.1, z1: SO + 30.0 }
+const YARD_LANE: Quad = Quad { x0: WI + 79.6, x1: WI + 83.0, z0: SO, z1: SO + 9.1 }
+const PLACE_WIDE: f64 = 2.6
+const PLACE_LONG: f64 = 5.0
+const PLACES: u64 = 8
+const YARD_LAMPS: [f64; 2] = [14.0, 25.0]
+const TOWN_GATES: [(f64, f64); 3] = [(-115.2, 33.0), (-42.8, 221.4), (-112.8, 221.4)]
+const SINKS_WITHIN: f64 = 7.0
+const SINKS_BY: f64 = 0.95
+const SINKS_AT: f64 = 1.6
+
+pub fn rental_places() -> Vec<streets.Pose> { [streets.Pose { x: YARD.x0 + PLACE_LONG / 2.0, z: YARD.z1 - (i.to_f64() + 0.5) * PLACE_WIDE, yaw: EAST } for i in 0..PLACES] }
+
+pub fn sunk_bollard(sunk: f64, car_away: f64, seconds: f64) -> f64 { (sunk + if car_away < SINKS_WITHIN { SINKS_AT * seconds } else { -SINKS_AT * seconds }).clamp(0.0, SINKS_BY) }
+
+fn Plan.vacate(mut p: Plan, ground: Quad) {
+    let things: Vec<Thing> = []
+    let houses: Vec<House> = []
+    for thing in p.things { if !ground.holds(thing.at.x, thing.at.z) { things.push(thing.clone()) } }
+    for house in p.houses {
+        let plot = house.ground()
+        if !plot.meets(ground) {
+            houses.push(house.clone())
+            continue
+        }
+        for (from, to) in [(plot.x0, ground.x0 - PARTY_GAP), (ground.x1 + PARTY_GAP, plot.x1)] {
+            if to - from >= NARROWEST { houses.push(House { at: streets.Pose { x: (from + to) / 2.0, ..house.at }, wide: to - from, ..house.clone() }) }
+        }
+    }
+    p.things = things
+    p.houses = houses
+}
+
+fn Plan.lay_rental(mut p: Plan) {
+    p.vacate(RENTAL)
+    p.houses.push(House { kind: .House, name: "car rental".clone(), style: "deco".clone(), wall: "stucco".clone(), roof: "crown".clone(), color: 0xefe0bf, at: streets.Pose { x: WI + 75.2, z: SO + FRONT, yaw: NORTH }, wide: 8.0, deep: 7.0, floors: 1, seed: 11109 })
+    for q in [YARD, YARD_LANE] {
+        p.yards.push(q)
+        p.area(.Asphalt, q, ROAD)
+    }
+    for i in 0..=PLACES {
+        let z = YARD.z1 - i.to_f64() * PLACE_WIDE
+        p.area(.Paint, quad(YARD.x0, YARD.x0 + PLACE_LONG, z - 0.05, z + 0.05), ROAD + 0.008)
+    }
+    let (west, east, south) = (WI + 72.15, WI + 83.42, SO + 30.45)
+    p.hedge((west, YARD.z0 + 0.2), (west, south))
+    p.hedge((west + 0.25, south), (east - 0.25, south))
+    let from = SO + 2.4
+    for lamp in YARD_LAMPS {
+        p.hedge((east, from), (east, SO + lamp - 0.6))
+        p.lamp(east, SO + lamp, EAST)
+        from = SO + lamp + 0.6
+    }
+    p.hedge((east, from), (east, south))
+    p.set_out(WI + 79.8, SO + 6.6, [("yard_gate", 0.0, 0.0, 0.0, 1.0)])
+}
+
+fn Plan.close_road(mut p: Plan, from: (f64, f64), near: (f64, f64), far: (f64, f64), to: (f64, f64)) {
+    for (start, end) in [(from, near), (near, far), (far, to)] { for (x, z) in bollards(start, end) { p.put(if p.level(x, z) == ROAD { "sinking_bollard" } else { "bollard" }, x, z) } }
+}
+
+fn Plan.close_roads(mut p: Plan) {
+    p.close_road((WO - FRONT, NORTH_GATE), (WO, NORTH_GATE), (WI, NORTH_GATE), (WI + HIGH_FRONT, NORTH_GATE))
+    for (across, down) in TOWN_GATES {
+        let (x, z) = (WI + across, SO + down)
+        p.close_road((x - ROAD_WIDE - FRONT, z), (x - ROAD_WIDE, z), (x + ROAD_WIDE, z), (x + ROAD_WIDE + FRONT, z))
+    }
+    for (x, from, near, far, to) in [
+        (EAST_EDGE, NO - HIGH_FRONT, NO, NI, NI + WALK_WIDTH), (EAST_EDGE, SI - WALK_WIDTH, SI, SO, SO + FRONT),
+        (WEST_STREET_WEST, NO - HIGH_FRONT, NO, NI, NI + FRONT), (WEST_STREET_WEST, SI - FRONT, SI, SO, SO + FRONT),
+    ] { p.close_road((x, from), (x, near), (x, far), (x, to)) }
+    p.fence((EAST_EDGE, NI + WALK_WIDTH), (EAST_EDGE, SI - WALK_WIDTH))
+}

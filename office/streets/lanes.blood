@@ -1,0 +1,208 @@
+namespace streets
+
+pub const LANE_WIDTH: f64 = 2.8
+const STOP_SETBACK: f64 = 3.1
+const SAME_SPACE: f64 = 2.1
+const SAMPLE: f64 = 0.5
+const REVERSE: f64 = 0.9
+const ENDS_WITHIN: f64 = 1.0
+const SWING_FROM: f64 = 12.0
+const SWING_FULL: f64 = 5.5
+const SWING_RADIUS: f64 = 16.0
+const TURNS_BACK_AFTER: f64 = 2.6
+
+@derive(Copy) pub struct Box { pub x: f64, pub z: f64, pub turn: f64 = 0.0, pub half: f64, pub deep: f64 }
+
+pub struct Lane { corners: Vec<Corner>, pub track: Track }
+
+@derive(Copy, Eq, Show) pub enum Axis { X, Z }
+
+@derive(Copy, Eq, Show) pub enum Turn { Straight, Left, Right }
+
+pub struct Bay { pub lane: u64, pub spots: Vec<f64>, pub depth: f64 }
+
+pub struct Halt { pub name: str, pub lane: u64, pub along: f64, pub x: f64, pub z: f64 }
+
+@derive(Copy) struct Limit { from: f64, to: f64, pace: f64 }
+
+@derive(Copy) struct Handling { aside: f64, swing: f64, right: f64, left: f64, berth: f64 }
+
+struct Bend { turn: Turn, entry: f64, leave: f64, drift: f64, corners: Vec<Corner> }
+
+pub struct Streets {
+    pub lanes: Vec<Lane>,
+    pub junctions: Vec<Box>,
+    pub crossings: Vec<Box>,
+    pub bays: Vec<Bay>,
+    pub halts: Vec<Halt>,
+    calm: Vec<(u64, Limit)>,
+    conflicts: Vec<bool> = [],
+    features: Vec<Vec<Stretch>> = [],
+    turnings: Vec<Vec<Turning>> = [],
+}
+
+@derive(Copy) struct Turning { junction: u64, from: f64, to: u64, then: f64 }
+
+const CAR_HANDLING: Handling = Handling { aside: 0.0, swing: 0.75, right: 3.4, left: 5.2, berth: 0.55 }
+const TRAM_HANDLING: Handling = Handling { aside: 0.0, swing: 0.75, right: 3.4, left: 5.2, berth: 0.2 }
+const BICYCLE_HANDLING: Handling = Handling { aside: -0.95, swing: 0.45, right: 2.2, left: 5.2, berth: 0.55 }
+
+pub fn Box.holds(b: Box, x: f64, z: f64, pad: f64) -> bool {
+    let (dx, dz) = (x - b.x, z - b.z)
+    (dx * b.turn.cos() - dz * b.turn.sin()).abs() <= b.half + pad && (dx * b.turn.sin() + dz * b.turn.cos()).abs() <= b.deep + pad
+}
+
+pub fn Lane.new(corners: Vec<Corner>) -> Lane { Lane { track: Track.new(corners), corners: corners.clone() } }
+
+fn Lane.straight(from: (f64, f64), to: (f64, f64)) -> Lane { Lane.new([Corner { x: from.0, z: from.1 }, Corner { x: to.0, z: to.1 }]) }
+
+pub fn Lane.spot(lane: Lane, along: f64, aside: f64) -> Pose { lane.track.at(along).moved(aside, 0.0) }
+
+fn Lane.corner(lane: Lane, along: f64, aside: f64, radius: f64) -> Corner {
+    let Pose { x, z, .. } = lane.spot(along, aside)
+    Corner { x, z, radius }
+}
+
+fn Lane.bends(lane: Lane, from: f64, to: f64, aside: f64) -> Vec<Corner> {
+    let bends: Vec<Corner> = []
+    for i in 1..lane.corners.len() - 1 {
+        if lane.track.marks[i] < from || lane.track.marks[i] > to { continue }
+        let (before, here, after) = (lane.corners[i - 1], lane.corners[i], lane.corners[i + 1])
+        let (yaw, next) = ((here.x - before.x).atan2(here.z - before.z), (after.x - here.x).atan2(after.z - here.z))
+        let share = aside / (1.0 + (next - yaw).cos())
+        bends.push(Corner { x: here.x + (yaw.cos() + next.cos()) * share, z: here.z - (yaw.sin() + next.sin()) * share, radius: here.radius - aside * (next - yaw).sin().signum() })
+    }
+    bends
+}
+
+fn Lane.beside(lane: Lane, aside: f64) -> Lane {
+    let long = lane.track.long
+    let corners: Vec<Corner> = [lane.corner(0.0, aside, 0.0)]
+    corners.append_copy(lane.bends(0.0, long, aside))
+    corners.push(lane.corner(long, aside, 0.0))
+    Lane.new(corners)
+}
+
+fn Lane.both_ways(centre: Lane) -> Vec<Lane> {
+    let back = Lane.new([centre.corners[centre.corners.len() - 1 - i] for i in 0..centre.corners.len()])
+    [centre.beside(-LANE_WIDTH / 2.0), back.beside(-LANE_WIDTH / 2.0)]
+}
+
+fn Lane.straight_before(lane: Lane, along: f64) -> f64 {
+    let start: f64 = 0.0
+    for i in 0..lane.track.pieces.len() - 1 {
+        if lane.track.pieces[i].from < along && lane.track.pieces[i].bend != 0.0 { start = lane.track.ends(i) }
+    }
+    start
+}
+
+fn Lane.meets(lane: Lane, b: Box) -> f64 { lane.track.nearest(b.x, b.z) }
+
+fn Lane.yaw_in(lane: Lane, b: Box) -> f64 { lane.track.at(lane.meets(b)).yaw }
+
+fn Lane.axis(lane: Lane, b: Box) -> Axis { if (lane.yaw_in(b) - b.turn).sin().abs() > 0.5 { .X } else { .Z } }
+
+fn Lane.span(lane: Lane, b: Box) -> (f64, f64) {
+    let middle = lane.meets(b)
+    let half = if lane.axis(b) == .X { b.half } else { b.deep }
+    (middle - half, middle + half)
+}
+
+fn Lane.crosses(lane: Lane, b: Box) -> bool {
+    let Pose { x, z, .. } = lane.track.at(lane.meets(b))
+    b.holds(x, z, 0.0)
+}
+
+fn Lane.starts_in(lane: Lane, b: Box) -> bool { lane.crosses(b) && lane.meets(b) < ENDS_WITHIN }
+
+fn Lane.ends_in(lane: Lane, b: Box) -> bool { lane.meets(b) > lane.track.long - ENDS_WITHIN }
+
+fn Lane.turns_back(from: Lane, to: Lane, b: Box) -> bool { (to.yaw_in(b) - from.yaw_in(b)).cos() < -REVERSE }
+
+fn Lane.turn_to(from: Lane, to: Lane, b: Box) -> Turn { if (to.yaw_in(b) - from.yaw_in(b)).sin() < -0.7071067811865476 { .Right } else { .Left } }
+
+fn Lane.where_met(from: Lane, to: Lane, b: Box, aside: f64) -> f64 {
+    let along = from.meets(b)
+    let (here, there) = (from.spot(along, aside), to.spot(to.meets(b), aside))
+    along + ((there.x - here.x) * there.yaw.cos() - (there.z - here.z) * there.yaw.sin()) / (here.yaw - there.yaw).sin()
+}
+
+fn Streets.bend(s: Streets, from: u64, to: u64, junction: u64, handling: Handling, free: f64) -> Bend {
+    let coming: view Lane = s.lanes[from]
+    let going: view Lane = s.lanes[to]
+    let b = s.junctions[junction]
+    let (entry, leave) = (coming.span(b).0, going.span(b).1)
+    if from == to { return Bend { turn: .Straight, entry, leave, drift: 0.0, corners: [] } }
+    let turn = coming.turn_to(going, b)
+    if coming.turns_back(going, b) {
+        let along = entry + TURNS_BACK_AFTER + LANE_WIDTH / 2.0 - handling.aside
+        return Bend { turn, entry, leave, drift: 0.0, corners: [coming.corner(along, shift, LANE_WIDTH / 2.0 - handling.aside) for shift in [handling.aside, LANE_WIDTH - handling.aside]] }
+    }
+    let drift = if turn == .Right && entry - free > SWING_FROM { handling.swing } else { 0.0 }
+    let met = coming.where_met(going, b, handling.aside)
+    Bend { turn, entry, leave, drift, corners: [coming.corner(met, handling.aside + drift, if turn == .Right { handling.right } else { handling.left })] }
+}
+
+fn Streets.may_pass(s: Streets, from: u64, to: u64, junction: u64) -> bool {
+    let b = s.junctions[junction]
+    s.lanes[from].crosses(b) && s.lanes[to].crosses(b) && !s.lanes[from].starts_in(b) && !s.lanes[to].ends_in(b)
+}
+
+fn Streets.turnings_of(s: Streets, lane: u64) -> Vec<Turning> {
+    let turnings: Vec<Turning> = []
+    for stretch in s.features[lane] {
+        let Feature.Junction(j) = stretch.feature else { continue }
+        let b = s.junctions[j]
+        for to in 0..s.lanes.len() {
+            if to != lane && s.may_pass(lane, to, j) && !s.lanes[lane].turns_back(s.lanes[to], b) { turnings.push(Turning { junction: j, from: stretch.from, to, then: s.lanes[to].span(b).1 + STOP_SETBACK }) }
+        }
+    }
+    turnings
+}
+
+fn Streets.surveyed(move s: Streets) -> Streets {
+    let mapped = s
+    mapped.features = [mapped.features_of(lane) for lane in 0..mapped.lanes.len()]
+    mapped.turnings = [mapped.turnings_of(lane) for lane in 0..mapped.lanes.len()]
+    mapped.conflicts = mapped.find_conflicts()
+    mapped
+}
+
+fn Streets.trail(s: Streets, from: u64, to: u64, junction: u64) -> Vec<Pose> {
+    let bend = s.bend(from, to, junction, CAR_HANDLING, 0.0)
+    let corners: Vec<Corner> = [s.lanes[from].corner(bend.entry - STOP_SETBACK, 0.0, 0.0)]
+    corners.append_copy(bend.corners)
+    corners.push(s.lanes[to].corner(bend.leave + STOP_SETBACK, 0.0, 0.0))
+    let track = Track.new(corners)
+    [track.at(i.to_f64() * SAMPLE) for i in 0..(track.long / SAMPLE).ceil().to_u64()]
+}
+
+fn share_space(one: [Pose], other: [Pose]) -> bool { one.any { p => other.any { q => p.away(q.x, q.z) < SAME_SPACE } } }
+
+fn Streets.movements(s: Streets) -> u64 { s.lanes.len() * s.lanes.len() }
+
+fn Streets.find_conflicts(s: Streets) -> Vec<bool> {
+    let (lanes, moves) = (s.lanes.len(), s.movements())
+    let conflicts = Vec.filled(s.junctions.len() * moves * moves, false)
+    for j in 0..s.junctions.len() {
+        let trails: Vec<(u64, u64, Vec<Pose>)> = []
+        for from in 0..lanes {
+            for to in 0..lanes {
+                let is_beside = from != to && s.may_pass(from, to, j) && (s.lanes[to].yaw_in(s.junctions[j]) - s.lanes[from].yaw_in(s.junctions[j])).cos() > REVERSE
+                if s.may_pass(from, to, j) && !is_beside { trails.push((from, from * lanes + to, s.trail(from, to, j))) }
+            }
+        }
+        for (from, one, trail) in trails {
+            for (other_from, other, other_trail) in trails {
+                if from != other_from && share_space(trail, other_trail) { conflicts[(j * moves + one) * moves + other] = true }
+            }
+        }
+    }
+    conflicts
+}
+
+fn Streets.lane_part(s: Streets, lane: u64, part: u64) -> u64 { lane * (s.junctions.len() + s.bays.len() + 1) + part }
+
+fn Streets.movement(s: Streets, junction: u64, from: u64, to: u64) -> u64 { s.lane_part(s.lanes.len(), 0) + junction * s.movements() + from * s.lanes.len() + to }
+
+fn Streets.bay_part(s: Streets, bay: u64, spot: u64, step: u64) -> u64 { s.movement(s.junctions.len(), 0, 0) + bay * 10 + spot * 3 + step }

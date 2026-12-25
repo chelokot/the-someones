@@ -1,0 +1,125 @@
+namespace vehicles
+
+const WHEEL_RADIUS: f64 = 0.3
+const WHEEL_WIDTH: f64 = 0.16
+const WHEEL_SIDES: u64 = 22
+const SMALL_LAMP: f64 = 0.08
+const DOME: [(f64, f64); 4] = [(1.0, 0.18), (0.8, 0.34), (0.42, 0.46), (0.0, 0.5)]
+const PLATE_LETTERS: [f64; 6] = [0.045, 0.06, 0.03, 0.055, 0.04, 0.05]
+const IVORY: u32 = 0xf6f3ea
+
+@derive(Copy) struct Seating { hip: f64, side: f64, width: f64, back: f64, color: u32 }
+
+fn End.facing(end: End) -> (f64, f64, f64) { (if end == .Nose { UP } else { -UP }, 0.0, 0.0) }
+
+fn round_lamp(mut a: carving.Carver, end: End, at: (f64, f64, f64), radius: f64, lens: carving.Skin, bezel: carving.Skin, depth: f64) {
+    let sides: u64 = if radius < SMALL_LAMP { 10 } else { 14 }
+    a.lathe([(radius * 1.02, -depth), (radius * 1.16, 0.0), (radius * 1.14, radius * 0.16), (radius, radius * 0.2)], at, bezel.color, sides, turn: end.facing(), look: bezel.look, smooth: .Some(60.0))
+    a.lathe([(radius * wide, radius * out) for (wide, out) in DOME], at, lens.color, sides, turn: end.facing(), look: lens.look, smooth: .Some(70.0))
+}
+
+fn Body.lamp(mut b: Body, end: End, side: f64, up: f64, radius: f64, out: f64, lens: carving.Skin, depth: f64) {
+    b.both(lens) { mut b, s, lens => round_lamp(mut b.a, end, b.face(end, s * side, up, out), radius, lens, CHROME, depth) }
+}
+
+fn Body.headlamps(mut b: Body, side: f64, up: f64, radius: f64, out: f64 = 0.02) { b.lamp(.Nose, side, up, radius, out, LENS, 0.05) }
+
+fn Body.indicators(mut b: Body, end: End, side: f64, up: f64, radius: f64) { b.lamp(end, side, up, radius, 0.006, TURN, 0.03) }
+
+fn Body.tail_lamps(mut b: Body, side: f64, up: f64, radius: f64) { b.lamp(.Tail, side, up, radius, 0.008, STOP, 0.03) }
+
+fn Body.tail_panels(mut b: Body, from: f64, to: f64, low: f64, high: f64) {
+    b.patch(.Tail, (from, to), (low, high), 0.012, DARK, 3)
+    b.patch(.Tail, (from, to), (mix(low, high, 0.04), mix(low, high, 0.62)), 0.02, STOP, 3)
+    b.patch(.Tail, (from, to), (mix(low, high, 0.66), mix(low, high, 0.96)), 0.02, TURN, 3)
+}
+
+fn Body.plate(mut b: Body, end: End, up: f64, out: f64, width: f64 = 0.42) {
+    b.a.at(b.face(end, 0.0, up, out), (0.0, 0.0, if end == .Nose { 0.0 } else { carving.PI })) { mut a =>
+        a.box((width, 0.02, 0.115), FLAT, IVORY, bevel: 0.008)
+        for i in 0..PLATE_LETTERS.len() { a.box((PLATE_LETTERS[i], 0.012, 0.06), (-width * 0.36 + i.to_f64() * width * 0.144, -0.012, 0.0), 0x2a3350) }
+    }
+}
+
+fn Body.mirrors(mut b: Body, foot: (f64, f64, f64), reach: (f64, f64, f64), is_round: bool) {
+    let head = (foot.0 + reach.0, foot.1 + reach.1, foot.2 + reach.2)
+    b.a.mirrored { mut a =>
+        a.tube([foot, (mix(foot.0, head.0, 0.6), mix(foot.1, head.1, 0.5), mix(foot.2, head.2, 0.75)), head], 0.011, CHROME.color, 5, look: .Chrome)
+        if is_round {
+            a.lathe([(0.03, -0.035), (0.062, -0.012), (0.066, 0.01), (0.055, 0.012)], head, CHROME.color, 10, turn: (-UP, 0.0, 0.0), look: .Chrome, smooth: .Some(60.0))
+        } else {
+            a.box((0.15, 0.05, 0.1), head, DARK.color, bevel: 0.02)
+        }
+    }
+}
+
+fn Body.handles(mut b: Body, at: f64, up: f64) {
+    let (side, y, z) = b.flank(at, up, 0.02)
+    b.a.mirrored { mut a =>
+        a.box((0.018, 0.13, 0.022), (side, y, z), CHROME.color, bevel: 0.007, look: .Chrome)
+        a.cylinder(0.014, 0.02, (side - 0.012, y - 0.055, z - 0.01), CHROME.color, 6, look: .Chrome)
+    }
+}
+
+fn Body.wipers(mut b: Body) {
+    for (foot, tip) in [(0.3f64, 0.56f64), (-0.12, 0.13)] {
+        b.a.tube([b.screen_point(foot, 0.02), b.screen_point((foot + tip) / 2.0, 0.09), b.screen_point(tip, 0.17)], 0.009, DARK.color, 4)
+    }
+}
+
+fn Body.exhaust(mut b: Body, tail: f64, side: f64, up: f64) { b.a.tube([spot(tail + 0.35, side, up), spot(tail - 0.03, side, up)], 0.024, 0x6d7480, 7) }
+
+fn Body.slats(mut b: Body, end: End, half: f64, low: f64, high: f64, count: u64, skin: carving.Skin = CHROME, backing: carving.Skin = DARK) {
+    b.patch(end, (-half, half), (low, high), 0.014, backing, 6)
+    let pitch = (high - low) / count.to_f64()
+    for i in 0..count {
+        let up = low + (i.to_f64() + 0.5) * pitch
+        b.patch(end, (-half * 0.97, half * 0.97), (up - pitch * 0.24, up + pitch * 0.24), 0.026, skin, 6)
+    }
+}
+
+fn row_of_seats(mut a: carving.Carver, seating: Seating, ahead: f64, is_bench: bool) {
+    let Seating { hip, side, width, back, color } = seating
+    let (x, wide) = if is_bench { (0.0f64, side * 2.0 + width) } else { (side, width) }
+    a.mirrored { mut a =>
+        a.box((wide, 0.46, 0.16), spot(ahead + 0.06, x, hip - 0.09), color, bevel: 0.06)
+        a.box((wide, 0.13, back), spot(ahead - 0.2, x, hip + back / 2.0 - 0.03), color, bevel: 0.055, turn: (-0.2, 0.0, 0.0))
+        a.box((wide * 0.8, 0.02, 0.025), spot(ahead - 0.125, x, hip + back * 0.62), 0xf3e6cf, turn: (-0.2, 0.0, 0.0))
+    }
+}
+
+fn dashboard(mut a: carving.Carver, ahead: f64, up: f64, half: f64, color: u32) {
+    a.box((half * 2.0, 0.2, 0.15), spot(ahead, 0.0, up - 0.07), color, bevel: 0.05)
+    a.cylinder(0.07, 0.03, spot(ahead - 0.1, half * 0.5, up - 0.045), IVORY, 12, bevel: 0.008, turn: (-UP, 0.0, 0.0))
+}
+
+@derive(Copy, Eq, Show) pub enum Tread { Dish, Steel, Van, Spoke }
+
+@derive(Copy) struct WheelLook { rim: f64, wall: carving.Skin, dish: carving.Skin, cap: f64, slots: u64 }
+
+fn Tread.look(tread: Tread) -> WheelLook {
+    match tread {
+        .Dish => WheelLook { rim: 0.62, wall: plain(0xf0eadb), dish: PAINTED, cap: 0.62, slots: 0 },
+        .Steel => WheelLook { rim: 0.64, wall: RUBBER, dish: carving.Skin { color: 0xc3cad2, look: .Chrome }, cap: 0.4, slots: 10 },
+        .Van | .Spoke => WheelLook { rim: 0.6, wall: RUBBER, dish: PAINTED, cap: 0.5, slots: 6 },
+    }
+}
+
+fn wheel(mut a: carving.Carver, tread: Tread) {
+    if tread == .Spoke { return a.bike_wheel() }
+    let look = tread.look()
+    let half = WHEEL_WIDTH / 2.0
+    let rim = WHEEL_RADIUS * look.rim
+    let hub = rim * look.cap
+    let rings = [
+        (0.0f64, -half * 0.5, DARK), (rim, -half * 0.6, RUBBER), (WHEEL_RADIUS * 0.88, -half, RUBBER), (WHEEL_RADIUS * 0.985, -half * 0.7, RUBBER), (WHEEL_RADIUS, 0.0, RUBBER),
+        (WHEEL_RADIUS * 0.985, half * 0.7, RUBBER), (WHEEL_RADIUS * 0.89, half, look.wall), (WHEEL_RADIUS * 0.76, half * 1.03, RUBBER), (rim * 1.04, half * 0.94, CHROME),
+        (rim, half * 1.04, CHROME), (rim * 0.93, half * 0.98, look.dish), (rim * 0.86, half * 0.5, look.dish), (hub * 1.12, half * 0.62, look.dish),
+        (hub, half * 0.66, CHROME), (hub * 0.94, half * 0.98, CHROME), (hub * 0.6, half * 1.2, CHROME), (0.0, half * 1.28, CHROME),
+    ]
+    let rows = [[(out, turn.cos() * radius, turn.sin() * radius) for turn in steps(WHEEL_SIDES, 0.0, TAU)] for (radius, out, _) in rings]
+    a.sheet(rows, FLAT, 48.0) { row, _ => rings[row].2 }
+    for i in 0..look.slots {
+        a.at((half * 0.6, 0.0, 0.0), (i.to_f64() / look.slots.to_f64() * TAU, 0.0, 0.0)) { mut a => a.box((0.02, 0.034, 0.03), (0.0, 0.0, (rim * 0.86 + hub * 1.12) / 2.0), DARK.color) }
+    }
+}

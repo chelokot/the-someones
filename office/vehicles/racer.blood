@@ -1,0 +1,199 @@
+namespace vehicles
+
+const NAVY: carving.Skin = carving.Skin { color: 0x23365c, look: .Gloss }
+const BRASS: carving.Skin = carving.Skin { color: 0xe2b34f, look: .Chrome }
+const HULL_ROUND: u64 = 24
+const HATCH_FRONT: u64 = 11
+const HATCH_REAR: u64 = 16
+const HATCH_SIDES: (u64, u64) = (6, 18)
+const HULL_AT: [f64; 27] = [1.45, 1.42, 1.38, 1.32, 1.22, 1.1, 0.97, 0.85, 0.72, 0.6, 0.38, 0.16, 0.0, -0.18, -0.38, -0.52, -0.66, -0.72, -0.785, -0.85, -0.915, -0.98, -1.1, -1.2, -1.3, -1.38, -1.44]
+const HULL_HALF: [(f64, f64); 11] = [(-1.44, 0.03), (-1.38, 0.15), (-1.2, 0.29), (-0.9, 0.38), (-0.5, 0.43), (0.1, 0.43), (0.6, 0.38), (1.1, 0.32), (1.32, 0.24), (1.42, 0.12), (1.45, 0.02)]
+const HULL_TOP: [(f64, f64); 11] = [(-1.44, 0.5), (-1.38, 0.59), (-1.2, 0.71), (-0.9, 0.82), (-0.66, 0.87), (0.16, 0.87), (0.6, 0.81), (1.1, 0.72), (1.32, 0.63), (1.42, 0.54), (1.45, 0.46)]
+const HULL_BELLY: [(f64, f64); 6] = [(-1.44, 0.44), (-1.3, 0.28), (-1.0, 0.2), (1.0, 0.19), (1.3, 0.25), (1.45, 0.42)]
+const LAMP_SIDES: u64 = 28
+const LAMP_AT: (f64, f64, f64) = (0.31, -1.24, 0.8)
+const PIPE_SIDE: f64 = 0.5
+const PIPE_UP: f64 = 0.345
+
+pub const KEY_AT: (f64, f64, f64) = (0.0, 0.76, -1.06)
+pub const KEY_LEAN: f64 = 0.42
+pub const KEY_TURNS: u64 = 8
+
+fn hull_at(ahead: f64, angle: f64, proud: f64) -> (f64, f64, f64) {
+    let across = angle.cos()
+    let side = across.abs().pow(0.75) * (follow(HULL_HALF, ahead) + proud)
+    spot(ahead, if across < 0.0 { -side } else { side }, mix(follow(HULL_BELLY, ahead), follow(HULL_TOP, ahead) + proud, angle.sin().max(0.0).pow(0.6)))
+}
+
+fn hull_hoop(ahead: f64, proud: f64) -> Vec<(f64, f64, f64)> { [hull_at(ahead, angle, proud) for angle in steps(HULL_ROUND, 0.0, carving.PI)] }
+
+fn hull_coat(ahead: f64, row: u64, column: u64) -> carving.Skin {
+    if ahead > 1.4 { return CHROME }
+    if ahead < -0.71 && ahead > -0.98 { return if (row + column) % 2 == 0 { CREAM } else { NAVY } }
+    if column == 0 || column + 1 == HULL_ROUND { return NAVY }
+    if column >= HULL_ROUND / 2 - 2 && column < HULL_ROUND / 2 + 2 { CREAM } else { PAINTED }
+}
+
+fn racer(make: Make) -> Vehicle {
+    let hide = Hide { floor: 0.21, hide: 0xe8d5a6, seam: 0xb08a4e }
+    let a = carving.Carver.new(81, 0.3)
+    let glass = carving.Carver.new(82, 0.0)
+    hull(mut a, hide)
+    racer_wings(mut a, make)
+    racer_lamps(mut a, mut glass)
+    let pane = [[spot(0.24 - t * 0.07 - 0.07 * share * share, share * (0.22 - t * 0.04), 0.85 + t * 0.15 - 0.03 * share * share) for share in steps(4, -1.0, 1.0)] for t in [0.0f64, 0.5, 1.0]]
+    glass.sheet(pane, spot(0.0, 0.0, 0.9), 60.0) { _, _ => PANE }
+    bonnet_joins(mut a)
+    pipework(mut a)
+    for axle in [make.wheels.front, make.wheels.rear] { a.tube([spot(axle.at, -axle.track, make.wheels.radius), spot(axle.at, axle.track, make.wheels.radius)], 0.022, DARK.color, 8) }
+    for (lift, half) in [(0.0f64, 0.44f64), (0.014, 0.34), (0.028, 0.22)] { a.box((half * 2.0, 0.05, 0.012), spot(make.wheels.front.at + 0.07, 0.0, make.wheels.radius - 0.05 - lift), CHROME.color, bevel: 0.003, look: .Chrome) }
+    racer_print(mut a)
+    a.box((0.74, 1.42, 0.02), spot(0.02, 0.0, hide.floor), 0x6f5a3c)
+    a.box((0.72, 0.03, 0.17), spot(0.15, 0.0, 0.77), PAINTED.color, bevel: 0.012, look: .Paint, turn: (-0.3, 0.0, 0.0))
+    a.box((0.6, 0.03, 0.6), spot(-0.65, 0.0, 0.5), hide.hide, bevel: 0.01)
+    bucket_seat(mut a, make.seats[0], hide)
+    instruments(mut a, make, (8, KEY_TURNS))
+    a.at(spot(0.128, 0.0, 0.71), (-0.3, 0.0, 0.0)) { mut a =>
+        a.box((0.19, 0.006, 0.045), FLAT, BRASS.color, bevel: 0.004, look: .Chrome)
+        a.print("8 TURNS", 0.024, (0.0, -0.0042, 0.0), DARK.color, FLAT, 0.0022)
+    }
+    controls(mut a, make.wheel_at(), 0.44, hide.floor, (0.42, 0.58))
+    Vehicle { body: a.build(), glass: .Some(glass.build()), doors: [], helm: .Some(steering_wheel(make.wheel_at().radius)) }
+}
+
+fn hull(mut a: carving.Carver, hide: Hide) {
+    let rows = [hull_hoop(ahead, 0.0) for ahead in HULL_AT]
+    let (from, to) = HATCH_SIDES
+    panels(mut a, rows, spot(0.0, 0.0, 0.45), 50.0) { row, column =>
+        if row >= HATCH_FRONT && row < HATCH_REAR && column >= from && column < to { .None } else { .Some(hull_coat(HULL_AT[row], row, column)) }
+    }
+    a.sheet([[row[0] for row in rows], [row[HULL_ROUND] for row in rows]], spot(0.0, 0.0, 0.6), 42.0) { _, _ => NAVY }
+    let hatch = [rows[row][from] for row in HATCH_FRONT..=HATCH_REAR]
+    for column in from + 1..to { hatch.push(rows[HATCH_REAR][column]) }
+    for back in 0..=HATCH_REAR - HATCH_FRONT { hatch.push(rows[HATCH_REAR - back][to]) }
+    for back in 1..to - from { hatch.push(rows[HATCH_FRONT][to - back]) }
+    a.tube(hatch, 0.022, hide.hide, 6, closed: true)
+}
+
+fn racer_wings(mut a: carving.Carver, make: Make) {
+    let (inner, outer, radius) = (0.455f64, make.size.half, make.wheels.radius)
+    a.mirrored { mut a =>
+        for axle in [make.wheels.front, make.wheels.rear] {
+            let arcs = [[{
+                let share = k.to_f64() / 5.0
+                let reach = radius + 0.055 + 0.045 * (share * carving.PI).sin() - if k == 5 { 0.02 } else { 0.0 }
+                spot(axle.at + angle.cos() * reach, mix(inner, outer, share), radius + angle.sin() * reach)
+            } for k in 0..=5u64] for angle in steps(12, 0.2, carving.PI - 0.12)]
+            a.sheet(arcs, spot(axle.at, 0.56, radius), 60.0) { _, column => if column == 4 { CREAM } else { NAVY } }
+        }
+        a.box((outer - 0.36, 0.98, 0.035), spot(0.03, (outer + 0.36) / 2.0, 0.215), NAVY.color, bevel: 0.012, look: .Gloss)
+        for k in [-0.05f64, 0.0, 0.05] { a.box((0.02, 0.86, 0.008), spot(0.03, 0.57 + k, 0.236), CREAM.color, bevel: 0.002) }
+    }
+}
+
+fn lamp_ring(radius: f64, out: f64, count: u64) -> Vec<(f64, f64, f64)> {
+    [((i.to_f64() / LAMP_SIDES.to_f64() * TAU).cos() * radius, (i.to_f64() / LAMP_SIDES.to_f64() * TAU).sin() * radius, out) for i in 0..count]
+}
+
+fn racer_lamps(mut a: carving.Carver, mut glass: carving.Carver) {
+    let shine = carving.Finish { look: .Chrome, smooth: .Some(70.0), open: true }
+    a.mirrored { mut a =>
+        a.at(LAMP_AT, (UP, 0.0, 0.0)) { mut a =>
+            a.lathe([(0.0, -0.158), (0.045, -0.15), (0.084, -0.114), (0.107, -0.054), (0.112, 0.012)], FLAT, BRASS.color, LAMP_SIDES, shine)
+            a.tube(lamp_ring(0.115, 0.014, LAMP_SIDES), 0.0098, BRASS.color, 5, look: .Chrome, closed: true, smooth: .Some(70.0))
+            a.sheet([lamp_ring(radius, out, LAMP_SIDES + 1) for (radius, out) in [(0.109f64, 0.014f64), (0.09, -0.034), (0.05, -0.067), (0.014, -0.077)]], (0.0, 0.0, -1.0), 70.0) { row, _ => if row == 0 { CHROME } else { LENS } }
+            a.ball(0.019, (0.0, 0.0, -0.045), LENS.color, 1, look: LENS.look)
+            a.box((0.022, 0.02, 0.03), (0.0, 0.122, 0.004), BRASS.color, bevel: 0.005, look: .Chrome)
+        }
+        a.tube([spot(1.17, 0.31, 0.71), spot(1.155, 0.3, 0.665), spot(1.12, 0.26, 0.6)], 0.015, BRASS.color, 8, look: .Chrome)
+        a.lathe([(0.03, -0.012), (0.03, 0.0), (0.021, 0.008), (0.017, 0.022)], spot(1.171, 0.31, 0.683), BRASS.color, 12, look: .Chrome, smooth: .Some(70.0))
+    }
+    glass.mirrored { mut g =>
+        g.at(LAMP_AT, (UP, 0.0, 0.0)) { mut g =>
+            g.lathe([(0.107, 0.018), (0.094, 0.0252), (0.066, 0.0375), (0.033, 0.0465), (0.0, 0.0495)], FLAT, PANE.color, LAMP_SIDES, shine)
+            for x in steps(6, -0.075, 0.075) {
+                let tall = (0.01 - x * x).sqrt()
+                g.tube([(x, share * tall, 0.0495 - 2.75 * (x * x + share * tall * share * tall)) for share in steps(4, -1.0, 1.0)], 0.0012, PANE.color, 3)
+            }
+        }
+    }
+    for (s, look) in [(1.0f64, carving.Signal.Left), (-1.0, .Right)] {
+        marker(mut a, .Nose, spot(1.32, s * 0.56, 0.62), 0.032, carving.Skin { color: TURN.color, look: .Lamp(look) })
+        marker(mut a, .Tail, spot(-1.3, s * 0.56, 0.52), 0.032, carving.Skin { color: TURN.color, look: .Lamp(look) })
+    }
+    marker(mut a, .Tail, spot(-1.42, 0.0, 0.56), 0.045, STOP)
+}
+
+fn marker(mut a: carving.Carver, end: End, at: (f64, f64, f64), radius: f64, lens: carving.Skin) {
+    a.at(at, end.facing()) { mut a =>
+        a.lathe([(wide * radius, out * radius) for (wide, out) in [(0.0f64, -1.45f64), (0.88, -0.95), (1.15, 0.1), (0.98, 0.2)]], FLAT, BRASS.color, 14, look: .Chrome, smooth: .Some(60.0))
+        a.lathe([(wide * radius, out * radius) for (wide, out) in [(0.99f64, 0.18f64), (0.7, 0.5), (0.0, 0.65)]], FLAT, lens.color, 14, look: lens.look, smooth: .Some(70.0))
+    }
+}
+
+fn bonnet_joins(mut a: carving.Carver) {
+    for (from, to) in [(1.38f64, 0.2f64), (-0.71, -0.94), (-1.19, -1.4)] { a.tube([hull_at(ahead, UP, 0.003) for ahead in steps(9, from, to)], 0.0075, PAINTED.color, 4, look: .Paint) }
+    for (i, ahead) in carving.numbered([1.2f64, 0.92, 0.5, 0.3, -0.76, -1.26]) {
+        let (x, y, z) = hull_at(ahead, UP, 0.007)
+        let s = if i % 2 == 1 { 1.0 } else { -1.0 }
+        a.box((0.05, 0.028, 0.006), (x + s * 0.026, y, z), CHROME.color, bevel: 0.002, look: .Chrome, turn: (0.0, s * 0.12, 0.0))
+    }
+    a.sheet([hull_hoop(0.42, 0.009), hull_hoop(0.365, 0.009)], spot(0.42, 0.0, 0.4), 60.0) { _, _ => plain(0x7a4a2b) }
+    for s in SIDES {
+        a.at(hull_at(0.3925, if s > 0.0 { 0.42 } else { carving.PI - 0.42 }, 0.016), (0.0, s * 0.35, 0.0)) { mut a =>
+            for up in [-0.03f64, 0.03] { a.box((0.01, 0.07, 0.01), (0.0, 0.0, up), BRASS.color, bevel: 0.003, look: .Chrome) }
+            for along in [-0.032f64, 0.032] { a.box((0.01, 0.01, 0.07), (0.0, along, 0.0), BRASS.color, bevel: 0.003, look: .Chrome) }
+            a.box((0.008, 0.008, 0.05), (s * 0.004, 0.0, 0.004), CHROME.color, bevel: 0.002, look: .Chrome)
+        }
+    }
+}
+
+fn pipework(mut a: carving.Carver) {
+    a.mirrored { mut a =>
+        for ahead in [1.02f64, 0.88, 0.74, 0.6] {
+            let wall = follow(HULL_HALF, ahead)
+            a.cylinder(0.034, 0.012, spot(ahead, wall * 0.985, 0.44), CHROME.color, 12, bevel: 0.004, look: .Chrome, turn: (0.0, UP, 0.0))
+            a.tube(carving.curved([spot(ahead, wall - 0.01, 0.44), spot(ahead - 0.02, 0.45, 0.435), spot(ahead - 0.09, PIPE_SIDE, PIPE_UP + 0.03), spot(ahead - 0.16, PIPE_SIDE, PIPE_UP)], 3), 0.02, CHROME.color, 7, look: .Chrome)
+        }
+        a.tube([spot(0.9, PIPE_SIDE, PIPE_UP), spot(-0.2, PIPE_SIDE, PIPE_UP), spot(-0.42, PIPE_SIDE + 0.03, PIPE_UP - 0.01), spot(-0.52, PIPE_SIDE + 0.09, PIPE_UP - 0.03)], 0.028, CHROME.color, 10, look: .Chrome)
+        a.lathe([(0.03, 0.0), (0.036, 0.03), (0.033, 0.035), (0.024, 0.03), (0.022, 0.004)], spot(-0.505, PIPE_SIDE + 0.085, PIPE_UP - 0.028), CHROME.color, 12, look: .Chrome, turn: (-UP, 0.0, 0.0), smooth: .Some(60.0))
+        for ahead in [0.3f64, -0.24] { a.box((0.09, 0.022, 0.016), spot(ahead, PIPE_SIDE - 0.03, PIPE_UP + 0.028), CHROME.color, bevel: 0.004, look: .Chrome) }
+    }
+}
+
+fn racer_print(mut a: carving.Carver) {
+    for s in SIDES {
+        a.at(hull_at(0.02, if s > 0.0 { 0.34 } else { carving.PI - 0.34 }, 0.0), (0.0, -s * 0.12, 0.0)) { mut a =>
+            a.cylinder(0.115, 0.012, (s * -0.004, 0.0, 0.0), CREAM.color, 32, bevel: 0.003, turn: (0.0, s * UP, 0.0), look: .Gloss)
+            a.ring(0.103, 0.004, (s * 0.009, 0.0, 0.0), NAVY.color, 32, 4, (0.0, UP, 0.0))
+            a.print("7", 0.15, (s * 0.0095, 0.0, 0.0), NAVY.color, (0.0, 0.0, s * UP), 0.013)
+        }
+        for k in 0..6 {
+            let (x, y, z) = hull_at(1.06 - k.to_f64() * 0.058, if s > 0.0 { 0.95 } else { carving.PI - 0.95 }, 0.001)
+            a.box((0.13, 0.03, 0.006), (x, y, z + 0.001), DARK.color, bevel: 0.002, turn: (0.0, s * 0.5, 0.0))
+            a.box((0.13, 0.012, 0.014), (x, y - 0.014, z + 0.004), PAINTED.color, bevel: 0.004, look: .Paint, turn: (0.3, s * 0.5, 0.0))
+        }
+    }
+    a.at(spot(1.425, 0.0, 0.485), FLAT) { mut a =>
+        a.box((0.25, 0.02, 0.2), (0.0, 0.004, -0.01), DARK.color, bevel: 0.03)
+        for k in steps(6, -3.0, 3.0) { a.box((0.009, 0.026, 0.19 - k.abs() * 0.016), (k * 0.032, -0.008, -0.01), BRASS.color, bevel: 0.003, look: .Chrome) }
+        a.tube([(x, -0.01, z) for (x, z) in [(-0.125f64, 0.05f64), (-0.13, -0.03), (-0.07, -0.12), (0.07, -0.12), (0.13, -0.03), (0.125, 0.05), (0.06, 0.1), (-0.06, 0.1)]], 0.011, BRASS.color, 6, look: .Chrome, closed: true)
+    }
+    a.lathe([(0.036, 0.0), (0.036, 0.012), (0.024, 0.018), (0.022, 0.034), (0.03, 0.04), (0.026, 0.05), (0.0, 0.056)], spot(1.24, 0.0, 0.665), BRASS.color, 16, look: .Chrome, smooth: .Some(55.0))
+    a.at(spot(KEY_AT.2, 0.0, KEY_AT.1), (-KEY_LEAN, 0.0, 0.0)) { mut a =>
+        a.cylinder(0.085, 0.05, (0.0, 0.0, -0.02), BRASS.color, 20, bevel: 0.012, look: .Chrome)
+        a.cylinder(0.05, 0.006, (0.0, 0.0, 0.028), DARK.color, 14)
+        for k in 0..4 { a.ball(0.009, (((k.to_f64() + 0.5) * UP).cos() * 0.067, ((k.to_f64() + 0.5) * UP).sin() * 0.067, 0.03), CHROME.color, 1, look: .Chrome) }
+    }
+}
+
+fn clock_key(mut a: carving.Carver) {
+    a.lathe([(0.036, -0.06), (0.036, 0.03), (0.052, 0.036), (0.058, 0.048), (0.052, 0.06), (0.036, 0.068), (0.031, 0.1), (0.031, 0.15), (0.042, 0.158), (0.046, 0.17), (0.04, 0.182), (0.03, 0.19), (0.036, 0.22)], FLAT, BRASS.color, 18, look: .Chrome, smooth: .Some(45.0))
+    for s in SIDES {
+        a.ring(0.122, 0.03, (s * 0.15, 0.0, 0.32), BRASS.color, 30, 7, (UP, 0.0, 0.0))
+        for y in [-0.026f64, 0.026] { a.ring(0.122, 0.009, (s * 0.15, y, 0.32), 0xf6d98a, 30, 3, (UP, 0.0, 0.0)) }
+        a.ball(0.02, (s * 0.302, 0.0, 0.32), 0xf6d98a, 2, look: .Chrome, stretch: (0.8, 1.3, 1.3))
+    }
+    a.box((0.1, 0.05, 0.16), (0.0, 0.0, 0.29), BRASS.color, bevel: 0.022, look: .Chrome)
+    for turn in [0.0f64, carving.PI] { a.at((0.0, 0.0, 0.29), (0.0, 0.0, turn)) { mut a => a.print("WIND", 0.032, (0.0, -0.0265, 0.0), 0x6b4a1c, FLAT, 0.0032) } }
+}

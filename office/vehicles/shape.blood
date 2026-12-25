@@ -1,0 +1,169 @@
+namespace vehicles
+
+const UP: f64 = carving.UP
+const TAU: f64 = carving.TAU
+const FLAT: (f64, f64, f64) = (0.0, 0.0, 0.0)
+const SIDES: [f64; 2] = [1.0, -1.0]
+
+const PAINTED: carving.Skin = carving.Skin { color: 0xffffff, look: .Paint }
+const CHROME: carving.Skin = carving.Skin { color: 0xe6ebf0, look: .Chrome }
+const CREAM: carving.Skin = carving.Skin { color: 0xf6eedc, look: .Gloss }
+const RUBBER: carving.Skin = carving.Skin { color: 0x252c40 }
+const DARK: carving.Skin = carving.Skin { color: 0x1c2233 }
+const LENS: carving.Skin = carving.Skin { color: 0xfff3c4, look: .Lamp(.Parked) }
+const STOP: carving.Skin = carving.Skin { color: 0xd3281f, look: .Lamp(.Brake) }
+const TURN: carving.Skin = carving.Skin { color: 0xf08a1c, look: .Lamp(.Left) }
+const PANE: carving.Skin = carving.Skin { color: 0xffffff, look: .Chrome }
+
+@derive(Copy) struct Corner { depth: f64, square: f64 }
+
+@derive(Copy) struct Rail { at: f64, side: f64, front: f64, rear: f64 }
+
+@derive(Copy) struct Hoop { front: f64, rear: f64, half: f64, half_rear: f64, bow: Corner, stern: Corner }
+
+@derive(Copy) enum Coat { Painted, TwoTone, CreamAbove, Livery, WoodBehind, CreamCab }
+
+fn Coat.skin(coat: Coat, rail: f64, ahead: f64) -> carving.Skin {
+    match coat {
+        .Painted => PAINTED,
+        .TwoTone => if rail >= TWO_TONE && rail < 1.0 { CREAM } else { PAINTED },
+        .CreamAbove => if rail < 0.7 { PAINTED } else { CREAM },
+        .Livery => if rail < 0.7 { lacquer(TRAM_ORANGE) } else { CREAM },
+        .WoodBehind => if ahead < PANELLED_BEHIND && rail < 0.95 { WOOD_PANEL } else { PAINTED },
+        .CreamCab => if ahead > 0.5 && rail >= 0.7 { CREAM } else { PAINTED },
+    }
+}
+
+struct Shape {
+    nose: Corner,
+    tail: Corner,
+    waist: Vec<(f64, f64)>,
+    deck: Vec<(f64, f64)>,
+    sill: Vec<(f64, f64)>,
+    rails: Vec<Rail>,
+    crown: f64,
+    coat: Coat = .Painted,
+    foot: Hoop,
+    top: Hoop,
+    cant: Vec<(f64, f64)>,
+    windscreen: f64,
+    doorways: Vec<f64> = [],
+    doorway: f64 = 0.0,
+    is_coupled: bool = false,
+}
+
+@derive(Copy) struct Sash { low: f64, high: f64 }
+
+const STANDARD_SASH: Sash = Sash { low: 0.05, high: 0.92 }
+
+struct Cabin {
+    crown: f64,
+    bulge: f64,
+    sash: Sash = STANDARD_SASH,
+    backlight: f64,
+    windows: Vec<(f64, f64)>,
+    roof: carving.Skin = PAINTED,
+    pillars: carving.Skin = PAINTED,
+    is_lit: bool = false,
+}
+
+const FLARED: [Rail; 7] = [
+    Rail { at: 0.0, side: 0.06, front: 0.1, rear: 0.1 },
+    Rail { at: 0.14, side: 0.016, front: 0.035, rear: 0.035 },
+    Rail { at: 0.4, side: 0.0, front: 0.0, rear: 0.0 },
+    Rail { at: 0.64, side: 0.005, front: 0.014, rear: 0.012 },
+    Rail { at: 0.82, side: 0.022, front: 0.055, rear: 0.045 },
+    Rail { at: 0.93, side: 0.05, front: 0.12, rear: 0.1 },
+    Rail { at: 1.0, side: 0.09, front: 0.21, rear: 0.18 },
+]
+const CRISP: [Rail; 7] = [
+    Rail { at: 0.0, side: 0.05, front: 0.05, rear: 0.05 },
+    Rail { at: 0.12, side: 0.008, front: 0.012, rear: 0.012 },
+    Rail { at: 0.42, side: 0.0, front: 0.0, rear: 0.0 },
+    Rail { at: 0.7, side: 0.004, front: 0.004, rear: 0.004 },
+    Rail { at: 0.9, side: 0.018, front: 0.02, rear: 0.016 },
+    Rail { at: 0.965, side: 0.034, front: 0.045, rear: 0.036 },
+    Rail { at: 1.0, side: 0.062, front: 0.09, rear: 0.07 },
+]
+
+fn lacquer(color: u32) -> carving.Skin { carving.Skin { color, look: .Gloss } }
+
+fn plain(color: u32) -> carving.Skin { carving.Skin { color } }
+
+fn scaled(rails: [Rail], side: f64, front: f64, rear: f64) -> Vec<Rail> {
+    [Rail { at: rail.at, side: rail.side * side, front: rail.front * front, rear: rail.rear * rear } for rail in rails]
+}
+
+fn upright(rails: [Rail], from: Rail) -> Vec<Rail> { [if rail.at > 0.8 { Rail { at: rail.at, ..from } } else { rail } for rail in rails] }
+
+fn mix(from: f64, to: f64, share: f64) -> f64 { from + (to - from) * share }
+
+fn steps(count: u64, from: f64, to: f64) -> Vec<f64> { [mix(from, to, i.to_f64() / count.to_f64()) for i in 0..=count] }
+
+fn spot(ahead: f64, side: f64, up: f64) -> (f64, f64, f64) { (side, -ahead, up) }
+
+fn flip(at: (f64, f64, f64)) -> (f64, f64, f64) { (-at.0, at.1, at.2) }
+
+fn on(side: f64, at: (f64, f64, f64)) -> (f64, f64, f64) { (at.0 * side, at.1, at.2) }
+
+fn between(a: (f64, f64, f64), b: (f64, f64, f64), share: f64) -> (f64, f64, f64) { (mix(a.0, b.0, share), mix(a.1, b.1, share), mix(a.2, b.2, share)) }
+
+fn apart(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 { (a.0 - b.0).hypot(a.1 - b.1).hypot(a.2 - b.2) }
+
+fn whole(half: [(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
+    let row = [at for at in half]
+    for back in 2..=half.len() { row.push(flip(half[half.len() - back])) }
+    row
+}
+
+fn rising(one: f64, other: f64) -> Ordering { if one < other { .Less } else if one > other { .Greater } else { .Equal } }
+
+fn slope_to(curve: [(f64, f64)], k: u64) -> f64 { (curve[k].1 - curve[k - 1].1) / (curve[k].0 - curve[k - 1].0) }
+
+fn eased(before: f64, after: f64) -> f64 { if before * after <= 0.0 { 0.0 } else { 2.0 * before * after / (before + after) } }
+
+fn follow(curve: [(f64, f64)], x: f64) -> f64 {
+    let last = curve.len() - 1
+    if x <= curve[0].0 { return curve[0].1 }
+    if x >= curve[last].0 { return curve[last].1 }
+    let k: u64 = 1
+    while curve[k].0 <= x { k += 1 }
+    let (from, to) = (curve[k - 1], curve[k])
+    let h = to.0 - from.0
+    let slope = slope_to(curve, k)
+    let start = if k == 1 { slope } else { eased(slope_to(curve, k - 1), slope) }
+    let end = if k == last { slope } else { eased(slope, slope_to(curve, k + 1)) }
+    let t = (x - from.0) / h
+    let u = 1.0 - t
+    from.1 * (1.0 + 2.0 * t) * u * u + start * h * t * u * u + to.1 * t * t * (3.0 - 2.0 * t) - end * h * t * t * u
+}
+
+fn Corner.round(corner: Corner, share: f64) -> (f64, f64) {
+    let power = 2.0 / corner.square
+    ((share * UP).cos().max(0.0).pow(power), (share * UP).sin().pow(power))
+}
+
+fn panels(mut a: carving.Carver, rows: [Vec<(f64, f64, f64)>], inside: (f64, f64, f64), smooth: f64, skin_of: (u64, u64) -> Option<carving.Skin>) {
+    let across = rows[0].len()
+    a.draft.clear()
+    for row in rows { a.draft.points.append_copy(row) }
+    for row in 0..rows.len() - 1 {
+        for column in 0..across - 1 {
+            let .Some(skin) = skin_of(row, column) else { continue }
+            let low = row * across + column
+            let corners = [low, low + 1, low + across + 1, low + across]
+            let first = a.draft.corners.len()
+            for i in 0..4u64 {
+                if !a.draft.is_same(corners[i], corners[(i + 3) % 4]) { a.draft.corner(corners[i]) }
+            }
+            if a.draft.corners.len() < first + 3 {
+                a.draft.corners.truncate(first)
+                continue
+            }
+            a.draft.close()
+            a.draft.skins.push((skin.color, skin.look.code(mut a.dice, false, 0)))
+        }
+    }
+    a.draft.face_outward(inside)
+    a.lay(carving.STILL, 0, carving.PLAIN, smooth)
+}
