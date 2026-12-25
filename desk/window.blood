@@ -1,0 +1,101 @@
+namespace desk
+
+const VIDEO: u32 = 0x20
+const OPENGL: u64 = 0x2
+const RESIZABLE: u64 = 0x20
+const HIGH_DENSITY: u64 = 0x2000
+const MAJOR: i32 = 17
+const MINOR: i32 = 18
+const PROFILE: i32 = 20
+const GLES: i32 = 4
+const POINTER: u32 = 11
+const ARROW: u32 = 0
+
+const QUIT: u32 = 0x100
+const RESIZED: u32 = 0x206
+const PIXELS_CHANGED: u32 = 0x207
+const KEY_DOWN: u32 = 0x300
+const KEY_UP: u32 = 0x301
+const TEXT: u32 = 0x303
+const MOTION: u32 = 0x400
+const BUTTON_DOWN: u32 = 0x401
+const BUTTON_UP: u32 = 0x402
+const WHEEL: u32 = 0x403
+const WHEEL_STEP: f64 = 100.0
+
+@repr(C) @derive(Copy)
+struct News { kind: u32, spare: u32, at: u64, window: u32, which: u32, a: u32, b: u32, c: u32, d: u32, e: u32, rest: [u32; 21] }
+
+extern service Sdl {
+    fn init(what: u32) -> bool = "SDL_Init";
+    fn attribute(name: i32, value: i32) -> bool = "SDL_GL_SetAttribute";
+    fn window(@ptr title: [u8], width: i32, height: i32, flags: u64) -> u64 = "SDL_CreateWindow";
+    fn context(window: u64) -> u64 = "SDL_GL_CreateContext";
+    fn swap_interval(frames: i32) -> bool = "SDL_GL_SetSwapInterval";
+    fn swaps(window: u64) -> bool = "SDL_GL_SwapWindow";
+    fn size(window: u64, @ptr mut width: [i32], @ptr mut height: [i32]) -> bool = "SDL_GetWindowSize";
+    fn pixels(window: u64, @ptr mut width: [i32], @ptr mut height: [i32]) -> bool = "SDL_GetWindowSizeInPixels";
+    fn polls(mut news: News) -> bool = "SDL_PollEvent";
+    fn types(window: u64) -> bool = "SDL_StartTextInput";
+    fn holds_mouse(window: u64, is_held: bool) -> bool = "SDL_SetWindowRelativeMouseMode";
+    fn cursor(kind: u32) -> u64 = "SDL_CreateSystemCursor";
+    fn wears(cursor: u64) -> bool = "SDL_SetCursor";
+    fn quits() = "SDL_Quit";
+}
+
+@derive(Copy) struct Window { id: u64, arrow: u64, pointer: u64 }
+
+fn Window.open(title: str, width: i32, height: i32) -> Option<Window> needs { Sdl } {
+    if !Sdl.init(VIDEO) { return .None }
+    for setting in [(PROFILE, GLES), (MAJOR, 3), (MINOR, 0)] { let _ = Sdl.attribute(setting.0, setting.1) }
+    let name = std.bytes.of_str(title)
+    name.push(0)
+    let id = Sdl.window(name, width, height, OPENGL | RESIZABLE | HIGH_DENSITY)
+    if id == 0 || Sdl.context(id) == 0 { return .None }
+    let _ = Sdl.swap_interval(1)
+    let _ = Sdl.types(id)
+    .Some(Window { id, arrow: Sdl.cursor(ARROW), pointer: Sdl.cursor(POINTER) })
+}
+
+fn Window.size(window: Window) -> (f64, f64, f64) needs { Sdl } {
+    let (width, height): ([i32; 1], [i32; 1]) = ([0], [0])
+    let (wide, tall): ([i32; 1], [i32; 1]) = ([0], [0])
+    let _ = Sdl.size(window.id, mut width, mut height)
+    let _ = Sdl.pixels(window.id, mut wide, mut tall)
+    (width[0].to_f64(), height[0].to_f64(), wide[0].to_f64() / width[0].to_f64())
+}
+
+fn Window.holds(window: Window, hand: stage.Hand) needs { Sdl } {
+    let _ = Sdl.holds_mouse(window.id, hand == .Held)
+    let _ = Sdl.wears(if hand == .Points { window.pointer } else { window.arrow })
+}
+
+fn number(bits: u32) -> f64 { std.f32.from_bits(bits).to_f64() }
+
+fn button_of(raw: u32) -> u32 { (raw & 255) - 1 }
+
+fn key_name(code: u32) -> str {
+    match code {
+        40 => "Enter",
+        41 => "Escape",
+        42 => "Backspace",
+        44 => "Space",
+        79 => "ArrowRight",
+        80 => "ArrowLeft",
+        81 => "ArrowDown",
+        82 => "ArrowUp",
+        225 => "ShiftLeft",
+        _ => if code >= 4 && code <= 29 {
+            let name = "Key"
+            std.text.push_scalar(mut name, 65 + code - 4)
+            name
+        } else { "" },
+    }
+}
+
+fn typed(news: News) -> str needs { std.Unsafe } {
+    let at = std.ffi.Ptr.from_raw<u8>(news.a.to_u64() | news.b.to_u64() << 32)
+    let bytes: Vec<u8> = []
+    while at.read_at(bytes.len()) != 0 { bytes.push(at.read_at(bytes.len())) }
+    std.bytes.to_str(bytes) ?? ""
+}

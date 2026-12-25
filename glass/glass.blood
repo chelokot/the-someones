@@ -1,0 +1,323 @@
+namespace glass
+
+const SAMPLES: i32 = 4
+
+pub service Door {
+    fn enters(name: str);
+    fn says(words: str);
+    fn holds(hand: stage.Hand);
+    fn grumbles(words: str);
+}
+
+enum Thing {
+    Nothing,
+    Mesh { array: u32, buffers: Vec<u32>, corners: u32 },
+    Picture { id: u32, kind: u32 },
+    Target { frame: u32, print: u32, width: i32, height: i32, picture: u32, layers: Vec<u32>, textures: Vec<u32>, is_shade: bool },
+}
+
+pub struct Shelf { things: Vec<Thing>, program: u32 }
+
+pub fn shelves() -> std.sync.Shared<std.sync.Mutex<Shelf>> { std.sync.Shared.new_mutex<Shelf>(Shelf { things: [.Nothing], program: 0 }) }
+
+pub fn resizes(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, frame: u32, width: u32, height: u32) {
+    std.sync.Shared.with_mutex(shelves, { mut shelf =>
+        shelf.things[0] = .Target { frame, print: 0, width: width.to_i32(), height: height.to_i32(), picture: 0, layers: [], textures: [], is_shade: false }
+    })
+}
+
+fn Shelf.keeps(mut shelf: Shelf, move thing: Thing) -> u32 {
+    shelf.things.push(move thing)
+    (shelf.things.len() - 1).to_u32()
+}
+
+fn named(name: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(name)
+    bytes.push(0)
+    bytes
+}
+
+fn new_texture() -> u32 needs { Gl } {
+    let ids: [u32; 1] = [0]
+    Gl.gen_textures(1, mut ids)
+    ids[0]
+}
+
+fn new_buffer() -> u32 needs { Gl } {
+    let ids: [u32; 1] = [0]
+    Gl.gen_buffers(1, mut ids)
+    ids[0]
+}
+
+fn new_frame() -> u32 needs { Gl } {
+    let ids: [u32; 1] = [0]
+    Gl.gen_frames(1, mut ids)
+    Gl.bind_frame(FRAMEBUFFER, ids[0])
+    ids[0]
+}
+
+fn shader(kind: u32, source: str) -> u32 needs { Gl, Door } {
+    let made = Gl.create_shader(kind)
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(source) catch { _ => return made }
+        Gl.shader_source(made, 1, [text.as_ptr()], [source.len().to_i32()])
+        Gl.compile_shader(made)
+    }
+    let status: [i32; 1] = [0]
+    Gl.shader_status(made, COMPILE_STATUS, mut status)
+    if status[0] == 0 {
+        let length: [i32; 1] = [0]
+        let log = Vec.zeroed_u8(4000)
+        Gl.shader_log(made, 4000, mut length, mut log)
+        Door.grumbles("${std.bytes.to_str(log[0..length[0].to_u64()]) ?? ""}\n${numbered(source)}")
+    }
+    made
+}
+
+fn numbered(source: str) -> str {
+    let rows = source.split("\n")
+    std.text.join([ "${i + 1} ${rows[i]}" for i in 0..rows.len()], "\n")
+}
+
+fn flat_texture(format: u32, width: i32, height: i32, filter: i32) -> u32 needs { Gl } {
+    let id = new_texture()
+    Gl.bind_texture(FLAT, id)
+    Gl.texture_room(FLAT, 1, format, width, height)
+    for setting in [(MIN_FILTER, filter), (MAG_FILTER, filter), (WRAP_S, CLAMP), (WRAP_T, CLAMP)] { Gl.texture_setting(FLAT, setting.0, setting.1) }
+    id
+}
+
+fn film_layer(point: u32, format: u32, width: i32, height: i32) -> u32 needs { Gl } {
+    let ids: [u32; 1] = [0]
+    Gl.gen_layers(1, mut ids)
+    Gl.bind_layer(RENDERBUFFER, ids[0])
+    Gl.layer_room(RENDERBUFFER, SAMPLES, format, width, height)
+    Gl.frame_layer(FRAMEBUFFER, point, RENDERBUFFER, ids[0])
+    ids[0]
+}
+
+pub fn new_sheet(format: u32, width: i32, height: i32) -> (u32, u32) needs { Gl } {
+    let picture = flat_texture(format, width, height, LINEAR)
+    let frame = new_frame()
+    Gl.frame_texture(FRAMEBUFFER, COLOR_POINT, FLAT, picture, 0)
+    (frame, picture)
+}
+
+pub layer Glass(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>): stage.Stage needs { Gl, Door } {
+    fn program(vertex: str, fragment: str) -> u32 {
+        let made = Gl.create_program()
+        Gl.attach_shader(made, shader(VERTEX_SHADER, vertex))
+        Gl.attach_shader(made, shader(FRAGMENT_SHADER, fragment))
+        for i in 0..stage.PLACES.len() { Gl.bind_attribute(made, i.to_u32(), named(stage.PLACES[i])) }
+        Gl.link_program(made)
+        let status: [i32; 1] = [0]
+        Gl.program_status(made, LINK_STATUS, mut status)
+        if status[0] == 0 {
+            let length: [i32; 1] = [0]
+            let log = Vec.zeroed_u8(4000)
+            Gl.program_log(made, 4000, mut length, mut log)
+            Door.grumbles(std.bytes.to_str(log[0..length[0].to_u64()]) ?? "")
+        }
+        made
+    }
+
+    fn uses(program: u32) {
+        Gl.use_program(program)
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.program = program })
+    }
+
+    fn numbers(name: str, values: [f32], size: u32) {
+        let place = Gl.uniform_place(std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.program }), named(name))
+        let count = (values.len() / size.to_u64()).to_i32()
+        match size {
+            1 => Gl.uniform_ones(place, count, values),
+            2 => Gl.uniform_twos(place, count, values),
+            3 => Gl.uniform_threes(place, count, values),
+            4 => Gl.uniform_fours(place, count, values),
+            _ => Gl.uniform_matrices(place, count, 0, values),
+        }
+    }
+
+    fn whole(name: str, value: u32) {
+        Gl.uniform_whole(Gl.uniform_place(std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.program }), named(name)), value.to_i32())
+    }
+
+    fn sees(name: str, picture: u32, unit: u32) {
+        let (program, kind, id) = std.sync.Shared.with_mutex(shelves, { mut shelf => match shelf.things[picture] {
+            .Picture { id, kind } => (shelf.program, kind, id),
+            .Target { picture: id, .. } => (shelf.program, FLAT, id),
+            .Mesh { .. } | .Nothing => (shelf.program, FLAT, 0u32),
+        } })
+        Gl.active_texture(TEXTURE0 + unit)
+        Gl.bind_texture(kind, id)
+        Gl.uniform_whole(Gl.uniform_place(program, named(name)), unit.to_i32())
+    }
+
+    fn mesh() -> u32 {
+        let ids: [u32; 1] = [0]
+        Gl.gen_arrays(1, mut ids)
+        let buffers = [new_buffer() for _ in stage.PLACES]
+        let corners = new_buffer()
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Mesh { array: ids[0], buffers, corners }) })
+    }
+
+    fn bytes(mesh: u32, place: u32, data: [u8], size: u32, is_share: bool) {
+        points_at(shelves, mesh, place)
+        Gl.store_bytes(ARRAY_BUFFER, data.len().to_i64(), data, STATIC_DRAW)
+        Gl.attribute(place, size.to_i32(), UNSIGNED_BYTE, if is_share { 1 } else { 0 }, 0, 0)
+    }
+
+    fn signs(mesh: u32, place: u32, data: [i8], size: u32) {
+        points_at(shelves, mesh, place)
+        Gl.store_signs(ARRAY_BUFFER, data.len().to_i64(), data, STATIC_DRAW)
+        Gl.attribute(place, size.to_i32(), BYTE, 1, 0, 0)
+    }
+
+    fn shorts(mesh: u32, place: u32, data: [i16], size: u32) {
+        points_at(shelves, mesh, place)
+        Gl.store_shorts(ARRAY_BUFFER, data.len().to_i64() * 2, data, STATIC_DRAW)
+        Gl.attribute(place, size.to_i32(), SHORT, 1, 0, 0)
+    }
+
+    fn floats(mesh: u32, place: u32, data: [f32], size: u32) {
+        points_at(shelves, mesh, place)
+        Gl.store_floats(ARRAY_BUFFER, data.len().to_i64() * 4, data, STATIC_DRAW)
+        Gl.attribute(place, size.to_i32(), FLOAT, 0, 0, 0)
+    }
+
+    fn corners(mesh: u32, data: [u32]) {
+        let (array, _, corners) = parts_of(shelves, mesh, 0)
+        Gl.bind_array(array)
+        Gl.bind_buffer(CORNER_BUFFER, corners)
+        Gl.store_corners(CORNER_BUFFER, data.len().to_i64() * 4, data, STATIC_DRAW)
+    }
+
+    fn draws(mesh: u32, start: u32, count: u32, blend: stage.Blend) {
+        if blend == .Solid { Gl.disable(BLENDING) } else { Gl.enable(BLENDING) }
+        Gl.blend(SRC_ALPHA, if blend == .Add { ONE } else { ONE_MINUS_SRC_ALPHA })
+        Gl.depth_mask(if blend == .Solid { 1 } else { 0 })
+        Gl.bind_array(parts_of(shelves, mesh, 0).0)
+        Gl.draw(TRIANGLES, count.to_i32(), UNSIGNED_INT, start.to_u64() * 4)
+    }
+
+    fn picture(width: u32, height: u32, layers: u32, data: [u8]) -> u32 {
+        let id = new_texture()
+        Gl.bind_texture(LAYERED, id)
+        Gl.unpack(UNPACK_ALIGNMENT, 1)
+        Gl.texture_layers(LAYERED, 0, R8, width.to_i32(), height.to_i32(), layers.to_i32(), 0, RED, UNSIGNED_BYTE, data)
+        Gl.mipmaps(LAYERED)
+        Gl.texture_setting(LAYERED, MIN_FILTER, MIPMAPPED)
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Picture { id, kind: LAYERED }) })
+    }
+
+    fn table() -> u32 {
+        let id = new_texture()
+        Gl.bind_texture(FLAT, id)
+        for name in [MIN_FILTER, MAG_FILTER] { Gl.texture_setting(FLAT, name, NEAREST) }
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Picture { id, kind: FLAT }) })
+    }
+
+    fn table_rows(table: u32, width: u32, values: [f32]) {
+        let id = std.sync.Shared.with_mutex(shelves, { mut shelf => if shelf.things[table] is .Picture { id, .. } { id } else { 0 } })
+        Gl.bind_texture(FLAT, id)
+        Gl.texture_image(FLAT, 0, RGBA32F, width.to_i32(), (values.len() / 4 / width.to_u64()).to_i32(), 0, RGBA, FLOAT, values)
+    }
+
+    fn shade(size: u32) -> u32 {
+        let picture = flat_texture(DEPTH24, size.to_i32(), size.to_i32(), LINEAR)
+        Gl.texture_setting(FLAT, COMPARE_MODE, COMPARES)
+        let frame = new_frame()
+        Gl.frame_texture(FRAMEBUFFER, DEPTH_POINT, FLAT, picture, 0)
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Target { frame, print: 0, width: size.to_i32(), height: size.to_i32(), picture, layers: [], textures: [picture], is_shade: true }) })
+    }
+
+    fn film(width: u32, height: u32) -> u32 {
+        let (wide, tall) = (width.to_i32(), height.to_i32())
+        let frame = new_frame()
+        let layers: Vec<u32> = [film_layer(COLOR_POINT, RGBA16F, wide, tall), film_layer(DEPTH_POINT, DEPTH24, wide, tall)]
+        let (print, picture) = new_sheet(RGBA16F, wide, tall)
+        let deep = flat_texture(DEPTH24, wide, tall, NEAREST)
+        Gl.frame_texture(FRAMEBUFFER, DEPTH_POINT, FLAT, deep, 0)
+        std.sync.Shared.with_mutex(shelves, { mut shelf =>
+            let id = shelf.keeps(.Target { frame, print, width: wide, height: tall, picture, layers, textures: [picture, deep], is_shade: false })
+            for texture in [picture, deep] { let _ = shelf.keeps(.Picture { id: texture, kind: FLAT }) }
+            id
+        })
+    }
+
+    fn sheet(width: u32, height: u32) -> u32 {
+        let (frame, picture) = new_sheet(RGBA16F, width.to_i32(), height.to_i32())
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Target { frame, print: 0, width: width.to_i32(), height: height.to_i32(), picture, layers: [], textures: [picture], is_shade: false }) })
+    }
+
+    fn develops(film: u32) {
+        let (frame, print, width, height) = size_of(shelves, film)
+        Gl.disable(SCISSOR_TEST)
+        Gl.bind_frame(READ_FRAMEBUFFER, frame)
+        Gl.bind_frame(DRAW_FRAMEBUFFER, print)
+        Gl.blit(0, 0, width, height, 0, 0, width, height, COLOR_BIT | DEPTH_BIT, NEAREST.to_u32())
+    }
+
+    fn burns(target: u32) {
+        let thing = std.sync.Shared.with_mutex(shelves, { mut shelf => std.mem.replace(mut shelf.things[target], .Nothing) })
+        if thing is .Target { frame, print, layers, textures, .. } {
+            Gl.delete_frames(2, [frame, print])
+            Gl.delete_layers(layers.len().to_i32(), layers)
+            Gl.delete_textures(textures.len().to_i32(), textures)
+        }
+    }
+
+    fn opens(target: u32, red: f32, green: f32, blue: f32) {
+        let (frame, _, width, height) = size_of(shelves, target)
+        let is_shade = std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.things[target] is .Target { is_shade: true, .. } })
+        Gl.bind_frame(FRAMEBUFFER, frame)
+        Gl.disable(SCISSOR_TEST)
+        Gl.viewport(0, 0, width, height)
+        Gl.clear_color(red, green, blue, 1.0)
+        Gl.depth_mask(1)
+        Gl.depth_test(LEQUAL)
+        Gl.enable(DEPTH_TEST)
+        if is_shade { Gl.enable(POLYGON_OFFSET) } else { Gl.disable(POLYGON_OFFSET) }
+        Gl.polygon_offset(2.0, 4.0)
+        Gl.clear(COLOR_BIT | DEPTH_BIT)
+    }
+
+    fn frames(x: u32, y: u32, width: u32, height: u32) {
+        Gl.enable(SCISSOR_TEST)
+        Gl.scissor(x.to_i32(), y.to_i32(), width.to_i32(), height.to_i32())
+        Gl.viewport(x.to_i32(), y.to_i32(), width.to_i32(), height.to_i32())
+        Gl.depth_mask(1)
+        Gl.clear(DEPTH_BIT)
+    }
+
+    fn enters(name: str) { Door.enters(name) }
+    fn says(words: str) { Door.says(words) }
+    fn holds(hand: stage.Hand) { Door.holds(hand) }
+}
+
+fn size_of(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, target: u32) -> (u32, u32, i32, i32) {
+    std.sync.Shared.with_mutex(shelves, { mut shelf => if shelf.things[target] is .Target { frame, print, width, height, .. } { (frame, print, width, height) } else { (0, 0, 0, 0) } })
+}
+
+fn parts_of(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, mesh: u32, place: u32) -> (u32, u32, u32) {
+    std.sync.Shared.with_mutex(shelves, { mut shelf => if shelf.things[mesh] is .Mesh { array, buffers, corners } { (array, buffers[place], corners) } else { (0, 0, 0) } })
+}
+
+fn points_at(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, mesh: u32, place: u32) needs { Gl } {
+    let (array, buffer, _) = parts_of(shelves, mesh, place)
+    Gl.bind_array(array)
+    Gl.bind_buffer(ARRAY_BUFFER, buffer)
+    Gl.enable_attribute(place)
+}
+
+pub fn photographs(width: u32, height: u32) -> Vec<u8> needs { Gl } {
+    let pixels = Vec.zeroed_u8(width.to_u64() * height.to_u64() * 4)
+    Gl.finish()
+    Gl.read_pixels(0, 0, width.to_i32(), height.to_i32(), RGBA, UNSIGNED_BYTE, mut pixels)
+    let row = width.to_u64() * 4
+    let upright: Vec<u8> = []
+    for y in 0..height.to_u64() { upright.append_copy(pixels.slice((height.to_u64() - 1 - y) * row, (height.to_u64() - y) * row)) }
+    upright
+}
+
+pub const PAPER: u32 = RGBA8

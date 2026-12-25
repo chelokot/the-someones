@@ -1,21 +1,5 @@
 namespace client
 
-const FRAME: u32 = 0
-const SIZE: u32 = 1
-const MOVE: u32 = 2
-const DOWN: u32 = 3
-const UP: u32 = 4
-const WHEEL: u32 = 5
-const KEY: u32 = 6
-const UNKEY: u32 = 7
-const PAST: u32 = 8
-const LINE: u32 = 9
-const CLOCK: u32 = 10
-const PRESS: u32 = 11
-const LOST: u32 = 12
-const LOOK: u32 = 13
-const HOLD: u32 = 14
-
 const BEHIND: f64 = 120.0
 const LAGS: f64 = 1500.0
 const CLICK: f64 = 5.0
@@ -23,79 +7,114 @@ const ARM: f64 = 1.6
 const STRIDE: f64 = 0.2
 const AHEAD: u64 = 24
 const STEPS_EVERY: f64 = 1300.0
+const LONGEST_NAME: u64 = 24
+const ROWS_IN_SIGHT: f64 = 54.0
+const SHOWROOM: u64 = 5
+const SHOWROOM_FROM: u64 = 463000
 
-struct Client {
+pub struct Client {
     table: wire.Table
     me: lobby.Player
+    name: str
+    is_known: bool
     is_here: bool
     later: Vec<wire.Line>
     heard: f64
     clock: f64
     drawn: f64
     art: Art
-    scene: Option<Scene>
+    paper: Paper
+    scene: Scene
     folk: Folk
     camera: Camera
     screen: Screen
     picked: Option<town.Who>
     inside: Option<town.Who>
     keys: Vec<str>
-    mouse: (f64, f64)
     pressed: Option<u32>
     moved: f64
     is_held: bool
+    hand: stage.Hand
     strides: Option<f64>
     stepped: f64
 }
 
-@export("opens") pub fn opens() -> u64 needs { glue.Page } {
-    std.hot.box_new(Client {
-        table: wire.Table.open(0), me: lobby.HOST, is_here: false, later: [], heard: 0.0, clock: 0.0, drawn: 0.0,
-        art: Art.new(), scene: .None, folk: Folk { bodies: [], rows: [] }, camera: Camera.new(), screen: Screen.new(),
-        picked: .None, inside: .None, keys: [], mouse: (0.0, 0.0), pressed: .None, moved: 0.0, is_held: false, strides: .None, stepped: 0.0,
-    })
-}
-
-@export("happens") pub fn happens(yard: u64, event: u32, a: f32, b: f32, text: [u8]) needs { glue.Page } {
-    let c = std.hot.box_take<Client>(yard)
-    let words = std.text.from_utf8_slice(text) catch { _ => "" }
-    c.hears(event, a.to_f64(), b.to_f64(), words)
-    std.hot.box_put<Client>(yard, move c)
-}
-
-fn Client.hears(mut c: Client, event: u32, a: f64, b: f64, words: str) needs { glue.Page } {
-    match event {
-        PAST => c.arrives(words) catch { _ => c.screen.shows("hail", "This yard speaks another language. Reload the page.") },
-        LINE => c.later.push(wire.read_line(words) catch { _ => return }),
-        CLOCK => { c.heard = std.num.parse_f64(words) catch { _ => return } }
-        FRAME => c.draws(a),
-        SIZE => {
-            c.camera.width = a
-            c.camera.height = b
-        }
-        MOVE => c.points(a, b),
-        LOOK => {
-            if c.inside.is_some() { c.camera.looks(a, b) }
-        }
-        HOLD => { c.is_held = a > 0.0 }
-        DOWN => {
-            c.pressed = .Some(a.to_u32())
-            c.moved = 0.0
-        }
-        UP => c.releases(a.to_u32()),
-        WHEEL => c.camera.zooms(a),
-        KEY => {
-            c.keys.push(words.clone())
-            if words == "KeyQ" && c.inside.is_some() { c.says("out") }
-        }
-        UNKEY => c.keys.retain { key => key != words },
-        PRESS => c.chooses(words),
-        LOST => c.screen.shows("hail", "The yard is out of reach, trying again..."),
-        _ => {}
+pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
+    let table = wire.Table.open(SHOWROOM)
+    table.runs_until(SHOWROOM_FROM)
+    let scene = Scene.build(table.lobby.town)
+    if !name.is_empty() { stage.Stage.enters(name) }
+    Client {
+        table, me: lobby.HOST, name: name.clone(), is_known: !name.is_empty(), is_here: false, later: [], heard: 0.0, clock: SHOWROOM_FROM.to_f64(), drawn: 0.0,
+        art: Art.new(), paper: Paper.new(letters), scene, folk: Folk { bodies: [], rows: [] }, camera: Camera.new(), screen: Screen.new(),
+        picked: .None, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0,
     }
 }
 
-fn Client.arrives(mut c: Client, words: str) needs { glue.Page } fails { wire.Rubbish, std.Malformed, std.Overflow } {
+pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
+    match event {
+        .Past { text } => c.arrives(text) catch { _ => c.screen.hail = "This yard speaks another language" },
+        .Line { text } => c.later.push(wire.read_line(text) catch { _ => return }),
+        .Clock { at_ms } => { c.heard = at_ms }
+        .Frame { at_ms } => c.draws(at_ms),
+        .Size { width, height, sharpness } => c.fits(width, height, sharpness),
+        .Move { x, y } => c.points(x, y),
+        .Look { x, y } => {
+            if c.inside.is_some() { c.camera.looks(x, y) }
+        }
+        .Hold { is_held } => { c.is_held = is_held }
+        .Down { button } => {
+            c.pressed = .Some(button)
+            c.moved = 0.0
+        }
+        .Up { button } => c.releases(button),
+        .Wheel { by } => c.camera.zooms(by),
+        .Key { name } => c.presses(name),
+        .Unkey { name } => c.keys.retain { key => key != name },
+        .Type { text } => {
+            if !c.is_known && c.name.len() + text.len() <= LONGEST_NAME { c.name.push(text) }
+        }
+        .Lost => { c.screen.hail = "The yard is out of reach, trying again" }
+    }
+}
+
+fn Client.fits(mut c: Client, width: f64, height: f64, sharpness: f64) needs { stage.Stage } {
+    c.camera.width = width
+    c.camera.height = height
+    c.paper.width = width
+    c.paper.height = height
+    c.paper.rem = held(height / ROWS_IN_SIGHT, 13.0, 30.0)
+    c.art.fits(width * sharpness, height * sharpness)
+}
+
+fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
+    if !c.is_known {
+        if name == "Backspace" { c.name = without_last(c.name) }
+        if name == "Enter" { c.enters() }
+        return
+    }
+    c.keys.push(name.clone())
+    if name == "KeyQ" && c.inside.is_some() { stage.Stage.says("out") }
+    if name == "Escape" { c.screen.menu = .None }
+}
+
+fn without_last(text: str) -> str {
+    let short = ""
+    let last: Option<u32> = .None
+    for letter in text.chars() {
+        if last is .Some(old) { std.text.push_scalar(mut short, old) }
+        last = .Some(letter)
+    }
+    short
+}
+
+fn Client.enters(mut c: Client) needs { stage.Stage } {
+    if c.name.trim().is_empty() { return }
+    c.is_known = true
+    stage.Stage.enters(c.name)
+}
+
+fn Client.arrives(mut c: Client, words: str) needs { stage.Stage } fails { wire.Rubbish, std.Malformed, std.Overflow } {
     let rows = words.split("\n")
     let head = rows[0].split(" ")
     c.table = wire.Table.open(std.num.parse_u64(head[0])?)
@@ -106,18 +125,21 @@ fn Client.arrives(mut c: Client, words: str) needs { glue.Page } fails { wire.Ru
     c.table.runs_until(c.clock.to_u64())
     c.later = []
     c.folk = Folk { bodies: [], rows: [] }
-    if c.scene.is_none() { c.scene = .Some(Scene.build(c.table.lobby.town)) }
     c.screen = Screen.new()
     c.screen.looks_back(c.table.lobby.town)
-    c.screen.shows("hail", "")
     c.is_here = true
 }
 
 fn Client.lives(mut c: Client, dt_ms: f64) -> f64 {
+    let before = c.table.lobby.town.now
+    if !c.is_here {
+        c.clock += dt_ms
+        c.table.runs_until(c.clock.to_u64())
+        return (c.table.lobby.town.now - before).to_f64() / 1000.0
+    }
     let gap = c.heard - BEHIND - c.clock
     c.clock = if gap.abs() > LAGS { c.heard - BEHIND } else { c.clock + dt_ms * held(1.0 + gap / 400.0, 0.0, 2.0) }
     c.clock = c.clock.min(c.heard).max(c.table.lobby.clock_ms.to_f64())
-    let before = c.table.lobby.town.now
     let clock = c.clock.to_u64()
     for line in c.later {
         if line.clock_ms <= clock { let _ = try c.table.hears(line) }
@@ -127,39 +149,39 @@ fn Client.lives(mut c: Client, dt_ms: f64) -> f64 {
     (c.table.lobby.town.now - before).to_f64() / 1000.0
 }
 
-fn Client.draws(mut c: Client, now: f64) needs { glue.Page } {
+fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     let dt_ms = (now - c.drawn).min(250.0)
     c.drawn = now
-    if !c.is_here { return }
     let dt = dt_ms / 1000.0
     let played = c.lives(dt_ms)
     c.folk.moves(c.table.lobby.town, played)
     c.minds_the_body()
-    if c.inside is .Some(who) { c.walks(who, now) } else { c.roams(dt) }
+    if c.inside is .Some(who) { c.walks(who, now) } else if c.is_known { c.roams(dt) } else { c.camera.turn_goal += dt * 0.05 }
     c.camera.eases(dt)
     if c.inside is .Some(who) && c.folk.find(who) is .Some(i) {
         let body = c.folk.bodies[i]
         c.camera.head = c.camera.head.toward(body.at.plus(point(0.0, body.tall * 0.93, 0.0)), follow(dt, 16.0))
     }
-    if c.scene is .Some(scene) {
-        c.art.paints(scene, c.folk, c.camera, c.table.lobby.town.now, now / 1000.0, Marks { picked: c.picked, inside: c.inside })
-    }
     c.screen.reads(c.table.lobby.town, now)
-    c.screen.labels(c.table.lobby.town, c.folk, c.camera, c.inside)
-    if now < c.screen.next { return }
-    c.screen.next = now + REFRESH
-    c.tells()
+    c.paper.clears()
+    if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now }) } else { c.paper.welcomes(c.name, now) }
+    stage.Stage.table_rows(c.art.table, people.ROW_TEXELS.to_u32(), c.folk.rows)
+    c.art.takes_portraits(c.scene, c.folk, c.paper.faces, now / 1000.0)
+    c.art.paints(c.scene, c.folk, c.camera, c.table.lobby.town.now, now / 1000.0, Marks { picked: c.picked, inside: c.inside })
+    c.paper.lands(c.art.faces)
+    c.reaches_out()
 }
 
-fn Client.tells(mut c: Client) needs { glue.Page } {
-    c.screen.shows("top", top_card(c.table.lobby, c.me))
-    c.screen.shows("vote", vote_card(c.table, c.me))
-    c.screen.shows("people", people_card(c.table, c.me, c.picked))
-    c.screen.shows("person", if c.picked is .Some(who) && c.table.lobby.town.is_person(who) { person_card(c.table.lobby, c.me, who) } else { "" })
-    c.screen.shows("news", news_card(c.table.lobby.town, c.screen.news, c.screen.open))
+fn Client.reaches_out(mut c: Client) needs { stage.Stage } {
+    if c.is_held { return }
+    let hand: stage.Hand = if c.paper.touched().is_some() { stage.Hand.Points } else { .Free }
+    if hand != c.hand {
+        c.hand = hand
+        stage.Stage.holds(hand)
+    }
 }
 
-fn Client.minds_the_body(mut c: Client) needs { glue.Page } {
+fn Client.minds_the_body(mut c: Client) needs { stage.Stage } {
     let now_inside: Option<town.Who> = .None
     for pair in c.table.lobby.inside {
         if pair.0 == c.me { now_inside = .Some(pair.1) }
@@ -175,7 +197,7 @@ fn Client.minds_the_body(mut c: Client) needs { glue.Page } {
         c.camera.head = c.folk.bodies[i].at.plus(point(0.0, c.folk.bodies[i].tall * 0.93, 0.0))
     } else {
         if c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) { c.camera.goal = spot }
-        glue.Page.holds_mouse(0)
+        stage.Stage.holds(.Free)
     }
 }
 
@@ -192,14 +214,14 @@ fn Client.roams(mut c: Client, dt: f64) {
     c.camera.turn_goal += c.pull("KeyQ", "KeyE") * dt * 1.8
 }
 
-fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { glue.Page } {
+fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { stage.Stage } {
     let forth = c.pull("KeyW", "KeyS") + c.pull("ArrowUp", "ArrowDown")
     let aside = c.pull("KeyA", "KeyD") + c.pull("ArrowLeft", "ArrowRight")
     let at = metres(c.table.lobby.town.stands_at(who, c.table.lobby.town.now))
     if forth == 0.0 && aside == 0.0 {
         if c.strides is .Some(way) {
             c.strides = .None
-            c.says("order ${who.n} 1 walk ${walk_words(at.plus(heading(way).times(0.25)))}")
+            stage.Stage.says("order ${who.n} 1 walk ${walk_words(at.plus(heading(way).times(0.25)))}")
         }
         return
     }
@@ -209,7 +231,7 @@ fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { glue.Page } {
     if !is_same && now < c.stepped + 140.0 { return }
     c.strides = .Some(way)
     c.stepped = now
-    c.says("order ${who.n} 1 walk ${walk_words(c.reaches(at, way))}")
+    stage.Stage.says("order ${who.n} 1 walk ${walk_words(c.reaches(at, way))}")
 }
 
 fn Client.reaches(c: Client, at: Point, way: f64) -> Point {
@@ -231,27 +253,35 @@ fn walk_words(to: Point) -> str {
     "${place.x} ${place.z}"
 }
 
-fn Client.says(c: Client, words: str) needs { glue.Page } { glue.Page.says(std.bytes.of_str(words)) }
-
 fn Client.points(mut c: Client, x: f64, y: f64) {
-    let (dx, dy) = (x - c.mouse.0, y - c.mouse.1)
-    c.mouse = (x, y)
+    let (dx, dy) = (x - c.paper.mouse.0, y - c.paper.mouse.1)
+    c.paper.mouse = (x, y)
     let held_button = c.pressed ?? return
     c.moved += dx.abs() + dy.abs()
     if c.moved < CLICK || c.inside.is_some() { return }
     if held_button == 0 { c.camera.drags(dx, dy) } else { c.camera.spins(dx, dy) }
 }
 
-fn Client.releases(mut c: Client, which: u32) needs { glue.Page } {
+fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
     c.pressed = .None
-    if c.moved >= CLICK || !c.is_here { return }
-    c.screen.shows("menu", "")
+    if c.moved >= CLICK { return }
+    if !c.is_held && c.paper.touched() is .Some(action) {
+        c.screen.menu = .None
+        c.chooses(action)
+        return
+    }
+    if !c.is_here { return }
+    if c.screen.menu.is_some() {
+        c.screen.menu = .None
+        if c.inside.is_some() { stage.Stage.holds(.Held) }
+        return
+    }
     if c.inside.is_some() && !c.is_held {
-        glue.Page.holds_mouse(1)
+        stage.Stage.holds(.Held)
         return
     }
     let ray = if c.inside.is_some() { c.camera.lens().ray(0.0, 0.0) } else {
-        c.camera.lens().ray(c.mouse.0 / c.camera.width * 2.0 - 1.0, 1.0 - c.mouse.1 / c.camera.height * 2.0)
+        c.camera.lens().ray(c.paper.mouse.0 / c.camera.width * 2.0 - 1.0, 1.0 - c.paper.mouse.1 / c.camera.height * 2.0)
     }
     let touched: Option<Point> = if c.inside.is_some() { .Some(ray.from.plus(heading(c.camera.look).times(ARM))) } else { ray.meets_floor(0.0) }
     if c.someone_on(ray) is .Some(who) { c.meets(who) } else if touched is .Some(spot) { c.touches(spot, which) }
@@ -271,16 +301,14 @@ fn Client.someone_on(c: Client, ray: Ray) -> Option<town.Who> {
     best
 }
 
-fn Client.meets(mut c: Client, who: town.Who) needs { glue.Page } {
+fn Client.meets(mut c: Client, who: town.Who) needs { stage.Stage } {
     let is_mine = c.table.lobby.controls(c.me, who)
     let doer = c.doer()
     if doer is .Some(mine) && mine != who && (!is_mine || c.inside.is_some() || c.keys.contains("ShiftLeft")) {
-        let w = c.table.lobby.town
-        c.offers(mine, name_of(w, who), [.Talk(who), .Court(who), .Give(who), .Teach(who), .Accuse(who), .Wreck(who)])
+        c.offers(mine, .Some(who), "", [.Talk(who), .Court(who), .Give(who), .Teach(who), .Accuse(who), .Wreck(who)])
         return
     }
     c.picked = .Some(who)
-    c.screen.next = 0.0
 }
 
 fn Client.doer(c: Client) -> Option<town.Who> {
@@ -288,11 +316,14 @@ fn Client.doer(c: Client) -> Option<town.Who> {
     if c.table.lobby.town.is_person(who) && c.table.lobby.controls(c.me, who) { .Some(who) } else { .None }
 }
 
-fn Client.touches(mut c: Client, spot: Point, which: u32) needs { glue.Page } {
-    let Some(who) = c.doer() else { return }
+fn Client.touches(mut c: Client, spot: Point, which: u32) needs { stage.Stage } {
+    let Some(who) = c.doer() else {
+        c.picked = .None
+        return
+    }
     let place = millimetres(spot)
     if which != 0 {
-        c.says("order ${who.n} ${c.when()} walk ${walk_words(spot)}")
+        stage.Stage.says("order ${who.n} ${c.when()} walk ${walk_words(spot)}")
         return
     }
     let w = c.table.lobby.town
@@ -302,33 +333,35 @@ fn Client.touches(mut c: Client, spot: Point, which: u32) needs { glue.Page } {
     if site == w.souls[who.n].home { wishes.push(.Rest) }
     if w.sites[site.n].sells || site == w.souls[who.n].home { wishes.push(.Eat) }
     for command in [town.Command.Work, .Play(site), .Mend(site), .Steal(site)] { wishes.push(command) }
-    c.offers(who, w.sites[site.n].name, wishes)
+    c.offers(who, .None, w.sites[site.n].name, wishes)
 }
 
-fn Client.offers(mut c: Client, who: town.Who, title: str, commands: Vec<town.Command>) needs { glue.Page } {
+fn Client.offers(mut c: Client, who: town.Who, target: Option<town.Who>, title: str, commands: Vec<town.Command>) needs { stage.Stage } {
+    let w = c.table.lobby.town
+    let choices = [(ordered(w, command), "order ${command_words(command)}") for command in commands if w.can(who, command)]
     let is_inside = c.inside.is_some()
-    let (x, y) = if is_inside { (c.camera.width / 2.0 + 20.0, c.camera.height / 2.0 - 60.0) } else { c.mouse }
-    c.screen.shows("menu", menu_card(c.table.lobby, who, title, commands))
-    glue.Page.places(std.bytes.of_str("menu"), x.min(c.camera.width - 240.0).to_f32(), y.min(c.camera.height - 320.0).to_f32(), 1)
-    if is_inside { glue.Page.holds_mouse(0) }
+    let (x, y) = if is_inside { (c.camera.width / 2.0, c.camera.height / 2.0) } else { c.paper.mouse }
+    let edge = c.paper.rem * 16.0
+    c.screen.menu = .Some(Menu { who, target, title: title.clone(), x: held(x, edge, c.camera.width - edge), y: held(y, edge * 0.5, c.camera.height - edge * 0.5), choices })
+    if is_inside { stage.Stage.holds(.Free) }
 }
 
 fn Client.when(c: Client) -> str { if c.keys.contains("ShiftLeft") { "0" } else { "1" } }
 
-fn Client.chooses(mut c: Client, words: str) needs { glue.Page } {
-    c.screen.shows("menu", "")
-    c.screen.next = 0.0
+fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
+    if words == "enter" { c.enters() }
     if words.starts_with("say ") {
-        c.says(words[4..words.len()])
-        if words.starts_with("say enter") { glue.Page.holds_mouse(1) }
+        stage.Stage.says(words[4..words.len()].clone())
+        if words.starts_with("say enter") { stage.Stage.holds(.Held) }
         return
     }
     if words.starts_with("order ") {
-        if c.doer() is .Some(who) { c.says("order ${who.n} ${c.when()} ${words[6..words.len()]}") }
-        if c.inside.is_some() { glue.Page.holds_mouse(1) }
+        if c.doer() is .Some(who) { stage.Stage.says("order ${who.n} ${c.when()} ${words[6..words.len()]}") }
+        if c.inside.is_some() { stage.Stage.holds(.Held) }
         return
     }
     let parts = words.split(" ")
+    if parts.len() < 2 { return }
     let n = std.num.parse_u64(parts[1]) catch { _ => return }
     if parts[0] == "pick" {
         c.picked = .Some(town.Who { n })

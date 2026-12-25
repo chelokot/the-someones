@@ -1,0 +1,229 @@
+namespace client
+
+const PLUM: u32 = 0x2f2547
+const PLUM_LIGHT: u32 = 0x4a3a6b
+const WHITE: u32 = 0xfffaf0
+const MARIGOLD: u32 = 0xffb727
+const CORAL: u32 = 0xff6b57
+const MINT: u32 = 0x49c79a
+const LAGOON: u32 = 0x4fb4ee
+const ROSE: u32 = 0xff86b8
+const LIME: u32 = 0xa9d13f
+const WILTED: u32 = 0x8b7a72
+const FAMILY_TONES: [u32; 7] = [0xff8a5b, 0x5bb8c9, 0xf2b63c, 0x9b87dd, 0x6fbf73, 0xe97aa3, 0x5e8fe0]
+
+const PAPER: f64 = 0.0
+const LETTER: f64 = 1.0
+const FACE: f64 = 2.0
+const PETAL: f64 = 3.0
+const ARROW: f64 = 4.0
+
+@derive(Copy) struct Shape { x: f64, y: f64, half_x: f64, half_y: f64, round: f64 = 0.0, kind: f64 = PAPER, turn: f64 = 0.0, color: u32 = WHITE, ink: f64 = 1.0, soft: f64 = 0.0, seed: f64 = 0.0, bold: f64 = 0.0, u: f64 = 0.0, v: f64 = 0.0, span: f64 = 0.0 }
+
+struct Hit { x: f64, y: f64, half_x: f64, half_y: f64, action: str }
+
+struct Paper {
+    font: letters.Font, letter_sheet: u32, program: u32, mesh: u32,
+    places: Vec<f32>, shapes: Vec<f32>, extras: Vec<f32>, prints: Vec<f32>, tones: Vec<u8>, corners: Vec<u32>,
+    hits: Vec<Hit>, faces: Vec<(town.Who, u32)>, width: f64, height: f64, rem: f64, mouse: (f64, f64),
+}
+
+fn Paper.new(file: [u8]) -> Paper needs { stage.Stage } {
+    let font = letters.Font.read(file)
+    let letter_sheet = stage.Stage.picture(letters.SHEET.to_u32(), letters.SHEET.to_u32(), 1, font.sheet)
+    Paper {
+        font, letter_sheet, program: stage.Stage.program(PAPER_VERTEX, paper_fragment()), mesh: stage.Stage.mesh(),
+        places: [], shapes: [], extras: [], prints: [], tones: [], corners: [], hits: [], faces: [], width: 1.0, height: 1.0, rem: 16.0, mouse: (0.0, 0.0),
+    }
+}
+
+fn Paper.clears(mut paper: Paper) {
+    paper.places.clear()
+    paper.shapes.clear()
+    paper.extras.clear()
+    paper.prints.clear()
+    paper.tones.clear()
+    paper.corners.clear()
+    paper.hits = []
+    paper.faces.clear()
+}
+
+fn Paper.puts(mut paper: Paper, shape: Shape) {
+    let first = (paper.places.len() / 4).to_u32()
+    let edge = if shape.kind == LETTER { 0.0 } else { 2.0 + shape.soft }
+    let (sin, cos) = (shape.turn.sin(), shape.turn.cos())
+    for corner in [(-1.0f64, -1.0f64), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let (x, y) = (corner.0 * (shape.half_x + edge), corner.1 * (shape.half_y + edge))
+        for value in [shape.x + x * cos - y * sin, shape.y + x * sin + y * cos, x, y] { paper.places.push(value.to_f32()) }
+        for value in [shape.half_x, shape.half_y, shape.round, shape.kind] { paper.shapes.push(value.to_f32()) }
+        for value in [shape.soft, shape.seed, shape.bold, paper.rem] { paper.extras.push(value.to_f32()) }
+        paper.prints.append_copy([(shape.u + (corner.0 * 0.5 + 0.5) * shape.span).to_f32(), (shape.v + (corner.1 * 0.5 + 0.5) * shape.span).to_f32()])
+        paper.tones.append_copy([(shape.color >> 16).to_u8(), ((shape.color >> 8) & 255).to_u8(), (shape.color & 255).to_u8(), (shape.ink * 255.0).round().to_u8()])
+    }
+    paper.corners.append_copy([first, first + 1, first + 2, first, first + 2, first + 3])
+}
+
+fn Paper.cuts(mut paper: Paper, shape: Shape) {
+    let deep = paper.rem * 0.22
+    paper.puts(Shape { y: shape.y + deep, color: 0x140a24, ink: 0.34 * shape.ink, soft: paper.rem * 0.55, ..shape })
+    paper.puts(shape)
+}
+
+fn Paper.writes(mut paper: Paper, words: str, x: f64, y: f64, size: f64, color: u32) { paper.inks(words, x, y, size, color, 0.0) }
+
+fn Paper.inks(mut paper: Paper, words: str, x: f64, y: f64, size: f64, color: u32, bold: f64) {
+    for stamp in paper.font.stamps(words, x, y, size) {
+        let half = stamp.size / 2.0
+        paper.puts(Shape { x: stamp.x + half, y: stamp.y + half, half_x: half, half_y: half, kind: LETTER, color, bold, u: stamp.u, v: stamp.v, span: stamp.span })
+    }
+}
+
+fn Paper.writes_amid(mut paper: Paper, words: str, x: f64, y: f64, size: f64, color: u32) {
+    paper.writes(words, x - paper.font.width(words) * size / 2.0, y, size, color)
+}
+
+fn Paper.is_over(paper: Paper, x: f64, y: f64, half_x: f64, half_y: f64) -> bool {
+    (paper.mouse.0 - x).abs() < half_x && (paper.mouse.1 - y).abs() < half_y
+}
+
+fn Paper.listens(mut paper: Paper, x: f64, y: f64, half_x: f64, half_y: f64, action: str) {
+    paper.hits.push(Hit { x, y, half_x, half_y, action: action.clone() })
+}
+
+fn Paper.touched(paper: Paper) -> Option<str> {
+    for i in 0..paper.hits.len() {
+        let hit = paper.hits[paper.hits.len() - 1 - i]
+        if paper.is_over(hit.x, hit.y, hit.half_x, hit.half_y) { return .Some(hit.action.clone()) }
+    }
+    .None
+}
+
+fn Paper.tag(mut paper: Paper, words: str, x: f64, y: f64, action: str, color: u32) -> f64 {
+    let size = paper.rem
+    let half = paper.font.width(words) * size / 2.0 + size * 0.75
+    let is_over = paper.is_over(x + half, y, half, size * 0.95)
+    let grown = if is_over { size * 0.08 } else { 0.0 }
+    let seed = words.len().to_f64()
+    for letter in words.chars() { seed += letter.to_f64() * 0.13 }
+    paper.cuts(Shape { x: x + half, y, half_x: half + grown, half_y: size * 0.95 + grown, round: size * 0.85, color: if is_over { MARIGOLD } else { color }, seed, turn: (seed.sin() * 0.018) })
+    let is_dark = is_over || color == WHITE || color == MARIGOLD
+    paper.writes(words, x + size * 0.75, y + size * 0.33, size, if is_dark { PLUM } else { WHITE })
+    paper.listens(x + half, y, half, size, action)
+    half * 2.0
+}
+
+fn Paper.tag_width(paper: Paper, words: str) -> f64 { (paper.font.width(words) + 1.5) * paper.rem }
+
+fn Paper.shows_face(mut paper: Paper, who: town.Who, x: f64, y: f64, radius: f64, tone: u32) {
+    let n: Option<u64> = .None
+    for i in 0..paper.faces.len() {
+        if paper.faces[i].0 == who { n = .Some(i) }
+    }
+    if n.is_none() && paper.faces.len() < FACES {
+        n = .Some(paper.faces.len())
+        paper.faces.push((who, tone))
+    }
+    let .Some(cell) = n else { return }
+    let span = 1.0 / FACES_ACROSS.to_f64()
+    paper.puts(Shape { x, y, half_x: radius, half_y: radius, round: radius, kind: FACE, seed: who.n.to_f64() * 3.1, u: (cell % FACES_ACROSS).to_f64() * span, v: (cell / FACES_ACROSS).to_f64() * span, span })
+}
+
+fn Paper.lands(paper: Paper, faces: u32) needs { stage.Stage } {
+    stage.Stage.floats(paper.mesh, stage.POSITION, paper.places, 4)
+    stage.Stage.floats(paper.mesh, stage.NORMAL, paper.shapes, 4)
+    stage.Stage.floats(paper.mesh, stage.SKIN, paper.extras, 4)
+    stage.Stage.floats(paper.mesh, stage.CLOTH, paper.prints, 2)
+    stage.Stage.bytes(paper.mesh, stage.TONE, paper.tones, 4, true)
+    stage.Stage.corners(paper.mesh, paper.corners)
+    stage.Stage.uses(paper.program)
+    numbers("uSize", pair(paper.width, paper.height), 2)
+    stage.Stage.sees("uLetters", paper.letter_sheet, 0)
+    stage.Stage.sees("uFaces", faces + 1, 1)
+    stage.Stage.draws(paper.mesh, 0, paper.corners.len().to_u32(), .Over)
+}
+
+const PAPER_VERTEX: str = "#version 300 es
+in vec4 position;
+in vec4 normal;
+in vec4 tone;
+in vec4 skin;
+in vec2 cloth;
+uniform vec2 uSize;
+out vec2 vAt;
+out vec2 vPrint;
+flat out vec4 vShape;
+flat out vec4 vExtra;
+out vec4 vTone;
+void main() {
+  vAt = position.zw;
+  vPrint = cloth;
+  vShape = normal;
+  vExtra = skin;
+  vTone = tone;
+  gl_Position = vec4(position.x / uSize.x * 2.0 - 1.0, 1.0 - position.y / uSize.y * 2.0, 0.0, 1.0);
+}
+"
+
+fn paper_fragment() -> str {
+    "#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+in vec2 vAt;
+in vec2 vPrint;
+flat in vec4 vShape;
+flat in vec4 vExtra;
+in vec4 vTone;
+uniform sampler2DArray uLetters;
+uniform sampler2D uFaces;
+out vec4 color;
+$FILMED
+float grain(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float cloud(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 way = fract(p);
+  way = way * way * (3.0 - 2.0 * way);
+  return mix(mix(grain(cell), grain(cell + vec2(1.0, 0.0)), way.x), mix(grain(cell + vec2(0.0, 1.0)), grain(cell + vec2(1.0, 1.0)), way.x), way.y);
+}
+float edgeOf(vec2 at) {
+  float rem = vExtra.w;
+  if (vShape.w == 3.0) {
+    float up = clamp((vShape.y - at.y) / (2.0 * vShape.y), 0.0, 1.0);
+    float wide = vShape.x * pow(sin(3.14159 * pow(up, 0.72)), 0.8);
+    return max((abs(at.x) - wide) * 0.8, abs(at.y) - vShape.y);
+  }
+  if (vShape.w == 4.0) {
+    vec2 p = vec2(at.x + vShape.x * 0.35, abs(at.y));
+    return max(p.x * 0.55 + p.y * 0.84 - vShape.y * 0.78, -p.x - vShape.x * 0.45) - rem * 0.06;
+  }
+  vec2 far = abs(at) - vShape.xy + vShape.z;
+  float edge = length(max(far, 0.0)) + min(max(far.x, far.y), 0.0) - vShape.z;
+  float cut = cloud(at / (rem * 1.5) + vExtra.y) - 0.5 + (cloud(at / (rem * 0.45) + vExtra.y * 1.7) - 0.5) * 0.35;
+  return edge + cut * rem * 0.17;
+}
+void main() {
+  if (vShape.w == 1.0) {
+    float deep = textureLod(uLetters, vec3(vPrint, 0.0), max(0.0, log2(length(dFdx(vPrint)) * 1024.0) - 0.6)).r;
+    float wide = length(dFdx(vPrint)) * 1024.0 / 6.0 * 0.5;
+    float ink = smoothstep(-wide * 0.6, wide * 0.6, deep - 0.5 + vExtra.z);
+    color = vec4(vTone.rgb, vTone.a * ink);
+    return;
+  }
+  float edge = edgeOf(vAt);
+  if (vExtra.x > 0.0) {
+    color = vec4(vTone.rgb, vTone.a * smoothstep(vExtra.x, -vExtra.x, edge));
+    return;
+  }
+  float blur = max(length(vec2(dFdx(edge), dFdy(edge))), 0.0001);
+  float inside = clamp(0.5 - edge / blur, 0.0, 1.0);
+  if (vShape.w == 2.0) {
+    vec3 seen = filmed(texture(uFaces, vec2(vPrint.x, floor(vPrint.y * 4.0 - 0.0001) / 4.0 + 0.25 - fract(vPrint.y * 4.0) / 4.0)).rgb);
+    color = vec4(seen * smoothstep(0.5, -vShape.x * 0.12, edge), vTone.a * inside);
+    return;
+  }
+  vec2 slope = vec2(dFdx(edge), -dFdy(edge)) / blur;
+  float lit = dot(slope, normalize(vec2(-0.5, 0.86))) * smoothstep(-vExtra.w * 0.16, 0.0, edge);
+  float fibre = (cloud(gl_FragCoord.xy * 0.45) - 0.5) * 0.035 + (cloud(gl_FragCoord.xy * vec2(0.03, 0.09)) - 0.5) * 0.05;
+  color = vec4(vTone.rgb * (1.0 + fibre) + lit * 0.13, vTone.a * inside);
+}
+"
+}

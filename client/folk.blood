@@ -5,7 +5,7 @@ const SPEAKS_FOR: u64 = 2600
 const GROWN: f64 = 1.72
 const NEAR_BY: f64 = 1.3
 
-struct Body { who: town.Who, years: u64, look: people.Look, shod: Mesh, barefoot: Mesh, is_abed: bool, person: people.Person, at: Point, turn: f64, tall: f64 }
+struct Body { who: town.Who, years: u64, look: people.Look, shod: Mesh, barefoot: Mesh, is_abed: bool, person: people.Person, sitter: people.Person, at: Point, turn: f64, tall: f64 }
 
 struct Folk { bodies: Vec<Body>, rows: Vec<f32> }
 
@@ -45,7 +45,7 @@ fn Folk.spot(folk: Folk, who: town.Who) -> Option<Point> {
     .Some(folk.bodies[i].at)
 }
 
-fn Folk.moves(mut folk: Folk, w: town.World, dt: f64) needs { glue.Page } {
+fn Folk.moves(mut folk: Folk, w: town.World, dt: f64) needs { stage.Stage } {
     folk.bodies.retain { body => w.is_person(body.who) }
     for who in w.people() {
         if folk.find(who).is_none() { folk.bodies.push(Body.new(w, who)) }
@@ -60,26 +60,36 @@ fn Folk.moves(mut folk: Folk, w: town.World, dt: f64) needs { glue.Page } {
         body.person.step(stance, people.Place { at: people.v3(body.at.x, body.at.y, body.at.z), yaw: body.turn }, now, dt)
         body.person.write(mut folk.rows)
     }
+    for body in mut folk.bodies {
+        body.sitter.step(if speaks(w, body.who) { .Talking } else { .Standing }, people.Place { at: people.v3(0.0, 0.0, 0.0), yaw: 0.0 }, now, dt)
+        body.sitter.write(mut folk.rows)
+    }
 }
 
-fn Body.new(w: town.World, who: town.Who) -> Body needs { glue.Page } {
+fn Body.new(w: town.World, who: town.Who) -> Body needs { stage.Stage } {
     let look = look_of(w, who)
     let years = w.years(who)
     let size = people.stature(years.to_f64())
     Body {
         who, years, look, shod: land_figure(people.sew_figure(look, false, false)), is_abed: false,
-        barefoot: land_figure(people.sew_figure(people.Look { hat: .Without, outer: .Without, bag: .Without, has_headphones: false, ..look }, false, true)), person: people.Person.new("${who.n}", look, years.to_f64()),
+        barefoot: land_figure(people.sew_figure(people.Look { hat: .Without, outer: .Without, bag: .Without, has_headphones: false, ..look }, false, true)), person: people.Person.new("${who.n}", look, years.to_f64()), sitter: people.Person.new("${who.n}", look, years.to_f64()),
         at: metres(w.stands_at(who, w.now)), turn: 0.0, tall: size.scale * GROWN,
     }
 }
 
-fn Body.draws(body: Body) needs { glue.Page } { if body.is_abed { body.barefoot.draws() } else { body.shod.draws() } }
+fn Body.draws(body: Body) needs { stage.Stage } { if body.is_abed { body.barefoot.draws() } else { body.shod.draws() } }
+
+fn Body.crown(body: Body) -> Point {
+    let head = body.person.head_at()
+    point(head.x, head.y + 0.44 * body.tall / GROWN, head.z)
+}
 
 fn Body.grows(mut body: Body, w: town.World) {
     let years = w.years(body.who)
     if years == body.years { return }
     body.years = years
     body.person.fit(body.look, years.to_f64())
+    body.sitter.fit(body.look, years.to_f64())
     body.tall = people.stature(years.to_f64()).scale * GROWN
 }
 

@@ -1,75 +1,104 @@
 namespace client
 
 const SHADE_SIZE: u32 = 4096
+const FOLK_SHADE_SIZE: u32 = 2048
+const ABOVE_SIZE: u32 = 256
 const SHADE_REACH: f64 = 37.0
 const SHADE_DEEP: f64 = 70.0
-
-const INDOOR_EYE: f64 = 1.45
-const FOLK_SHADE_SIZE: u32 = 2048
 const SUN_WAITS: u64 = 4 * town.MINUTE
+const FACES: u64 = 16
+const FACES_ACROSS: u64 = 4
+const FACE_SIZE: u32 = 192
+const FACES_EVERY: f64 = 0.12
 
-struct Art { things: u32, folk: u32, sky: u32, thing_shade: u32, folk_shade: u32, shade: u32, moving_shade: u32, table: u32, patterns: u32, shaded: str }
+struct Film { seen: u32, crevices: u32, gleam: u32, gleam_turned: u32, width: f64, height: f64 }
 
-fn program(vertex: str, fragment: str) -> u32 needs { glue.Page } { glue.Page.program(std.bytes.of_str(vertex), std.bytes.of_str(fragment)) }
+struct Art {
+    things: u32, folk: u32, sky: u32, thing_shade: u32, folk_shade: u32, gathers: u32, gleams: u32, develops: u32, backdrop: u32,
+    shade: u32, moving_shade: u32, above: u32, table: u32, patterns: u32, faces: u32,
+    film: Option<Film>, shaded: Option<u64>, is_above_known: bool, faces_at: f64,
+}
 
-fn numbers(name: str, values: Vec<f32>, size: u32) needs { glue.Page } { glue.Page.numbers(std.bytes.of_str(name), values, size) }
+fn numbers(name: str, values: Vec<f32>, size: u32) needs { stage.Stage } { stage.Stage.numbers(name, values, size) }
 
-fn sees(name: str, picture: u32, unit: u32) needs { glue.Page } { glue.Page.sees(std.bytes.of_str(name), picture, unit) }
+fn pair(a: f64, b: f64) -> Vec<f32> { [a.to_f32(), b.to_f32()] }
 
-fn Art.new() -> Art needs { glue.Page } {
+fn Art.new() -> Art needs { stage.Stage } {
+    let side = FACE_SIZE * FACES_ACROSS.to_u32()
     Art {
-        things: program(thing_vertex(), thing_fragment()), folk: program(person_vertex(), person_fragment()), sky: program(SKY_VERTEX, SKY_FRAGMENT),
-        thing_shade: program(thing_vertex(), SHADE_ONLY), folk_shade: program(person_vertex(), SHADE_ONLY),
-        shade: glue.Page.shade(SHADE_SIZE), moving_shade: glue.Page.shade(FOLK_SHADE_SIZE), table: glue.Page.table(), shaded: "",
-        patterns: glue.Page.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
+        things: stage.Stage.program(thing_vertex(), thing_fragment()), folk: stage.Stage.program(person_vertex(), person_fragment()),
+        sky: stage.Stage.program(FLAT_VERTEX, SKY_FRAGMENT), thing_shade: stage.Stage.program(thing_vertex(), SHADE_ONLY),
+        folk_shade: stage.Stage.program(person_vertex(), SHADE_ONLY), gathers: stage.Stage.program(FLAT_VERTEX, GATHER_FRAGMENT),
+        gleams: stage.Stage.program(FLAT_VERTEX, GLEAM_FRAGMENT), develops: stage.Stage.program(FLAT_VERTEX, develop_fragment()),
+        backdrop: stage.Stage.program(FLAT_VERTEX, BACKDROP_FRAGMENT),
+        shade: stage.Stage.shade(SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE), above: stage.Stage.shade(ABOVE_SIZE), table: stage.Stage.table(),
+        patterns: stage.Stage.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
+        faces: stage.Stage.film(side, side), film: .None, shaded: .None, is_above_known: false, faces_at: -1.0,
     }
 }
 
-fn Mesh.draws(mesh: Mesh) needs { glue.Page } { glue.Page.draws(mesh.id, 0, mesh.corners, 0) }
+fn Art.fits(mut art: Art, width: f64, height: f64) needs { stage.Stage } {
+    if art.film is .Some(old) {
+        for target in [old.seen, old.crevices, old.gleam, old.gleam_turned] { stage.Stage.burns(target) }
+    }
+    let (wide, tall) = (width.to_u32(), height.to_u32())
+    art.film = .Some(Film {
+        seen: stage.Stage.film(wide, tall), crevices: stage.Stage.sheet(wide / 2, tall / 2),
+        gleam: stage.Stage.sheet(wide / 4, tall / 4), gleam_turned: stage.Stage.sheet(wide / 4, tall / 4), width, height,
+    })
+}
 
-fn places(at: Point, scale: f64) needs { glue.Page } { numbers("uPlace", [at.x.to_f32(), at.y.to_f32(), at.z.to_f32(), scale.to_f32()], 4) }
+fn Mesh.draws(mesh: Mesh) needs { stage.Stage } { stage.Stage.draws(mesh.id, 0, mesh.corners, .Solid) }
+
+fn places(at: Point, scale: f64) needs { stage.Stage } { numbers("uPlace", [at.x.to_f32(), at.y.to_f32(), at.z.to_f32(), scale.to_f32()], 4) }
 
 @derive(Copy) struct Marks { picked: Option<town.Who>, inside: Option<town.Who> }
 
-fn Art.paints(mut art: Art, scene: Scene, folk: Folk, camera: Camera, moment: u64, seconds: f64, marks: Marks) needs { glue.Page } {
-    let sky = Sky.at(moment - moment % SUN_WAITS)
-    if camera.is_inside {
-        sky.sky_tone = sky.sky_tone.times(INDOOR_EYE)
-        sky.earth_tone = sky.earth_tone.times(INDOOR_EYE)
-    }
-    let sun_turn = sky.sun.x.atan2(sky.sun.z)
-    let sun_view = Lens.new(point(0.0, 0.0, 0.0), sun_turn, sky.sun.y.asin(), SHADE_REACH, SHADE_REACH).flat_matrix(SHADE_DEEP)
-    let lens = camera.lens()
-    let view = lens.matrix()
-    let low = camera.lowers()
-    let clock: Vec<f32> = [(seconds % 6283.0).to_f32()]
-    glue.Page.table_rows(art.table, people.ROW_TEXELS.to_u32(), folk.rows)
+fn sun_lens(sky: Sky) -> Vec<f32> {
+    Lens.new(point(0.0, 0.0, 0.0), sky.sun.x.atan2(sky.sun.z), sky.sun.y.asin(), SHADE_REACH, SHADE_REACH).flat_matrix(SHADE_DEEP)
+}
 
-    let still = "${moment / SUN_WAITS} ${camera.is_inside} ${low[0]} ${low[1]} ${low[2]} ${low[3]}"
-    if still != art.shaded {
-        art.shaded = still
-        glue.Page.stage(art.shade, 0.0, 0.0, 0.0)
-        glue.Page.uses(art.thing_shade)
-        numbers("uView", sun_view, 16)
-        numbers("uSunView", sun_view, 16)
-        numbers("uLow", low, 4)
-        numbers("uTime", [0.0], 1)
-        places(point(0.0, 0.0, 0.0), UNIT)
-        scene.near.draws()
-        if camera.is_inside { scene.roofs.draws() }
+fn from_above() -> Vec<f32> { rows_of([[1.0 / UNIT, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0 / UNIT, 0.0], [0.0, -1.0 / 12.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]) }
+
+fn Art.casts(art: Art, scene: Scene, target: u32, view: Vec<f32>) needs { stage.Stage } {
+    stage.Stage.opens(target, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.thing_shade)
+    numbers("uView", view, 16)
+    numbers("uSunView", view, 16)
+    numbers("uLow", [0.0, 0.0, 0.0, 0.0], 4)
+    numbers("uTime", [0.0], 1)
+    places(point(0.0, 0.0, 0.0), UNIT)
+    scene.near.draws()
+    scene.roofs.draws()
+}
+
+fn Art.paints(mut art: Art, scene: Scene, folk: Folk, camera: Camera, moment: u64, seconds: f64, marks: Marks) needs { stage.Stage } {
+    let film = art.film ?? return
+    let sky = Sky.at(moment - moment % SUN_WAITS)
+    let sun_view = sun_lens(sky)
+    let lens = camera.lens()
+    let low = camera.lowers()
+
+    if !art.is_above_known {
+        art.is_above_known = true
+        art.casts(scene, art.above, from_above())
     }
-    glue.Page.stage(art.moving_shade, 0.0, 0.0, 0.0)
-    glue.Page.uses(art.folk_shade)
+    if art.shaded != .Some(moment / SUN_WAITS) {
+        art.shaded = .Some(moment / SUN_WAITS)
+        art.casts(scene, art.shade, sun_view)
+    }
+    stage.Stage.opens(art.moving_shade, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.folk_shade)
     numbers("uView", sun_view, 16)
     numbers("uSunView", sun_view, 16)
-    sees("uBones", art.table, 1)
+    stage.Stage.sees("uBones", art.table, 1)
     for i in 0..folk.bodies.len() {
-        glue.Page.whole(std.bytes.of_str("uPerson"), i.to_u32())
+        stage.Stage.whole("uPerson", i.to_u32())
         folk.bodies[i].draws()
     }
 
-    glue.Page.stage(0, 0.0, 0.0, 0.0)
-    glue.Page.uses(art.sky)
+    stage.Stage.opens(film.seen, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.sky)
     numbers("uAhead", lens.ahead.floats(), 3)
     numbers("uRight", lens.right.times(lens.wide).floats(), 3)
     numbers("uUp", lens.up.times(lens.tall).floats(), 3)
@@ -77,13 +106,13 @@ fn Art.paints(mut art: Art, scene: Scene, folk: Folk, camera: Camera, moment: u6
     numbers("uHigh", sky.high.floats(), 3)
     numbers("uSun", sky.sun.floats(), 3)
     numbers("uNight", [sky.night.to_f32()], 1)
-    scene.sky.draws()
+    scene.sheet.draws()
 
-    glue.Page.uses(art.things)
-    lights(art, scene, sky, lens, view, sun_view)
+    stage.Stage.uses(art.things)
+    art.lights(scene, sky, lens.eye, lens.matrix(), sun_view)
     numbers("uLow", low, 4)
-    numbers("uTime", clock, 1)
-    sees("uTextures", art.patterns, 2)
+    numbers("uTime", [(seconds % 6283.0).to_f32()], 1)
+    stage.Stage.sees("uTextures", art.patterns, 2)
     places(point(0.0, 0.0, 0.0), WILD_UNIT)
     scene.wild.draws()
     places(point(0.0, 0.0, 0.0), UNIT)
@@ -94,28 +123,99 @@ fn Art.paints(mut art: Art, scene: Scene, folk: Folk, camera: Camera, moment: u6
         scene.ring.draws()
     }
 
-    glue.Page.uses(art.folk)
-    lights(art, scene, sky, lens, view, sun_view)
-    sees("uBones", art.table, 1)
+    stage.Stage.uses(art.folk)
+    art.lights(scene, sky, lens.eye, lens.matrix(), sun_view)
+    stage.Stage.sees("uBones", art.table, 1)
     for i in 0..folk.bodies.len() {
         if marks.inside == .Some(folk.bodies[i].who) { continue }
-        glue.Page.whole(std.bytes.of_str("uPerson"), i.to_u32())
+        stage.Stage.whole("uPerson", i.to_u32())
         folk.bodies[i].draws()
     }
+    stage.Stage.develops(film.seen)
+    art.finishes(film, scene, lens, sky, seconds)
 }
 
-fn lights(art: Art, scene: Scene, sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>) needs { glue.Page } {
+fn Art.finishes(art: Art, film: Film, scene: Scene, lens: Lens, sky: Sky, seconds: f64) needs { stage.Stage } {
+    let grid = pair(1.0 / film.width, 1.0 / film.height)
+    stage.Stage.opens(film.crevices, 1.0, 1.0, 1.0)
+    stage.Stage.uses(art.gathers)
+    stage.Stage.sees("uDeep", film.seen + 2, 0)
+    numbers("uLensShape", [lens.wide.to_f32(), lens.tall.to_f32(), NEAR.to_f32(), FAR.to_f32()], 4)
+    numbers("uGrid", grid, 2)
+    scene.sheet.draws()
+
+    let passes: [(u32, u32, f64, f64, f64); 2] = [(film.seen + 1, film.gleam_turned, 6.0 / film.width, 0.0, 1.1), (film.gleam_turned, film.gleam, 0.0, 6.0 / film.height, 0.0)]
+    for pass in passes {
+        stage.Stage.opens(pass.1, 0.0, 0.0, 0.0)
+        stage.Stage.uses(art.gleams)
+        stage.Stage.sees("uFrom", pass.0, 0)
+        numbers("uGrid", pair(pass.2, pass.3), 2)
+        numbers("uFloor", [pass.4.to_f32()], 1)
+        scene.sheet.draws()
+    }
+
+    stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.develops)
+    stage.Stage.sees("uSeen", film.seen + 1, 0)
+    stage.Stage.sees("uCrevices", film.crevices, 1)
+    stage.Stage.sees("uGleam", film.gleam, 2)
+    numbers("uGrid", grid, 2)
+    numbers("uExposure", [sky.exposure.to_f32()], 1)
+    numbers("uNight", [sky.night.to_f32()], 1)
+    numbers("uTime", [(seconds % 7.0).to_f32()], 1)
+    scene.sheet.draws()
+}
+
+fn Art.lights(art: Art, scene: Scene, sky: Sky, eye: Point, view: Vec<f32>, sun_view: Vec<f32>) needs { stage.Stage } {
     numbers("uView", view, 16)
     numbers("uSunView", sun_view, 16)
-    numbers("uEye", lens.eye.floats(), 3)
+    numbers("uEye", eye.floats(), 3)
     numbers("uSun", sky.sun.floats(), 3)
     numbers("uSunTone", sky.sun_tone.floats(), 3)
     numbers("uSkyTone", sky.sky_tone.floats(), 3)
     numbers("uEarthTone", sky.earth_tone.floats(), 3)
+    numbers("uRoomTone", sky.room_tone.floats(), 3)
     numbers("uHaze", sky.haze.floats(), 3)
     numbers("uNight", [sky.night.to_f32()], 1)
     numbers("uLamps", scene.lamps, 4)
     numbers("uRooms", scene.rooms, 4)
-    sees("uShade", art.shade, 0)
-    sees("uFolkShade", art.moving_shade, 3)
+    stage.Stage.sees("uShade", art.shade, 0)
+    stage.Stage.sees("uFolkShade", art.moving_shade, 3)
+    stage.Stage.sees("uAbove", art.above, 4)
+}
+
+const BACKDROP_FRAGMENT: str = "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform vec3 uTone;
+out vec4 color;
+void main() { color = vec4(uTone * (1.0 - 0.35 * vPlace.y), 1.0); }
+"
+
+fn linear_part(color: u32, shift: u32) -> f64 { (((color >> shift) & 255).to_f64() / 255.0).pow(2.2) }
+
+fn linear(color: u32) -> Point { point(linear_part(color, 16), linear_part(color, 8), linear_part(color, 0)) }
+
+fn Art.takes_portraits(mut art: Art, scene: Scene, folk: Folk, faces: Vec<(town.Who, u32)>, seconds: f64) needs { stage.Stage } {
+    if seconds < art.faces_at + FACES_EVERY && seconds >= art.faces_at { return }
+    art.faces_at = seconds
+    let sky = Sky { sun: point(0.5, 0.6, 0.62).unit(), sun_tone: point(2.2, 2.0, 1.7), sky_tone: point(1.0, 1.05, 1.3), earth_tone: point(0.6, 0.5, 0.5), room_tone: point(1.0, 1.0, 1.0), haze: point(0.0, 0.0, 0.0), high: point(0.0, 0.0, 0.0), night: 0.0, exposure: 1.0 }
+    stage.Stage.opens(art.faces, 0.0, 0.0, 0.0)
+    for n in 0..std.num.min(faces.len(), FACES) {
+        let i = folk.find(faces[n].0) ?? continue
+        let body = folk.bodies[i]
+        let (x, y) = ((n % FACES_ACROSS).to_u32() * FACE_SIZE, (n / FACES_ACROSS).to_u32() * FACE_SIZE)
+        stage.Stage.frames(x, y, FACE_SIZE, FACE_SIZE)
+        stage.Stage.uses(art.backdrop)
+        numbers("uTone", linear(faces[n].1).floats(), 3)
+        scene.sheet.draws()
+        let face = point(0.0, body.sitter.head_at().y + 0.11 * body.tall / GROWN, 0.0)
+        let lens = Lens.new(face.plus(heading(0.42).times(2.0)).plus(point(0.0, 0.12, 0.0)), 0.42, 0.06, 0.125, 0.125)
+        stage.Stage.uses(art.folk)
+        art.lights(scene, sky, lens.eye, lens.matrix(), rows_of([[0.0, 0.0, 0.0, 5.0], [0.0, 0.0, 0.0, 5.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]))
+        stage.Stage.sees("uBones", art.table, 1)
+        stage.Stage.whole("uPerson", (folk.bodies.len() + i).to_u32())
+        body.shod.draws()
+    }
+    stage.Stage.develops(art.faces)
 }

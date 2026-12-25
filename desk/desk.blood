@@ -1,0 +1,95 @@
+namespace desk
+
+const SHELF: str = ".local/share/the-someones"
+const SILENCE: u64 = 4000000000
+
+fn remembers(shelf: str, what: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$shelf/$what") catch { _ => "" } }
+
+fn key_of(shelf: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let old = remembers(shelf, "key")
+    if !old.is_empty() { return old }
+    let key = std.text.to_hex(std.sys.Random.bytes(16)?)
+    std.sys.Fs.make_dir_all(shelf)?
+    std.sys.Fs.write("$shelf/key", std.bytes.of_str(key))?
+    key
+}
+
+fn event_from(news: News, window: Window, is_held: bool) -> Option<stage.Event> needs { Sdl, std.Unsafe } {
+    match news.kind {
+        RESIZED | PIXELS_CHANGED => {
+            let (width, height, sharpness) = window.size()
+            .Some(.Size { width, height, sharpness })
+        }
+        KEY_DOWN => if news.d >> 8 & 255 == 1 && news.a != 42 { .None } else { .Some(.Key { name: key_name(news.a) }) },
+        KEY_UP => .Some(.Unkey { name: key_name(news.a) }),
+        TEXT => .Some(.Type { text: typed(news) }),
+        MOTION => .Some(if is_held { .Look { x: number(news.d), y: number(news.e) } } else { .Move { x: number(news.b), y: number(news.c) } }),
+        BUTTON_DOWN => .Some(.Down { button: button_of(news.a) }),
+        BUTTON_UP => .Some(.Up { button: button_of(news.a) }),
+        WHEEL => .Some(.Wheel { by: -number(news.b) * WHEEL_STEP }),
+        _ => .None,
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.sys.DnsError, std.os.Errno, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, Sdl, glass.Gl, std.Unsafe } {
+        let args = std.os.args()
+        let (host, address) = finds(args.get(0) ?? "localhost:8080")?
+        let shelf = "${std.sys.Env.var("HOME") ?? "."}/$SHELF"
+        let street = Street { host, address, key: key_of(shelf)?, line: .None, heard: "", has_head: false }
+        defer leaves(move street)
+        let letters = std.sys.Fs.read(args.get(1) ?? "web/letters.ttf")?
+        let .Some(window) = Window.open("The Someones", 1600, 900) else {
+            std.sys.Stdio.eprintln("no window here")
+            return 1
+        }
+        defer Sdl.quits()
+        let shelves = glass.shelves()
+        defer std.sync.Shared.release_mutex(move shelves)
+        let post = glass.letterbox()
+        defer std.sync.Shared.release_mutex(move post)
+        let is_held = false
+        let started = std.sys.Clock.now()
+        let heard_at = started
+        let name = ""
+        provide { glass.Letterbox(post), glass.Glass(shelves) } {
+            let (width, height, sharpness) = window.size()
+            glass.resizes(shelves, 0, (width * sharpness).to_u32(), (height * sharpness).to_u32())
+            let game = client.Client.open(letters, remembers(shelf, "name"))
+            game.hears(.Size { width, height, sharpness })
+            loop {
+                let news = News { kind: 0, spare: 0, at: 0, window: 0, which: 0, a: 0, b: 0, c: 0, d: 0, e: 0, rest: [0; 21] }
+                while Sdl.polls(mut news) {
+                    if news.kind == QUIT { return 0 }
+                    let event = event_from(news, window, is_held) ?? continue
+                    if event is .Size { width, height, sharpness } { glass.resizes(shelves, 0, (width * sharpness).to_u32(), (height * sharpness).to_u32()) }
+                    game.hears(event)
+                }
+                let heard: Vec<stage.Event> = street.listens() catch { _ => [.Lost] }
+                for event in heard { game.hears(event) }
+                let now = std.sys.Clock.now()
+                if !heard.is_empty() || name.is_empty() { heard_at = now }
+                if now > heard_at + SILENCE {
+                    heard_at = now
+                    game.hears(.Lost)
+                    street.comes(name) catch { _ => {} }
+                }
+                game.hears(.Frame { at_ms: ((now - started) / 1000).to_f64() / 1000.0 })
+                let _ = Sdl.swaps(window.id)
+                let sent = glass.empties(post)
+                if sent.name is .Some(chosen) {
+                    name = chosen.clone()
+                    std.sys.Fs.write("$shelf/name", std.bytes.of_str(name))?
+                    street.comes(name) catch { _ => game.hears(.Lost) }
+                }
+                for words in sent.words { street.says(words) catch { _ => game.hears(.Lost) } }
+                if sent.hand is .Some(hand) {
+                    is_held = hand == .Held
+                    window.holds(hand)
+                    game.hears(.Hold { is_held })
+                }
+            }
+        }
+        0
+    }
+}

@@ -1,0 +1,106 @@
+namespace eye
+
+const SURFACELESS: u32 = 0x31DD
+const GLES: u32 = 0x30A0
+const RENDERABLE: i32 = 0x3040
+const GLES3: i32 = 0x40
+const SURFACE_KIND: i32 = 0x3033
+const VERSION: i32 = 0x3098
+const END: i32 = 0x3038
+const FRAME_MS: f64 = 50.0
+const WARM_UP: u64 = 24
+
+extern service Egl {
+    fn display(platform: u32, native: u64, settings: u64) -> u64 = "eglGetPlatformDisplay";
+    fn initialize(display: u64, @ptr mut major: [i32], @ptr mut minor: [i32]) -> u32 = "eglInitialize";
+    fn binds(kind: u32) -> u32 = "eglBindAPI";
+    fn chooses(display: u64, @ptr wishes: [i32], @ptr mut configs: [u64], room: i32, @ptr mut found: [i32]) -> u32 = "eglChooseConfig";
+    fn context(display: u64, config: u64, share: u64, @ptr wishes: [i32]) -> u64 = "eglCreateContext";
+    fn makes_current(display: u64, draw: u64, read: u64, context: u64) -> u32 = "eglMakeCurrent";
+}
+
+fn wakes_the_card() -> bool needs { Egl } {
+    let display = Egl.display(SURFACELESS, 0, 0)
+    let major: [i32; 1] = [0]
+    let minor: [i32; 1] = [0]
+    let configs: [u64; 1] = [0]
+    let found: [i32; 1] = [0]
+    if Egl.initialize(display, mut major, mut minor) == 0 || Egl.binds(GLES) == 0 { return false }
+    if Egl.chooses(display, [RENDERABLE, GLES3, SURFACE_KIND, 0, END], mut configs, 1, mut found) == 0 { return false }
+    let context = Egl.context(display, configs[0], 0, [VERSION, 3, END])
+    Egl.makes_current(display, 0, 0, context) != 0
+}
+
+struct Wish { seed: u64 = 5, clock: u64 = 463000, width: u32 = 1600, height: u32 = 900, out: str = "look.png", letters: str = "web/letters.ttf", events: Vec<str> = [] }
+
+fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
+    let w = Wish {}
+    for arg in args {
+        let parts = arg.split("=")
+        if parts.len() != 2 { fail std.Malformed { at: 0 } }
+        match parts[0] {
+            "seed" => w.seed = std.num.parse_u64(parts[1])?,
+            "clock" => w.clock = std.num.parse_u64(parts[1])?,
+            "width" => w.width = std.num.parse_u32(parts[1])?,
+            "height" => w.height = std.num.parse_u32(parts[1])?,
+            "out" => w.out = parts[1].clone(),
+            "letters" => w.letters = parts[1].clone(),
+            "do" => w.events = parts[1].split(","),
+            _ => fail std.Malformed { at: 0 },
+        }
+    }
+    w
+}
+
+fn event_of(words: str) -> stage.Event fails { std.Malformed } {
+    let parts = words.split(":")
+    let a = std.num.parse_f64(parts[1]) ?? 0.0
+    match parts[0] {
+        "move" => .Move { x: a, y: std.num.parse_f64(parts[2])? },
+        "look" => .Look { x: a, y: std.num.parse_f64(parts[2])? },
+        "down" => .Down { button: a.to_u32() },
+        "up" => .Up { button: a.to_u32() },
+        "wheel" => .Wheel { by: a },
+        "key" => .Key { name: parts[1].clone() },
+        "unkey" => .Unkey { name: parts[1].clone() },
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error } {
+    provide { std.sys.Host, Egl, glass.Gl } {
+        let args = std.os.args()
+        let w = wish(args)?
+        if !wakes_the_card() {
+            std.sys.Stdio.eprintln("no graphics here")
+            return 1
+        }
+        let shelves = glass.shelves()
+        defer std.sync.Shared.release_mutex(move shelves)
+        let (frame, _) = glass.new_sheet(glass.PAPER, w.width.to_i32(), w.height.to_i32())
+        glass.resizes(shelves, frame, w.width, w.height)
+        let letters = std.sys.Fs.read(w.letters)?
+        let started = std.sys.Clock.now()
+        let post = glass.letterbox()
+        defer std.sync.Shared.release_mutex(move post)
+        provide { glass.Letterbox(post), glass.Glass(shelves) } {
+            let game = client.Client.open(letters, "Eye")
+            let now = 0.0
+            game.hears(.Size { width: w.width.to_f64(), height: w.height.to_f64(), sharpness: 1.0 })
+            game.hears(.Past { text: "${w.seed} 0 ${w.clock}\n${w.clock} 0 come Eye" })
+            for i in 0..w.events.len() + 1 {
+                for _ in 0..if i == 0 || i == w.events.len() { WARM_UP } else { 2 } {
+                    now = now + FRAME_MS
+                    game.hears(.Clock { at_ms: w.clock.to_f64() + now })
+                    game.hears(.Frame { at_ms: now })
+                    for words in glass.empties(post).words { game.hears(.Line { text: "${w.clock + now.to_u64()} 0 $words" }) }
+                }
+                if i < w.events.len() { game.hears(event_of(w.events[i])?) }
+            }
+        }
+        let pixels = glass.photographs(w.width, w.height)
+        std.sys.Fs.write(w.out, image.png_encode(image.Image { w: w.width, h: w.height, pixels })?)?
+        std.sys.Stdio.eprintln("${w.out} in ${(std.sys.Clock.now() - started) / 1000000} ms")
+        0
+    }
+}

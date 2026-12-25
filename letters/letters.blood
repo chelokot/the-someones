@@ -1,0 +1,289 @@
+namespace letters
+
+pub const SHEET: u64 = 1024
+pub const CELL: u64 = 48
+const COLUMNS: u64 = SHEET / CELL
+const EM: f64 = 30.0
+const LEFT: f64 = 7.0
+const BASE: f64 = 35.0
+const SPREAD: f64 = 6.0
+const CURVE_STEPS: u64 = 5
+const UNKNOWN: u32 = 63
+
+pub struct Font { marks: Map<u32, Mark>, sheet: Vec<u8> }
+
+@derive(Copy) pub struct Mark { cell: u64, advance: f64 }
+
+@derive(Copy) pub struct Stamp { x: f64, y: f64, size: f64, u: f64, v: f64, span: f64 }
+
+@derive(Copy) struct Dot { x: f64, y: f64, is_on: bool }
+
+@derive(Copy) struct Line { ax: f64, ay: f64, bx: f64, by: f64 }
+
+struct File { bytes: [u8], glyphs: u64, places: u64, has_long_places: bool, widths: u64, wide_count: u64, scale: f64 }
+
+fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() * 256 + b[at + 1].to_u64() }
+
+fn u32_at(b: [u8], at: u64) -> u64 { u16_at(b, at) * 65536 + u16_at(b, at + 2) }
+
+fn i16_at(b: [u8], at: u64) -> f64 {
+    let raw = u16_at(b, at).to_f64()
+    if raw >= 32768.0 { raw - 65536.0 } else { raw }
+}
+
+fn i8_at(b: [u8], at: u64) -> f64 { if b[at] > 127 { b[at].to_f64() - 256.0 } else { b[at].to_f64() } }
+
+fn share_at(b: [u8], at: u64) -> f64 { i16_at(b, at) / 16384.0 }
+
+fn table(b: [u8], name: str) -> u64 {
+    let wanted = std.bytes.of_str(name)
+    for i in 0..u16_at(b, 4) {
+        let row = 12 + i * 16
+        if b[row] == wanted[0] && b[row + 1] == wanted[1] && b[row + 2] == wanted[2] && b[row + 3] == wanted[3] { return u32_at(b, row + 8) }
+    }
+    0
+}
+
+pub fn Font.read(b: [u8]) -> Font {
+    let head = table(b, "head")
+    let file = File {
+        bytes: b, glyphs: table(b, "glyf"), places: table(b, "loca"), has_long_places: u16_at(b, head + 50) == 1,
+        widths: table(b, "hmtx"), wide_count: u16_at(b, table(b, "hhea") + 34), scale: EM / u16_at(b, head + 18).to_f64(),
+    }
+    let font = Font { marks: Map.new<u32, Mark>(), sheet: Vec.zeroed_u8(SHEET * SHEET) }
+    for pair in letters_of(b) {
+        let cell = font.marks.len()
+        font.marks.insert(pair.0, Mark { cell, advance: u16_at(b, file.widths + std.num.min(pair.1, file.wide_count - 1) * 4).to_f64() * file.scale / EM })
+        font.engraves(cell, file.outline(pair.1, 0))
+    }
+    font
+}
+
+fn letters_of(b: [u8]) -> Vec<(u32, u64)> {
+    let cmap = table(b, "cmap")
+    let pairs: Vec<(u32, u64)> = []
+    for i in 0..u16_at(b, cmap + 2) {
+        let map = cmap + u32_at(b, cmap + 4 + i * 8 + 4)
+        if u16_at(b, map) != 4 { continue }
+        let spans = u16_at(b, map + 6) / 2
+        for n in 0..spans {
+            let last = u16_at(b, map + 14 + n * 2)
+            let first = u16_at(b, map + 16 + spans * 2 + n * 2)
+            let shift = u16_at(b, map + 16 + spans * 4 + n * 2)
+            let jump_at = map + 16 + spans * 6 + n * 2
+            let jump = u16_at(b, jump_at)
+            if last == 65535 { continue }
+            for code in first..last + 1 {
+                let glyph = if jump == 0 { (code + shift) % 65536 } else { (u16_at(b, jump_at + jump + (code - first) * 2) + shift) % 65536 }
+                pairs.push((code.to_u32(), glyph))
+            }
+        }
+        return pairs
+    }
+    pairs
+}
+
+fn File.outline(file: File, glyph: u64, depth: u64) -> Vec<Line> {
+    let b = file.bytes
+    let (from, to) = if file.has_long_places { (u32_at(b, file.places + glyph * 4), u32_at(b, file.places + glyph * 4 + 4)) } else {
+        (u16_at(b, file.places + glyph * 2) * 2, u16_at(b, file.places + glyph * 2 + 2) * 2)
+    }
+    if from == to || depth > 4 { return [] }
+    let at = file.glyphs + from
+    if i16_at(b, at) < 0.0 { file.composed(at + 10, depth) } else { file.simple(at) }
+}
+
+fn File.composed(file: File, start: u64, depth: u64) -> Vec<Line> {
+    let b = file.bytes
+    let lines: Vec<Line> = []
+    let at = start
+    loop {
+        let flags = u16_at(b, at)
+        let part = u16_at(b, at + 2)
+        let has_words = flags % 2 == 1
+        let (dx, dy) = if has_words { (i16_at(b, at + 4), i16_at(b, at + 6)) } else { (i8_at(b, at + 4), i8_at(b, at + 5)) }
+        at += if has_words { 8 } else { 6 }
+        let (xx, xy, yx, yy) = (1.0f64, 0.0f64, 0.0f64, 1.0f64)
+        if flags / 8 % 2 == 1 {
+            xx = share_at(b, at)
+            yy = xx
+            at += 2
+        } else if flags / 64 % 2 == 1 {
+            xx = share_at(b, at)
+            yy = share_at(b, at + 2)
+            at += 4
+        } else if flags / 128 % 2 == 1 {
+            xx = share_at(b, at)
+            xy = share_at(b, at + 2)
+            yx = share_at(b, at + 4)
+            yy = share_at(b, at + 6)
+            at += 8
+        }
+        let (mx, my) = (dx * file.scale, dy * file.scale)
+        for line in file.outline(part, depth + 1) {
+            lines.push(Line { ax: line.ax * xx + line.ay * yx + mx, ay: line.ax * xy + line.ay * yy + my, bx: line.bx * xx + line.by * yx + mx, by: line.bx * xy + line.by * yy + my })
+        }
+        if flags / 32 % 2 == 0 { return lines }
+    }
+}
+
+fn File.simple(file: File, at: u64) -> Vec<Line> {
+    let b = file.bytes
+    let contours = u16_at(b, at)
+    let ends = [u16_at(b, at + 10 + i * 2) for i in 0..contours]
+    let count = ends[contours - 1] + 1
+    let read = at + 12 + contours * 2 + u16_at(b, at + 10 + contours * 2)
+    let flags: Vec<u8> = []
+    while flags.len() < count {
+        let flag = b[read]
+        read += 1
+        flags.push(flag)
+        if flag / 8 % 2 == 1 {
+            for _ in 0..b[read] { flags.push(flag) }
+            read += 1
+        }
+    }
+    let dots: Vec<Dot> = [Dot { x: 0.0, y: 0.0, is_on: flag % 2 == 1 } for flag in flags]
+    for axis in 0..2u64 {
+        let (short, same) = if axis == 0 { (2u8, 16u8) } else { (4u8, 32u8) }
+        let value = 0.0
+        for i in 0..count {
+            let is_same = flags[i] / same % 2 == 1
+            if flags[i] / short % 2 == 1 {
+                value += if is_same { b[read].to_f64() } else { -b[read].to_f64() }
+                read += 1
+            } else if !is_same {
+                value += i16_at(b, read)
+                read += 2
+            }
+            if axis == 0 { dots[i].x = value * file.scale } else { dots[i].y = value * file.scale }
+        }
+    }
+    let lines: Vec<Line> = []
+    let first: u64 = 0
+    for end in ends {
+        traces(mut lines, dots.slice(first, end + 1))
+        first = end + 1
+    }
+    lines
+}
+
+fn middle(a: Dot, b: Dot) -> Dot { Dot { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, is_on: true } }
+
+fn traces(mut lines: Vec<Line>, dots: Vec<Dot>) {
+    let count = dots.len()
+    let start = if dots[0].is_on { dots[0] } else if dots[count - 1].is_on { dots[count - 1] } else { middle(dots[0], dots[count - 1]) }
+    let pen = start
+    let bend: Option<Dot> = .None
+    for i in 0..count + 1 {
+        let dot = if i == count { start } else { dots[i] }
+        if i == 0 && dot.is_on { continue }
+        if dot.is_on {
+            draws(mut lines, pen, bend, dot)
+            pen = dot
+            bend = .None
+        } else {
+            if bend is .Some(old) {
+                let between = middle(old, dot)
+                draws(mut lines, pen, bend, between)
+                pen = between
+            }
+            bend = .Some(dot)
+        }
+    }
+}
+
+fn draws(mut lines: Vec<Line>, from: Dot, bend: Option<Dot>, to: Dot) {
+    let .Some(over) = bend else {
+        lines.push(Line { ax: from.x, ay: from.y, bx: to.x, by: to.y })
+        return
+    }
+    let last = from
+    for i in 1..CURVE_STEPS + 1 {
+        let t = i.to_f64() / CURVE_STEPS.to_f64()
+        let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+        let next = Dot { x: from.x * a + over.x * b + to.x * c, y: from.y * a + over.y * b + to.y * c, is_on: true }
+        lines.push(Line { ax: last.x, ay: last.y, bx: next.x, by: next.y })
+        last = next
+    }
+}
+
+fn Line.far(line: Line, x: f64, y: f64) -> f64 {
+    let (dx, dy) = (line.bx - line.ax, line.by - line.ay)
+    let long = dx * dx + dy * dy
+    let share = if long == 0.0 { 0.0 } else { (((x - line.ax) * dx + (y - line.ay) * dy) / long).max(0.0).min(1.0) }
+    let (gx, gy) = (x - line.ax - dx * share, y - line.ay - dy * share)
+    (gx * gx + gy * gy).sqrt()
+}
+
+fn cell_index(value: f64) -> u64 { value.max(0.0).min(CELL.to_f64()).to_u64() }
+
+fn Font.engraves(mut font: Font, cell: u64, outline: Vec<Line>) {
+    let far: Vec<f64> = [SPREAD for _ in 0..CELL * CELL]
+    let turns: Vec<i64> = [0i64 for _ in 0..CELL * CELL]
+    for raw in outline {
+        let line = Line { ax: raw.ax + LEFT, ay: BASE - raw.ay, bx: raw.bx + LEFT, by: BASE - raw.by }
+        for y in cell_index(line.ay.min(line.by) - SPREAD)..cell_index(line.ay.max(line.by) + SPREAD) {
+            for x in cell_index(line.ax.min(line.bx) - SPREAD)..cell_index(line.ax.max(line.bx) + SPREAD) {
+                let gap = line.far(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                if gap < far[y * CELL + x] { far[y * CELL + x] = gap }
+            }
+        }
+        for y in 0..CELL {
+            let row = y.to_f64() + 0.5
+            if (line.ay <= row) == (line.by <= row) { continue }
+            let cross = line.ax + (row - line.ay) / (line.by - line.ay) * (line.bx - line.ax)
+            let turn = if line.by > line.ay { 1i64 } else { -1 }
+            for x in cell_index(cross + 0.5)..CELL { turns[y * CELL + x] += turn }
+        }
+    }
+    let corner = cell / COLUMNS * CELL * SHEET + cell % COLUMNS * CELL
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let i = y * CELL + x
+            let deep = if turns[i] != 0 { far[i] } else { -far[i] }
+            font.sheet[corner + y * SHEET + x] = (127.5 + deep / SPREAD * 127.5).round().to_u8()
+        }
+    }
+}
+
+fn Font.mark(font: Font, letter: u32) -> Mark { font.marks.lookup(letter) ?? font.marks.lookup(UNKNOWN) ?? Mark { cell: 0, advance: 0.5 } }
+
+pub fn Font.width(font: Font, text: str) -> f64 {
+    let wide = 0.0
+    for letter in text.chars() { wide += font.mark(letter).advance }
+    wide
+}
+
+pub fn Font.stamps(font: Font, text: str, x: f64, y: f64, size: f64) -> Vec<Stamp> {
+    let stamps: Vec<Stamp> = []
+    let pen = x
+    let texel = size / EM
+    for letter in text.chars() {
+        let mark = font.mark(letter)
+        if letter != 32 {
+            stamps.push(Stamp {
+                x: pen - LEFT * texel, y: y - BASE * texel, size: CELL.to_f64() * texel,
+                u: (mark.cell % COLUMNS * CELL).to_f64() / SHEET.to_f64(), v: (mark.cell / COLUMNS * CELL).to_f64() / SHEET.to_f64(), span: CELL.to_f64() / SHEET.to_f64(),
+            })
+        }
+        pen += mark.advance * size
+    }
+    stamps
+}
+
+pub fn Font.wraps(font: Font, text: str, wide: f64) -> Vec<str> {
+    let rows: Vec<str> = []
+    let row = ""
+    for word in text.split(" ") {
+        let longer = if row.is_empty() { word.clone() } else { "$row $word" }
+        if font.width(longer) > wide && !row.is_empty() {
+            rows.push(row)
+            row = word.clone()
+        } else {
+            row = longer
+        }
+    }
+    rows.push(row)
+    rows
+}

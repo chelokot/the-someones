@@ -1,0 +1,87 @@
+namespace desk
+
+const PATIENCE: std.os.Timespec = std.os.Timespec { sec: 5, nsec: 0 }
+const MOST: u64 = 1048576
+
+struct Street { host: str, address: std.sys.SocketAddr, key: str, line: Option<std.os.Fd>, heard: str, has_head: bool }
+
+fn finds(place: str) -> (str, std.sys.SocketAddr) needs { std.sys.Dns } fails { std.sys.DnsError, std.Malformed, std.Overflow } {
+    let parts = place.split(":")
+    let port = if parts.len() > 1 { std.num.parse_u16(parts[1])? } else { 8080 }
+    for found in std.sys.Dns.resolve(parts[0])? {
+        if std.sys.IpAddr.parse(found)? is .V4(ip) { return (parts[0].clone(), std.sys.SocketAddr.v4(ip, port)) }
+    }
+    fail std.Malformed { at: 0 }
+}
+
+fn escaped(text: str) -> str {
+    let safe = ""
+    for byte in std.bytes.of_str(text) { safe.push("%${std.text.to_hex([byte])}") }
+    safe
+}
+
+fn Street.comes(mut street: Street, name: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let line = std.sys.Net.connect(street.address, .Some(PATIENCE))?
+    errdefer std.sys.Net.close_quiet(move line)
+    std.sys.Net.send(line, std.bytes.of_str("GET /hear?key=${street.key}&name=${escaped(name)} HTTP/1.1\r\nHost: ${street.host}\r\n\r\n"))?
+    hangs_up(std.mem.replace(mut street.line, .Some(move line)))
+    street.heard = ""
+    street.has_head = false
+}
+
+fn hangs_up(move line: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move line {
+        .Some(old) => std.sys.Net.close_quiet(move old),
+        .None => {}
+    }
+}
+
+fn leaves(move street: Street) needs { std.sys.Net } {
+    let Street { line, .. } = move street
+    hangs_up(move line)
+}
+
+fn Street.says(street: Street, words: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let line = std.sys.Net.connect(street.address, .Some(PATIENCE))?
+    defer std.sys.Net.close_quiet(move line)
+    std.sys.Net.send(line, std.bytes.of_str("POST /say?key=${street.key} HTTP/1.1\r\nHost: ${street.host}\r\nConnection: close\r\nContent-Length: ${words.len()}\r\n\r\n$words"))?
+    let answer = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv(line, mut answer)?
+}
+
+fn Street.listens(mut street: Street) -> Vec<stage.Event> needs { std.sys.Net } fails { std.sys.IoError } {
+    let events: Vec<stage.Event> = []
+    if street.line is .Some(line) {
+        while std.sys.Net.readable(line)? > 0 {
+            let chunk = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv_upto(line, mut chunk, MOST)?
+            street.heard.push(chunk.into_str_lossy())
+        }
+    }
+    if !street.has_head {
+        let end = street.heard.find("\r\n\r\n") ?? return events
+        street.heard = street.heard[end + 4..street.heard.len()].clone()
+        street.has_head = true
+    }
+    loop {
+        let end = street.heard.find("\n\n") ?? return events
+        if event_of(street.heard[0..end].clone()) is .Some(event) { events.push(event) }
+        street.heard = street.heard[end + 2..street.heard.len()].clone()
+    }
+}
+
+fn event_of(message: str) -> Option<stage.Event> {
+    let kind = ""
+    let data: Vec<str> = []
+    for row in message.split("\n") {
+        if row.starts_with("event: ") { kind = row[7..row.len()].clone() }
+        if row.starts_with("data: ") { data.push(row[6..row.len()].clone()) }
+    }
+    let text = std.text.join(data, "\n")
+    match kind {
+        "past" => .Some(.Past { text }),
+        "line" => .Some(.Line { text }),
+        "clock" => .Some(.Clock { at_ms: std.num.parse_f64(text) catch { _ => return .None } }),
+        _ => .None,
+    }
+}

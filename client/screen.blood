@@ -1,19 +1,21 @@
 namespace client
 
 const BUBBLE_LASTS: f64 = 5200.0
-const REFRESH: f64 = 250.0
+const REMEMBERS: u64 = 30 * town.DAY
+const NEWS: u64 = 5
+const REASONS: u64 = 4
+const NEEDS: [(str, u32); 6] = [("food", CORAL), ("rest", LAGOON), ("warmth", MARIGOLD), ("company", ROSE), ("health", MINT), ("delight", LIME)]
+const HUNGRY: f64 = 0.35
 
 @derive(Copy) struct Bubble { who: town.Who, fact: town.Fact, until: f64 }
 
-struct Screen { shown: Map<str, str>, bubbles: Vec<Bubble>, news: Vec<town.Fact>, open: Option<town.Fact>, seen: u64, next: f64 }
+struct Menu { who: town.Who, target: Option<town.Who>, title: str, x: f64, y: f64, choices: Vec<(str, str)> }
 
-fn Screen.new() -> Screen { Screen { shown: Map.new<str, str>(), bubbles: [], news: [], open: .None, seen: 0, next: 0.0 } }
+struct Screen { bubbles: Vec<Bubble>, news: Vec<town.Fact>, open: Option<town.Fact>, seen: u64, menu: Option<Menu>, hail: str }
 
-fn Screen.shows(mut screen: Screen, slot: str, html: str) needs { glue.Page } {
-    if screen.shown.get_view(slot) is .Some(old) && old == html { return }
-    glue.Page.shows(std.bytes.of_str(slot), std.bytes.of_str(html))
-    screen.shown.insert(slot.clone(), html.clone())
-}
+@derive(Copy) struct Watcher { me: lobby.Player, picked: Option<town.Who>, inside: Option<town.Who>, now: f64 }
+
+fn Screen.new() -> Screen { Screen { bubbles: [], news: [], open: .None, seen: 0, menu: .None, hail: "" } }
 
 fn Screen.reads(mut screen: Screen, w: town.World, now: f64) {
     let from = screen.seen
@@ -36,28 +38,345 @@ fn Screen.looks_back(mut screen: Screen, w: town.World) {
     if screen.news.len() > NEWS { screen.news = screen.news.slice(screen.news.len() - NEWS, screen.news.len()) }
 }
 
-fn Screen.labels(mut screen: Screen, w: town.World, folk: Folk, camera: Camera, inside: Option<town.Who>) needs { glue.Page } {
-    let slots = ""
-    for body in folk.bodies { slots.push("<div id=l${body.who.n}></div>") }
-    if (screen.shown.lookup("labels") ?? "") != slots {
-        screen.shown.clear()
-        screen.shows("labels", slots)
+fn tone_of(family: town.Who) -> u32 { FAMILY_TONES[family.n % 7] }
+
+fn blended(from: u32, to: u32, share: f64) -> u32 {
+    let made: u32 = 0
+    for shift in [16u32, 8, 0] { made |= mix(((from >> shift) & 255).to_f64(), ((to >> shift) & 255).to_f64(), share).round().to_u32() << shift }
+    made
+}
+
+fn Screen.draws(screen: Screen, mut paper: Paper, table: wire.Table, folk: Folk, camera: Camera, watcher: Watcher) {
+    let w = table.lobby.town
+    screen.speaks_for(mut paper, w, folk, camera, watcher)
+    draws_time(mut paper, table, watcher.me)
+    draws_players(mut paper, table, watcher.me)
+    let mine = [who for who in w.people() if table.lobby.grants.any({ grant => grant.0 == watcher.me && grant.1 == w.family(who) })]
+    if mine.is_empty() { draws_families(mut paper, table.lobby) } else { draws_mine(mut paper, table.lobby, mine, watcher) }
+    screen.draws_news(mut paper, w)
+    if screen.menu is .Some(menu) { draws_menu(mut paper, w, menu) }
+    if !screen.hail.is_empty() {
+        let wide = paper.tag_width(screen.hail)
+        let _ = paper.tag(screen.hail, (paper.width - wide) / 2.0, paper.height * 0.4, "", CORAL)
     }
-    let lens = camera.lens()
-    for body in folk.bodies {
-        let slot = "l${body.who.n}"
-        let said = ""
-        for bubble in screen.bubbles {
-            if bubble.who == body.who { said.push("<i>${spoken(w, bubble.fact)}</i>") }
+}
+
+fn Paper.flower(mut paper: Paper, soul: town.Soul, who: town.Who, x: f64, y: f64, radius: f64, now: f64) {
+    for i in 0..NEEDS.len() {
+        let full = 1.0 - soul.body[i].to_f64() / town.FULL.to_f64()
+        let wilt = 1.0 - std.f64.smoothstep(0.12, HUNGRY + 0.15, full)
+        let turn = i.to_f64() / 6.0 * PI * 2.0 + 0.1 + (now / 1400.0 + i.to_f64() * 1.7 + who.n.to_f64()).sin() * 0.035 * (1.0 - wilt) + wilt * 0.22
+        let long = radius * mix(0.34, 0.62, full)
+        let reach = radius * 0.42 + long * 0.82
+        paper.cuts(Shape {
+            x: x + turn.sin() * reach, y: y - turn.cos() * reach, half_x: radius * mix(0.17, 0.34, full), half_y: long, kind: PETAL, turn,
+            color: blended(NEEDS[i].1, WILTED, wilt * 0.75), seed: who.n.to_f64() * 7.0 + i.to_f64(),
+        })
+    }
+}
+
+fn Paper.names_petals(mut paper: Paper, soul: town.Soul, x: f64, y: f64, radius: f64) {
+    for i in 0..NEEDS.len() {
+        let turn = i.to_f64() / 6.0 * PI * 2.0 + 0.1
+        let (at_x, at_y) = (x + turn.sin() * radius * 1.85, y - turn.cos() * radius * 1.6)
+        let share = (town.FULL - soul.body[i]) * 100 / town.FULL
+        let words = "${NEEDS[i].0} $share"
+        let half = paper.font.width(words) * paper.rem * 0.42 + paper.rem * 0.4
+        paper.cuts(Shape { x: at_x, y: at_y, half_x: half, half_y: paper.rem * 0.62, round: paper.rem * 0.5, color: PLUM, seed: i.to_f64() })
+        paper.writes_amid(words, at_x, at_y + paper.rem * 0.28, paper.rem * 0.84, WHITE)
+    }
+}
+
+fn draws_mine(mut paper: Paper, l: lobby.Lobby, mine: Vec<town.Who>, watcher: Watcher) {
+    let w = l.town
+    let rem = paper.rem
+    let x = rem * 1.6
+    for who in mine {
+        let is_picked = watcher.picked == .Some(who)
+        let radius = if is_picked { rem * 3.5 } else { rem * 2.1 }
+        let (at_x, at_y) = (x + radius * (if is_picked { 1.9 } else { 1.35 }), paper.height - rem * 1.6 - radius * 1.75)
+        let soul = w.souls[who.n]
+        paper.flower(soul, who, at_x, at_y, radius, watcher.now)
+        paper.cuts(Shape { x: at_x, y: at_y, half_x: radius * 0.72, half_y: radius * 0.72, round: radius * 0.72, color: WHITE, seed: who.n.to_f64() })
+        paper.shows_face(who, at_x, at_y, radius * 0.64, tone_of(w.family(who)))
+        paper.listens(at_x, at_y, radius, radius, "pick ${who.n}")
+        let name_half = paper.font.width(soul.name) * rem * (if is_picked { 0.75 } else { 0.52 }) + rem * 0.6
+        let name_y = at_y + radius * 1.5
+        paper.cuts(Shape { x: at_x, y: name_y, half_x: name_half, half_y: if is_picked { rem * 1.02 } else { rem * 0.75 }, round: rem * 0.7, color: tone_of(w.family(who)), seed: who.n.to_f64() + 2.0, turn: -0.03 })
+        paper.writes_amid(soul.name, at_x, name_y + rem * (if is_picked { 0.5 } else { 0.36 }), if is_picked { rem * 1.5 } else { rem * 1.04 }, PLUM)
+        if is_picked {
+            draws_doings(mut paper, l, who, at_x + radius * 1.42, at_y, watcher.me)
+            if paper.is_over(at_x, at_y, radius * 1.2, radius * 1.2) { paper.names_petals(soul, at_x, at_y, radius) }
         }
-        if said.is_empty() && speaks(w, body.who) && w.souls[body.who.n].doing.stage is .Busy | .Listening { said.push("<i>...</i>") }
-        let is_hidden = inside is .Some(me) && (me == body.who || w.souls[me.n].at != w.souls[body.who.n].at)
-        screen.shows(slot, "<span>$said${name_of(w, body.who)}</span>")
-        let place = lens.sees(body.at.plus(point(0.0, body.tall + 0.22, 0.0)))
-        if place is .Some(seen) && !is_hidden && seen.0.abs() < 1.1 && seen.1.abs() < 1.2 {
-            glue.Page.places(std.bytes.of_str(slot), ((seen.0 * 0.5 + 0.5) * camera.width).to_f32(), ((0.5 - seen.1 * 0.5) * camera.height).to_f32(), 1)
+        x = at_x + radius * 1.3 + if is_picked { rem * 13.0 } else { 0.0 }
+    }
+}
+
+fn draws_doings(mut paper: Paper, l: lobby.Lobby, who: town.Who, x: f64, y: f64, me: lobby.Player) {
+    let w = l.town
+    let rem = paper.rem
+    let soul = w.souls[who.n]
+    let coins = "${soul.purse}"
+    let rows = paper.font.wraps(activity(w, who), 13.0)
+    let tall = rem * (1.9 + 0.58 * rows.len().to_f64() + 0.5 * soul.orders.len().to_f64())
+    paper.cuts(Shape { x: x + rem * 6.6, y: y - rem * 3.3 + tall, half_x: rem * 7.4, half_y: tall, round: rem * 1.2, color: PLUM, seed: who.n.to_f64() + 13.0 })
+    paper.cuts(Shape { x: x + rem * 0.9, y: y - rem * 2.1, half_x: rem * 0.8, half_y: rem * 0.8, round: rem * 0.8, color: MARIGOLD, seed: 4.0 })
+    paper.puts(Shape { x: x + rem * 0.9, y: y - rem * 2.1, half_x: rem * 0.5, half_y: rem * 0.5, round: rem * 0.5, color: 0xffd36b, seed: 9.0 })
+    paper.inks(coins, x + rem * 2.0, y - rem * 1.72, rem * 1.25, WHITE, 0.03)
+    paper.writes("${w.years(who)} years", x + rem * 2.6 + paper.font.width(coins) * rem * 1.25, y - rem * 1.78, rem * 0.9, WHITE)
+    let row = y - rem * 0.55
+    for line in rows {
+        paper.writes(line, x + rem * 0.1, row, rem, WHITE)
+        row += rem * 1.15
+    }
+    for order in soul.orders {
+        paper.writes("then ${ordered(w, order.command)}", x + rem * 0.1, row, rem * 0.85, MARIGOLD)
+        row += rem
+    }
+    if !l.controls(me, who) { return }
+    let at = x
+    let low = y - rem * 3.3 + tall * 2.0 + rem * 1.1
+    for command in [town.Command.Eat, .Rest, .Work] {
+        if w.can(who, command) { at += paper.tag(ordered(w, command), at, low, "order ${command_words(command)}", PLUM) + rem * 0.35 }
+    }
+    let _ = if l.inside_of(who) == .Some(me) { paper.tag("step out (Q)", x, low + rem * 2.2, "say out", LAGOON) } else { paper.tag("be ${soul.name}", x, low + rem * 2.2, "say enter ${who.n}", LAGOON) }
+}
+
+fn draws_families(mut paper: Paper, l: lobby.Lobby) {
+    let w = l.town
+    let rem = paper.rem
+    let free = [family for family in w.families() if !l.grants.any({ grant => grant.1 == family })]
+    if free.is_empty() { return }
+    let homes = [[who for who in w.people() if w.family(who) == family] for family in free]
+    let wide = 0.0
+    for home in homes { wide += rem * (3.0 + 4.2 * home.len().to_f64()) }
+    let x = (paper.width - wide) / 2.0
+    let y = paper.height - rem * 5.2
+    paper.cuts(Shape { x: paper.width / 2.0, y: y + rem * 0.1, half_x: wide / 2.0 + rem * 2.0, half_y: rem * 6.0, round: rem * 2.4, color: PLUM, seed: 3.0 })
+    let title = "Whose life will you lead?"
+    paper.inks(title, paper.width / 2.0 - paper.font.width(title) * rem * 0.9, y - rem * 3.6, rem * 1.8, WHITE, 0.04)
+    for i in 0..free.len() {
+        let half = rem * (1.5 + 2.1 * homes[i].len().to_f64()) - rem * 0.3
+        let middle = x + half
+        let is_over = paper.is_over(middle, y + rem * 0.8, half, rem * 3.2)
+        let lift = if is_over { rem * 0.35 } else { 0.0 }
+        paper.cuts(Shape { x: middle, y: y + rem * 0.8 - lift, half_x: half, half_y: rem * 3.2, round: rem * 1.5, color: if is_over { MARIGOLD } else { tone_of(free[i]) }, seed: i.to_f64() * 5.0, turn: (i.to_f64() * 2.3).sin() * 0.02 })
+        let names: Vec<str> = []
+        for n in 0..homes[i].len() {
+            paper.shows_face(homes[i][n], middle + (n.to_f64() - (homes[i].len() - 1).to_f64() / 2.0) * rem * 4.2, y + rem * 0.1 - lift, rem * 1.9, tone_of(free[i]))
+            names.push(name_of(w, homes[i][n]))
+        }
+        paper.writes_amid(std.text.join(names, ", "), middle, y + rem * 3.3 - lift, rem * 1.1, PLUM)
+        paper.listens(middle, y + rem * 0.8, half, rem * 3.2, "say claim ${free[i].n}")
+        x += half * 2.0 + rem * 0.6
+    }
+}
+
+fn draws_time(mut paper: Paper, table: wire.Table, me: lobby.Player) {
+    let l = table.lobby
+    let w = l.town
+    let rem = paper.rem
+    let middle = paper.width / 2.0
+    let hour = (w.now % town.DAY).to_f64() / town.HOUR.to_f64()
+    let sky = Sky.at(w.now)
+    let dusk = held(1.0 - (hour - 20.0).abs() / 2.2, 0.0, 1.0).max(held(1.0 - (hour - 6.2).abs() / 1.6, 0.0, 1.0))
+    let air = blended(blended(0x4fb4ee, 0x2b2a5c, sky.night), CORAL, dusk * 0.8)
+    paper.cuts(Shape { x: middle, y: rem * 1.2, half_x: rem * 8.6, half_y: rem * 4.4, round: rem * 2.6, color: air, seed: 1.0 })
+    let is_day = hour > 5.4 && hour < 20.8
+    let along = if is_day { (hour - 5.4) / 15.4 } else { (hour - 20.8).rem_euclid(24.0) / 8.6 }
+    let (sun_x, sun_y) = (middle + (along * 2.0 - 1.0) * rem * 7.0, rem * (3.4 - (along * PI).sin() * 2.3))
+    paper.cuts(Shape { x: sun_x, y: sun_y, half_x: rem * 0.95, half_y: rem * 0.95, round: rem * 0.95, color: if is_day { MARIGOLD } else { 0xf3ecff }, seed: 6.0 })
+    if !is_day { paper.puts(Shape { x: sun_x + rem * 0.42, y: sun_y - rem * 0.2, half_x: rem * 0.75, half_y: rem * 0.75, round: rem * 0.75, color: air, seed: 8.0 }) }
+    let time = town.clock(w.now)
+    paper.inks(time, middle - paper.font.width(time) * rem * 1.05, rem * 3.85, rem * 2.1, WHITE, 0.05)
+    paper.writes_amid("day ${w.day() + 1}", middle, rem * 4.95, rem * 0.95, WHITE)
+    let speeds: [lobby.Speed; 4] = [.Paused, .Normal, .Fast, .Fastest]
+    for i in 0..speeds.len() {
+        let is_on = l.council.speed == speeds[i]
+        let (x, y) = (middle + (i.to_f64() - 1.5) * rem * 2.9, rem * 6.4)
+        let is_over = paper.is_over(x, y, rem * 1.3, rem * 1.1)
+        let half = rem * if is_on || is_over { 1.2 } else { 1.0 }
+        paper.cuts(Shape { x, y, half_x: half, half_y: half, round: half, color: if is_on { MARIGOLD } else if is_over { WHITE } else { PLUM }, seed: i.to_f64() * 3.0 + 11.0 })
+        let ink = if is_on || is_over { PLUM } else { WHITE }
+        if i == 0 {
+            for side in [-0.3f64, 0.3] { paper.puts(Shape { x: x + side * rem, y, half_x: rem * 0.15, half_y: rem * 0.46, round: rem * 0.1, color: ink }) }
         } else {
-            glue.Page.places(std.bytes.of_str(slot), 0.0, 0.0, 0)
+            for n in 0..i { paper.puts(Shape { x: x + (n.to_f64() - (i - 1).to_f64() / 2.0) * rem * 0.52, y, half_x: rem * 0.42, half_y: rem * 0.5, kind: ARROW, color: ink }) }
+        }
+        paper.listens(x, y, rem * 1.35, rem * 1.2, "say speed $i")
+    }
+    draws_vote(mut paper, table, me)
+}
+
+fn draws_vote(mut paper: Paper, table: wire.Table, me: lobby.Player) {
+    let council = table.lobby.council
+    let rem = paper.rem
+    let ballot = council.ballot ?? return
+    let yes = council.seats.count({ seat => seat.vote == .Some(true) })
+    let voters = council.seats.count({ seat => seat.may_vote() })
+    let wish = match ballot.speed { .Paused => "to pause", .Normal => "the usual pace", .Fast => "to go faster", .Fastest => "to fly" }
+    let words = "${table.names[ballot.by.n]} wants $wish, $yes of $voters agree"
+    let mine = council.seats[me.n].vote
+    let half = paper.font.width(words) * rem * 0.55 + rem
+    let middle = paper.width / 2.0
+    paper.cuts(Shape { x: middle, y: rem * 9.6, half_x: half, half_y: rem * 1.2, round: rem, color: CORAL, seed: 21.0, turn: 0.01 })
+    paper.writes_amid(words, middle, rem * 9.95, rem * 1.1, PLUM)
+    let _ = paper.tag("yes", middle - rem * 3.6, rem * 12.0, "say vote 1", if mine == .Some(true) { MARIGOLD } else { WHITE })
+    let _ = paper.tag("no", middle + rem * 0.6, rem * 12.0, "say vote 0", if mine == .Some(false) { MARIGOLD } else { WHITE })
+}
+
+fn draws_players(mut paper: Paper, table: wire.Table, me: lobby.Player) {
+    let council = table.lobby.council
+    let rem = paper.rem
+    let is_admin = council.is_admin(me)
+    if council.seats.count({ seat => seat.present }) < 2 { return }
+    let y = rem * 1.6
+    for i in 0..table.names.len() {
+        let seat = council.seats[i]
+        if !seat.present { continue }
+        let role = match seat.role { .Guest => "guest", .Member => "member", .Admin => "admin" }
+        let next = match seat.role { .Guest => 1u64, .Member => 2, .Admin => 0 }
+        let _ = paper.tag("${table.names[i]}, $role", rem * 0.8, y, if is_admin && i != me.n { "say role $i $next" } else { "" }, if i == me.n { PLUM_LIGHT } else { PLUM })
+        y += rem * 2.2
+    }
+    let rule = match council.rule { .AdminsOnly => "admins set the pace", .Majority => "the majority sets the pace", .Unanimous => "everybody must agree" }
+    let next = match council.rule { .AdminsOnly => 1u64, .Majority => 2, .Unanimous => 0 }
+    let _ = paper.tag(rule, rem * 0.8, y, if is_admin { "say rule $next" } else { "" }, LAGOON)
+}
+
+fn Screen.draws_news(screen: Screen, mut paper: Paper, w: town.World) {
+    let rem = paper.rem
+    let y = paper.height - rem * 1.4
+    let left = paper.width - rem * 23.5
+    for back in 0..screen.news.len() {
+        let fact = screen.news[screen.news.len() - 1 - back]
+        let is_open = screen.open == .Some(fact)
+        if is_open {
+            let steps = w.thread(fact, REMEMBERS)
+            for i in 1..std.num.min(steps.len(), REASONS + 1) {
+                let step = std.num.min(steps.len(), REASONS + 1) - i
+                let rows = paper.font.wraps("because ${w.tells(steps[step])}", 20.0)
+                let tall = rem * (0.55 + 0.5 * rows.len().to_f64())
+                y -= tall
+                paper.puts(Shape { x: left + rem * 2.0, y: y - tall, half_x: rem * 0.07, half_y: tall + rem * 0.4, color: MARIGOLD })
+                paper.cuts(Shape { x: left + rem * 2.0, y, half_x: rem * 0.36, half_y: rem * 0.36, round: rem * 0.36, color: MARIGOLD, seed: step.to_f64() })
+                for n in 0..rows.len() { paper.writes(rows[n], left + rem * 3.2, y + rem * (0.33 + n.to_f64() - (rows.len() - 1).to_f64() / 2.0), rem * 0.95, WHITE) }
+                y -= tall
+            }
+        }
+        let rows = paper.font.wraps(w.tells(fact), 17.0)
+        let tall = rem * (0.85 + 0.56 * rows.len().to_f64())
+        y -= tall
+        let is_over = paper.is_over(left + rem * 11.0, y, rem * 11.5, tall)
+        let seed = fact.n.to_f64()
+        paper.cuts(Shape { x: left + rem * 12.2, y, half_x: rem * 10.6, half_y: tall, round: rem * 0.8, color: if is_over || is_open { MARIGOLD } else { WHITE }, ink: 1.0 - back.to_f64() * 0.08, seed, turn: (seed * 1.7).sin() * 0.012 })
+        if w.deeds[fact.n].who is .Some(doer) {
+            let who = if w.is_person(doer) || w.souls[doer.n].members.is_empty() { doer } else { w.souls[doer.n].members[0] }
+            let tone = tone_of(w.family(who))
+            paper.cuts(Shape { x: left + rem * 1.9, y, half_x: rem * 1.62, half_y: rem * 1.62, round: rem * 1.62, color: tone, seed: seed + 3.0 })
+            paper.shows_face(who, left + rem * 1.9, y, rem * 1.42, tone)
+        }
+        for n in 0..rows.len() { paper.writes(rows[n], left + rem * 4.0, y + rem * (0.33 + 1.12 * (n.to_f64() - (rows.len() - 1).to_f64() / 2.0)), rem, PLUM) }
+        paper.writes(town.clock(w.deeds[fact.n].at), left + rem * 20.2, y - tall + rem * 1.0, rem * 0.72, 0x8a7a99)
+        paper.listens(left + rem * 11.0, y, rem * 11.5, tall, "open ${fact.n}")
+        y -= tall + rem * 0.35
+        if y < paper.height * 0.32 { return }
+    }
+}
+
+fn draws_menu(mut paper: Paper, w: town.World, menu: Menu) {
+    let rem = paper.rem
+    let count = menu.choices.len()
+    if menu.target is .Some(who) {
+        paper.cuts(Shape { x: menu.x, y: menu.y, half_x: rem * 2.1, half_y: rem * 2.1, round: rem * 2.1, color: WHITE, seed: 5.0 })
+        paper.shows_face(who, menu.x, menu.y, rem * 1.85, tone_of(w.family(who)))
+    } else {
+        let half = paper.font.width(menu.title) * rem * 0.5 + rem * 0.7
+        paper.cuts(Shape { x: menu.x, y: menu.y, half_x: half, half_y: rem, round: rem * 0.8, color: WHITE, seed: 5.0 })
+        paper.writes_amid(menu.title, menu.x, menu.y + rem * 0.33, rem, PLUM)
+    }
+    for i in 0..count {
+        let on_right = i % 2 == 0
+        let rows = if on_right { (count + 1) / 2 } else { count / 2 }
+        let share = if rows == 1 { 0.0 } else { (i / 2).to_f64() / (rows - 1).to_f64() * 2.0 - 1.0 }
+        let y = menu.y + share * rem * 1.15 * rows.to_f64()
+        let bow = rem * (4.6 - 1.7 * share * share) + if menu.target.is_none() { paper.font.width(menu.title) * rem * 0.3 } else { 0.0 }
+        let wide = paper.tag_width(menu.choices[i].0)
+        let _ = paper.tag(menu.choices[i].0, if on_right { menu.x + bow } else { menu.x - bow - wide }, y, menu.choices[i].1, PLUM)
+    }
+}
+
+fn Screen.speaks_for(screen: Screen, mut paper: Paper, w: town.World, folk: Folk, camera: Camera, watcher: Watcher) {
+    let lens = camera.lens()
+    let rem = paper.rem
+    for body in folk.bodies {
+        if watcher.inside is .Some(me) && (me == body.who || w.souls[me.n].at != w.souls[body.who.n].at) { continue }
+        let .Some(seen) = lens.sees(body.crown()) else { continue }
+        if seen.0.abs() > 1.05 || seen.1.abs() > 1.1 { continue }
+        let (x, y) = ((seen.0 * 0.5 + 0.5) * paper.width, (0.5 - seen.1 * 0.5) * paper.height)
+        let tone = tone_of(w.family(body.who))
+        if watcher.picked == .Some(body.who) && watcher.inside.is_none() {
+            let bob = (watcher.now / 420.0).sin() * rem * 0.12
+            paper.flower(w.souls[body.who.n], body.who, x, y - rem * 1.2 + bob, rem * 0.95, watcher.now)
+            paper.cuts(Shape { x, y: y - rem * 1.2 + bob, half_x: rem * 0.5, half_y: rem * 0.5, round: rem * 0.5, color: MARIGOLD, seed: 2.0 })
+            y = y - rem * 3.0
+        }
+        let words = ""
+        for bubble in screen.bubbles {
+            if bubble.who == body.who { words = spoken(w, bubble.fact) }
+        }
+        if words.is_empty() && speaks(w, body.who) && w.souls[body.who.n].doing.stage is .Busy | .Listening {
+            for i in 0..3u64 {
+                let hop = ((watcher.now / 180.0 - i.to_f64() * 0.9).sin()).max(0.0) * rem * 0.3
+                paper.cuts(Shape { x: x + (i.to_f64() - 1.0) * rem * 0.75, y: y - rem * 0.5 - hop, half_x: rem * 0.27, half_y: rem * 0.27, round: rem * 0.27, color: WHITE, seed: i.to_f64() })
+            }
+        } else if !words.is_empty() {
+            let rows = paper.font.wraps(words, 14.0)
+            let wide: f64 = 0.0
+            for row in rows { wide = wide.max(paper.font.width(row)) }
+            let tall = rem * (0.5 + 0.56 * rows.len().to_f64())
+            let middle = y - rem * 0.9 - tall
+            paper.cuts(Shape { x, y: y - rem * 0.72, half_x: rem * 0.5, half_y: rem * 0.6, kind: ARROW, turn: PI / 2.0, color: WHITE })
+            paper.cuts(Shape { x, y: middle, half_x: wide * rem * 0.5 + rem * 0.8, half_y: tall, round: rem * 0.8, color: WHITE, seed: body.who.n.to_f64() * 2.0 + words.len().to_f64() })
+            for n in 0..rows.len() { paper.writes_amid(rows[n], x, middle + rem * (0.33 + 1.12 * (n.to_f64() - (rows.len() - 1).to_f64() / 2.0)), rem, PLUM) }
+        }
+        let is_over = paper.is_over(x, y + rem * 1.6, rem * 1.5, rem * 2.4)
+        if is_over && watcher.inside.is_none() && watcher.picked != .Some(body.who) {
+            let name = name_of(w, body.who)
+            let half = paper.font.width(name) * rem * 0.55 + rem * 0.6
+            paper.cuts(Shape { x, y: y - rem * 0.4, half_x: half, half_y: rem * 0.8, round: rem * 0.6, color: tone, seed: body.who.n.to_f64() })
+            paper.writes_amid(name, x, y - rem * 0.02, rem * 1.1, PLUM)
         }
     }
+}
+
+fn Paper.welcomes(mut paper: Paper, name: str, now: f64) {
+    let rem = paper.rem
+    let middle = paper.width / 2.0
+    let top = paper.height * 0.34
+    let title = "The Someones"
+    let size = std.f64.min(rem * 7.0, paper.width / 8.0)
+    let x = middle - paper.font.width(title) * size / 2.0
+    let i: u64 = 0
+    let tones: [u32; 6] = [CORAL, MARIGOLD, MINT, LAGOON, ROSE, LIME]
+    for letter in title.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, letter)
+        let hop = (now / 900.0 + i.to_f64() * 0.55).sin() * size * 0.025
+        paper.inks(one, x + size * 0.03, top + hop + size * 0.045, size, 0x140a24, 0.1)
+        paper.inks(one, x, top + hop, size, tones[i % 6], 0.08)
+        x += paper.font.width(one) * size
+        i += 1
+    }
+    paper.cuts(Shape { x: middle, y: top + rem * 7.0, half_x: rem * 13.0, half_y: rem * 4.2, round: rem * 2.0, color: PLUM, seed: 2.0 })
+    paper.writes_amid("What shall the others call you?", middle, top + rem * 5.4, rem * 1.3, WHITE)
+    paper.cuts(Shape { x: middle, y: top + rem * 8.2, half_x: rem * 8.6, half_y: rem * 1.5, round: rem, color: WHITE, seed: 7.0 })
+    let caret = if (now / 500.0).to_u64() % 2 == 0 { "|" } else { " " }
+    paper.writes_amid("$name$caret", middle, top + rem * 8.75, rem * 1.6, PLUM)
+    if !name.is_empty() { let _ = paper.tag("walk in", middle - paper.tag_width("walk in") / 2.0, top + rem * 12.6, "enter", MARIGOLD) }
+}
+
+fn command_words(command: town.Command) -> str {
+    let line = wire.Say.Order { who: town.EVERYONE, command, when: .Now }.write()
+    line["order 0 1 ".len()..line.len()].clone()
 }

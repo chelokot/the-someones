@@ -1,0 +1,112 @@
+namespace client
+
+const GATHER_FRAGMENT: str = "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform highp sampler2D uDeep;
+uniform vec4 uLensShape;
+uniform vec2 uGrid;
+out vec4 color;
+float farAt(vec2 at) {
+  float deep = texture(uDeep, at).r * 2.0 - 1.0;
+  return 2.0 * uLensShape.z * uLensShape.w / (uLensShape.w + uLensShape.z - deep * (uLensShape.w - uLensShape.z));
+}
+vec3 spotAt(vec2 at) { return vec3((at * 2.0 - 1.0) * uLensShape.xy, 1.0) * farAt(at); }
+void main() {
+  vec2 at = vPlace * 0.5 + 0.5;
+  vec3 spot = spotAt(at);
+  vec3 right = spotAt(at + vec2(uGrid.x, 0.0)) - spot;
+  vec3 left = spot - spotAt(at - vec2(uGrid.x, 0.0));
+  vec3 up = spotAt(at + vec2(0.0, uGrid.y)) - spot;
+  vec3 down = spot - spotAt(at - vec2(0.0, uGrid.y));
+  vec3 normal = normalize(cross(abs(up.z) < abs(down.z) ? up : down, abs(right.z) < abs(left.z) ? right : left));
+  float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float reach = 0.7;
+  vec2 wide = reach / (spot.z * uLensShape.xy) * 0.5;
+  wide = min(wide, vec2(0.12));
+  float shut = 0.0;
+  for (int i = 0; i < 12; i++) {
+    float part = (float(i) + 0.5) / 12.0;
+    float angle = turn + float(i) * 2.399963;
+    vec3 way = spotAt(at + vec2(cos(angle), sin(angle)) * wide * sqrt(part)) - spot;
+    float gap = dot(way, way);
+    shut += max(0.0, dot(way, normal) - 0.015 - spot.z * 0.0012) / (gap + 0.02) * smoothstep(reach * reach, 0.0, gap);
+  }
+  color = vec4(clamp(1.0 - shut * 0.16, 0.0, 1.0), spot.z, 0.0, 1.0);
+}
+"
+
+const GLEAM_FRAGMENT: str = "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform highp sampler2D uFrom;
+uniform vec2 uGrid;
+uniform float uFloor;
+out vec4 color;
+void main() {
+  vec2 at = vPlace * 0.5 + 0.5;
+  vec3 sum = vec3(0.0);
+  float weight = 0.0;
+  for (int i = -6; i <= 6; i++) {
+    float share = exp(-float(i * i) / 14.0);
+    vec3 seen = min(texture(uFrom, at + uGrid * float(i)).rgb, vec3(24.0));
+    float bright = max(seen.r, max(seen.g, seen.b));
+    sum += seen * smoothstep(uFloor, uFloor * 2.0 + 0.0001, bright + 0.0001) * share;
+    weight += share;
+  }
+  color = vec4(sum / weight, 1.0);
+}
+"
+
+const FILMED: str = "vec3 filmed(vec3 light) {
+  mat3 toFilm = mat3(0.842479, 0.0784336, 0.0792237, 0.0423303, 0.878469, 0.0791661, 0.0423757, 0.0784336, 0.879142);
+  mat3 back = mat3(1.19688, -0.0980209, -0.0990297, -0.0528969, 1.1519, -0.0989612, -0.0529716, -0.0980435, 1.15107);
+  vec3 value = clamp((log2(max(toFilm * light, 1e-6)) + 12.47393) / 16.5, 0.0, 1.0);
+  vec3 squared = value * value;
+  vec3 fourth = squared * squared;
+  value = 15.5 * fourth * squared - 40.14 * fourth * value + 31.96 * fourth - 6.868 * squared * value + 0.4298 * squared + 0.1191 * value - 0.00232;
+  float grey = dot(value, vec3(0.2126, 0.7152, 0.0722));
+  value = pow(max(value, 0.0), vec3(1.16));
+  value = grey + (value - grey) * 1.34;
+  return clamp(back * value, 0.0, 1.0);
+}
+"
+
+fn develop_fragment() -> str {
+    "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform highp sampler2D uSeen;
+uniform highp sampler2D uCrevices;
+uniform highp sampler2D uGleam;
+uniform vec2 uGrid;
+uniform float uExposure;
+uniform float uNight;
+uniform float uTime;
+out vec4 color;
+float crevice(vec2 at) {
+  vec2 middle = texture(uCrevices, at).rg;
+  float sum = 0.0;
+  float weight = 0.0;
+  for (int x = -2; x <= 1; x++) for (int y = -2; y <= 1; y++) {
+    vec2 near = texture(uCrevices, at + (vec2(x, y) + 0.5) * uGrid * 2.0).rg;
+    float share = 1.0 / (0.02 + abs(near.g - middle.g));
+    sum += near.r * share;
+    weight += share;
+  }
+  return sum / weight;
+}
+$FILMED
+void main() {
+  vec2 at = vPlace * 0.5 + 0.5;
+  vec4 seen = texture(uSeen, at);
+  float open = crevice(at);
+  vec3 dusky = mix(vec3(0.1, 0.05, 0.16), vec3(1.0), open);
+  vec3 light = seen.rgb * mix(vec3(1.0), dusky, seen.a) + texture(uGleam, at).rgb * 0.16;
+  light *= uExposure * (1.0 - 0.2 * pow(length(vPlace * vec2(0.75, 0.85)), 3.0));
+  vec3 tone = filmed(light);
+  float grit = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uTime * 60.0, vec2(0.06711056, 0.00583715)))) - 0.5;
+  color = vec4(tone + grit / 255.0, 1.0);
+}
+"
+}

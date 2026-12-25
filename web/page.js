@@ -1,0 +1,257 @@
+const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost"]
+const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed"]
+const SAMPLES = 4
+
+const canvas = document.querySelector("canvas")
+const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" })
+if (!gl?.getExtension("EXT_color_buffer_float")) {
+  document.querySelector("p").textContent = "This browser cannot draw the yard: it has no WebGL 2 with floating point colours."
+  throw Error("no WebGL 2")
+}
+
+const things = [null]
+const keep = (thing) => things.push(thing) - 1
+const reader = new TextDecoder()
+const writer = new TextEncoder()
+const key = (localStorage.someone ??= crypto.randomUUID())
+let blood
+let yard
+let program
+
+const view = (Kind, at, count) => new Kind(blood.memory.buffer, at >>> 0, count)
+const text = (at, count) => reader.decode(view(Uint8Array, at, count))
+
+function shader(kind, source) {
+  const made = gl.createShader(kind)
+  gl.shaderSource(made, source)
+  gl.compileShader(made)
+  if (!gl.getShaderParameter(made, gl.COMPILE_STATUS)) throw Error(`${gl.getShaderInfoLog(made)}\n${source.split("\n").map((row, i) => `${i + 1} ${row}`).join("\n")}`)
+  return made
+}
+
+function attribute(mesh, place, data, size, kind, isShare) {
+  gl.bindVertexArray(things[mesh].array)
+  things[mesh].buffers[place] ??= gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, things[mesh].buffers[place])
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(place)
+  gl.vertexAttribPointer(place, size, kind, isShare, 0, 0)
+}
+
+function texture(format, width, height, filter) {
+  const made = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, made)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height)
+  for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, name, value)
+  return { made, kind: gl.TEXTURE_2D }
+}
+
+function framebuffer(attachments) {
+  const frame = gl.createFramebuffer()
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+  for (const [point, { made }] of attachments) gl.framebufferTexture2D(gl.FRAMEBUFFER, point, gl.TEXTURE_2D, made, 0)
+  return frame
+}
+
+function layer(point, format, width, height) {
+  const made = gl.createRenderbuffer()
+  gl.bindRenderbuffer(gl.RENDERBUFFER, made)
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, SAMPLES, format, width, height)
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, made)
+  return made
+}
+
+function placeOf(name) {
+  if (!program.places.has(name)) program.places.set(name, gl.getUniformLocation(program.made, name))
+  return program.places.get(name)
+}
+
+const page = {
+  page_program(vertex, vertexLength, fragment, fragmentLength) {
+    const made = gl.createProgram()
+    gl.attachShader(made, shader(gl.VERTEX_SHADER, text(vertex, vertexLength)))
+    gl.attachShader(made, shader(gl.FRAGMENT_SHADER, text(fragment, fragmentLength)))
+    PLACES.forEach((name, place) => gl.bindAttribLocation(made, place, name))
+    gl.linkProgram(made)
+    if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(made))
+    return keep({ made, places: new Map() })
+  },
+  page_uses(id) {
+    program = things[id]
+    gl.useProgram(program.made)
+  },
+  page_numbers(name, nameLength, at, count, size) {
+    const place = placeOf(text(name, nameLength))
+    const values = view(Float32Array, at, count)
+    if (size === 16) gl.uniformMatrix4fv(place, false, values)
+    else gl[`uniform${size}fv`](place, values)
+  },
+  page_whole: (name, nameLength, value) => gl.uniform1i(placeOf(text(name, nameLength)), value),
+  page_sees(name, nameLength, id, unit) {
+    gl.activeTexture(gl.TEXTURE0 + unit)
+    gl.bindTexture(things[id].kind, things[id].made)
+    gl.uniform1i(placeOf(text(name, nameLength)), unit)
+  },
+  page_mesh: () => keep({ array: gl.createVertexArray(), buffers: [], corners: gl.createBuffer() }),
+  page_bytes: (mesh, place, at, count, size, isShare) => attribute(mesh, place, view(Uint8Array, at, count), size, gl.UNSIGNED_BYTE, isShare === 1),
+  page_signs: (mesh, place, at, count, size) => attribute(mesh, place, view(Int8Array, at, count), size, gl.BYTE, true),
+  page_shorts: (mesh, place, at, count, size) => attribute(mesh, place, view(Int16Array, at, count), size, gl.SHORT, true),
+  page_floats: (mesh, place, at, count, size) => attribute(mesh, place, view(Float32Array, at, count), size, gl.FLOAT, false),
+  page_corners(mesh, at, count) {
+    gl.bindVertexArray(things[mesh].array)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, things[mesh].corners)
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, view(Uint32Array, at, count), gl.STATIC_DRAW)
+  },
+  page_draws(mesh, start, count, blend) {
+    gl[blend ? "enable" : "disable"](gl.BLEND)
+    gl.blendFunc(gl.SRC_ALPHA, blend === 2 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA)
+    gl.depthMask(!blend)
+    gl.bindVertexArray(things[mesh].array)
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4)
+  },
+  page_picture(width, height, layers, at, count) {
+    const made = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, made)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, width, height, layers, 0, gl.RED, gl.UNSIGNED_BYTE, view(Uint8Array, at, count))
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+    return keep({ made, kind: gl.TEXTURE_2D_ARRAY })
+  },
+  page_table() {
+    const made = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, made)
+    for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST)
+    return keep({ made, kind: gl.TEXTURE_2D })
+  },
+  page_table_rows(id, width, at, count) {
+    gl.bindTexture(gl.TEXTURE_2D, things[id].made)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, count / 4 / width, 0, gl.RGBA, gl.FLOAT, view(Float32Array, at, count))
+  },
+  page_shade(size) {
+    const deep = texture(gl.DEPTH_COMPONENT24, size, size, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE)
+    return keep({ ...deep, frame: framebuffer([[gl.DEPTH_ATTACHMENT, deep]]), width: size, height: size, isShade: true })
+  },
+  page_film(width, height) {
+    const frame = framebuffer([])
+    const layers = [layer(gl.COLOR_ATTACHMENT0, gl.RGBA16F, width, height), layer(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24, width, height)]
+    const color = texture(gl.RGBA16F, width, height, gl.LINEAR)
+    const deep = texture(gl.DEPTH_COMPONENT24, width, height, gl.NEAREST)
+    const print = framebuffer([[gl.COLOR_ATTACHMENT0, color], [gl.DEPTH_ATTACHMENT, deep]])
+    const id = keep({ frame, width, height, layers, print, parts: [color, deep] })
+    keep(color)
+    keep(deep)
+    return id
+  },
+  page_sheet(width, height) {
+    const color = texture(gl.RGBA16F, width, height, gl.LINEAR)
+    return keep({ ...color, frame: framebuffer([[gl.COLOR_ATTACHMENT0, color]]), width, height, parts: [color] })
+  },
+  page_develops(id) {
+    const { frame, print, width, height } = things[id]
+    gl.disable(gl.SCISSOR_TEST)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, print)
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+  },
+  page_burns(id) {
+    const { frame, print, layers = [], parts } = things[id]
+    for (const made of [frame, print]) gl.deleteFramebuffer(made)
+    for (const made of layers) gl.deleteRenderbuffer(made)
+    for (const { made } of parts) gl.deleteTexture(made)
+  },
+  page_opens(id, red, green, blue) {
+    const target = things[id] ?? { frame: null, width: canvas.width, height: canvas.height, isShade: false }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.frame)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.viewport(0, 0, target.width, target.height)
+    gl.clearColor(red, green, blue, 1)
+    gl.depthMask(true)
+    gl.depthFunc(gl.LEQUAL)
+    gl.enable(gl.DEPTH_TEST)
+    gl[target.isShade ? "enable" : "disable"](gl.POLYGON_OFFSET_FILL)
+    gl.polygonOffset(2, 4)
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+  },
+  page_frames(x, y, width, height) {
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(x, y, width, height)
+    gl.viewport(x, y, width, height)
+    gl.depthMask(true)
+    gl.clear(gl.DEPTH_BUFFER_BIT)
+  },
+  page_enters(at, count) {
+    localStorage.name = text(at, count)
+    const heard = new EventSource(`hear?key=${key}&name=${encodeURIComponent(localStorage.name)}`)
+    for (const event of ["past", "line", "clock"]) heard.addEventListener(event, ({ data }) => tell(event, 0, 0, 0, data))
+    heard.onerror = () => tell("lost")
+  },
+  page_says: (at, count) => void fetch(`say?key=${key}`, { method: "POST", body: text(at, count) }),
+  page_holds(hand) {
+    if (hand === 2) return void canvas.requestPointerLock()
+    if (document.pointerLockElement) document.exitPointerLock()
+    canvas.style.cursor = hand === 1 ? "pointer" : ""
+  },
+}
+
+function handOver(bytes, use) {
+  const room = Math.max(bytes.length, 1)
+  const at = blood.blood_alloc(room, 16) >>> 0
+  view(Uint8Array, at, bytes.length).set(bytes)
+  const result = use(at, bytes.length)
+  blood.blood_free(at, room)
+  return result
+}
+
+function tell(event, a = 0, b = 0, c = 0, words = "") {
+  handOver(writer.encode(words), (at, count) => blood.happens(yard, EVENTS.indexOf(event), a, b, c, at, count))
+}
+
+function fit() {
+  const sharpness = Math.min(devicePixelRatio, 2)
+  canvas.width = innerWidth * sharpness
+  canvas.height = innerHeight * sharpness
+  tell("size", innerWidth, innerHeight, sharpness)
+}
+
+function frame(now) {
+  tell("frame", now)
+  requestAnimationFrame(frame)
+}
+
+function watchHands() {
+  addEventListener("resize", fit)
+  document.addEventListener("pointerlockchange", () => tell("hold", document.pointerLockElement ? 1 : 0))
+  canvas.addEventListener("pointermove", ({ clientX, clientY, movementX, movementY }) => document.pointerLockElement ? tell("look", movementX, movementY) : tell("move", clientX, clientY))
+  canvas.addEventListener("pointerdown", (event) => {
+    if (!document.pointerLockElement) {
+      canvas.setPointerCapture(event.pointerId)
+      tell("move", event.clientX, event.clientY)
+    }
+    tell("down", event.button)
+  })
+  canvas.addEventListener("pointerup", ({ button }) => tell("up", button))
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault())
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault()
+    tell("wheel", event.deltaY)
+  }, { passive: false })
+  addEventListener("keydown", (event) => {
+    if (!event.repeat || event.code === "Backspace") tell("key", 0, 0, 0, event.code)
+    if (event.key.length < 3 && !event.ctrlKey && !event.metaKey) tell("type", 0, 0, 0, event.key)
+  })
+  addEventListener("keyup", ({ code }) => tell("unkey", 0, 0, 0, code))
+}
+
+const [{ instance }, letters] = await Promise.all([
+  WebAssembly.instantiateStreaming(fetch("game.wasm"), { env: page }),
+  fetch("letters.ttf").then((answer) => answer.arrayBuffer()),
+])
+blood = instance.exports
+blood.__wasm_call_ctors?.()
+const name = writer.encode(localStorage.name ?? "")
+yard = handOver(new Uint8Array(letters), (at, count) => handOver(name, (nameAt, nameCount) => blood.opens(at, count, nameAt, nameCount)))
+fit()
+watchHands()
+requestAnimationFrame(frame)
