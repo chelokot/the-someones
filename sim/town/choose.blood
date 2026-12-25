@@ -11,6 +11,7 @@ pub enum Act {
     Beg { from: Who },
     Work { vow: Vow },
     Visit { spot: Spot },
+    Walk { to: Pos },
     Answer { who: Who, fact: Fact },
     Hurt { who: Who },
     Repay { who: Who },
@@ -68,12 +69,15 @@ pub fn World.scruple(w: World, who: Who, verb: Verb, toward: Who, spot: Spot) ->
     worst * (200 + w.souls[who.n].nature.conscience) / FULL
 }
 
+const TODDLER: u64 = 4
+
 pub fn World.choose(mut w: World, who: Who) -> Act {
     let best = Best { act: .Stay, worth: 40 }
     let hour = w.hour()
     let night = hour >= 22 || hour < 7
     best.weigh(.Sleep, pressure(w.lack(who, .Rest)) + if night { 420 } else { 0 } + pressure(w.lack(who, .Health)) / 2)
     w.choose_food(who, mut best)
+    if w.years(who) < TODDLER { return if best.act is .Eat(item) && w.spot_of(item) == .Some(w.souls[who.n].home) { best.act } else if night { .Sleep } else { .Stay } }
     w.choose_work(who, mut best)
     if !night {
         w.choose_company(who, mut best)
@@ -94,10 +98,11 @@ priv fn World.choose_food(mut w: World, who: Who, mut best: Best) {
     let purse = w.souls[who.n].purse
     for i in 0..w.things.len() {
         let thing = w.things[i]
-        let .Lying(spot) = thing.place else { continue }
-        let relief = w.relief(who, thing.kind)
-        if relief < 20 { continue }
         let item = Item { n: i }
+        let relief = w.relief(who, thing.kind)
+        if thing.place == (Whereabouts.Held { who }) { best.weigh(.Eat { item }, relief + 60) }
+        let .Lying(spot) = thing.place else { continue }
+        if relief < 20 { continue }
         if w.family(thing.owner) == w.family(who) && spot == w.souls[who.n].home {
             best.weigh(.Eat { item }, relief + 30)
             continue
@@ -161,8 +166,17 @@ pub fn World.unpaid(w: World, who: Who, by: Who) -> i64 {
     count
 }
 
+priv fn World.is_idle(w: World, who: Who) -> bool {
+    let doing = w.souls[who.n].doing
+    doing.stage == .Busy && doing.act is .Stay | .Visit(_) | .Wait(_) | .Eat(_) | .Work(_)
+}
+
 priv fn World.choose_company(mut w: World, who: Who, mut best: Best) {
     let lonely = pressure(w.lack(who, .Company)) + pressure(w.lack(who, .Delight)) / 2
+    for other in w.present(w.souls[who.n].at) {
+        let warmth = w.bond(who, other).warmth
+        if other != who && warmth > -250 && w.is_idle(other) { best.weigh(.Talk { who: other }, lonely + warmth / 2 + w.dice.range_i64(0, 120)) }
+    }
     for i in 0..w.sites.len() {
         let spot = Spot { n: i }
         let private = !w.sites[i].sells && spot != w.yard
@@ -236,10 +250,10 @@ priv fn World.choose_wishes(mut w: World, who: Who, mut best: Best) {
             .Hide { .. } => {}
         }
     }
-    if nature.conscience > 380 { return }
+    if nature.conscience > 380 || !w.has(.Promise) { return }
     for belief in w.souls[who.n].beliefs.clone() {
         let .Did { who: doer, fact } = belief.claim else { continue }
-        if doer == who || !w.is_person(doer) || belief.sure < 500 || belief.weight < 200 || w.now - belief.at > HOURS_A_DAY * 20 { continue }
+        if doer == who || !w.is_person(doer) || belief.sure < 500 || belief.weight < 200 || w.now - belief.at > DAY * 20 { continue }
         if w.souls[doer.n].purse < 60 || w.deeds[fact.n].to == .Some(who) || w.family(doer) == w.family(who) { continue }
         if w.breach(fact) < 200 || w.sworn(who, fact) || w.public(fact) { continue }
         best.weigh(.Extort { who: doer, fact }, 420 - nature.conscience + (200 - std.num.min(w.souls[who.n].purse, 200)))
@@ -259,6 +273,7 @@ pub fn World.holds(w: World, vow: Promise) -> bool {
         .Always => true,
         .WhileKept(other) => w.promises[other.n].live && w.promises[other.n].broken <= w.promises[other.n].kept / 4 + 1,
         .WhileUnknown(fact) => !w.public(fact),
+        .UntilKept => vow.kept == 0,
     }
 }
 

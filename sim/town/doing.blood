@@ -1,0 +1,376 @@
+namespace town
+
+pub const MINUTE: u64 = 1000
+pub const HOUR: u64 = 60 * MINUTE
+pub const DAY: u64 = 24 * HOUR
+pub const NEVER: u64 = 1 << 62
+
+const EARSHOT: i64 = 2600
+const APART: i64 = 4500
+const PERSISTENCE: u64 = 4
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Walking, Busy, Listening, Waiting }
+
+pub struct Doing {
+    pub act: Act
+    pub stage: Stage
+    pub since: u64
+    pub until: u64
+    pub lasts: u64
+    pub path: Vec<Pos>
+    pub goal: Spot
+    pub stand: Option<(Spot, u64)>
+    pub with: Option<Who>
+    pub urged: Option<Fact>
+    pub tries: u64
+}
+
+pub fn Doing.nothing(spot: Spot, until: u64) -> Doing {
+    Doing { act: .Stay, stage: .Waiting, since: 0, until, lasts: 0, path: [], goal: spot, stand: .None, with: .None, urged: .None, tries: 0 }
+}
+
+@derive(Copy)
+priv struct Errand { spot: Spot, use_: Use, near: Option<Who>, lasts: u64 }
+
+pub fn World.pace(w: World, who: Who) -> i64 {
+    let years = w.years(who)
+    if years < 6 { 800 } else if years < 12 { 1100 } else if years > 65 { 1000 } else { 1400 }
+}
+
+pub fn World.stands_at(w: World, who: Who, moment: u64) -> Pos {
+    let doing = w.souls[who.n].doing
+    if doing.stage != .Walking { return w.souls[who.n].pos }
+    along(doing.path, (moment - doing.since).to_i64() * w.pace(who) / 1000)
+}
+
+priv fn World.minutes(mut w: World, least: i64, most: i64) -> u64 { w.dice.range_i64(least * MINUTE.to_i64(), most * MINUTE.to_i64()).to_u64() }
+
+priv fn World.errand(mut w: World, who: Who, act: Act) -> Errand {
+    let home = w.souls[who.n].home
+    let here = w.souls[who.n].at
+    match act {
+        .Stay => Errand { spot: home, use_: .Seat, near: .None, lasts: w.minutes(15, 35) },
+        .Sleep => Errand { spot: home, use_: .Bed, near: .None, lasts: w.minutes(50, 70) },
+        .Eat(item) => Errand { spot: w.table_for(who, item), use_: .Seat, near: .None, lasts: w.minutes(12, 22) },
+        .Buy(item) => Errand { spot: w.spot_of(item) ?? here, use_: .Counter, near: .None, lasts: w.minutes(2, 5) },
+        .Wait(spot) => Errand { spot, use_: .Counter, near: .None, lasts: w.minutes(8, 16) },
+        .Steal(item) => Errand { spot: w.spot_of(item) ?? here, use_: .Counter, near: .None, lasts: w.minutes(1, 2) },
+        .Beg(other) => w.meeting(other, 2, 4),
+        .Work(vow) => match w.promises[vow.n].duty {
+            .Work { spot, to, .. } => Errand { spot, use_: .Post, near: .None, lasts: std.num.min(w.minutes(40, 60), to * HOUR - std.num.min(w.now % DAY, to * HOUR - 1)) },
+            .Pay { .. } | .Silence { .. } | .Marriage => Errand { spot: home, use_: .Seat, near: .None, lasts: MINUTE },
+        },
+        .Visit(spot) => Errand { spot, use_: if w.chance(500) { .Seat } else { .Floor }, near: .None, lasts: w.minutes(15, 40) },
+        .Walk(to) => Errand { spot: w.site_at(to), use_: .Floor, near: .None, lasts: 0 },
+        .Answer { who: other, .. } => w.meeting(other, 4, 8),
+        .Hurt(target) => Errand { spot: w.sore_spot(target), use_: .Floor, near: .None, lasts: w.minutes(6, 10) },
+        .Repay(friend) => w.meeting(friend, 2, 5),
+        .Mend { spot, .. } => Errand { spot, use_: .Floor, near: .None, lasts: w.minutes(35, 55) },
+        .Extort { who: other, .. } => w.meeting(other, 4, 7),
+        .Play { spot, .. } => Errand { spot, use_: .Stage, near: .None, lasts: w.minutes(30, 50) },
+        .Teach { who: pupil, .. } => w.meeting(pupil, 40, 60),
+        .Talk(other) => w.meeting(other, 12, 25),
+        .Court(other) => w.meeting(other, 10, 20),
+    }
+}
+
+priv fn World.meeting(mut w: World, other: Who, least: i64, most: i64) -> Errand {
+    Errand { spot: w.souls[other.n].at, use_: .Floor, near: .Some(other), lasts: w.minutes(least, most) }
+}
+
+priv fn World.table_for(w: World, who: Who, item: Item) -> Spot {
+    if !w.is_there(item) { return w.souls[who.n].at }
+    let here = w.souls[who.n].at
+    match w.things[item.n].place {
+        .Lying(spot) => spot,
+        .Held(_) => if w.things[item.n].owner == who && w.sites[here.n].sells && w.free_stand(here, .Seat).is_some() { here } else { w.souls[who.n].home },
+        .Gone => here,
+    }
+}
+
+pub fn World.is_there(w: World, item: Item) -> bool { item.n < w.things.len() && w.things[item.n].place != .Gone }
+
+pub fn World.spot_of(w: World, item: Item) -> Option<Spot> {
+    if item.n < w.things.len() && w.things[item.n].place is .Lying(spot) { .Some(spot) } else { .None }
+}
+
+pub fn World.sore_spot(w: World, target: Who) -> Spot {
+    for i in 0..w.sites.len() {
+        if w.sites[i].owner == target && w.sites[i].sells { return Spot { n: i } }
+    }
+    w.souls[target.n].home
+}
+
+priv fn World.is_taken(w: World, stand: (Spot, u64)) -> bool {
+    for soul in w.souls {
+        if soul.alive && soul.doing.stand == .Some(stand) { return true }
+    }
+    false
+}
+
+priv fn World.free_stand(w: World, spot: Spot, use_: Use) -> Option<u64> {
+    for i in 0..w.sites[spot.n].stands.len() {
+        if w.sites[spot.n].stands[i].use_ == use_ && !w.is_taken((spot, i)) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn World.picks_stand(mut w: World, spot: Spot, use_: Use) -> Option<(Spot, u64)> {
+    for wanted in [use_, .Floor, .Seat] {
+        let free = [i for i in 0..w.sites[spot.n].stands.len() if w.sites[spot.n].stands[i].use_ == wanted && !w.is_taken((spot, i))]
+        if free.is_empty() { continue }
+        let i = if wanted is .Post | .Counter | .Bed { free[0] } else { free[w.dice.below(free.len())] }
+        return .Some((spot, i))
+    }
+    .None
+}
+
+pub fn World.begins(mut w: World, who: Who, act: Act, urged: Option<Fact>) { w.sets_out(who, act, urged, 0) }
+
+priv fn World.sets_out(mut w: World, who: Who, act: Act, urged: Option<Fact>, tries: u64) {
+    let from = w.steps_off(who)
+    let errand = w.errand(who, act)
+    let held = w.souls[who.n].doing.stand
+    w.souls[who.n].doing.stand = .None
+    let stand: Option<(Spot, u64)> = if errand.near.is_some() || act is .Walk(_) {
+        .None
+    } else if held is .Some(old) && old.0 == errand.spot && w.souls[who.n].doing.stage != .Walking && w.sites[old.0.n].stands[old.1].use_ == errand.use_ {
+        held
+    } else {
+        w.picks_stand(errand.spot, errand.use_)
+    }
+    let stays = stand.is_some() && stand == held && w.souls[who.n].doing.stage != .Walking
+    w.souls[who.n].doing = Doing {
+        act, stage: .Walking, since: w.now, until: w.now, lasts: errand.lasts, path: if stays { [w.souls[who.n].pos] } else { from },
+        goal: errand.spot, stand, with: errand.near, urged, tries,
+    }
+    if stays || errand.near is .Some(other) && w.is_near(who, other) {
+        w.sets_to(who)
+        return
+    }
+    w.souls[who.n].asleep = false
+    w.walks_on(who)
+}
+
+priv fn World.steps_off(w: World, who: Who) -> Vec<Pos> {
+    let doing = w.souls[who.n].doing
+    let here = w.stands_at(who, w.now)
+    if doing.stage != .Walking && doing.stand is .Some(stand) && w.sites[stand.0.n].stands[stand.1].from != here { return [here, w.sites[stand.0.n].stands[stand.1].from] }
+    [here]
+}
+
+priv fn World.walks_on(mut w: World, who: Who) {
+    let doing = w.souls[who.n].doing
+    let path = doing.path.clone()
+    let at = w.souls[who.n].at
+    let goal = doing.goal
+    let ends: Vec<Pos> = if at != goal {
+        [if at == w.yard { w.sites[goal.n].door } else { w.sites[at.n].door }]
+    } else if doing.act is .Walk(to) {
+        [w.ground.nearest_open(to)]
+    } else if doing.with is .Some(other) {
+        [w.beside(who, other)]
+    } else if doing.stand is .Some(stand) {
+        let place = w.sites[stand.0.n].stands[stand.1]
+        if place.from == place.at { [place.at] } else { [place.from, place.at] }
+    } else {
+        [path[path.len() - 1]]
+    }
+    let start = path[path.len() - 1]
+    if w.ground.route(start, ends[0]) is .Some(route) {
+        for i in 1..route.len() { path.push(route[i]) }
+        if ends.len() > 1 { path.push(ends[1]) }
+    }
+    let takes = (length_of(path) * 1000 / w.pace(who)).to_u64()
+    w.souls[who.n].pos = path[0]
+    w.souls[who.n].doing.path = path
+    w.souls[who.n].doing.since = w.now
+    w.souls[who.n].doing.until = w.now + takes
+}
+
+priv fn World.beside(w: World, who: Who, other: Who) -> Pos {
+    let mine = w.stands_at(who, w.now)
+    let theirs = w.stands_at(other, w.now)
+    let best = w.ground.nearest_open(theirs)
+    let least: i64 = std.i64.MAX
+    for step in [Pos { x: 900, z: 0 }, Pos { x: -900, z: 0 }, Pos { x: 0, z: 900 }, Pos { x: 0, z: -900 }, Pos { x: 1500, z: 0 }, Pos { x: -1500, z: 0 }, Pos { x: 0, z: 1500 }, Pos { x: 0, z: -1500 }] {
+        let place = Pos { x: theirs.x + step.x, z: theirs.z + step.z }
+        if !w.ground.is_open(place) || w.site_at(place) != w.souls[other.n].at { continue }
+        let gap = mine.gap(place) + theirs.gap(place)
+        if gap < least {
+            best = place
+            least = gap
+        }
+    }
+    best
+}
+
+priv fn World.is_near(w: World, who: Who, other: Who) -> bool {
+    w.souls[who.n].at == w.souls[other.n].at && w.stands_at(who, w.now).gap(w.stands_at(other, w.now)) <= EARSHOT
+}
+
+priv fn World.arrives(mut w: World, who: Who) {
+    let doing = w.souls[who.n].doing
+    let end = doing.path[doing.path.len() - 1]
+    let goal = doing.goal
+    let at = w.souls[who.n].at
+    w.souls[who.n].pos = end
+    if at == goal {
+        w.sets_to(who)
+        return
+    }
+    w.souls[who.n].at = if at == w.yard { goal } else { w.yard }
+    if at == w.yard { w.brings_in(who) }
+    w.souls[who.n].doing.path = [end]
+    w.walks_on(who)
+}
+
+priv fn World.brings_in(mut w: World, who: Who) {
+    for rule in w.spreads.clone() {
+        let slot = rule.which.slot()
+        if rule.touch > 0 { w.stain(who, rule.which, w.sites[w.yard.n].traits[slot] / 3, w.sites[w.yard.n].traits_because[slot]) }
+    }
+}
+
+priv fn World.sets_to(mut w: World, who: Who) {
+    let doing = w.souls[who.n].doing
+    let act = doing.act
+    let company = doing.with
+    let tries = doing.tries + 1
+    let urged = doing.urged
+    let ends = w.now + doing.lasts
+    if company is .Some(other) && !(w.is_near(who, other) && w.holds_ear(other, who, ends)) {
+        if tries < PERSISTENCE && w.is_person(other) && !w.souls[other.n].asleep && !w.is_near(who, other) { w.sets_out(who, act, urged, tries) } else { w.gives_up(who) }
+        return
+    }
+    match act {
+        .Work(vow) => { w.promises[vow.n].done = true }
+        .Eat(item) => if !w.is_there(item) {
+            w.gives_up(who)
+            return
+        },
+        .Buy(item) | .Steal(item) => if w.spot_of(item) is .None {
+            w.gives_up(who)
+            return
+        },
+        .Stay | .Sleep | .Wait(_) | .Beg(_) | .Visit(_) | .Walk(_) | .Answer { .. } | .Hurt(_) | .Repay(_) | .Mend { .. } => {}
+        .Extort { .. } | .Play { .. } | .Teach { .. } | .Talk(_) | .Court(_) => {}
+    }
+    w.souls[who.n].asleep = act is .Sleep
+    w.souls[who.n].doing.path = []
+    w.souls[who.n].doing.stage = .Busy
+    w.souls[who.n].doing.since = w.now
+    w.souls[who.n].doing.until = ends
+}
+
+priv fn World.holds_ear(mut w: World, other: Who, who: Who, until: u64) -> bool {
+    if w.souls[other.n].asleep || !w.is_person(other) { return false }
+    let doing = w.souls[other.n].doing
+    match doing.stage {
+        .Waiting => return true,
+        .Listening => return false,
+        .Walking => if doing.urged.is_some() || w.souls[other.n].possessed { return false },
+        .Busy => match doing.act {
+            .Stay | .Visit(_) | .Wait(_) | .Walk(_) | .Sleep => {}
+            .Eat(_) | .Work(_) | .Buy(_) | .Play { .. } | .Mend { .. } => {
+                w.souls[other.n].doing.until = std.num.max(doing.until, until)
+                w.souls[other.n].doing.with = .Some(who)
+                return true
+            }
+            .Steal(_) | .Beg(_) | .Answer { .. } | .Hurt(_) | .Repay(_) | .Extort { .. } | .Teach { .. } | .Talk(_) | .Court(_) => return false,
+        },
+    }
+    if doing.stage == .Walking {
+        w.souls[other.n].pos = w.stands_at(other, w.now)
+        w.souls[other.n].doing.stand = .None
+        w.souls[other.n].doing.path = []
+    }
+    w.souls[other.n].doing.stage = .Listening
+    w.souls[other.n].doing.since = w.now
+    w.souls[other.n].doing.until = until
+    w.souls[other.n].doing.with = .Some(who)
+    true
+}
+
+priv fn World.gives_up(mut w: World, who: Who) {
+    let spot = w.souls[who.n].at
+    let until = w.now + w.minutes(2, 5)
+    w.souls[who.n].doing.act = .Visit { spot }
+    w.souls[who.n].doing.stage = .Busy
+    w.souls[who.n].doing.path = []
+    w.souls[who.n].doing.with = .None
+    w.souls[who.n].doing.since = w.now
+    w.souls[who.n].doing.until = until
+}
+
+pub fn World.interrupts(mut w: World, who: Who) {
+    w.souls[who.n].pos = w.stands_at(who, w.now)
+    if w.souls[who.n].doing.stage == .Walking { w.souls[who.n].doing.stand = .None }
+    w.waits_until(who, w.now)
+}
+
+pub fn World.waits_until(mut w: World, who: Who, moment: u64) {
+    w.souls[who.n].asleep = false
+    w.souls[who.n].doing.act = .Stay
+    w.souls[who.n].doing.stage = .Waiting
+    w.souls[who.n].doing.path = []
+    w.souls[who.n].doing.with = .None
+    w.souls[who.n].doing.urged = .None
+    w.souls[who.n].doing.since = w.now
+    w.souls[who.n].doing.until = moment
+}
+
+priv fn World.finishes(mut w: World, who: Who) {
+    let doing = w.souls[who.n].doing
+    let act = doing.act
+    let urged = doing.urged
+    let missed = match doing.with {
+        .Some(other) => act.needs_company() && (!w.is_person(other) || w.stands_at(who, w.now).gap(w.stands_at(other, w.now)) > APART),
+        .None => false,
+    }
+    if missed {
+        w.takes_turn(who)
+        return
+    }
+    let before = w.deeds.len()
+    let next = w.perform(who, act)
+    if urged is .Some(because) {
+        for i in before..w.deeds.len() {
+            if w.deeds[i].who == .Some(who) { w.deeds[i].because.push(Because { fact: because, through: .Desire }) }
+        }
+    }
+    if next is .Some(then) { w.begins(who, then, .None) } else { w.takes_turn(who) }
+}
+
+priv fn World.next_to_move(w: World) -> Option<Who> {
+    let soonest = w.pulse
+    let next: Option<Who> = .None
+    for i in 0..w.souls.len() {
+        if w.souls[i].doing.until < soonest && w.is_person(Who { n: i }) {
+            soonest = w.souls[i].doing.until
+            next = .Some(Who { n: i })
+        }
+    }
+    next
+}
+
+pub fn World.lives_until(mut w: World, moment: u64) {
+    while true {
+        let next = w.next_to_move()
+        let when = match next { .Some(who) => w.souls[who.n].doing.until, .None => w.pulse }
+        if when > moment { break }
+        w.now = std.num.max(w.now, when)
+        let .Some(who) = next else {
+            w.pass_hour()
+            w.pulse += HOUR
+            continue
+        }
+        match w.souls[who.n].doing.stage {
+            .Walking => w.arrives(who),
+            .Busy => w.finishes(who),
+            .Listening | .Waiting => w.takes_turn(who),
+        }
+    }
+    w.now = moment
+}

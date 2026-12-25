@@ -1,15 +1,19 @@
 namespace town
 
-const PATIENCE: u64 = 24
+const PATIENCE: u64 = DAY
 const WILLING: i64 = 520
 
 pub fn World.order(mut w: World, who: Who, command: Command) -> Fact {
     let urged = w.record(.None, .Urged, .Some(who), .None, w.souls[who.n].at, [])
     w.souls[who.n].orders.push(Order { command, because: urged })
+    if w.souls[who.n].doing.stage == .Waiting { w.souls[who.n].doing.until = w.now }
     urged
 }
 
-pub fn World.forget_orders(mut w: World, who: Who) { w.souls[who.n].orders.clear() }
+pub fn World.forget_orders(mut w: World, who: Who) {
+    w.souls[who.n].orders.clear()
+    w.interrupts(who)
+}
 
 pub fn World.possess(mut w: World, who: Who, possessed: bool) {
     w.souls[who.n].possessed = possessed
@@ -26,24 +30,18 @@ pub fn World.takes_turn(mut w: World, who: Who) {
         let order = w.souls[who.n].orders[0]
         if w.means(who, order.command) is .Some(act) {
             w.souls[who.n].orders.retain { other => other.because != order.because }
-            if possessed || w.is_willing(who, act, order.because) { w.obeys(who, act, order.because) }
-            return
+            if possessed || w.is_willing(who, act, order.because) {
+                w.begins(who, act, .Some(order.because))
+                return
+            }
         }
     }
     if possessed {
-        w.souls[who.n].asleep = false
+        w.waits_until(who, NEVER)
         return
     }
     let act = w.choose(who)
-    w.perform(who, act)
-}
-
-priv fn World.obeys(mut w: World, who: Who, act: Act, urged: Fact) {
-    let before = w.deeds.len()
-    w.perform(who, act)
-    for i in before..w.deeds.len() {
-        if w.deeds[i].who == .Some(who) { w.deeds[i].because.push(Because { fact: urged, through: .Desire }) }
-    }
+    w.begins(who, act, .None)
 }
 
 priv fn World.means(mut w: World, who: Who, command: Command) -> Option<Act> {
@@ -52,6 +50,7 @@ priv fn World.means(mut w: World, who: Who, command: Command) -> Option<Act> {
         .Eat => w.meal(who),
         .Work => w.shift(who),
         .Go(spot) => .Some(.Visit(spot)),
+        .Walk(to) => .Some(.Walk(to)),
         .Talk(other) => if w.is_person(other) { .Some(.Talk { who: other }) } else { .None },
         .Court(other) => if w.is_person(other) { .Some(.Court { who: other }) } else { .None },
         .Give(other) => if w.is_person(other) && w.souls[who.n].purse >= 20 { .Some(.Repay { who: other }) } else { .None },
@@ -124,7 +123,7 @@ priv fn World.touches(w: World, act: Act) -> Option<(Verb, Who)> {
         .Talk(who) => .Some((.Told, who)),
         .Mend { spot, .. } => .Some((.Mended, w.sites[spot.n].owner)),
         .Work(vow) => .Some((.Worked, w.promises[vow.n].to)),
-        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Extort { .. } | .Play { .. } => .None,
+        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Walk { .. } | .Extort { .. } | .Play { .. } => .None,
     }
 }
 
