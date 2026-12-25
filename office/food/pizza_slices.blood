@@ -1,0 +1,149 @@
+namespace food
+
+const SLICES: u64 = 8
+const HALF_SLICE: f64 = TAU / 16.0
+const PIE_RADIUS: f64 = 0.66
+const RIM_AT: f64 = 0.605
+const RIM_THICK: f64 = 0.05
+const BASE: f64 = 0.03
+const TOPPED: f64 = BASE + 0.02
+const SAUCE: u32 = 0xc8391b
+const BASIL: u32 = 0x3f8f34
+const PALE_BASIL: u32 = 0x7dbb4f
+
+fn polar(angle: f64, away: f64, z: f64) -> (f64, f64, f64) { (angle.sin() * away, angle.cos() * away, z) }
+
+fn wedge(reach: f64, by: f64) -> Vec<(f64, f64)> {
+    let corners: Vec<(f64, f64)> = [(0.0, 0.0)]
+    for i in 0..=8u64 {
+        let angle = HALF_SLICE * (1.0 - share(i, 4))
+        let (x, y, _) = polar(angle, reach + by * (angle * 16.0).cos() + by * 0.6 * (angle * 32.0 + 0.4).cos(), 0.0)
+        corners.push((x, y))
+    }
+    corners
+}
+
+fn salami(mut a: carving.Carver, at: (f64, f64, f64), turn: (f64, f64, f64), size: f64) {
+    a.at(at, turn) { mut a =>
+        a.lathe([(size * 0.96, 0.0), (size, 0.009), (size * 0.93, 0.02), (size * 0.86, 0.017)], FLAT, 0x8a2418, 18, GLAZED)
+        a.lathe([(size * 0.88, 0.017), (size * 0.5, 0.012), (0.0, 0.011)], FLAT, 0xb93a26, 18, GLAZED)
+        for i in 0..9u64 { a.lathe([(0.004 + a.random() * 0.007, 0.0), (0.0, 0.003)], polar(i.to_f64() * 2.4, size * 0.8 * ((i.to_f64() + 0.4) / 9.0).sqrt(), 0.013), 0xe8a48c, 5, GLAZED) }
+    }
+}
+
+fn mushroom(mut a: carving.Carver, at: (f64, f64, f64), turn: (f64, f64, f64), size: f64) {
+    let cap = [((share(i, 8) * PI).cos() * size, 0.01 + (share(i, 8) * PI).sin() * size * 0.72) for i in 0..=8u64]
+    let stem = [(x * size, y * size) for (x, y) in [(-0.72f64, -0.12f64), (-0.27, -0.04), (-0.3, -0.75), (0.3, -0.75), (0.27, -0.04), (0.72, -0.12)]]
+    a.at(at, turn) { mut a =>
+        a.plate(carving.joined(cap, stem), 0.016, FLAT, 0xeadcc0, .{ bevel: 0.003, ..GLOSS })
+        a.tube([(x, y, 0.009) for (x, y) in cap], 0.0085, 0xa9774c, 5, GLOSS)
+        for side in SIDES { a.tube([(side * size * 0.76, 0.0, 0.017), (side * size * 0.5, size * 0.2, 0.018), (side * size * 0.12, size * 0.1, 0.017)], 0.0055, 0x8d6b4c, 4) }
+    }
+}
+
+fn olive(mut a: carving.Carver, at: (f64, f64, f64), turn: (f64, f64, f64)) { a.at(at, turn) { mut a => a.ring(0.03, 0.0165, (0.0, 0.0, 0.012), 0x2d2a33, 12, 5) } }
+
+fn basil(mut a: carving.Carver, at: (f64, f64, f64), turn: (f64, f64, f64), size: f64) {
+    let rows = [[basil_spot(side, t, size) for side in [-1.0f64, -0.55, 0.0, 0.55, 1.0]] for t in [0.0f64, 0.2, 0.45, 0.75, 1.0]]
+    a.at(at, turn) { mut a =>
+        a.sheet(rows, (0.0, size / 2.0, -1000.0), 80.0) { _, column => carving.Skin { color: carving.blend(BASIL, PALE_BASIL, if column == 1 || column == 2 { 0.45 } else { 0.0 }), look: .Gloss } }
+        a.tube([(0.0, 0.0, 0.02), (0.0, size * 0.5, 0.058), (0.0, size * 0.96, 0.012)], 0.004, PALE_BASIL, 4, GLOSS)
+    }
+}
+
+fn basil_spot(side: f64, t: f64, size: f64) -> (f64, f64, f64) {
+    let wide = size * 0.47 * (PI * (t * 0.9 + 0.08).min(0.97)).sin().pow(0.8)
+    (side * wide, t * size, 0.04 * (t * PI).sin() + 0.02 * (side * 2.6).cos() - 0.012 * side * side)
+}
+
+fn mozzarella(mut a: carving.Carver, at: (f64, f64, f64), size: f64) { a.ball(size, at, WHITE, 2, stretch: (1.15, 1.0, 0.42), rough: .Some(0.12), look: .Paint) }
+
+fn crust_slice(mut a: carving.Carver) {
+    a.plate(wedge(RIM_AT + 0.01, 0.0), BASE, FLAT, WHITE, look: .Paint)
+    let rows = [[crust_spot(HALF_SLICE * (share(i, 6) - 1.0), share(k, 10) * TAU) for k in 0..=10] for i in 0..=12u64]
+    let dice = a.dice
+    a.sheet(rows, (0.0, RIM_AT, 0.035), 70.0) { row, column =>
+        let baked = 0.55 * dice.roll().pow(5.0) + if column < 5 { 0.12 } else { 0.0 } + if row % 5 == 2 && column == 2 { 0.35 } else { 0.0 }
+        carving.Skin { color: carving.blend(WHITE, 0xb0763c, baked), look: .Paint }
+    }
+}
+
+fn crust_spot(angle: f64, lift: f64) -> (f64, f64, f64) {
+    let thick = RIM_THICK * (1.0 + 0.16 * (angle * 24.0 + 0.8).cos() + 0.1 * (angle * 40.0).cos())
+    polar(angle, RIM_AT + lift.cos() * thick * 1.05, (thick * 0.72 + lift.sin() * thick).max(0.0))
+}
+
+fn sauce_slice(mut a: carving.Carver) {
+    a.plate(wedge(0.545, 0.012), 0.009, (0.0, 0.0, BASE), SAUCE, .{ bevel: 0.002, ..GLOSS })
+    for (angle, away, size) in [(0.1f64, 0.5f64, 0.018f64), (-0.2, 0.36, 0.013), (0.22, 0.44, 0.011), (0.0, 0.24, 0.012)] { a.ball(size, polar(angle, away, BASE + 0.008), 0xdd5426, 1, .{ stretch: (1.4, 1.0, 0.5), ..GLOSS }) }
+}
+
+fn cheese_slice(mut a: carving.Carver) {
+    for (angle, away, size) in [(0.02f64, 0.44f64, 0.1f64), (-0.25, 0.3, 0.062), (0.26, 0.32, 0.055), (0.0, 0.17, 0.05), (-0.3, 0.5, 0.045), (0.31, 0.49, 0.052)] { mozzarella(mut a, polar(angle, away, TOPPED - 0.008), size) }
+}
+
+fn salami_slice(mut a: carving.Carver) {
+    salami(mut a, polar(0.03, 0.43, TOPPED + 0.022), (0.1, -0.08, 0.0), 0.1)
+    salami(mut a, polar(-0.16, 0.23, TOPPED + 0.018), (-0.06, 0.1, 1.0), 0.07)
+}
+
+fn mushroom_slice(mut a: carving.Carver) {
+    mushroom(mut a, polar(0.24, 0.47, TOPPED + 0.036), (0.16, 0.1, 0.7), 0.08)
+    mushroom(mut a, polar(-0.2, 0.33, TOPPED + 0.036), (-0.12, 0.14, 2.6), 0.07)
+}
+
+fn olive_slice(mut a: carving.Carver) {
+    for (angle, away, lean) in [(-0.27f64, 0.5f64, 0.2f64), (0.05, 0.31, -0.25), (0.27, 0.36, 0.3), (0.13, 0.54, -0.1)] { olive(mut a, polar(angle, away, TOPPED + 0.03), (lean, lean * 0.7, 0.0)) }
+}
+
+fn basil_slice(mut a: carving.Carver) {
+    basil(mut a, polar(-0.12, 0.33, TOPPED + 0.045), (0.0, 0.0, 0.7), 0.19)
+    basil(mut a, polar(0.02, 0.33, TOPPED + 0.045), (0.0, 0.0, -1.1), 0.13)
+}
+
+fn dough_ball(mut a: carving.Carver) { a.ball(0.3, (0.0, 0.0, 0.17), WHITE, 3, stretch: (1.0, 1.0, 0.66), rough: .Some(0.05), look: .Paint) }
+
+fn thrown_dough(mut a: carving.Carver) {
+    for lift in [1.0f64, -1.0] {
+        let face = [[thrown_spot(share(i, 24) * TAU, share(ring, 6), lift) for i in 0..=24] for ring in 0..=6u64]
+        a.sheet(face, (0.0, 0.0, lift * -1000.0), 80.0) { ring, _ => carving.Skin { color: carving.blend(WHITE, 0xe4cfa8, if ring < 3 { 0.35 } else { 0.0 }), look: .Paint } }
+    }
+}
+
+fn thrown_spot(angle: f64, out: f64, lift: f64) -> (f64, f64, f64) {
+    let thick = if out == 1.0 { 0.0 } else { lift * (0.012 + 0.02 * out.pow(6.0)) }
+    let sag = -0.2 * out.pow(2.2) + 0.075 * out.pow(3.0) * (angle * 2.0).cos() + 0.03 * out.pow(4.0) * (angle * 5.0).sin()
+    on_circle(angle, (out * PIE_RADIUS * (1.0 + 0.04 * (angle * 3.0).cos())).max(0.001), thick + sag)
+}
+
+fn tub(mut a: carving.Carver) {
+    a.lathe([(0.24, 0.0), (0.26, 0.02), (0.4, 0.16), (0.44, 0.3), (0.455, 0.315), (0.44, 0.325), (0.425, 0.31)], FLAT, MILK, 32, GLAZED)
+    a.lathe([(0.425, 4.31), (0.38, 4.17), (0.0, 4.15)], (0.0, 0.0, -4.0), 0xe6d6b6, 32, GLAZED)
+    a.lathe([(0.412, 0.19), (0.429, 0.222)], FLAT, FERN, 32, GLAZED)
+}
+
+fn tub_sauce(mut a: carving.Carver) {
+    a.lathe([(0.42, 0.27), (0.3, 0.283), (0.16, 0.276), (0.0, 0.29)], FLAT, SAUCE, 26, GLAZED)
+    for i in 0..9u64 { a.ball(0.025, on_circle(i.to_f64() * 2.4, 0.1 * i.to_f64().sqrt(), 0.28), 0xe0562a, 1, .{ stretch: (1.3, 1.0, 0.5), ..GLOSS }) }
+    a.lathe([(0.075, 0.0), (0.09, 0.03), (0.07, 0.055), (0.0, 0.06)], (0.1, 0.05, 0.27), carving.TIN, 14, open: true, look: .Chrome)
+    a.tube([(0.12, 0.07, 0.3), (0.26, 0.17, 0.5), (0.46, 0.32, 0.78)], 0.018, carving.TIN, 6, look: .Chrome)
+}
+
+fn mozzarella_ball(mut a: carving.Carver) { mozzarella(mut a, FLAT, 0.095) }
+
+fn salami_round(mut a: carving.Carver) { salami(mut a, FLAT, FLAT, 0.11) }
+
+fn mushroom_cut(mut a: carving.Carver) { mushroom(mut a, FLAT, FLAT, 0.1) }
+
+fn olive_ring(mut a: carving.Carver) { olive(mut a, FLAT, FLAT) }
+
+fn basil_pot(mut a: carving.Carver) {
+    a.lathe([(0.27, 0.0), (0.35, 0.34), (0.4, 0.34), (0.41, 0.46), (0.36, 0.46), (0.34, 0.4), (0.0, 0.4)], FLAT, 0xc8683f, 20, open: true, smooth: .Some(40.0))
+    a.lathe([(0.345, 0.41), (0.0, 0.43)], FLAT, 0x4a3226, 14, open: true)
+    for i in 0..46u64 {
+        let (turn, up) = (i.to_f64() * 2.4, share(i, 45))
+        let away = 0.24 * (1.0 - up * 0.9).sqrt()
+        basil(mut a, (-turn.sin() * away, turn.cos() * away, 0.5 + up * 0.4), (0.15 + up * 0.45, 0.0, turn), 0.2 + (1.0 - up) * 0.06)
+    }
+    for i in 0..6u64 { a.tube([on_circle(i.to_f64(), 0.08, 0.4), on_circle(i.to_f64(), 0.16, 0.8)], 0.012, a.any(carving.LEAVES), 4) }
+}

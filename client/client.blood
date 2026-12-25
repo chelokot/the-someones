@@ -37,6 +37,8 @@ pub struct Client {
     hand: stage.Hand
     strides: Option<f64>
     stepped: f64
+    pace: Pace
+    sharpness: f64
 }
 
 pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
@@ -47,7 +49,7 @@ pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
     Client {
         table, me: lobby.HOST, name: name.clone(), is_known: !name.is_empty(), is_here: false, later: [], heard: 0.0, clock: SHOWROOM_FROM.to_f64(), drawn: 0.0,
         art: Art.new(), paper: Paper.new(letters), scene, folk: Folk { bodies: [], rows: [] }, camera: Camera.new(), screen: Screen.new(),
-        picked: .None, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0,
+        picked: .None, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0,
     }
 }
 
@@ -75,6 +77,7 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
             if !c.is_known && c.name.len() + text.len() <= LONGEST_NAME { c.name.push(text) }
         }
         .Lost => { c.screen.hail = "The yard is out of reach, trying again" }
+        .Steady => { c.pace.is_steady = true }
     }
 }
 
@@ -84,7 +87,8 @@ fn Client.fits(mut c: Client, width: f64, height: f64, sharpness: f64) needs { s
     c.paper.width = width
     c.paper.height = height
     c.paper.rem = held(height / ROWS_IN_SIGHT, 13.0, 30.0)
-    c.art.fits(width * sharpness, height * sharpness)
+    c.sharpness = sharpness
+    c.art.fits(width * sharpness * c.pace.share, height * sharpness * c.pace.share)
 }
 
 fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
@@ -150,6 +154,7 @@ fn Client.lives(mut c: Client, dt_ms: f64) -> f64 {
 }
 
 fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
+    if c.pace.counts(now - c.drawn, now) { c.fits(c.camera.width, c.camera.height, c.sharpness) }
     let dt_ms = (now - c.drawn).min(250.0)
     c.drawn = now
     let dt = dt_ms / 1000.0
@@ -166,8 +171,11 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     c.paper.clears()
     if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now }) } else { c.paper.welcomes(c.name, now) }
     stage.Stage.table_rows(c.art.table, people.ROW_TEXELS.to_u32(), c.folk.rows)
+    stage.Stage.begins("portraits")
     c.art.takes_portraits(c.scene, c.folk, c.paper.faces, now / 1000.0)
-    c.art.paints(c.scene, c.folk, c.camera, c.table.lobby.town.now, now / 1000.0, Marks { picked: c.picked, inside: c.inside })
+    let watched = if c.picked is .Some(who) && c.inside.is_none() { c.folk.spot(who) } else { Option<Point>.None }
+    let shot = Shot.new(c.camera, watched, c.table.lobby.town.now, now / 1000.0)
+    c.art.paints(mut c.scene, c.folk, shot, c.table.lobby.town.now, Marks { picked: c.picked, inside: c.inside })
     c.paper.lands(c.art.faces)
     c.reaches_out()
 }

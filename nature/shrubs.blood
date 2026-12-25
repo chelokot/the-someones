@@ -1,0 +1,125 @@
+namespace nature
+
+const TERRACOTTA: u32 = 0xb9ae9c
+const BLOOM_LAYERS: [u8; 3] = [CORE, TWIGS, TRIM]
+
+@derive(Copy) struct Bloom { low: u32, high: u32, size: f64, count: u64 }
+
+@derive(Copy) struct ShrubForm { seed: u64, foliage: Foliage, stem: u32, spread: f64, height: f64, size: f64, count: u64, bloom: Option<Bloom> = .None }
+
+fn Seedling.blooms(mut s: Seedling, masses: [Mass], bloom: Bloom, mut dice: carving.Dice) {
+    for i in 0..bloom.count {
+        let mass = masses[i % masses.len()]
+        let turn = dice.roll() * TURN
+        let up = mix(0.1, 0.95, dice.roll())
+        let out = (1.0 - up * up).sqrt()
+        let (east, south) = (turn.cos() * out, turn.sin() * out)
+        s.leaf(Leaf {
+            layer: BLOOM_LAYERS[i % 3], kind: PETAL, size: size_step(bloom.size),
+            at: (mass.middle.0 + east * mass.radius.0 * 1.06, mass.middle.1 + up * mass.radius.1 * 1.08, mass.middle.2 + south * mass.radius.2 * 1.06),
+            facing: (east * 100.0, 60.0 + up * 60.0, south * 100.0), color: blend(bloom.low, bloom.high, up * 0.7 + dice.roll() * 0.3), flex: 0.5,
+        })
+    }
+}
+
+fn ShrubForm.grows(form: ShrubForm) -> Seedling {
+    let s = Seedling.new()
+    let dice = carving.Dice.new(form.seed)
+    let masses: Vec<Mass> = []
+    for i in 0..form.count {
+        let is_crown = i % 3 == 2
+        let turn = i.to_f64() * 2.4 + dice.roll() * 0.5
+        let out = form.spread * if is_crown { 0.35 } else { mix(0.75, 1.05, dice.roll()) }
+        let r = form.size * mix(0.8, 1.15, dice.roll())
+        let up = form.height * if is_crown { mix(0.68, 0.8, dice.roll()) } else { mix(0.4, 0.58, dice.roll()) }
+        masses.push(Mass { middle: (turn.cos() * out, up, turn.sin() * out), radius: (r, r * 0.8, r) })
+    }
+    s.wears(SMOOTH)
+    for mass in masses {
+        let (x, y, z) = mass.middle
+        let turn = z.atan2(x) + (dice.roll() - 0.5) * 0.7
+        s.core.tube([(turn.cos() * 0.07, -0.05, turn.sin() * 0.07), (x * 0.42, y * 0.52, z * 0.42), mass.middle], [0.026, 0.019, 0.009], 5, { _, side => blend(form.stem, DARK_BARK, (side % 2).to_f64() * 0.12) }, { ring => ring.to_f64() * 0.2 })
+    }
+    s.clothes(masses, form.foliage, mut dice)
+    if form.bloom is .Some(bloom) { s.blooms(masses, bloom, mut dice) }
+    s
+}
+
+fn Seedling.clips(mut s: Seedling, count: u64, mut dice: carving.Dice, reach: ((f64, f64, f64), f64) -> (f64, f64, f64) from { reach }) {
+    for i in 0..count {
+        let up = 1.0 - 1.86 * (i.to_f64() + 0.5) / count.to_f64()
+        let flat = (1.0 - up * up).sqrt()
+        let (east, south) = ((i.to_f64() * GOLDEN).cos() * flat, (i.to_f64() * GOLDEN).sin() * flat)
+        let at = reach((east, up, south), dice.roll())
+        s.leaf(Leaf {
+            layer: LAYERS[i % 4], kind: OVAL, size: size_step(0.14), at, facing: (east * 115.0, 20.0 + up * 105.0, south * 115.0),
+            color: shade_at(MOSS, 0.5 + 0.36 * up + (dice.roll() - 0.5) * 0.26), flex: 0.25,
+        })
+    }
+}
+
+fn to_edge(way: (f64, f64, f64)) -> f64 { 1.0 / (way.0.abs().pow(6.0) + way.1.abs().pow(6.0) + way.2.abs().pow(6.0)).pow(1.0 / 6.0) }
+
+fn mossy(up: f64) -> u32 { blend(MOSS[0], MOSS[1], up * 0.7) }
+
+fn to_ball(_: (f64, f64, f64)) -> f64 { 1.0 }
+
+fn to_cone(way: (f64, f64, f64)) -> f64 { (1.0 / (way.0.hypot(way.2) * 2.0 + way.1).max(0.7)).min(1.0 / (-way.1).max(0.001)) }
+
+fn boxwood(half: (f64, f64, f64), count: u64, shape: ((f64, f64, f64)) -> f64) -> Seedling {
+    let s = Seedling.new()
+    let dice = carving.Dice.new(count)
+    let middle = (0.0f64, half.1 + 0.02, 0.0f64)
+    s.wears(SMOOTH)
+    for share in [-0.75f64, -0.25, 0.25, 0.75] {
+        let x = share * (half.0 - half.2) * 1.6
+        s.core.tube([(x, -0.05, 0.0), (x + 0.05, half.1, 0.04)], [0.025, 0.018], 5, { _, _ => 0x5b4a3c }, { _ => 0.0 })
+    }
+    s.wears(0)
+    s.clips(count, mut dice) { way, roll =>
+        let reach = shape(way) * mix(0.94, 1.02, roll)
+        (way.0 * half.0 * reach, middle.1 + way.1 * half.1 * reach, way.2 * half.2 * reach)
+    }
+    s.core.dome(middle, (half.0 * 0.9, half.1 * 0.92, half.2 * 0.88), 6, 12, -1.0, 0.0, mossy, shape)
+    s.masses.push(Mass { middle, radius: half })
+    s
+}
+
+fn clipped(name: str) -> Option<Seedling> {
+    .Some(match name {
+        "hedge" => boxwood((0.8, 0.4, 0.3), 250, to_edge),
+        "hedge_tall" => boxwood((0.8, 0.85, 0.34), 430, to_edge),
+        "box_edge" => boxwood((0.6, 0.17, 0.16), 90, to_edge),
+        "box_ball" => boxwood((0.42, 0.4, 0.42), 170, to_ball),
+        "box_cone" => boxwood((0.44, 0.75, 0.44), 260, to_cone),
+        "topiary" => topiary(),
+        _ => return .None,
+    })
+}
+
+fn topiary() -> Seedling {
+    let s = Seedling.new()
+    let dice = carving.Dice.new(9)
+    s.core.tube([(0.0, y, 0.0) for y in [0.0f64, 0.03, 0.42, 0.44, 0.5]], [0.21, 0.23, 0.3, 0.33, 0.33], 14, { _, _ => TERRACOTTA }, { _ => 0.0 })
+    s.core.tube([(0.0, 0.45, 0.0), (0.0, 0.451, 0.0)], [0.32, 0.01], 14, { _, _ => SOIL }, { _ => 0.0 })
+    s.wears(SMOOTH)
+    s.core.tube([(0.0, 0.44, 0.0), (0.012, 0.7, 0.01), (0.0, 1.0, 0.0)], [0.036, 0.028, 0.03], 7, { _, _ => 0x6a5747 }, { _ => 0.0 })
+    s.wears(0)
+    let middle: (f64, f64, f64) = (0.0, 1.22, 0.0)
+    s.core.dome(middle, (0.36, 0.36, 0.36), 6, 10, -1.0, 0.0, mossy, { _ => 1.0 })
+    s.clips(170, mut dice) { way, roll => along(middle, way, mix(0.36, 0.42, roll)) }
+    s.masses.push(Mass { middle, radius: (0.36, 0.36, 0.36) })
+    s
+}
+
+fn shrub(name: str) -> Option<ShrubForm> {
+    .Some(match name {
+        "bush_a" => ShrubForm { seed: 11, stem: 0x6b5545, spread: 0.46, height: 0.95, size: 0.33, count: 8, foliage: Foliage { shades: OAK, kind: OVAL, size: 0.17, cover: 2.0, flex: 0.6 } },
+        "hydrangea" => ShrubForm {
+            seed: 29, stem: 0x7a6a50, spread: 0.42, height: 0.85, size: 0.32, count: 7, foliage: Foliage { shades: LINDEN, kind: OVAL, size: 0.2, cover: 1.7, flex: 0.5 },
+            bloom: .Some(Bloom { low: 0x7f8fd0, high: 0xd9dcf5, size: 0.15, count: 30 }),
+        },
+        "dogwood" => ShrubForm { seed: 41, stem: 0xa8402f, spread: 0.5, height: 1.55, size: 0.36, count: 9, foliage: Foliage { shades: PLANE_GREEN, kind: OVAL, size: 0.2, cover: 1.6, flex: 0.85 } },
+        _ => return .None,
+    })
+}

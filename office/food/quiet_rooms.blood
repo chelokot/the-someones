@@ -1,0 +1,142 @@
+namespace food
+
+const TIN_TINTS: [u32; 5] = [0x4d6b46, 0x8c3f38, 0xc99a45, 0x35507a, 0x2f3340]
+const CABINET_WIDE: f64 = 1.34
+const TABLES_OUT: f64 = -2.95
+const TABLE_ROOM: f64 = 1.75
+const TEA_TOP: f64 = 0.94
+const CUP_WHITE: u32 = 0xe6ddc6
+const WAXES: [u32; 4] = [0xb3352c, 0xe0a52e, 0x2c2a2c, 0x5a7a4a]
+const TANS: [u32; 4] = [0xc99a4e, 0xb9853f, 0xd8ad62, 0xa87336]
+const BOARDS: [f64; 4] = [0.22, 0.66, 1.1, 1.54]
+const CHEESE_COUNTER_OUT: f64 = -2.35
+const CHEESE_TOP: f64 = 0.95
+const FIRST_CUT: f64 = -TAU / 3.0
+
+fn put(model: str, at: (f64, f64, f64), turn: f64 = 0.0) -> Piece { Piece { model: model.clone(), at, turn } }
+
+fn tea_table(across: f64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = [put("low_table", (across, 0.03, TABLES_OUT)), put("teapot", (across + 0.06, 0.39, TABLES_OUT), 0.7)]
+    for side in SIDES {
+        for end in SIDES {
+            pieces.push(put("zabuton", (across + side * 0.32, 0.03, TABLES_OUT + end * 0.62), if end > 0.0 { PI } else { 0.0 }).painted(if side < 0.0 { 0x8c3f38 } else { 0x35507a }))
+            pieces.push(put("tea_cup", (across + side * 0.34, 0.39, TABLES_OUT + end * 0.2)).painted(CUP_WHITE))
+        }
+    }
+    pieces
+}
+
+fn tea_shelves(across: f64, out: f64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = [put("tea_cabinet", (across, 0.0, out))]
+    for (row, height) in carving.numbered([0.14f64, 0.56, 0.98, 1.4]) {
+        for i in 0..5u64 { pieces.push(put("tea_tin", (across + (share(i * 2 + 1, 10) - 0.5) * 1.18, height, out + 0.03), (((i * 7 + row * 3) % 5).to_f64() - 2.0) * 0.09).painted(TIN_TINTS[(i + row * 2) % 5])) }
+    }
+    pieces
+}
+
+fn tatami_floor(room: Room, from: f64) -> Vec<Piece> {
+    let columns = (room.half_width * 2.0 / 0.9).floor().to_u64()
+    let rows = ((from - room.back) / 1.8).floor().to_u64()
+    let wide = room.half_width * 2.0 / columns.to_f64()
+    [.{ size: (wide / 0.9, 1.0, 1.0), ..put("tatami", (((i % columns).to_f64() + 0.5) * wide - room.half_width, 0.0, (from - ((i / columns).to_f64() + 0.5) * 1.8).max(room.back + 0.9))) } for i in 0..columns * rows]
+}
+
+fn tea_house() -> Layout {
+    let room = shop(3.4, -6.8, -1.5)
+    let (side, half) = (room.far_side(), room.half_width)
+    let counter = (side * (half - 1.05), 0.0f64, room.back + 1.62)
+    let alcove = (-side * (half - 0.65), 0.0f64, room.back + 0.23)
+    let basin = (side * (half - 0.75), 0.0f64, room.front - 0.62)
+    let tables = (((side * half - room.door).abs() - 1.05) / TABLE_ROOM).floor().max(1.0).to_u64()
+    let pieces: Vec<Piece> = [
+        put("garden_view", (side * (half - 0.02), 0.0, room.front - 1.85), -side * UP), put("shoji", (side * (half - 0.06), 0.0, room.front - 2.75), -side * UP),
+        put("tea_counter", counter), put("iron_kettle", (counter.0 + side * 0.55, TEA_TOP, counter.2), if side < 0.0 { 0.0 } else { PI }),
+        put("alcove", alcove), put("ikebana", (alcove.0 + side * 0.36, 0.16, alcove.2 - 0.02)),
+        put("water_basin", basin), put("water_spout", (basin.0 + 0.3, 0.62, basin.2)),
+        put("bonsai_stand", (basin.0 - side * 1.05, 0.0, room.front - 0.5)), put("bonsai", (basin.0 - side * 1.05, STAND_TOP, room.front - 0.5)),
+    ]
+    pieces.append_move(tatami_floor(room, room.front - 1.45))
+    for i in 0..((half * 2.0 - 1.35) / CABINET_WIDE).floor().to_u64() { pieces.append_move(tea_shelves(side * (half - (i.to_f64() + 0.5) * CABINET_WIDE), room.back + 0.19)) }
+    for i in 0..4u64 { pieces.push(put("tea_cup", (counter.0 - side * (0.1 + i.to_f64() * 0.11), TEA_TOP, counter.2 + 0.08)).painted(if i % 2 == 1 { TEA_GLAZE } else { CUP_WHITE })) }
+    let spots: Vec<Spot> = [Spot { name: "keeper", at: (counter.0, 0.0, counter.2 - 0.66) }, Spot { name: "order", at: (counter.0, 0.0, counter.2 + 0.66), turn: PI }]
+    for i in 0..tables {
+        let across = side * (half - 0.95 - i.to_f64() * TABLE_ROOM)
+        pieces.append_move(tea_table(across))
+        for x in SIDES { for end in SIDES { spots.push(Spot { name: "seat", at: (across + x * 0.32, 0.12, TABLES_OUT + end * 0.62), turn: if end > 0.0 { PI } else { 0.0 }, posture: .Kneeling }) } }
+    }
+    let hung = [(side * half * 0.4, room.height, out) for out in [TABLES_OUT, counter.2]]
+    for at in hung { pieces.push(put("tea_lantern", at)) }
+    room.furnished("tea", pieces, spots, [light((x, y - 0.7, z), 0xffc98a, 3.0, 8.0) for (x, y, z) in hung])
+}
+
+fn filled_rack(middle: f64, out: f64, nth: u64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = [put("ripening_rack", (middle, 0.0, out))]
+    for (board, height) in carving.numbered(BOARDS) {
+        for spot in 0..4u64 {
+            let (at, pick) = ((middle + (spot.to_f64() - 1.5) * 0.47, height, out), nth * 5 + board * 3 + spot)
+            if board == 0 {
+                pieces.push(put("cloth_drum", at, pick.to_f64()))
+            } else if board == 3 {
+                pieces.push(if pick % 2 == 1 { put("blue_drum", at, pick.to_f64()) } else { put("ash_log", at) })
+            } else if (nth + board) % 2 == 1 {
+                pieces.push(put("waxed_ball", at, pick.to_f64() * 0.3).painted(WAXES[(nth + board * 2) % 4]))
+            } else {
+                for layer in 0..2u64 { pieces.push(put("alpine_wheel", (at.0, height + layer.to_f64() * 0.105, out), (pick + layer).to_f64()).painted(TANS[(pick + layer) % 4])) }
+            }
+        }
+    }
+    pieces
+}
+
+pub fn ripening_at(rack: u64, spot: u64) -> (f64, f64, f64) { ((rack.to_f64() - 1.0) * CHEESE_BAY + (spot.to_f64() - 1.5) * 0.47, BOARDS[2], CHEESE_BACK + 0.27) }
+
+const CHEESE_HALF: f64 = 3.3
+const CHEESE_BAY: f64 = CHEESE_HALF * 2.0 / 3.0
+const CHEESE_BACK: f64 = -7.0
+
+fn cheese_window(at: f64, out: f64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = [put("straw_crate", (at + end * 0.34, 0.0, out)) for end in SIDES]
+    pieces.append_move([
+        put("straw_crate", (at, 0.34, out)), put("blue_drum", (at - 0.5, 0.33, out)), put("cloth_drum", (at + 0.5, 0.33, out)),
+        put("waxed_ball", (at - 0.15, 0.66, out)).painted(WAXES[0]), put("waxed_ball", (at + 0.16, 0.66, out), 0.5).painted(WAXES[1]),
+    ])
+    pieces
+}
+
+fn cheese_counter(middle: f64, side: f64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = [put("marble_counter", (middle, 0.0, CHEESE_COUNTER_OUT)).painted(0x3f5d58)]
+    for (model, along, rise, out, turn) in [
+        ("cutting_block", -0.42f64, 0.0f64, 0.0f64, 0.0f64), ("great_wheel", -0.42, 0.045, 0.0, FIRST_CUT), ("wire_bow", -0.42, 0.045, 0.0, FIRST_CUT),
+        ("balance_stand", 0.62, 0.0, 0.0, 0.0), ("balance_beam", 0.62, BALANCE_PIVOT, 0.0, 0.0), ("balance_pan", 0.62 - BALANCE_ARM, BALANCE_PIVOT, 0.0, 0.0), ("balance_pan", 0.62 + BALANCE_ARM, BALANCE_PIVOT, 0.0, 0.0),
+        ("cloche_plate", -1.02, 0.0, 0.16, 0.0), ("cheese_cubes", -1.02, 0.03, 0.16, 0.0), ("cloche", -1.02, 0.03, 0.16, 0.0), ("desk_bell", 0.02, 0.0, 0.27, 0.0),
+    ] { pieces.push(put(model, (middle + side * along, CHEESE_TOP + rise, CHEESE_COUNTER_OUT + out), turn)) }
+    pieces
+}
+
+fn cheese_cellar() -> Layout {
+    let room = shop(CHEESE_HALF, CHEESE_BACK, -1.5)
+    let (side, half) = (room.far_side(), room.half_width)
+    let (middle, vault, arch) = (side * (half - 1.39), room.back + VAULT_DEPTH / 2.0, room.back + VAULT_DEPTH + BAY_DEPTH / 2.0)
+    let barrel = (-side * (half - 0.5), 0.0f64, -3.05f64)
+    let wide = CHEESE_BAY / BAY_WIDTH
+    let pieces = cheese_counter(middle, side)
+    for i in 0..3u64 {
+        let at = (i.to_f64() - 1.0) * CHEESE_BAY
+        pieces.append_move([.{ size: (wide, 1.0, 1.0), ..put("brick_bay", (at, 0.0, arch)) }, .{ size: (wide, 1.0, 1.0), ..put("vault_bay", (at, 0.0, vault)) }, put("cellar_lantern", (at, room.height - 0.05, vault))])
+        pieces.append_move(filled_rack(at, room.back + 0.27, i))
+    }
+    for end in SIDES { pieces.append_move([put("brick_pier", (end * CHEESE_BAY / 2.0, 0.0, arch)), .{ size: (0.5, 1.0, 1.0), ..put("brick_pier", (end * (half - PIER / 4.0), 0.0, arch)) }]) }
+    pieces.append_move(cheese_window(side * 1.55, room.front - 0.36))
+    pieces.append_move([
+        put("cellar_lantern", (middle - side * 0.3, room.height, CHEESE_COUNTER_OUT + 0.75)), put("cellar_lantern", (barrel.0 + side * 0.3, room.height, barrel.2 + 0.3)),
+        put("hanging_cheeses", (middle, room.height, CHEESE_COUNTER_OUT - 0.1)), put("order_slate", (side * (half - 0.03), 1.62, -1.2), -side * UP),
+        put("milk_can", (-side * (half - 0.23), 0.0, -0.95), -0.95), put("milk_can", (-side * (half - 0.23), 0.0, -1.32), -1.32),
+        put("tasting_barrel", barrel), put("grape_plate", (barrel.0, 0.78, barrel.2), side * 0.7),
+        put("milk_stool", (barrel.0, 0.0, barrel.2 + 0.84), PI), put("milk_stool", (barrel.0 + side * 0.84, 0.0, barrel.2), -side * UP),
+    ])
+    let spots: Vec<Spot> = [
+        Spot { name: "keeper", at: (middle - side * 0.42, 0.0, CHEESE_COUNTER_OUT - 0.78) }, Spot { name: "order", at: (middle, 0.0, CHEESE_COUNTER_OUT + 0.75), turn: PI }, Spot { name: "racks", at: (0.0, 0.0, room.back + 1.1), turn: PI },
+        Spot { name: "seat", at: (barrel.0, 0.46, barrel.2 + 0.84), turn: PI, posture: .AtTable }, Spot { name: "seat", at: (barrel.0 + side * 0.84, 0.46, barrel.2), turn: -side * UP, posture: .AtTable },
+    ]
+    room.furnished("cheese", pieces, spots, [light(((i - 1.0) * CHEESE_BAY, room.height - 0.52, vault), 0xffd2a0, 2.6, 5.5) for i in [0.0f64, 1.0, 2.0]])
+}

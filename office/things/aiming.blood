@@ -1,0 +1,307 @@
+namespace things
+
+const RING_RADIUS: f64 = 0.26
+const RING_TUBE: f64 = 0.025
+const RING_HEIGHT: f64 = 2.7
+const RING_AHEAD: f64 = 0.34
+const BACKBOARD_HALF: f64 = 0.9
+const BACKBOARD_LOWEST: f64 = -0.175
+const BACKBOARD_HIGHEST: f64 = 0.975
+const BACKBOARD_THICK: f64 = 0.07
+const BACKBOARD_FACE: f64 = -RING_AHEAD + BACKBOARD_THICK / 2.0
+const NET_LENGTH: f64 = 0.42
+
+pub fn Hoop.at(post: people.V3, yaw: f64) -> Hoop { Hoop { ring: post.along(facing(yaw), RING_AHEAD).along(people.UP, RING_HEIGHT), yaw } }
+
+fn Hoop.touch(hoop: Hoop, at: people.V3, radius: f64) -> (f64, people.V3) {
+    let turn = people.Turn.about(people.UP, hoop.yaw)
+    let local = turn.back().apply(at.minus(hoop.ring))
+    let ring = v(local.x, 0.0, local.z + 0.000000001).unit().times(RING_RADIUS)
+    let board = v(people.held(local.x, -BACKBOARD_HALF, BACKBOARD_HALF), people.held(local.y, BACKBOARD_LOWEST, BACKBOARD_HIGHEST), people.held(local.z, BACKBOARD_FACE - BACKBOARD_THICK, BACKBOARD_FACE))
+    let (in_ring, in_board) = (radius + RING_TUBE - ring.minus(local).size(), radius - board.minus(local).size())
+    let from = local.minus(if in_ring > in_board { ring } else { board })
+    (people.most(in_ring, in_board), turn.apply(if from.size() > 0.0 { from.unit() } else { people.AHEAD }))
+}
+
+fn Hoop.holds_back(hoop: Hoop, at: people.V3, velocity: people.V3) -> people.V3 {
+    let depth = hoop.ring.y - at.y
+    if velocity.y > 0.0 || depth < 0.0 || depth > NET_LENGTH || (at.x - hoop.ring.x).hypot(at.z - hoop.ring.z) > RING_RADIUS * 0.8 { return velocity }
+    let kept = (-14.0 * DT).exp()
+    let fall = if velocity.y < -2.6 { velocity.y + (-2.6 - velocity.y) * (1.0 - (-20.0 * DT).exp()) } else { velocity.y }
+    v(velocity.x * kept, fall, velocity.z * kept)
+}
+
+pub fn Hoop.scored_at(hoop: Hoop, flight: Flight) -> Option<i64> {
+    for i in 1..flight.path.len() {
+        let (before, after) = (flight.path[i - 1].at, flight.path[i].at)
+        if before.y >= hoop.ring.y && after.y < hoop.ring.y && (after.x - hoop.ring.x).hypot(after.z - hoop.ring.z) < RING_RADIUS { return .Some(i.to_i64() * FLIGHT_STEP_MS) }
+    }
+    .None
+}
+
+@derive(Copy) pub struct Thrower { pub hand: people.V3, pub turn: people.Turn, pub yaw: f64, pub aim: f64 = 0.4, pub running: people.V3 = HERE, pub seed: u64 = 1 }
+
+@derive(Copy) pub struct Goal { pub aims: Aim, pub at: people.V3, pub radius: f64 }
+
+pub const LITTER_BIN: Goal = Goal { aims: .Bin, at: people.V3 { x: 0.0, y: 0.82, z: 0.0 }, radius: 0.19 }
+pub const COMPOST_BIN: Goal = Goal { aims: .Bin, at: people.V3 { x: 0.0, y: 0.72, z: 0.0 }, radius: 0.42 }
+pub const FOUNTAIN: Goal = Goal { aims: .Pool, at: people.V3 { x: 0.0, y: 0.466, z: 0.0 }, radius: 1.5 }
+
+pub fn Goal.moved(goal: Goal, by: people.V3) -> Goal { Goal { at: goal.at.plus(by), ..goal } }
+
+fn arc_to(from: people.V3, to: people.V3, least: f64, per_metre: f64) -> (people.V3, f64) {
+    let away = level(to.minus(from))
+    let apex = people.most(from.y, to.y) + least + away.size() * per_metre
+    let up = (2.0 * GRAVITY * (apex - from.y)).sqrt()
+    let seconds = up / GRAVITY + (2.0 * (apex - to.y) / GRAVITY).sqrt()
+    (away.times(1.0 / seconds).along(people.UP, up), seconds)
+}
+
+const HIGHEST_AIM: f64 = 1.2
+
+fn Kind.spin_of(kind: Kind, velocity: people.V3) -> people.V3 { v(velocity.z, 0.0, -velocity.x).times(if kind.body is .Round { radius, .. } { 0.6 / radius } else { 0.5 }) }
+
+fn Thrower.launch(who: Thrower, kind: Kind, velocity: people.V3) -> Launch { Launch { at: who.hand, turn: who.turn, velocity, spin: kind.spin_of(velocity) } }
+
+fn Thrower.straight(who: Thrower, push: Throw) -> people.V3 {
+    let up = people.least(HIGHEST_AIM, who.aim) * push.loft
+    who.running.along(facing(who.yaw), up.cos() * push.speed).along(people.UP, up.sin() * push.speed)
+}
+
+pub fn Kind.throw(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, who: Thrower, push: Throw, friends: Vec<people.V3>, goals: Vec<Goal>) -> Flight {
+    if push.aims == .Hoop {
+        for hoop in room.hoops {
+            if who.shoots(hoop) is .Some(velocity) { return kind.fly(land, room, who.launch(kind, velocity)) }
+        }
+    }
+    if push.aims == .People || push.aims == .Hoop {
+        if who.friend_ahead(friends) is .Some(friend) { return kind.passes(land, room, who, friend) }
+    } else if who.finds_goal(goals, push.aims) is .Some((goal, at, is_in)) {
+        return if is_in { who.lobs(goal, at) } else { kind.fly(land, room, who.launch(kind, arc_to(who.hand, at, 0.3, 0.12).0)) }
+    }
+    kind.fly(land, room, who.launch(kind, who.straight(push)))
+}
+
+const HOOP_FACING: f64 = 0.7
+
+fn Thrower.shoots(who: Thrower, hoop: Hoop) -> Option<people.V3> {
+    let away = level(hoop.ring.minus(who.hand))
+    let distance = away.size()
+    if away.dot(facing(hoop.yaw)) >= 0.0 || distance < 0.6 || distance > 9.5 || people.turn_between(who.yaw, heading(away)).abs() > HOOP_FACING { return .None }
+    let spread = 0.03 + 0.014 * distance + 0.03 * who.running.size()
+    let dice = carving.Dice.new(who.seed)
+    let miss = spread * (-2.0 * (1.0 - dice.roll() * 0.9999).ln()).sqrt()
+    let aside = dice.roll() * TAU
+    let (velocity, _) = arc_to(who.hand, hoop.ring.along(facing(aside), miss), 0.5, 0.14)
+    .Some(velocity.along(people.UP, GRAVITY * DT / 2.0))
+}
+
+const NEAREST_FRIEND: f64 = 2.5
+const FURTHEST_FRIEND: f64 = 22.0
+const FORGIVES: f64 = 0.3
+
+fn Thrower.friend_ahead(who: Thrower, friends: Vec<people.V3>) -> Option<people.V3> {
+    let best: Option<people.V3> = .None
+    let least = FORGIVES
+    for friend in friends {
+        let away = level(friend.minus(who.hand))
+        let off = people.turn_between(who.yaw, heading(away)).abs()
+        if away.size() >= NEAREST_FRIEND && away.size() <= FURTHEST_FRIEND && off < least {
+            least = off
+            best = .Some(friend.clone())
+        }
+    }
+    best
+}
+
+const CHEST: f64 = 1.2
+const TRIES: u64 = 6
+const CLOSE_ENOUGH: f64 = 0.12
+const DISC_FALLS: f64 = 1.5
+const STEEPEST_PASS: f64 = 0.9
+
+fn Kind.passes(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, who: Thrower, friend: people.V3) -> Flight {
+    let away = level(friend.minus(who.hand))
+    let distance = away.size()
+    let pace = 6.0 + distance * 0.55
+    let falls = if kind.body is .Disc { .. } { DISC_FALLS } else { GRAVITY }
+    let chest = friend.along(people.UP, CHEST)
+    let yaw = heading(away)
+    let up = people.least(1.0, falls * distance / (pace * pace)).asin() / 2.0
+    let best = Flight { path: [] }
+    let least = 1000.0f64
+    for _ in 0..TRIES {
+        let flight = kind.fly(land, room, who.launch(kind, facing(yaw).times(up.cos()).along(people.UP, up.sin()).times(pace)))
+        let near = flight.nearest(chest).minus(chest)
+        let miss = near.size()
+        if miss < least {
+            least = miss
+            best = flight
+        }
+        if least <= CLOSE_ENOUGH { break }
+        yaw -= (near.x * away.z - near.z * away.x) / distance / distance
+        up = people.held(up - near.y / distance, -STEEPEST_PASS, STEEPEST_PASS)
+    }
+    best
+}
+
+fn Flight.nearest(flight: Flight, point: people.V3) -> people.V3 {
+    let best = flight.path[0].at
+    for spot in flight.path {
+        if (spot.at.x - point.x).hypot(spot.at.z - point.z) < (best.x - point.x).hypot(best.z - point.z) { best = spot.at }
+    }
+    best
+}
+
+const THROWS_FROM: f64 = 9.0
+const INTO_THE_BIN: f64 = 0.42
+const TEMPTS: f64 = 1.3
+
+fn Thrower.finds_goal(who: Thrower, goals: Vec<Goal>, aims: Aim) -> Option<(Goal, people.V3, bool)> {
+    let best: Option<(Goal, people.V3, bool)> = .None
+    let nearest = THROWS_FROM * 2.0
+    let ahead = facing(who.yaw)
+    for goal in goals {
+        if goal.aims != aims { continue }
+        let away = level(goal.at.minus(who.hand))
+        let along = away.dot(ahead)
+        let miss = away.dot(facing(who.yaw + UP)).abs()
+        let is_pool = goal.aims == .Pool
+        let range = if is_pool && miss < goal.radius { along - (goal.radius * goal.radius - miss * miss).sqrt() } else { along }
+        if range < 0.0 || range > THROWS_FROM || range >= nearest || miss > if is_pool { goal.radius * 0.95 } else { TEMPTS } { continue }
+        let is_in = is_pool || miss < INTO_THE_BIN
+        let point = who.hand.along(ahead, range)
+        nearest = range
+        best = .Some((goal.clone(), if is_in && !is_pool { goal.at } else { v(point.x, goal.at.y, point.z) }, is_in))
+    }
+    best
+}
+
+const DROP_STEPS: u64 = 4
+const DROP_DEPTH: f64 = 0.5
+
+fn Thrower.lobs(who: Thrower, goal: Goal, to: people.V3) -> Flight {
+    let (velocity, seconds) = arc_to(who.hand, to, 0.3, 0.12)
+    let is_bin = goal.aims == .Bin
+    let steps = (seconds / STEP).ceil().to_u64()
+    let flips = people.most(1.0, (seconds * if is_bin { 1.4 } else { 4.0 } + 0.5).floor())
+    let across = v(velocity.z, 0.0, -velocity.x).unit()
+    let path: Vec<Spot> = []
+    for i in 0..=steps {
+        let share = i.to_f64() / steps.to_f64()
+        let time = share * seconds
+        let at = who.hand.along(velocity, time).along(people.UP, -GRAVITY / 2.0 * time * time)
+        path.push(Spot.of(at, people.Turn.about(across, share * flips * TAU).times(who.turn.toward(people.UNTURNED, share))))
+    }
+    if is_bin {
+        let last = path[path.len() - 1]
+        for i in 1..=DROP_STEPS { path.push(Spot.of(last.at.along(people.UP, -i.to_f64() / DROP_STEPS.to_f64() * DROP_DEPTH), last.turn)) }
+    }
+    Flight { path, is_swallowed: is_bin }
+}
+
+pub fn Goal.holds(goal: Goal, at: people.V3) -> bool {
+    (at.x - goal.at.x).hypot(at.z - goal.at.z) < goal.radius + 0.05 && if goal.aims == .Bin { at.y < goal.at.y } else { (at.y - goal.at.y).abs() < 0.12 }
+}
+
+const SPRINGY: f64 = 0.5
+
+pub fn Kind.is_springy(kind: Kind) -> bool { kind.body is .Round { bounce, .. } && bounce > SPRINGY }
+
+pub fn strike(yaw: f64, aim: f64, running: people.V3) -> people.V3 {
+    let up = people.held(aim * 0.55, 0.12, 0.75)
+    facing(yaw).times(up.cos()).along(people.UP, up.sin()).times(14.0).along(running, 0.5)
+}
+
+const TOUCH_AHEAD: f64 = 1.7
+const TOUCH_AIMS: f64 = 2.4
+const FOOT_REACH: f64 = 0.26
+const FOOT_HIGHEST: f64 = 0.6
+const FOOT_CONTROLS: f64 = 1.4
+const FOOT_STRAYS: f64 = 0.12
+const RUNS_FROM: f64 = 1.5
+
+pub const BETWEEN_TOUCHES_MS: i64 = 260
+
+pub fn Kind.kicked(kind: Kind, spot: people.V3, feet: people.V3, running: people.V3, is_at_feet: bool) -> Option<people.V3> {
+    let is_kickable = kind.usage is .Throw { .. } && !kind.is_paper && !(kind.body is .Fragile { .. })
+    let away = spot.minus(feet)
+    let pace = running.size()
+    if !is_kickable || pace < RUNS_FROM || away.y.abs() > FOOT_HIGHEST { return .None }
+    let flat = level(away)
+    let far = flat.size()
+    let ahead = flat.dot(running) / pace
+    let is_touching = far < FOOT_REACH + kind.half_length && (ahead > 0.0 || is_at_feet)
+    let is_straying = is_at_feet && ahead > 0.0 && far < FOOT_CONTROLS && people.most(0.0, far * far - ahead * ahead).sqrt() > FOOT_STRAYS
+    if !is_touching && !is_straying { return .None }
+    let way = running.unit()
+    if kind.is_springy() { return .Some(way.times(TOUCH_AIMS).minus(flat).unit().times(pace + 2.0 * (1.0 - far / TOUCH_AHEAD))) }
+    let aside = way.plus(if far > 0.0 { flat.unit() } else { way })
+    .Some(if aside.size() > 0.0 { aside.unit() } else { way }.times(pace * 1.25).along(people.UP, pace * 0.28))
+}
+
+@derive(Copy) pub struct Crash { pub person: people.V3, pub velocity: people.V3, pub spin: people.V3 }
+
+pub fn hit_by_car(push: people.V3, yaw: f64, aside: f64) -> Crash {
+    let side = if aside < 0.0 { -1.0 } else { 1.0 }
+    let (ahead, across, speed) = (facing(yaw), facing(yaw + UP), push.x.hypot(push.z))
+    Crash {
+        person: push.along(across, side * 2.4),
+        velocity: ahead.times(speed * 0.72).along(across, -side * 3.0).along(people.UP, 2.6),
+        spin: across.times(speed * 0.35).along(ahead, side * 5.0).along(people.UP, -side * 3.5),
+    }
+}
+
+pub fn over_the_bar(yaw: f64, speed: f64) -> Crash {
+    let (ahead, across) = (facing(yaw), facing(yaw + UP))
+    let side = if (yaw * 7.0).sin() < 0.0 { -1.0 } else { 1.0 }
+    Crash {
+        person: ahead.times(speed * 0.5).along(people.UP, 6.4),
+        velocity: ahead.times(-speed * 0.16).along(people.UP, 1.7),
+        spin: across.times(3.4).along(ahead, side * 2.2).along(people.UP, side * 1.6),
+    }
+}
+
+pub fn slipped(running: people.V3) -> Crash {
+    Crash { person: HERE, velocity: level(running).times(0.7).along(people.UP, 1.4), spin: v(running.z, 1.0, -running.x).times(0.8) }
+}
+
+@derive(Copy) pub struct Incoming { pub ms: i64, pub gap: f64, pub at: people.V3 }
+
+const CATCHES_WITHIN: f64 = 1.25
+const FORESEEN_MS: i64 = 1200
+pub const JUST_THROWN_MS: i64 = 700
+
+pub fn Flight.comes_to(flight: Flight, now: i64, feet: people.V3) -> Option<Incoming> {
+    let chest = feet.along(people.UP, CHEST)
+    let nearest: Option<Incoming> = .None
+    let least = CATCHES_WITHIN
+    for i in 0..flight.path.len() {
+        let ms = i.to_i64() * FLIGHT_STEP_MS - now
+        if ms < 0 || ms > FORESEEN_MS { continue }
+        let gap = flight.path[i].at.minus(chest).size()
+        if gap < least {
+            least = gap
+            nearest = .Some(Incoming { ms, gap, at: flight.path[i].at })
+        }
+    }
+    nearest
+}
+
+pub fn Kind.is_caught_calmly(kind: Kind, flight: Flight, incoming: Incoming, now: i64, feet: people.V3, yaw: f64, pace: f64) -> bool {
+    let away = level(flight.at(now).at.minus(feet))
+    !(kind.body is .Fragile { .. }) && incoming.gap < 0.5 && away.size() > 0.5 && pace < 1.0 && people.turn_between(yaw, heading(away)).abs() < 1.1
+}
+
+pub fn friend_before(feet: people.V3, yaw: f64, friends: Vec<people.V3>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let nearest = 1.5f64
+    for i in 0..friends.len() {
+        let away = friends[i].minus(feet)
+        if away.y.abs() < 0.6 && level(away).size() < nearest && people.turn_between(yaw, heading(away)).abs() < 0.7 {
+            nearest = level(away).size()
+            best = .Some(i)
+        }
+    }
+    best
+}

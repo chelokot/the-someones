@@ -1,0 +1,385 @@
+namespace houses
+
+const POTS: [u32; 3] = [0xb0705a, 0xa05f48, 0xc99a72]
+const DECK: u32 = 0x8c684e
+const THICK: f64 = 0.34
+const EIGHTH: f64 = PI / 4.0
+const CORBEL: f64 = 0.6
+
+@derive(Copy) struct Ends { left: bool, right: bool }
+
+const FREE: Ends = Ends { left: true, right: true }
+
+fn Mason.stack(mut m: Mason, x: f64, y: f64, z: f64, h: f64, long: f64, color: u32) {
+    m.box(x, y, z, 0.5, h, long, color, BRICK)
+    m.box(x, y + h - 0.24, z, 0.6, 0.1, long + 0.1, m.trim)
+    m.box(x, y + h, z, 0.62, 0.1, long + 0.12, m.trim)
+    let pots = (long / 0.36).round().max(2.0)
+    for i in 0..pots.to_u64() { m.tube(x, y + h + 0.1, z + ((i.to_f64() + 0.5) / pots - 0.5) * (long - 0.1), 0.3 + 0.16 * (i * 7 % 3).to_f64(), 0.1, 0.085, 5, POTS[i % 3]) }
+}
+
+fn Mason.raises_roof(mut m: Mason, house: House, bay: f64, front: Front) {
+    let (b, trim, top) = (house.b, m.trim, house.top)
+    let ends = Ends { left: !house.lot.left.touches(), right: !house.lot.right.touches() }
+    match b.roof {
+        .Gable => m.pointed_roof(house, ends),
+        .Crown => m.deco_crown(b.w, b.d, top, b.color),
+        .Step | .Bell => m.within(0.0, 0.0, (top - DOOR_ZONE) * CANAL_LEAN, 0.0) { mut m => m.dutch_gable(house, ends) },
+        _ => {
+            if b.style == .Loft { m.trim = LOFT_STONE }
+            if b.style == .Terrace {
+                let behind: Option<Bulge> = if house.terrace_bay(front) is .Some(own) && own.top() > top - 0.1 { .Some(Bulge { x: own.bulge.x + house.turret * (front.w - b.w) / 2.0, ..own.bulge }) } else { .None }
+                m.brackets(b.w, top - 0.3, 0.3, 0.12, 0.16, behind)
+            } else {
+                m.brackets(b.w, top - 0.3, 0.62, 0.34, 0.24, .None)
+            }
+            m.cornice(b.w, b.d, top, ends)
+            m.trim = trim
+            if b.roof == .Flat {
+                m.flat_roof(b.w, b.d, top, if b.wall == BRICK { trim } else { b.color })
+            } else {
+                let columns = (b.w / bay).round().max(2.0)
+                let dormers = [(i.to_f64() + 0.5) * b.w / columns - b.w / 2.0 for i in 0..columns.to_u64()]
+                dormers.retain { x => x * house.turret < b.w / 2.0 - TOWER_REACH - 0.5 }
+                m.mansard(b.w, b.d, top, dormers, ends)
+            }
+        },
+    }
+}
+
+fn Mason.cornice(mut m: Mason, w: f64, d: f64, y: f64, ends: Ends) {
+    for (from, h, grow) in [(-0.34f64, 0.14f64, 0.08f64), (-0.2, 0.2, 0.25)] {
+        let (x0, x1) = (-w / 2.0 - if ends.left { grow } else { 0.0 }, w / 2.0 + if ends.right { grow } else { 0.0 })
+        m.box((x0 + x1) / 2.0, y + from, -d / 2.0, x1 - x0, h, d + grow * 2.0, m.trim)
+    }
+}
+
+fn Mason.brackets(mut m: Mason, w: f64, y: f64, step: f64, h: f64, out: f64, behind: Option<Bulge>) {
+    let count = (w / step).round()
+    for i in 0..count.to_u64() {
+        let x = (i.to_f64() + 0.5) * w / count - w / 2.0
+        if behind is .Some(bulge) && (x - bulge.x).abs() <= bulge.half + bulge.out { continue }
+        m.relief(x, y - h, (step * 0.42).min(0.12), h, out, m.trim)
+    }
+}
+
+fn Mason.flat_roof(mut m: Mason, w: f64, d: f64, y: f64, color: u32) {
+    let _ = m.roll()
+    m.level(-w / 2.0, w / 2.0, y, -d, 0.0, Coat { color: 0x9b968d, code: GRAVEL })
+    for z in [-0.12f64, 0.12 - d] { m.box(0.0, y, z, w, 0.46, 0.24, color) }
+    for x in [0.12 - w / 2.0, w / 2.0 - 0.12] { m.box(x, y, -d / 2.0, 0.24, 0.46, d, color) }
+    let pick = m.roll()
+    if pick < 0.42 { m.pergola(w, d, y) } else if pick < 0.62 { m.water_tank(w * 0.2, y, -d * 0.55) } else { m.washing(w * 0.12, y, -1.5) }
+    m.box(-w * 0.24, y, -d * 0.74, 1.7, 2.0, 1.5, color, STUCCO, .Some(GRAVEL))
+    let (x, z) = (w * 0.24, -d * 0.82)
+    m.box(x, y, z, 0.9, 0.26, 0.9, m.trim)
+    m.quad(point(x - 0.45, y + 0.26, z + 0.45), point(x + 0.45, y + 0.26, z + 0.45), point(x + 0.45, y + 0.72, z - 0.3), point(x - 0.45, y + 0.72, z - 0.3), Coat { color: 0x3a3d45, code: GRID })
+    m.tube(-w * 0.24, y + 2.0, -d * 0.8, 1.9, 0.022, 0.018, 4, IRON)
+    for (level, reach) in [(1.8f64, 0.3f64), (1.62, 0.38), (1.44, 0.46)] { m.box(-w * 0.24, y + 2.0 + level, -d * 0.8, reach * 2.0, 0.02, 0.02, IRON) }
+}
+
+fn Mason.washing(mut m: Mason, x: f64, y: f64, z: f64) {
+    for side in SIDES { m.box(x + side * 1.3, y, z, 0.06, 1.75, 0.06, IRON) }
+    m.box(x, y + 1.7, z, 2.6, 0.015, 0.015, IRON)
+    let at = x - 1.16
+    while at < x + 0.9 {
+        let w = 0.3 + m.roll() * 0.42
+        let h = 0.5 + m.roll() * 0.6
+        let color = m.any(LINEN)
+        m.drape(at, y + 1.7, z, w, h, color)
+        at += w + 0.08
+    }
+}
+
+fn Mason.pergola(mut m: Mason, w: f64, d: f64, y: f64) {
+    let (wide, deep, z) = (w - 1.3, d * 0.5, -d * 0.56)
+    m.box(0.0, y, z, wide, 0.1, deep, DECK, PLAIN, .Some(PLANKS))
+    for x in SIDES { for dz in SIDES { m.box(x * wide / 2.3, y, z + dz * deep / 2.4, 0.09, 2.15, 0.09, DECK) } }
+    for i in 0..6u64 { m.box(0.0, y + 2.15, z + (i.to_f64() / 5.0 - 0.5) * deep / 1.1, wide * 0.98, 0.1, 0.06, DECK) }
+    for i in 0..5u64 { m.box((i.to_f64() / 4.0 - 0.5) * wide * 0.8, y + 2.02, z + deep / 2.4, 0.07, 0.08, 0.07, LAMPLIGHT, LAMP) }
+    let _ = m.roll()
+    m.tube(-wide * 0.2, y + 0.1, z, 0.72, 0.04, 0.04, 5, IRON, false)
+    m.tube(-wide * 0.2, y + 0.82, z, 0.04, 0.4, 0.4, 8, DECK)
+    for side in SIDES {
+        let _ = m.roll()
+        m.potted(side * wide * 0.38, y + 0.1, z + deep * 0.34, 0.6)
+    }
+}
+
+fn Mason.water_tank(mut m: Mason, x: f64, y: f64, z: f64) {
+    for dx in [-0.6f64, 0.6] { for dz in [-0.6f64, 0.6] { m.box(x + dx, y, z + dz, 0.09, 1.3, 0.09, 0x4a4d55) } }
+    m.tube(x, y + 1.3, z, 1.5, 0.92, 0.88, 14, 0x9c7354)
+    for hoop in [1.5f64, 2.0, 2.5] { m.tube(x, y + hoop, z, 0.05, 0.94, 0.94, 14, 0x4a4d55, false) }
+    m.tube(x, y + 2.8, z, 0.6, 1.0, 0.02, 14, SLATE_BLUE)
+}
+
+fn Mason.dormer(mut m: Mason, x: f64, y: f64, slate: Coat, is_round: bool, seed: f64) {
+    let trim = Coat { color: m.trim }
+    let hole = Opening { x, y: y + 0.24, w: 0.66, h: 1.06, arch: if is_round { 0.33 } else { 0.0 } }
+    m.walls(x - 0.52, x + 0.52, -1.1, -0.04, y + 0.1, y + 1.46, .None, trim, .Some(trim))
+    m.pierced(Span { x0: x - 0.52, x1: x + 0.52, y0: y + 0.1, y1: y + 1.46, z: -0.04 }, [hole], trim, .Some(Reveal { depth: 0.12, color: m.trim }))
+    m.glazes(hole, -0.16, seed, SASH, 0xe9e2d2)
+    m.relief(x, y + 0.12, 0.86, 0.09, 0.14, m.trim, -0.04)
+    let (rise, ridge) = if is_round { (1.74f64, 0.3f64) } else { (1.92f64, 0.0f64) }
+    let (low, high) = (y + 1.44, y + rise)
+    for side in SIDES { m.quad(point(x + side * 0.7, low, 0.08), point(x + side * ridge, high, 0.08), point(x + side * ridge, high, -1.3), point(x + side * 0.7, low, -1.3), slate) }
+    if is_round { m.level(x - ridge, x + ridge, high, -1.3, 0.08, slate) }
+    m.quad(point(x - 0.7, low, 0.02), point(x + 0.7, low, 0.02), point(x + ridge, high, 0.02), point(x - ridge, high, 0.02), trim)
+}
+
+fn Mason.mansard(mut m: Mason, w: f64, d: f64, y: f64, dormers: Vec<f64>, ends: Ends) {
+    let slate = Coat { color: m.any(SLATES), code: SLATE }
+    let (h, lean) = (1.95f64, 0.72f64)
+    let (x0, x1) = (-w / 2.0 - if ends.left { 0.05 } else { 0.0 }, w / 2.0 + if ends.right { 0.05 } else { 0.0 })
+    let (i0, i1) = (if ends.left { x0 + lean } else { x0 }, if ends.right { x1 - lean } else { x1 })
+    let _ = m.roll()
+    let foot = [point(x0, y, 0.05), point(x1, y, 0.05), point(x1, y, -d - 0.05), point(x0, y, -d - 0.05)]
+    let head = [point(i0, y + h, -lean), point(i1, y + h, -lean), point(i1, y + h, lean - d), point(i0, y + h, lean - d)]
+    m.quad(foot[0], foot[1], head[1], head[0], slate)
+    if ends.right { m.quad(foot[1], foot[2], head[2], head[1], slate) }
+    if ends.left { m.quad(foot[3], foot[0], head[0], head[3], slate) }
+    m.quad(foot[2], foot[3], head[3], head[2], slate)
+    m.box((i0 + i1) / 2.0, y + h - 0.04, -d / 2.0, i1 - i0 + 0.1, 0.14, d - lean * 2.0 + 0.2, m.trim, PLAIN, .Some(GRAVEL))
+    m.sheet(i0, i1, y + h + 0.1, y + h + 0.44, -lean, Coat { color: 0x2f3643, code: RAIL })
+    let is_round = m.roll() < 0.5
+    for x in dormers {
+        let seed = m.roll()
+        m.dormer(x, y, slate, is_round, seed)
+    }
+    let color = m.any(FIREWALLS)
+    for (side, is_free) in [(-1.0f64, ends.left), (1.0, ends.right)] {
+        let x = side * (w / 2.0 - 0.13)
+        if !is_free {
+            m.box(x, y, -d / 2.0 - 0.05, 0.26, h + 0.28, d - 0.3, color, BRICK)
+            m.box(x, y + h + 0.28, -d / 2.0 - 0.05, 0.36, 0.08, d - 0.24, m.trim)
+        }
+        let long = 0.8 + m.roll() * 1.1
+        let base = if is_free { h * 0.35 } else { h + 0.3 }
+        let z = -d * (0.35 + m.roll() * 0.3)
+        m.stack(if is_free { side * (w / 2.0 - 0.95) } else { x - side * 0.1 }, y + base, z, h * 1.34 + 0.5 - base, long, color)
+    }
+}
+
+fn Mason.pitched(mut m: Mason, w: f64, d: f64, y: f64, pitch: f64, ends: Ends, over: f64) -> f64 {
+    let (h, trim) = (w * pitch, Coat { color: m.trim })
+    let tile = Coat { color: if m.roll() < 0.55 { m.any(ROOF_TILES) } else { m.any(SLATES) }, code: SLATE }
+    let _ = m.roll()
+    for (side, is_free) in [(-1.0f64, ends.left), (1.0, ends.right)] {
+        let reach = if is_free { over } else { 0.0 }
+        let (eave, low) = (side * (w / 2.0 + reach), y - reach * h / (w / 2.0))
+        m.quad(point(eave, low, over), point(0.0, y + h, over), point(0.0, y + h, -d - over), point(eave, low, -d - over), tile)
+        if over > 0.0 {
+            m.beam((eave, low - 0.07), (0.0, y + h - 0.07), 0.22, 0.07, m.trim, over - 0.03)
+            m.quad(point(eave, low - 0.17, over), point(0.0, y + h - 0.17, over), point(0.0, y + h - 0.17, 0.0), point(eave, low - 0.17, 0.0), trim)
+        }
+    }
+    let color = m.any(FIREWALLS)
+    m.stack(w * 0.24, y + h * 0.36, -d * 0.6, h * 0.5 + 0.8, 0.8, color)
+    h
+}
+
+fn Mason.gable_wall(mut m: Mason, w: f64, y: f64, h: f64, z: f64, coat: Coat) {
+    let peak = point(0.0, y + h, z)
+    m.spreads([point(-w / 2.0, y, z), point(w / 2.0, y, z), peak, peak], [(-w / 2.0, -9.0), (w / 2.0, -9.0), (0.0, h - 9.0), (0.0, h - 9.0)], (w / 2.0, 12.0), coat, ALWAYS)
+}
+
+fn Mason.pointed_roof(mut m: Mason, house: House, ends: Ends) {
+    let (b, trim, y, w) = (house.b, m.trim, house.top, house.b.w)
+    let is_timber = b.style == .Timber
+    let lead = if is_timber { TIMBER_LEAD * (b.floors - 1).to_f64() } else { 0.0 }
+    m.within(0.0, 0.0, lead, 0.0) { mut m =>
+        let h = m.pitched(w, b.d + lead, y, if is_timber { 0.62 } else { 0.5 }, ends, 0.36)
+        for z in [0.0f64, -b.d - lead] { m.gable_wall(w, y, h, z, Coat { color: b.color, code: b.wall }) }
+        let hole = Opening { x: 0.0, y: y + h * 0.14, w: 0.8, h: (h * 0.48).min(1.15) }
+        let seed = m.roll()
+        m.glazes(hole, 0.05, seed, house.glazing, house.sash)
+        m.surround(hole, 0.12, 0.1, trim)
+        m.sill(hole, trim)
+        if is_timber { m.timber_gable(w, y, h) }
+        if b.style == .Painted { m.sunburst(y + h * 0.78, trim) }
+    }
+}
+
+fn Mason.sunburst(mut m: Mason, y: f64, color: u32) {
+    for i in -4..=4i64 { m.beam((i.to_f64() * 0.05, y), (i.to_f64() * 0.13, y + 0.42 - i.to_f64().abs() * 0.05), 0.04, 0.06, color) }
+}
+
+fn Mason.timber_gable(mut m: Mason, w: f64, y: f64, h: f64) {
+    for side in SIDES {
+        m.beam((side * w * 0.42, y + 0.1), (side * w * 0.1, y + h * 0.72), 0.13, 0.04, TIMBER)
+        m.beam((side * w * 0.2, y), (side * w * 0.2, y + h * 0.56), 0.13, 0.045, TIMBER)
+    }
+}
+
+fn Mason.deco_crown(mut m: Mason, w: f64, d: f64, y: f64, color: u32) {
+    m.flat_roof(w, d, y, color)
+    for (share, h) in [(0.74f64, 0.8f64), (0.48, 1.2), (0.24, 1.65)] {
+        m.box(0.0, y, -0.14, w * share, h, 0.36, color)
+        m.box(0.0, y + h, -0.14, w * share + 0.08, 0.07, 0.44, m.trim)
+    }
+    for i in -2..=2i64 { m.beam((i.to_f64() * 0.05, y + 0.35), (i.to_f64() * 0.24, y + 1.3 - i.to_f64().abs() * 0.12), 0.06, 0.06, BRASS, 0.04) }
+}
+
+fn Mason.silhouette(mut m: Mason, w: f64, y: f64, profile: [(f64, f64)], coat: Coat) {
+    let trim = Coat { color: m.trim }
+    for i in 1..profile.len() {
+        let ((a, from), (b, to)) = (profile[i - 1], profile[i])
+        let (low, high) = (y + from, y + to)
+        if to > from {
+            m.spreads(
+                [point(-a, low, 0.02), point(a, low, 0.02), point(b, high, 0.02), point(-b, high, 0.02)],
+                [(-a, from - 9.0), (a, from - 9.0), (b, to - 9.0), (-b, to - 9.0)], (w / 2.0, 12.0), coat, ALWAYS,
+            )
+            m.quad(point(a, low, -THICK), point(-a, low, -THICK), point(-b, high, -THICK), point(b, high, -THICK), coat)
+        }
+        for side in SIDES {
+            m.quad(point(side * a, low, 0.02), point(side * a, low, -THICK), point(side * b, high, -THICK), point(side * b, high, 0.02), trim)
+            if to > from { m.beam((side * a, low), (side * b, high), 0.15, 0.09, m.trim, 0.02) }
+        }
+    }
+}
+
+fn Mason.crest(mut m: Mason, half: f64, y: f64, is_round: bool) {
+    m.box(0.0, y, -0.16, half * 2.0 + 0.3, 0.14, 0.58, m.trim)
+    let trim = Coat { color: m.trim }
+    let rise: Vec<(f64, f64)> = if is_round { [(1.0, 0.0), (0.86, 0.26), (0.5, 0.44), (0.0, 0.5)] } else { [(1.0, 0.0), (0.0, 0.46)] }
+    for i in 1..rise.len() {
+        let (ax, bx, low, high) = (rise[i - 1].0 * (half + 0.1), rise[i].0 * (half + 0.1), y + 0.14 + rise[i - 1].1, y + 0.14 + rise[i].1)
+        for z in [0.08f64, -0.3] { m.quad(point(-ax, low, z), point(ax, low, z), point(bx, high, z), point(-bx, high, z), trim) }
+        for side in SIDES { m.quad(point(side * ax, low, 0.08), point(side * bx, high, 0.08), point(side * bx, high, -0.3), point(side * ax, low, -0.3), trim) }
+    }
+}
+
+fn Mason.scroll(mut m: Mason, side: f64, x: f64, y: f64, w: f64, h: f64) {
+    let trim = Coat { color: m.trim }
+    let from = (x + side * w, y)
+    for i in 1..6u64 {
+        let turn = i.to_f64() / 5.0 * PI / 2.0
+        let to = (x + side * w * (1.0 - turn.sin()), y + h * (1.0 - turn.cos()))
+        m.quad(point(x, from.1, 0.07), point(from.0, from.1, 0.07), point(to.0, to.1, 0.07), point(x, to.1, 0.07), trim)
+        m.quad(point(from.0, from.1, 0.07), point(from.0, from.1, -0.22), point(to.0, to.1, -0.22), point(to.0, to.1, 0.07), trim)
+        from = to
+    }
+    m.tube(x + side * w * 0.78, y + 0.02, -0.02, 0.2, 0.15, 0.15, 8, m.trim)
+}
+
+fn Mason.dutch_gable(mut m: Mason, house: House, ends: Ends) {
+    let (b, y, trim, half) = (house.b, house.top, m.trim, house.b.w / 2.0)
+    let (is_step, is_first) = (b.roof == .Step, house.character < 0.5)
+    let wall = Coat { color: b.color, code: b.wall }
+    let _ = m.pitched(b.w - 0.1, b.d, y, if is_step && !is_first { 0.52 } else { 0.44 }, ends, 0.0)
+    m.relief(0.0, y - 0.08, b.w, 0.16, 0.13, trim)
+    if is_step && is_first {
+        m.stepped_gable(half, y, wall)
+    } else if !is_step && is_first {
+        m.silhouette(b.w, y, [(half, 0.0), (half * 0.98, 0.3), (half * 0.84, 0.62), (half * 0.66, 0.95), (half * 0.55, 1.4), (half * 0.5, 1.9), (half * 0.5, 2.35)], wall)
+        m.crest(half * 0.5, y + 2.35, false)
+    } else if !is_step {
+        let neck = half * 0.46
+        m.silhouette(b.w, y, [(half, 0.0), (half, 0.42), (neck, 0.42), (neck, 2.75)], wall)
+        for side in SIDES {
+            m.box(side * (half + neck) / 2.0, y + 0.42, -0.16, half - neck + 0.1, 0.1, 0.5, trim)
+            m.scroll(side, side * neck, y + 0.52, half - neck - 0.16, 1.5)
+            m.relief(side * (neck - 0.13), y + 0.42, 0.2, 2.33, 0.08, trim, 0.02)
+        }
+        m.crest(neck, y + 2.75, true)
+    } else {
+        m.silhouette(b.w, y, [(half, 0.0), (half, 0.3), (0.5, half * 1.16), (0.5, half * 1.16 + 0.55)], wall)
+        m.box(0.0, y + half * 1.16 + 0.55, -0.16, 1.2, 0.12, 0.52, trim)
+    }
+    m.attic(house, y + 0.62)
+}
+
+fn Mason.stepped_gable(mut m: Mason, half: f64, y: f64, wall: Coat) {
+    let (rise, trim) = (0.6f64, m.trim)
+    let widths = [half * (1.0 - i.to_f64() / 5.3) for i in 0..5u64]
+    let profile: Vec<(f64, f64)> = []
+    for i in 0..5u64 { profile.append_copy([(widths[i], i.to_f64() * rise), (widths[i], (i + 1).to_f64() * rise)]) }
+    m.silhouette(half * 2.0, y, profile, wall)
+    for i in 0..5u64 {
+        let (at, top) = (widths[i], y + (i + 1).to_f64() * rise)
+        if i == 4 { m.box(0.0, top, -0.16, at * 2.0 + 0.14, 0.09, 0.5, trim) } else { for side in SIDES { m.box(side * (at + widths[i + 1]) / 2.0, top, -0.16, at - widths[i + 1] + 0.14, 0.09, 0.5, trim) } }
+    }
+    m.tube(0.0, y + 5.0 * rise + 0.09, -0.16, 0.34, 0.12, 0.04, 6, trim)
+}
+
+fn Mason.attic(mut m: Mason, house: House, y: f64) {
+    let hole = Opening { x: 0.0, y, w: 0.86, h: 1.2, arch: 0.2 }
+    if house.character < 0.5 {
+        m.sheet(-0.43, 0.43, y, y + 1.2, 0.045, Coat { color: house.shutter, code: PLANKS })
+    } else {
+        let seed = m.roll()
+        m.glazes(hole, 0.045, seed, house.glazing, WHITE)
+    }
+    m.surround(hole, 0.11, 0.09, m.trim)
+    m.relief(0.0, y - 0.1, 1.2, 0.1, 0.16, m.trim)
+    m.hoist(y + 1.5)
+}
+
+struct Spire { coat: Coat, rings: Vec<(f64, f64)> }
+
+fn spire_of(character: f64) -> Spire {
+    match (character * 3.0).to_u64() {
+        0 => Spire { coat: Coat { color: SLATE_BLUE, code: SLATE }, rings: [(1.72, 0.0), (1.34, 0.62), (0.0, 3.7)] },
+        1 => Spire { coat: Coat { color: 0x7fa694 }, rings: [(1.66, 0.0), (1.6, 0.42), (1.34, 0.95), (0.9, 1.4), (0.46, 1.72), (0.3, 2.05), (0.36, 2.35), (0.22, 2.75), (0.0, 3.5)] },
+        _ => Spire { coat: Coat { color: 0x6b5a55, code: SLATE }, rings: [(1.74, 0.0), (1.42, 0.3), (1.3, 1.1), (0.86, 1.9), (0.0, 2.9)] },
+    }
+}
+
+fn Mason.frustum(mut m: Mason, low: (f64, f64), high: (f64, f64), coat: Coat) {
+    let spread = (EIGHTH / 2.0).tan()
+    let (a, b) = (low.0, high.0)
+    for k in 0..8u64 {
+        m.within(0.0, 0.0, 0.0, k.to_f64() * EIGHTH) { mut m => m.quad(point(-a * spread, low.1, a), point(a * spread, low.1, a), point(b * spread, high.1, b), point(-b * spread, high.1, b), coat) }
+    }
+}
+
+fn Mason.turret(mut m: Mason, house: House, side: f64) {
+    let (b, trim, apothem, inset) = (house.b, m.trim, 1.4f64, 0.8f64)
+    let (width, eaves) = (apothem * (EIGHTH / 2.0).tan() * 2.0, house.top)
+    let top = eaves + if b.roof is .Flat | .Crown { 1.5 } else { 2.3 }
+    let (wall, course, corbel) = (Coat { color: b.color, code: b.wall }, Coat { color: trim }, DOOR_ZONE + CORBEL)
+    m.sheet((side * b.w / 2.0).min(side * (b.w / 2.0 - TOWER_REACH)), (side * b.w / 2.0).max(side * (b.w / 2.0 - TOWER_REACH)), DOOR_ZONE, corbel, 0.0, course)
+    m.within(side * b.w / 2.0, 0.0, -TOWER_REACH / 2.0, side * PI / 2.0) { mut m => m.sheet(-TOWER_REACH / 2.0, TOWER_REACH / 2.0, DOOR_ZONE, corbel, 0.0, course) }
+    m.within(side * (b.w / 2.0 - inset), 0.0, -inset, side * EIGHTH) { mut m =>
+        let rings = [(inset, DOOR_ZONE), (apothem - 0.1, corbel - 0.16), (apothem + 0.08, corbel - 0.12), (apothem + 0.08, corbel), (apothem, corbel + 0.03)]
+        for i in 1..rings.len() { m.frustum(rings[i - 1], rings[i], course) }
+        for floor in 1..b.floors {
+            let (y, seed) = (floor_at(floor), m.roll())
+            for k in -2..=2i64 {
+                m.within(0.0, 0.0, 0.0, k.to_f64() * EIGHTH) { mut m => m.within(0.0, 0.0, apothem, 0.0) { mut m =>
+                    let hole = Opening { x: 0.0, y: y + 0.66, w: width * 0.62, h: 1.68, arch: if floor == b.floors - 1 { 0.3 } else { 0.0 } }
+                    let holes: Vec<Opening> = if k.abs() == 2 { [] } else { [hole] }
+                    m.pierced(Span { x0: -width / 2.0, x1: width / 2.0, y0: if floor == 1 { y + CORBEL } else { y }, y1: y + STOREY }, holes, wall, .Some(Reveal { depth: 0.14, color: trim }))
+                    m.relief(0.0, y + STOREY - 0.16, width + 0.06, 0.14, 0.07, trim)
+                    if !holes.is_empty() {
+                        m.glazes(hole, -0.14, seed, house.glazing, house.sash)
+                        m.surround(hole, 0.09, 0.05, trim)
+                        if floor > 1 { m.relief(0.0, y + 0.18, width * 0.62, 0.32, 0.04, trim) }
+                        m.relief(0.0, hole.y - 0.09, width, 0.09, 0.1, trim)
+                    }
+                } }
+            }
+        }
+        for k in 0..8u64 {
+            m.within(0.0, 0.0, 0.0, k.to_f64() * EIGHTH) { mut m => m.within(0.0, 0.0, apothem, 0.0) { mut m =>
+                let eye = Opening { x: 0.0, y: top - 1.16, w: 0.56, h: 0.72, arch: 0.28 }
+                m.pierced(Span { x0: -width / 2.0, x1: width / 2.0, y0: eaves, y1: top }, [eye], wall, .Some(Reveal { depth: 0.1, color: trim }))
+                let seed = m.roll()
+                m.glazes(eye, -0.1, seed, SINGLE, house.sash)
+                m.surround(eye, 0.08, 0.05, trim)
+                m.relief(0.0, top - 0.24, width + 0.1, 0.14, 0.12, trim)
+                m.relief(0.0, top - 0.1, width + 0.24, 0.12, 0.26, trim)
+            } }
+        }
+        let spire = spire_of(house.character)
+        for i in 1..spire.rings.len() {
+            let (a, b) = (spire.rings[i - 1], spire.rings[i])
+            m.frustum((a.0, top + a.1), (b.0, top + b.1), spire.coat)
+        }
+        let peak = top + spire.rings[spire.rings.len() - 1].1
+        m.tube(0.0, peak - 0.16, 0.0, 0.16, 0.05, 0.14, 8, BRASS)
+        m.tube(0.0, peak, 0.0, 0.16, 0.14, 0.05, 8, BRASS)
+        m.tube(0.0, peak + 0.16, 0.0, 0.9, 0.025, 0.012, 4, BRASS)
+    }
+}

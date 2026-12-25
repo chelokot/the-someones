@@ -1,0 +1,166 @@
+namespace things
+
+const DRIBBLE_MS: i64 = 560
+const DRIBBLE_HAND: f64 = 0.86
+const DRIBBLES_AT: (f64, f64) = (-0.33, 0.4)
+const DRIBBLE_TAKES_MS: i64 = 160
+pub const DRIBBLES_FROM: f64 = 0.7
+
+pub fn dribble_height(since: i64) -> f64 {
+    let beat = ((since + DRIBBLE_MS / 2) % DRIBBLE_MS).to_f64() / DRIBBLE_MS.to_f64()
+    1.0 - (2.0 * beat - 1.0) * (2.0 * beat - 1.0)
+}
+
+pub fn dribble_taps(from: i64, to: i64) -> i64 { (to + DRIBBLE_MS / 2) / DRIBBLE_MS - (from + DRIBBLE_MS / 2) / DRIBBLE_MS }
+
+pub fn dribbles(held: Spot, since: i64, mut skeleton: people.Skeleton, feet: people.Place) -> Spot {
+    let share = people.held(since.to_f64() / DRIBBLE_TAKES_MS.to_f64(), 0.0, 1.0)
+    let height = dribble_height(since)
+    let beside = v(DRIBBLES_AT.0 - skeleton.girth.aside - skeleton.girth.hem, 0.0, DRIBBLES_AT.1)
+    let under = feet.at.plus(people.Turn.about(people.UP, feet.yaw).apply(beside))
+    let bounced = Spot { at: under.along(people.UP, mix(BALL, DRIBBLE_HAND, height)), turn: people.Turn.yxz(seconds_of(since) * 5.0, feet.yaw, 0.0) }
+    let hand = Spot { at: under.along(people.UP, mix(BALL, DRIBBLE_HAND, people.most(0.72, height)) + BALL), turn: people.UNTURNED }
+    holds_on(mut skeleton, feet.at, -1.0, Grip { at: HERE, palm: PALM_DOWN, fold: 0.1 }, hand, share)
+    held.toward(bounced, share)
+}
+
+const SHARES_WITHIN: f64 = 1.15
+const LENDS_ASIDE: f64 = 0.26
+const LEANS_OVER: f64 = 0.15
+
+fn Hold.in_other_hand(hold: Hold) -> Hold {
+    let grip = match hold.right { .Some(own) => own, .None => return hold }
+    let fingers: Option<people.V3> = match grip.fingers { .Some(way) => .Some(v(-way.x, way.y, way.z)), .None => .None }
+    let mirrored = Pose { at: v(-hold.pose.at.x, hold.pose.at.y, hold.pose.at.z), turn: v(hold.pose.turn.x, -hold.pose.turn.y, -hold.pose.turn.z) }
+    Hold { pose: mirrored, right: .None, left: .Some(Grip { at: v(-grip.at.x, grip.at.y, grip.at.z), palm: v(-grip.palm.x, grip.palm.y, grip.palm.z), fingers, fold: grip.fold }), ..hold }
+}
+
+pub fn shared_over(hold: Hold, feet: people.Place, friends: Vec<people.V3>) -> Hold {
+    let nearest = SHARES_WITHIN
+    let guest: Option<(f64, f64)> = .None
+    for friend in friends {
+        let away = level(friend.minus(feet.at))
+        if away.size() < nearest && (friend.y - feet.at.y).abs() < 0.6 {
+            nearest = away.size()
+            guest = .Some((away.dot(facing(feet.yaw + UP)), away.dot(facing(feet.yaw))))
+        }
+    }
+    let (side, ahead) = match guest { .Some(spot) => spot, .None => return hold }
+    let own = if side > 0.1 { hold.in_other_hand() } else { hold }
+    let grip = match (own.right, own.left) { (.Some(right), _) => right.at, (_, .Some(left)) => left.at, _ => return own }
+    let turn = turned(own.pose.turn)
+    let hand = own.pose.at.plus(turn.apply(grip))
+    let (wish_side, wish_ahead) = ((side / 2.0 - hand.x) * (side / side.hypot(ahead)).abs(), ahead / 2.0 - hand.z)
+    let (lent_side, lent_ahead) = (people.held(wish_side, -LENDS_ASIDE, LENDS_ASIDE), people.held(wish_ahead, 0.0, LENDS_ASIDE))
+    let left = v(wish_side - lent_side, 0.0, wish_ahead - lent_ahead)
+    let tilt = if left.size() > 0.0001 { people.Turn.about(people.UP.cross(left).unit(), people.least(LEANS_OVER, left.size() / (APEX.z - grip.z))) } else { people.UNTURNED }
+    let leaned = tilt.times(turn)
+    let at = hand.plus(v(lent_side, lent_side.hypot(lent_ahead) * 0.35, lent_ahead)).minus(leaned.apply(grip))
+    Hold { pose: Pose { at, turn: yxz_of(leaned) }, ..own }
+}
+
+fn yxz_of(turn: people.Turn) -> people.V3 {
+    let (right, up, ahead) = (turn.apply(people.RIGHT), turn.apply(people.UP), turn.apply(people.AHEAD))
+    v(people.held(-ahead.y, -1.0, 1.0).asin(), ahead.x.atan2(ahead.z), right.y.atan2(up.y))
+}
+
+const TAUT: f64 = 0.35
+const HEAVES: f64 = 1.5
+const WINS_BY: f64 = 1.5
+const SLIPS_AT: f64 = 0.5
+
+pub fn heave(since: Option<i64>) -> f64 { match since { .Some(ms) => (-3.2 * seconds_of(ms)).exp(), .None => 0.0 } }
+
+pub fn strain(own: people.V3, other: people.V3) -> f64 { people.smooth(ROPE_LENGTH - TAUT, ROPE_LENGTH - 0.03, level(other.minus(own)).size()) }
+
+pub fn hauled(own: people.V3, other: people.V3, own_heave: f64, other_heave: f64, ms: i64) -> people.V3 {
+    let away = level(other.minus(own))
+    let length = away.size()
+    if length == 0.0 { return HERE }
+    let share = people.held(0.5 + 0.42 * (other_heave - own_heave), 0.1, 1.0)
+    let tugged = if length > ROPE_LENGTH - TAUT { people.most(0.0, other_heave - own_heave) * HEAVES * seconds_of(ms) } else { 0.0 }
+    away.unit().times(people.most(0.0, length - ROPE_LENGTH) * share + tugged)
+}
+
+pub fn rope_slips(own: people.V3, end: people.V3) -> bool { level(end.minus(own)).size() > ROPE_LENGTH + SLIPS_AT }
+
+@derive(Copy) pub struct Contest { pub middle: people.V3, pub axis: people.V3 }
+
+@derive(Copy, Eq, Show) pub enum Winner { Nobody, First, Second }
+
+pub fn Contest.new(first: people.V3, second: people.V3) -> Contest { Contest { middle: first.toward(second, 0.5), axis: level(second.minus(first)).unit() } }
+
+pub fn Contest.won(contest: Contest, first: people.V3, second: people.V3) -> Winner {
+    let lead = first.toward(second, 0.5).minus(contest.middle).dot(contest.axis)
+    if lead >= WINS_BY { .Second } else if lead <= -WINS_BY { .First } else { .Nobody }
+}
+
+pub fn braces(mut skeleton: people.Skeleton, feet: people.Place, other: people.V3, own_heave: f64) {
+    let pulled = strain(feet.at, other)
+    if pulled == 0.0 { return }
+    let toward = people.turn_between(feet.yaw, heading(other.minus(feet.at)))
+    skeleton.joints[people.Bone.Body.slot()].turn = people.Turn.yxz(-(0.26 + 0.24 * own_heave) * pulled, feet.yaw + toward * pulled, 0.0)
+}
+
+const KICK_MS: i64 = 420
+
+pub fn kicks(mut skeleton: people.Skeleton, since: i64, strength: f64) {
+    if since < 0 || since >= KICK_MS { return }
+    let share = since.to_f64() / KICK_MS.to_f64()
+    let raised = if share < 0.14 { share / 0.14 } else { ((share - 0.14) / 0.86 * UP).cos().pow(2.0) }
+    let (leg, knee) = (people.leg_of(-1.0).slot(), people.knee_of(-1.0).slot())
+    skeleton.joints[leg].turn = people.Turn.about(people.RIGHT, -raised * (0.35 + 0.8 * strength)).times(skeleton.joints[leg].turn)
+    skeleton.joints[knee].turn = skeleton.joints[knee].turn.toward(people.UNTURNED, raised * 0.8)
+}
+
+pub fn dances(mut skeleton: people.Skeleton, feet: people.Place, beat: f64, closeness: f64, has_free_hands: bool) {
+    let keen = people.least(1.0, closeness * 2.0)
+    let dip = (beat * TAU).cos() * 0.5 + 0.5
+    let side = (beat * PI).sin()
+    skeleton.neck.turn_about(skeleton.joints[people.Bone.Head.slot()].at.y, 0.24 * dip * keen, 0.0, 0.06 * side * keen)
+    skeleton.joints[people.Bone.Body.slot()].at.y += 0.024 * (1.0 - dip) * keen
+    if !has_free_hands || closeness < 0.4 { return }
+    let share = people.least(1.0, (closeness - 0.4) * 4.0)
+    for hand in SIDES { reaches_to(mut skeleton, hand, feet.at.plus(people.Turn.about(people.UP, feet.yaw).apply(v(hand * 0.24 + side * 0.05, 1.12 + hand * side * 0.13, 0.3))), feet.at, share) }
+}
+
+pub fn reaches_to(mut skeleton: people.Skeleton, side: f64, spot: people.V3, feet: people.V3, share: f64) {
+    let (shoulder, elbow) = (people.arm_of(side).slot(), people.elbow_of(side).slot())
+    let was = (skeleton.joints[shoulder].turn, skeleton.joints[elbow].turn)
+    skeleton.reach(side, spine_frame(skeleton, feet).inside(spot).minus(skeleton.joints[shoulder].at), side * ELBOWS_OUT, .Loose)
+    skeleton.joints[shoulder].turn = was.0.toward(skeleton.joints[shoulder].turn, share)
+    skeleton.joints[elbow].turn = was.1.toward(skeleton.joints[elbow].turn, share)
+}
+
+pub fn catch_share(until: i64) -> f64 { if until < 0 || until > 950 { 0.0 } else { 1.0 - (-11.0 * seconds_of(950 - until)).exp() } }
+
+pub fn follow_through(feet: people.Place, since: i64) -> (people.V3, f64) {
+    let seconds = seconds_of(since)
+    let share = if since < 140 { 1.0 } else { (-11.0 * (seconds - 0.14)).exp() }
+    (feet.at.plus(v(feet.yaw.sin(), 0.35, feet.yaw.cos()).times(0.62)).along(people.UP, 1.25 - 2.8 * seconds), share)
+}
+
+const WATERS_AHEAD: f64 = 0.75
+const WATERS_ROUND: f64 = 1.3
+pub const WATERS_EVERY_MS: i64 = 500
+
+pub fn is_watered(feet: people.Place, plant: people.V3) -> bool { level(plant.minus(feet.at.along(facing(feet.yaw), WATERS_AHEAD))).size() < WATERS_ROUND }
+
+pub fn catches_fire(own: people.V3, burning: people.V3) -> bool { own.minus(burning).size() < 0.65 }
+
+pub fn ejects_photo(camera: Spot, land: (f64, f64, f64) -> f64, room: Room) -> Flight {
+    let ahead = camera.turn.apply(people.AHEAD)
+    let velocity = v(ahead.x * 0.9, 1.1, ahead.z * 0.9)
+    photo().fly(land, room, Launch { at: camera.frame().point(SLOT_AT), turn: people.Turn.about(people.UP, heading(ahead.times(-1.0))), velocity, spin: v(1.0, 0.6, 0.0) })
+}
+
+pub fn puts_down(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, supports: Vec<Solid>, feet: people.Place, is_ridden: bool) -> Option<Spot> {
+    let (side, ahead) = match kind.carry { .Held(_) => (0.0f64, 0.55f64), .Beside { side, ahead, .. } => if is_ridden { (0.0f64, 0.0f64) } else { (side, ahead) } }
+    let at = feet.at.plus(people.Turn.about(people.UP, feet.yaw).apply(v(side, 0.0, ahead)))
+    let wish = Stand { x: at.x, y: at.y + EVEN, z: at.z, yaw: feet.yaw }
+    let laid = kind.finds_spot(land, room, kind.put, wish)
+    let is_on_table = laid is .Some(spot) && spot.at.y > land(spot.at.x, spot.at.z, wish.y) + 0.2
+    if is_on_table || kind.leaning.len() == 0 { return laid }
+    let leaned = kind.finds_lean(land, room, supports, wish)
+    if leaned.is_some() { leaned } else { laid }
+}

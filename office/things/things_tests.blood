@@ -1,0 +1,321 @@
+namespace things
+
+const MOST_TRIANGLES: u64 = 9000
+
+fn flat(_: f64, _: f64, _: f64) -> f64 { 0.0 }
+
+fn hills(x: f64, z: f64, _: f64) -> f64 { 0.25 * (x * 0.7).sin() * (z * 0.5).cos() }
+
+fn walled() -> Room { Room { solids: [Solid { x: 0.5, z: 6.0, half: (3.0, 0.15), yaw: 0.3, top: 2.4 }, Solid { x: -1.5, z: 3.0, half: (0.5, 0.4), yaw: -0.4, round: 0.05, top: 0.8 }], hoops: [] } }
+
+fn somebody() -> people.Skeleton { people.Skeleton.fit(people.Look.of("somebody"), people.stature(30.0)) }
+
+fn gap(a: people.V3, b: people.V3) -> f64 { a.minus(b).size() }
+
+fn plays(kind: Kind) -> bool { !(kind.usage is .Fixed) }
+
+test "every model is drawn, sound and within budget" {
+    for name in names() {
+        let drawn = model(name)
+        assert drawn.is_some()
+        if drawn is .Some(m) {
+            assert m.index.len() > 0 && m.index.len() / 3 <= MOST_TRIANGLES
+            assert m.position.len() == m.tone.len() && m.position.len() % 4 == 0
+            for i in m.index { assert i.to_u64() < m.position.len() / 4 }
+        }
+    }
+}
+
+test "every kind shows only models that exist and rests on the ground" {
+    for kind in kinds() {
+        for motion in [kind.put.motion, Motion { step: 1, used: 1.0 }, Motion { step: 2, beat: 0.2, used: 0.5 }] {
+            for piece in kind.pieces(motion) { assert names().contains(piece.model) }
+        }
+        let lowest = 9.0f64
+        let frame = kind.put.on(Stand { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0 }).frame()
+        let drawn = kind.model_at(kind.put.motion)
+        for i in 0..drawn.position.len() / 4 {
+            lowest = people.least(lowest, frame.point(v(drawn.position[i * 4].to_f64(), drawn.position[i * 4 + 1].to_f64(), drawn.position[i * 4 + 2].to_f64()).times(UNIT)).y)
+        }
+        if lowest < -0.03 || lowest > 0.03 { std.test.assert_eq(kind.name, lowest, 0.0) }
+    }
+}
+
+test "names of kinds are unique and every stocked thing is a kind" {
+    let known = [kind.name.clone() for kind in kinds()]
+    for i in 0..known.len() {
+        for j in 0..i { assert known[i] != known[j] }
+    }
+    for fixture in fixtures() {
+        assert stock(fixture).len() > 0
+        for placed in stock(fixture) { assert known.contains(placed.kind) }
+    }
+}
+
+test "both hands reach what they hold through the whole use" {
+    for kind in kinds() {
+        let hand = InHand.new(0)
+        if kind.usage is .Ride(_) || !plays(kind) { continue }
+        for ms in [100i64, 900, 1000, 1150, 1400, 1900, 3000] {
+            if ms == 1000 { hand = kind.press(hand, 1000).0.signs(1, 1000) }
+            let body = somebody()
+            let posture = kind.posture(hand, ms)
+            if posture is .Some(own) {
+                let spot = own.pose(hand, ms, mut body, HERE)
+                assert spot.at.y > 0.2 && spot.at.y < 2.6 && spot.at.size() < 2.8
+                if own.share < 0.001 && own.grasp == 1.0 {
+                    let frames = body.frames(HERE)
+                    for (side, grip) in [(-1.0f64, own.from.right), (1.0, own.from.left)] {
+                        if grip is .Some(held) {
+                            let palm = frames[people.wrist_of(side).slot()].point(body.grips[arm_index(side)])
+                            let off = gap(palm, spot.frame().point(held.at))
+                            if off > 0.09 { std.test.assert_eq("${kind.name} $side", off, 0.0) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "what is eaten, burnt or thrown comes to its end" {
+    for kind in kinds() {
+        let (hand, now, ends) = (InHand.new(0), 1000i64, false)
+        for _ in 0..12u64 {
+            let (next, deed) = kind.press(hand, now)
+            hand = next
+            if deed is .Throws(_) { ends = true }
+            if kind.due(hand) is .Some((at, _)) {
+                assert at > hand.stepped && at <= hand.stepped + kind.use_ms()
+                ends = true
+            }
+            if ends { break }
+            now += kind.use_ms() + 500
+        }
+        let must_end = kind.usage is .Throw { .. } || kind.usage is .Consume { .. } || kind.usage is .Raise { burns_out: true, .. }
+        assert ends == must_end
+    }
+}
+
+test "how far a use has come depends on the moment and never on how often it is asked" {
+    for kind in kinds() {
+        let (hand, _) = kind.press(InHand.new(0), 1000)
+        let (again, _) = kind.press(kind.press(InHand.new(0), 1000).0, 2600)
+        for ms in 0..60i64 {
+            let now = 2600 + ms * 40
+            assert kind.raised(again, now) >= 0.0 && kind.raised(again, now) <= 1.0
+            assert kind.beat(again, now) >= 0.0 && kind.beat(again, now) <= 1.0
+        }
+        assert (kind.raised(again, 2600) - kind.raised(hand, 2600)).abs() < 0.001
+    }
+}
+
+fn hurled(kind: Kind) -> Launch {
+    let velocity = v(0.8, 3.0, 6.5)
+    Launch { at: v(0.2, 1.4, 0.3), turn: people.Turn.yxz(0.3, 0.8, 0.2), velocity, spin: kind.spin_of(velocity) }
+}
+
+test "every loose thing flies the same way twice, stays above the ground and comes to rest" {
+    let lands: Vec<fn(f64, f64, f64) -> f64> = [flat, hills]
+    for kind in kinds() {
+        for land in lands {
+            let ground = land
+            let flight = kind.fly({ x, z, below => ground(x, z, below) }, walled(), hurled(kind))
+            let twice = kind.fly({ x, z, below => ground(x, z, below) }, walled(), hurled(kind))
+            assert flight.path.len() > 3 && flight.path.len() == twice.path.len() && flight.path.len() <= 160
+            for i in 0..flight.path.len() {
+                assert gap(flight.path[i].at, twice.path[i].at) == 0.0
+                if !(kind.body is .Rigid(_)) { assert flight.path[i].at.y > ground(flight.path[i].at.x, flight.path[i].at.z, 0.0) - 0.25 }
+            }
+            if kind.body is .Rigid(_) {
+                let end = flight.end()
+                let lift = kind.nearest_rest(end.turn).lift
+                assert end.at.y >= ground(end.at.x, end.at.z, 0.0) - 0.12 && lift < 0.6
+            }
+            assert gap(flight.at(flight.lasts()).at, flight.at(flight.lasts() + 5000).at) == 0.0
+        }
+    }
+}
+
+test "a ball does not pass through a wall" {
+    for kind in kinds() {
+        if kind.body is .Round { radius, .. } {
+            let wall = Solid { x: 0.0, z: 4.0, half: (6.0, 0.15), top: 3.0 }
+            let velocity = v(0.0, 2.0, 9.0)
+            let flight = kind.fly(flat, Room { solids: [wall], hoops: [] }, Launch { at: v(0.0, 1.2, 0.0), turn: people.UNTURNED, velocity })
+            for spot in flight.path { assert spot.at.z < 4.0 - 0.15 - radius * 0.5 }
+        }
+    }
+}
+
+fn shoots(distance: f64, pace: f64) -> u64 {
+    let hoop = Hoop.at(v(0.0, 0.0, distance + RING_AHEAD), PI)
+    let hits: u64 = 0
+    for seed in 1..=120u64 {
+        let who = Thrower { hand: v(0.0, 1.7, 0.0), turn: people.UNTURNED, yaw: 0.0, running: v(0.0, 0.0, pace), seed: seed * 7919 }
+        let velocity = who.shoots(hoop)
+        if velocity is .Some(push) {
+            let flight = thrown_ball("basketball", "Basketball", "Shoot", [0xffffff], 0.76, 1.2, .Hoop).fly(flat, Room { solids: [], hoops: [hoop] }, Launch { at: who.hand, turn: people.UNTURNED, velocity: push })
+            if hoop.scored_at(flight).is_some() { hits += 1 }
+        }
+    }
+    hits
+}
+
+test "a shot falls in nearly always from close by, less often from far away and on the run" {
+    let (close, line, far, running) = (shoots(1.5, 0.0), shoots(4.5, 0.0), shoots(8.5, 0.0), shoots(4.5, 5.0))
+    assert close > 108
+    assert line > 72 && line < close
+    assert far > 15 && far + 18 < line
+    assert running + 18 < line
+}
+
+test "a pass comes to a friend's chest" {
+    for name in ["ball", "frisbee"] {
+        if kind(name) is .Some(thing) && thing.usage is .Throw { push, .. } {
+            for friend in [v(0.4, 0.0, 6.0), v(-1.0, 0.0, 10.0), v(1.5, 0.0, 14.0)] {
+                let who = Thrower { hand: v(0.0, 1.5, 0.3), turn: people.UNTURNED, yaw: 0.0 }
+                let flight = thing.throw(flat, Room.empty(), who, push, [friend], [])
+                assert gap(flight.nearest(friend.along(people.UP, CHEST)), friend.along(people.UP, CHEST)) < 0.5
+                let caught = false
+                for now in 0..flight.lasts() / 50 { if flight.comes_to(now * 50, friend).is_some() { caught = true } }
+                assert caught
+            }
+        }
+    }
+}
+
+test "rubbish aimed at a bin goes in and rubbish thrown past it does not" {
+    if kind("apple") is .Some(apple) {
+        let bin = LITTER_BIN.moved(v(0.1, 0.0, 4.0))
+        let who = Thrower { hand: v(0.0, 1.4, 0.3), turn: people.UNTURNED, yaw: 0.0 }
+        assert apple.throw(flat, Room.empty(), who, THROWN_AWAY, [], [bin]).is_swallowed
+        assert !apple.throw(flat, Room.empty(), Thrower { yaw: 0.25, ..who }, THROWN_AWAY, [], [bin]).is_swallowed
+        assert bin.holds(apple.throw(flat, Room.empty(), who, THROWN_AWAY, [], [bin]).end().at)
+    }
+}
+
+test "things are put on a free table, beside a full one and against a wall" {
+    let table = Solid { x: 0.0, z: 0.7, half: (0.8, 0.5), top: 0.75, bottom: 0.7 }
+    let feet = people.Place { at: HERE, yaw: 0.0 }
+    let room = Room { solids: [table], hoops: [] }
+    if kind("coffee") is .Some(cup) && puts_down(cup, flat, room, [], feet, false) is .Some(spot) { assert spot.at.y == 0.75 } else { assert false }
+    if kind("dreadnought") is .Some(guitar) {
+        let wall = Solid { x: 0.0, z: 1.2, half: (3.0, 0.1), top: 2.6 }
+        if puts_down(guitar, flat, Room { solids: [wall], hoops: [] }, [wall], feet, false) is .Some(spot) {
+            let furthest = 0.0f64
+            if guitar.body is .Rigid(body) {
+                for corner in body.corners { furthest = people.most(furthest, spot.frame().point(corner).z) }
+            }
+            assert (furthest - 1.1).abs() < 0.01
+        } else { assert false }
+    }
+}
+
+test "riding is the same however time is cut" {
+    let start = Skating.new(HERE, 0.0, Ground {}, 0)
+    let whole = start.step(.Some(0.6), PUSHED_SPEED, 4000, ramp, walks)
+    let cut = start
+    for ms in 1..=800i64 { cut = cut.step(.Some(0.6), PUSHED_SPEED, ms * 5, ramp, walks) }
+    assert gap(whole.at, cut.at) == 0.0 && whole.yaw == cut.yaw
+    assert whole.at.size() > 20.0
+    let bike = Cycling { at: HERE, yaw: 0.0, ms: 0 }
+    let ridden = bike.step(.Some(1.0), PEDALLED_SPEED, 3000, walled())
+    let pieces = bike
+    for ms in 1..=1000i64 { pieces = pieces.step(.Some(1.0), PEDALLED_SPEED, ms * 3, walled()) }
+    assert gap(ridden.at, pieces.at) == 0.0
+}
+
+fn walks(_: people.V3, to: people.V3) -> people.V3 { to }
+
+fn ramp(_: f64, z: f64, _: f64) -> Ground {
+    let along = people.held(z - 6.0, 0.0, 3.0)
+    Ground { height: along * 0.35, south: if z > 6.0 && z < 9.0 { 0.35 } else { 0.0 } }
+}
+
+test "a jump off a ramp takes a trick and lands again" {
+    let (skating, was_up, tricked) = (Skating.new(HERE, 0.0, Ground {}, 0), false, false)
+    for ms in 1..=500i64 {
+        skating = skating.step(.Some(0.0), PUSHED_SPEED, ms * 16, { _, _, _ => Ground {} }, walks)
+        if ms == 120 { skating = skating.jumps(.Board) }
+        if skating.is_up && !tricked {
+            was_up = true
+            skating = skating.jumps(.Board)
+            tricked = skating.trick.is_some()
+        }
+    }
+    assert was_up && tricked && !skating.is_up && skating.at.y == 0.0
+}
+
+test "riders keep their feet on what they ride and their hands on the bars" {
+    for ride in [Ride.Bicycle, .Board, .Scooter, .Blades] {
+        let rider = Rider { ms: 0 }
+        for tick in 1..=60i64 {
+            rider = rider.step(ride, tick * 50, RideStep { speed: 8.0, turning: 0.4 })
+            let body = somebody()
+            let (spot, _) = ride.pose(rider, mut body, people.Place { at: HERE, yaw: 0.3 })
+            let frames = body.frames(HERE)
+            for side in SIDES {
+                let ankle = frames[people.ankle_of(side).slot()].at
+                assert ankle.y > 0.03 && ankle.y < 0.75 && level(ankle).size() < 1.0
+                if ride == .Bicycle || ride == .Scooter {
+                    let palm = spot.frame().inside(frames[people.wrist_of(side).slot()].point(body.grips[arm_index(side)]))
+                    assert palm.y > 0.85 && palm.y < 1.2 && palm.x * side > 0.1
+                }
+            }
+        }
+    }
+}
+
+test "effects end and never go below the ground" {
+    let bubbles = blows(5, v(0.0, 1.5, 0.0), people.AHEAD, false, 0, walled())
+    assert bubbles.len() == 20
+    for bubble in bubbles { assert bubble.at(bubble.pops + 1).is_none() && bubble.pops > bubble.born && bubble.pops < 16000 }
+    for flake in pops_confetti(9, v(0.0, 1.5, 0.0), v(0.0, 0.8, 0.6), flat, walled()) {
+        assert flake.at(80000).is_none()
+        for ms in 0..100i64 { if flake.at(ms * 100) is .Some(mote) { assert mote.at.y > 0.0 } }
+    }
+    for drop in splashes(3, v(0.0, 1.0, 0.0), 0xe2483d) { assert drop.at(3000, 0.0).is_none() }
+    let wet = Soaked {}.splashed(0.2, 0)
+    assert wet.at(0) == 1000 && wet.at(16000) == 500 && wet.at(40000) == 0
+}
+
+test "a rope reaches both ends and the stronger side of a tug wins" {
+    let (first, second) = (v(0.0, 1.0, 0.0), v(0.0, 1.0, 3.0))
+    let points = hangs(first, second, ROPE_LENGTH, flat, 0)
+    assert gap(points[0], first) < 0.02 && gap(points[points.len() - 1], second) < 0.02
+    for point in points { assert point.y > 0.0 }
+    let (left, right) = (HERE, v(0.0, 0.0, 4.3))
+    let contest = Contest.new(left, right)
+    for _ in 0..400u64 {
+        let (pull, own) = (hauled(left, right, 0.0, 1.0, 20), hauled(right, left, 1.0, 0.0, 20))
+        left = left.plus(pull)
+        right = right.plus(own).along(people.AHEAD, 0.03)
+    }
+    assert contest.won(left, right) == .Second
+}
+
+test "a kite stays on its line and flies high outdoors" {
+    let hand = v(0.0, 1.4, 0.0)
+    let kite = Kite.new(hand, 3, 0)
+    kite.step(hand, HERE, true, 20000)
+    assert gap(kite.at, hand) <= LINE + 0.001 && kite.at.y > 3.0
+    let cut = Kite.new(hand, 3, 0)
+    for ms in 1..=2000i64 { cut.step(hand, HERE, true, ms * 10) }
+    assert gap(kite.at, cut.at) == 0.0
+}
+
+test "anything carved can be carried, and what it is decides what one does with it" {
+    for (name, verb) in [("apple", Verb.Eat), ("coffee", .Drink), ("straw_hat", .Wear), ("bucket", .Throw), ("book", .Read), ("chalk", .Taste)] {
+        if model(name) is .Some(drawn) {
+            let measure = measured(drawn)
+            let good = small_thing(name, name, measure, .Wood, verb, false)
+            assert good.held().is_some()
+            if good.held() is .Some(hold) { assert hold.right.is_some() }
+            if verb == .Eat || verb == .Drink { assert good.usage is .Consume { .. } }
+            let lowest = 9.0f64
+            for piece in good.pieces(AT_REST) { lowest = people.least(lowest, piece.frame.at.y + measure.foot.y) }
+            assert lowest.abs() < 0.001
+        }
+    }
+}

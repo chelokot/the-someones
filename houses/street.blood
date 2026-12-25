@@ -1,0 +1,229 @@
+namespace houses
+
+const TOWN_UNIT: f64 = 128.0
+const EDGE_X: f64 = 32.0
+const EDGE_Z: f64 = 26.0
+const NEAR_WALK: f64 = 1.55
+const ROAD: f64 = 5.6
+const FAR_WALK: f64 = 1.95
+const LANE_X: f64 = EDGE_X + NEAR_WALK + ROAD / 2.0
+const LANE_Z: f64 = EDGE_Z + NEAR_WALK + ROAD / 2.0
+const FRONT_X: f64 = LANE_X + ROAD / 2.0 + FAR_WALK
+const FRONT_Z: f64 = LANE_Z + ROAD / 2.0 + FAR_WALK
+const FAR: f64 = 122.0
+const LAMP_LINE: f64 = 3.25
+const LAMP_STEP_X: f64 = 12.8
+const LAMP_STEP_Z: f64 = 10.0
+const LAMP_HIGH: f64 = 3.45
+const ROAD_Y: f64 = 0.03
+const WALK_Y: f64 = 0.1
+const ARM: f64 = 27.0
+const CLOSE: f64 = 31.0
+const MIDDLING: f64 = 62.0
+const YARD_X: f64 = 26.0
+const YARD_Z: f64 = 20.0
+const HOLIDAY: [u32; 5] = [0xd4443f, 0xf2c14e, 0x4f8a8b, 0xf4f0e6, 0xe58ab0]
+const CAR_PAINTS: [u32; 8] = [0xb8402f, 0xe6c46a, 0x7fa8b8, 0xece5d6, 0x3d5a4c, 0x2f4468, 0xd98f56, 0x9aa1a6]
+
+pub struct Row { pub mesh: Mesh, pub low: (f64, f64, f64), pub high: (f64, f64, f64) }
+
+pub struct Street { pub ground: Mesh, pub rows: Vec<Row> }
+
+struct Shell { wall: u8, roof: Roof, colors: Vec<u32>, width: (f64, f64), floors: (f64, f64) }
+
+const STYLES: [Style; 7] = [.Terrace, .Boulevard, .Canal, .Painted, .Deco, .Loft, .Timber]
+
+fn Style.shells(style: Style) -> Vec<Shell> {
+    match style {
+        .Terrace => [
+            Shell { wall: BRICK, roof: .Gable, colors: [0xa8674f, 0xb98767, 0x8d5f52, 0xc39a7a, 0x9c7a68], width: (5.0, 6.4), floors: (2.0, 3.0) },
+            Shell { wall: STUCCO, roof: .Flat, colors: [0xe3d3b4, 0xc9d3c6, 0xdfb9a2], width: (5.6, 7.4), floors: (3.0, 4.0) },
+            Shell { wall: BRICK, roof: .Mansard, colors: [0xa8674f, 0xb98767, 0x8d5f52, 0xc39a7a, 0x9c7a68], width: (5.6, 7.4), floors: (3.0, 4.0) },
+        ],
+        .Boulevard => [Shell { wall: STONE, roof: .Mansard, colors: [0xd8d0c4, 0xcbc3b6, 0xddd5c9], width: (7.0, 8.7), floors: (4.0, 5.0) }],
+        .Canal => [
+            Shell { wall: BRICK, roof: .Step, colors: [0x8c4a3a, 0x6f4036, 0x9a5b42], width: (4.8, 5.8), floors: (3.0, 4.0) },
+            Shell { wall: BRICK, roof: .Bell, colors: [0x7a4438, 0x4f4a48, 0xa06848], width: (4.8, 5.6), floors: (3.0, 4.0) },
+        ],
+        .Painted => [Shell { wall: CLAPBOARD, roof: .Gable, colors: [0x8fb0ba, 0xd9a7a0, 0xa9b98d, 0xe0c27a, 0x9d93b8], width: (5.4, 6.6), floors: (3.0, 4.0) }],
+        .Deco => [Shell { wall: STUCCO, roof: .Crown, colors: [0xe9c9b4, 0xbfd6cc, 0xefe0bf, 0xc9d4e0], width: (6.6, 8.4), floors: (3.0, 4.0) }],
+        .Loft => [Shell { wall: BRICK, roof: .Flat, colors: [0x8d5545, 0x74493f, 0xa3694f], width: (7.2, 8.7), floors: (3.0, 5.0) }],
+        .Timber => [Shell { wall: STUCCO, roof: .Gable, colors: [0xeadfc6, 0xe3cfa6, 0xd9b48f], width: (5.0, 6.4), floors: (2.0, 3.0) }],
+    }
+}
+
+fn backdrop_shells() -> Vec<Shell> {
+    [
+        Shell { wall: STUCCO, roof: .Gable, colors: [0xe3d3b4, 0xdfb9a2, 0xc9d3c6, 0xe8dcc0, 0xd9a98c], width: (7.0, 11.0), floors: (3.0, 5.0) },
+        Shell { wall: BRICK, roof: .Gable, colors: [0xa8674f, 0xb98767, 0x8d5f52, 0xc39a7a, 0x9c7a68], width: (7.0, 10.0), floors: (3.0, 5.0) },
+        Shell { wall: BRICK, roof: .Step, colors: [0xa8674f, 0xb98767, 0x8d5f52, 0xc39a7a, 0x9c7a68], width: (6.4, 8.0), floors: (3.0, 4.0) },
+        Shell { wall: STONE, roof: .Mansard, colors: [0xcfc5b3, 0xbfb6a6], width: (8.0, 12.0), floors: (4.0, 5.0) },
+    ]
+}
+
+fn between(mut dice: carving.Dice, range: (f64, f64)) -> f64 { range.0 + dice.roll() * (range.1 - range.0) }
+
+fn Shell.builds(shell: Shell, style: Style, mut dice: carving.Dice, d: f64, sign: Option<u64>) -> Building {
+    Building {
+        style, sign, d, wall: shell.wall, roof: shell.roof,
+        seed: 1 + (dice.roll() * 99991.0).to_u64(),
+        color: shell.colors[pick(mut dice, shell.colors.len())],
+        w: between(mut dice, shell.width),
+        floors: between(mut dice, shell.floors).round().to_u64(),
+    }
+}
+
+fn pick(mut dice: carving.Dice, count: u64) -> u64 { (dice.roll() * count.to_f64()).to_u64() }
+
+@derive(Copy) struct Line { a: (f64, f64), b: (f64, f64), is_a_free: bool, is_b_free: bool }
+
+fn line(ax: f64, az: f64, bx: f64, bz: f64, is_a_free: bool, is_b_free: bool) -> Line { Line { a: (ax, az), b: (bx, bz), is_a_free, is_b_free } }
+
+fn Line.mirrored(l: Line, sx: f64, sz: f64) -> Line {
+    let (a, b) = ((l.a.0 * sx, l.a.1 * sz), (l.b.0 * sx, l.b.1 * sz))
+    if sx * sz > 0.0 { Line { a, b, ..l } } else { Line { a: b, b: a, is_a_free: l.is_b_free, is_b_free: l.is_a_free } }
+}
+
+fn Line.long(l: Line) -> f64 { (l.b.0 - l.a.0).hypot(l.b.1 - l.a.1) }
+
+fn Line.turn(l: Line) -> f64 { (l.a.1 - l.b.1).atan2(l.b.0 - l.a.0) }
+
+fn Line.fits(l: Line, mut houses: Vec<Building>) {
+    let sum = 0.0f64
+    for b in houses { sum += b.w }
+    for i in 0..houses.len() { houses[i].w *= l.long() / sum }
+}
+
+fn Line.row(l: Line, move mesh: Mesh, d: f64, tall: f64) -> Row {
+    let (dx, dz) = ((l.b.0 - l.a.0) / l.long(), (l.b.1 - l.a.1) / l.long())
+    let (x, z) = (dz * d, -dx * d)
+    mesh.settles()
+    Row {
+        mesh,
+        low: (l.a.0.min(l.b.0) + x.min(0.0), 0.0, l.a.1.min(l.b.1) + z.min(0.0)),
+        high: (l.a.0.max(l.b.0) + x.max(0.0), tall, l.a.1.max(l.b.1) + z.max(0.0)),
+    }
+}
+
+fn Building.peak(b: Building) -> f64 { b.eaves() + 2.6 }
+
+fn Line.lived_in(l: Line, mut dice: carving.Dice, mut signs: u64, trade: f64) -> Row {
+    let houses: Vec<Building> = []
+    let (long, last) = (0.0f64, 7u64)
+    while long < l.long() - 3.0 {
+        let kind = pick(mut dice, 7)
+        if kind == last { kind = (kind + 1 + pick(mut dice, 5)) % 7 }
+        last = kind
+        let shells = STYLES[kind].shells()
+        let sign: Option<u64> = .None
+        if dice.roll() < trade {
+            sign = .Some(signs % SIGNS.len())
+            signs += 1
+        }
+        let b = shells[pick(mut dice, shells.len())].builds(STYLES[kind], mut dice, HOUSE_DEPTH, sign)
+        long += b.w
+        houses.push(b)
+    }
+    l.fits(mut houses)
+    let m = Mason.new(TOWN_UNIT)
+    let (at, tall) = (0.0f64, 0.0f64)
+    for i in 0..houses.len() {
+        let b = houses[i]
+        let left = if i == 0 { Flank { gap: if l.is_a_free { 9.0 } else { 0.0 }, height: 9.0 } } else { Flank { gap: 0.0, height: houses[i - 1].eaves() } }
+        let right = if i + 1 == houses.len() { Flank { gap: if l.is_b_free { 9.0 } else { 0.0 }, height: 9.0 } } else { Flank { gap: 0.0, height: houses[i + 1].eaves() } }
+        m.within(l.a.0, 0.05, l.a.1, l.turn()) { mut m => m.within(at + b.w / 2.0, 0.0, 0.0, 0.0) { mut m => m.raises(b, Lot { left, right }) } }
+        at += b.w
+        tall = tall.max(b.peak())
+    }
+    l.row(m.mesh, HOUSE_DEPTH, tall)
+}
+
+fn Line.distant(l: Line, mut dice: carving.Dice) -> Row {
+    let houses: Vec<Building> = []
+    let long = 0.0f64
+    while long < l.long() - 4.0 {
+        let shells = backdrop_shells()
+        let b = shells[pick(mut dice, 4)].builds(.Terrace, mut dice, BACKDROP_DEPTH, .None)
+        long += b.w
+        houses.push(b)
+    }
+    l.fits(mut houses)
+    let m = Mason.new(TOWN_UNIT)
+    let at = 0.0f64
+    for b in houses {
+        m.within(l.a.0, 0.0, l.a.1, l.turn()) { mut m => m.within(at + b.w / 2.0, 0.0, 0.0, 0.0) { mut m => m.raises_backdrop(b) } }
+        at += b.w
+    }
+    l.row(m.mesh, BACKDROP_DEPTH, 15.0)
+}
+
+pub fn street() -> Street {
+    let dice = carving.Dice.new(2026)
+    let rows: Vec<Row> = []
+    let signs = 0u64
+    let front = line(EDGE_X, FRONT_Z, -EDGE_X, FRONT_Z, true, true)
+    let side = line(FRONT_X, -EDGE_Z, FRONT_X, EDGE_Z, true, true)
+    let blocks: [Line; 4] = [line(-EDGE_X, -FRONT_Z, EDGE_X, -FRONT_Z, true, true), side, front, line(-FRONT_X, EDGE_Z, -FRONT_X, -EDGE_Z, true, true)]
+    for block in blocks { rows.push(block.lived_in(mut dice, mut signs, 0.62)) }
+    let corner_z = FRONT_Z + HOUSE_DEPTH
+    let corner_x = FRONT_X + HOUSE_DEPTH
+    for (sx, sz) in [(1.0f64, 1.0f64), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+        let arms = [line(FRONT_X + ARM, FRONT_Z, FRONT_X, FRONT_Z, false, true), line(FRONT_X, corner_z, FRONT_X, corner_z + ARM, false, false)]
+        for arm in arms { rows.push(arm.mirrored(sx, sz).lived_in(mut dice, mut signs, 0.4)) }
+        let far = [
+            line(FAR - 10.0, FRONT_Z, FRONT_X + ARM, FRONT_Z, true, false),
+            line(FRONT_X, corner_z + ARM, FRONT_X, FAR - 10.0, false, true),
+            line(corner_x, EDGE_Z, FAR - 10.0, EDGE_Z, false, true),
+            line(EDGE_X, FAR - 10.0, EDGE_X, corner_z, true, false),
+            line(56.0, 58.0, 112.0, 58.0, true, true),
+            line(112.0, 78.0, 56.0, 78.0, true, true),
+            line(56.0, 98.0, 112.0, 98.0, true, true),
+        ]
+        for l in far { rows.push(l.mirrored(sx, sz).distant(mut dice)) }
+    }
+    for s in [1.0f64, -1.0] {
+        let inner = [
+            line(-19.0, 64.0, 19.0, 64.0, true, true), line(19.0, 76.0, -19.0, 76.0, true, true), line(-19.0, 104.0, 19.0, 104.0, true, true),
+        ]
+        for l in inner { rows.push(Line { a: (l.a.0 * s, l.a.1 * s), b: (l.b.0 * s, l.b.1 * s), ..l }.distant(mut dice)) }
+        let flank = [line(70.0, 13.0, 70.0, -13.0, true, true), line(82.0, -13.0, 82.0, 13.0, true, true), line(108.0, 13.0, 108.0, -13.0, true, true)]
+        for l in flank { rows.push(Line { a: (l.a.0 * s, l.a.1 * s), b: (l.b.0 * s, l.b.1 * s), ..l }.distant(mut dice)) }
+    }
+    Street { ground: ground(mut dice), rows }
+}
+
+fn nearest(at: f64, low: f64, high: f64) -> f64 { (low - at).max(at - high).max(0.0) }
+
+fn Row.crosses(row: Row, eye: (f64, f64, f64), to: (f64, f64)) -> bool {
+    let (from, until) = (0.0f64, 1.0f64)
+    for (start, way, low, high) in [(eye.0, to.0 - eye.0, row.low.0, row.high.0), (eye.1, -eye.1, row.low.1, row.high.1), (eye.2, to.1 - eye.2, row.low.2, row.high.2)] {
+        let pace = if way.abs() < 0.0001 { 0.0001f64 } else { way }
+        let (a, b) = ((low - start) / pace, (high - start) / pace)
+        from = from.max(a.min(b))
+        until = until.min(a.max(b))
+    }
+    from < until
+}
+
+fn Row.away(row: Row, eye: (f64, f64, f64)) -> f64 {
+    nearest(eye.0, row.low.0, row.high.0).hypot(nearest(eye.1, row.low.1, row.high.1)).hypot(nearest(eye.2, row.low.2, row.high.2))
+}
+
+fn Row.hides_yard(row: Row, eye: (f64, f64, f64)) -> bool {
+    for x in [-YARD_X, 0.0, YARD_X] {
+        for z in [-YARD_Z, 0.0, YARD_Z] { if row.crosses(eye, (x, z)) { return true } }
+    }
+    false
+}
+
+@derive(Copy) pub struct Sight { pub row: u64, pub reach: u64, away: f64 }
+
+pub fn Street.seen_from(street: Street, eye: (f64, f64, f64)) -> Vec<Sight> {
+    let seen: Vec<Sight> = []
+    for i in 0..street.rows.len() {
+        let away = street.rows[i].away(eye)
+        if !street.rows[i].hides_yard(eye) { seen.push(Sight { row: i, reach: if away < CLOSE { NEAR } else if away < MIDDLING { MIDWAY } else { ALWAYS }, away }) }
+    }
+    seen.sort_by { (a: Sight, b: Sight) -> std.Ordering => from_left(a.away, b.away) }
+    seen
+}

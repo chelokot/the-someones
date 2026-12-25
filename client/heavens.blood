@@ -1,0 +1,81 @@
+namespace client
+
+const AIR: f64 = 1.25
+
+struct Heavens { sky: u32, noise_maker: u32, cloud_maker: u32, noise: u32, domes: Vec<u32>, clouds: nature.Clouds }
+
+fn Heavens.new() -> Heavens needs { stage.Stage } {
+    Heavens {
+        sky: stage.Stage.program(FLAT_VERTEX, sky_fragment()), noise_maker: stage.Stage.program(FLAT_VERTEX, nature.cloud_noise_fragment()),
+        cloud_maker: stage.Stage.program(FLAT_VERTEX, nature.cloud_fragment()), noise: stage.Stage.album(nature.NOISE_SIZE, nature.NOISE_SIZE, .Block),
+        domes: [stage.Stage.panorama(nature.DOME.0, nature.DOME.1) for _ in 0..3], clouds: nature.Clouds.new(),
+    }
+}
+
+fn Point.triple(p: Point) -> (f64, f64, f64) { (p.x, p.y, p.z) }
+
+fn floats_of(color: (f64, f64, f64), share: f64) -> Vec<f32> { [(color.0 * share).to_f32(), (color.1 * share).to_f32(), (color.2 * share).to_f32()] }
+
+fn Heavens.drifts(mut h: Heavens, shot: Shot, sheet: Mesh) needs { stage.Stage } {
+    h.bakes(shot, sheet)
+    while !h.clouds.is_ready() { h.bakes(shot, sheet) }
+}
+
+fn Heavens.bakes(mut h: Heavens, shot: Shot, sheet: Mesh) needs { stage.Stage } {
+    match h.clouds.next(shot.sky.sun.triple(), shot.sky.air.cover, shot.seconds) {
+        .Slice { slice, count } => {
+            stage.Stage.uses(h.noise_maker)
+            for page in slice..slice + count {
+                stage.Stage.turns_to(h.noise, page)
+                numbers("uSlice", [page.to_f32()], 1)
+                sheet.draws()
+            }
+        }
+        .Tile { dome, x, y, wide, tall } => {
+            stage.Stage.uses(h.cloud_maker)
+            stage.Stage.patches(h.domes[dome], x, y, wide, tall)
+            stage.Stage.sees("uCloudNoise", h.noise, 0)
+            numbers("uSun", floats_of(h.clouds.sun, 1.0), 3)
+            numbers("uDrift", pair(h.clouds.drift.0, h.clouds.drift.1), 2)
+            numbers("uCover", [h.clouds.cover.to_f32()], 1)
+            sheet.draws()
+        }
+    }
+}
+
+fn Heavens.draws(h: Heavens, shot: Shot, sheet: Mesh) needs { stage.Stage } {
+    let lens = shot.lens
+    let air = shot.sky.air
+    let (from, to, blend) = h.clouds.shown()
+    stage.Stage.uses(h.sky)
+    numbers("uAhead", lens.ahead.floats(), 3)
+    numbers("uRight", lens.right.times(lens.wide).floats(), 3)
+    numbers("uUp", lens.up.times(lens.tall).floats(), 3)
+    numbers("uSun", shot.sky.sun.floats(), 3)
+    numbers("uTime", [(shot.seconds % 6283.0).to_f32()], 1)
+    numbers("uZenith", floats_of(air.zenith, AIR), 3)
+    numbers("uHorizon", floats_of(air.horizon, AIR), 3)
+    numbers("uSunGlow", floats_of(air.glow, AIR), 3)
+    numbers("uSunOnClouds", floats_of(air.sun, AIR), 3)
+    numbers("uSkyOnClouds", floats_of(air.clouds, AIR), 3)
+    numbers("uSkyMix", floats_of(air.mix, 1.0), 3)
+    numbers("uCloudBlend", [blend.to_f32()], 1)
+    stage.Stage.sees("uCloudsFrom", h.domes[from], 0)
+    stage.Stage.sees("uCloudsTo", h.domes[to], 1)
+    sheet.draws()
+}
+
+fn sky_fragment() -> str {
+    "$VERSION
+in vec2 vPlace;
+uniform vec3 uAhead;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform vec3 uSun;
+uniform float uTime;
+out vec4 color;
+${nature.noise_glsl()}
+${nature.sky_glsl()}
+void main() { color = vec4(skyTowards(normalize(uAhead + uRight * vPlace.x + uUp * vPlace.y), uSun, uTime), 0.0); }
+"
+}

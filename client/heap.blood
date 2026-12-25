@@ -4,20 +4,13 @@ const UNIT: f64 = 32.0
 const SHARP: f64 = 32767.0
 const MODEL_SCALE: f64 = 32.0 / 32767.0
 
-const GRASS: u8 = 30
 const PAVING: u8 = 31
-const PLASTER: u8 = 32
-const PLANKS: u8 = 33
-const TILES: u8 = 34
-const LEAF: u8 = 35
-const SHINGLES: u8 = 36
 const GLOW: u8 = 215
 const MATTE: u8 = 240
 
-
 @derive(Copy) struct Mesh { id: u32, corners: u32 }
 
-@derive(Copy) struct Paint { color: u32, code: u8 = MATTE, side: i16 = 0 }
+@derive(Copy) struct Paint { color: u32, code: u8 = MATTE }
 
 struct Heap { unit: f64, position: Vec<i16>, normal: Vec<i8>, tone: Vec<u8>, bed: Vec<i16>, corners: Vec<u32> }
 
@@ -27,7 +20,7 @@ fn packed(metres: f64, unit: f64) -> i16 { (metres / unit * SHARP).round().to_i1
 
 fn Heap.corner(mut heap: Heap, spot: Point, normal: Point, paint: Paint) -> u32 {
     let n = (heap.position.len() / 4).to_u32()
-    heap.position.append_copy([packed(spot.x, heap.unit), packed(spot.y, heap.unit), packed(spot.z, heap.unit), paint.side])
+    heap.position.append_copy([packed(spot.x, heap.unit), packed(spot.y, heap.unit), packed(spot.z, heap.unit), 0])
     heap.normal.append_copy([(normal.x * 127.0).round().to_i8(), (normal.y * 127.0).round().to_i8(), (normal.z * 127.0).round().to_i8(), 0])
     heap.tone.append_copy([(paint.color >> 16).to_u8(), (paint.color >> 8).to_u8(), paint.color.to_u8(), paint.code])
     heap.bed.append_copy([packed(spot.x, heap.unit), packed(spot.y, heap.unit), packed(spot.z, heap.unit), 0])
@@ -86,14 +79,26 @@ fn Heap.lands(heap: Heap) -> Mesh needs { stage.Stage } {
     Mesh { id, corners: heap.corners.len().to_u32() }
 }
 
-fn land_figure(figure: people.Figure) -> Mesh needs { stage.Stage } {
+@derive(Copy) struct Garb { id: u32, fine: Span, rough: Span }
+
+fn Garb.draws(garb: Garb, is_rough: bool) needs { stage.Stage } {
+    let span = if is_rough { garb.rough } else { garb.fine }
+    stage.Stage.draws(garb.id, span.from, span.count, 1, .Solid)
+}
+
+fn land_figure(figure: people.Figure) -> Garb needs { stage.Stage } {
     let id = stage.Stage.mesh()
     let corners: Vec<u32> = [corner.to_u32() for corner in figure.index]
+    let seams = seams_of(figure.tone)
+    for i in 0..seams.len() { seams[i] = (((seams[i] >> 3) << 12) + figure.skin[i * 4].to_u32() * 64 + figure.skin[i * 4 + 1].to_u32()) & 0xffffff }
+    let fine = Span { from: 0, count: corners.len().to_u32() }
+    let rough = roughened(figure.position, figure.normal, seams, corners, FOLK_CELL)
+    corners.append_copy(rough)
     stage.Stage.shorts(id, stage.POSITION, figure.position, 4)
     stage.Stage.signs(id, stage.NORMAL, figure.normal, 4)
     stage.Stage.bytes(id, stage.TONE, figure.tone, 4, true)
     stage.Stage.bytes(id, stage.SKIN, figure.skin, 4, false)
     stage.Stage.shorts(id, stage.CLOTH, figure.cloth, 2)
     stage.Stage.corners(id, corners)
-    Mesh { id, corners: corners.len().to_u32() }
+    Garb { id, fine, rough: Span { from: fine.count, count: rough.len().to_u32() } }
 }

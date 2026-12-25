@@ -1,0 +1,97 @@
+namespace food
+
+const WHEEL_SLICES: u64 = 20
+const THINNEST: u64 = 2
+const SWEEP: u64 = 4400
+const LIGHTEST_ORDER: u64 = 5
+const ORDERS: u64 = 11
+const HEAVIEST: i64 = 7
+const LANDS: u64 = 1100
+const REFILLS: u64 = 900
+const TILT_PER_SLICE: f64 = 0.043
+
+@derive(Copy, Eq, Show) pub struct Order { pub is_by_weights: bool, pub wanted: u64, pub cut: Option<u64>, pub tipped: i64 }
+
+pub const FIRST_ORDER: Order = Order { is_by_weights: true, wanted: 9, cut: .None, tipped: HEAVIEST }
+
+pub fn wire_at(now: u64) -> u64 {
+    let into = now % SWEEP
+    let swept = if into * 2 < SWEEP { into * 2 } else { SWEEP * 2 - into * 2 }
+    THINNEST + std.num.min(WHEEL_SLICES - THINNEST, swept * (WHEEL_SLICES - THINNEST + 1) / SWEEP)
+}
+
+pub fn Order.cuts(mut order: Order, now: u64) -> bool {
+    if order.cut.is_some() { return false }
+    order.cut = .Some(wire_at(now))
+    true
+}
+
+pub fn Order.heavier_by(order: Order) -> i64 { if order.cut is .Some(cut) { std.num.clamp(order.wanted.to_i64() - cut.to_i64(), -HEAVIEST, HEAVIEST) } else { HEAVIEST } }
+
+pub fn Order.is_exact(order: Order) -> bool { order.cut == .Some(order.wanted) }
+
+pub fn Order.next(done: Order) -> Order { Order { is_by_weights: true, wanted: LIGHTEST_ORDER + (done.wanted * 3 + (done.cut ?? 0) * 7 + 4) % ORDERS, tipped: done.heavier_by(), cut: .None } }
+
+pub fn Order.against(done: Order, wedge: u64) -> Order { Order { is_by_weights: false, wanted: wedge, tipped: done.heavier_by(), cut: .None } }
+
+pub fn weights_for(wanted: u64) -> Vec<u64> { [weight for weight in [8u64, 4, 2, 1] if wanted & weight == weight] }
+
+pub fn Order.tilt(order: Order, since: u64) -> f64 {
+    let heaviest = HEAVIEST.to_f64() * TILT_PER_SLICE
+    if order.cut.is_none() {
+        let from = order.tipped.to_f64() * TILT_PER_SLICE
+        return from + (heaviest - from) * eased(share(since, REFILLS))
+    }
+    if since <= LANDS { return heaviest }
+    let settled = seconds(since - LANDS)
+    let level = order.heavier_by().to_f64() * TILT_PER_SLICE
+    level + (heaviest - level) * (-1.6 * settled).exp() * (5.0 * settled).cos()
+}
+
+pub const DAY: u64 = 86400000
+
+@derive(Copy, Eq, Show) pub enum Cheese { Alpine, Waxed, Ash, Blue, Cloth }
+
+@derive(Copy, Eq, Show) pub struct Ageing { pub cheese: Cheese, pub made: u64, pub turned: u64, pub neglected: u64 }
+
+@derive(Copy, Eq, Show) pub enum Ripeness { Young, Ripe, Overripe }
+
+struct Affinage { ripens: u64, keeps: u64, turn_every: u64 }
+
+fn Cheese.affinage(cheese: Cheese) -> Affinage {
+    match cheese {
+        .Alpine => Affinage { ripens: 28, keeps: 40, turn_every: 3 },
+        .Waxed => Affinage { ripens: 14, keeps: 60, turn_every: 7 },
+        .Ash => Affinage { ripens: 5, keeps: 9, turn_every: 1 },
+        .Blue => Affinage { ripens: 12, keeps: 16, turn_every: 2 },
+        .Cloth => Affinage { ripens: 35, keeps: 50, turn_every: 4 },
+    }
+}
+
+pub fn Cheese.model(cheese: Cheese) -> str { match cheese { .Alpine => "alpine_wheel", .Waxed => "waxed_ball", .Ash => "ash_log", .Blue => "blue_drum", .Cloth => "cloth_drum" } }
+
+pub fn Ageing.begin(cheese: Cheese, now: u64) -> Ageing { Ageing { cheese, made: now, turned: now, neglected: 0 } }
+
+fn Ageing.overdue(ageing: Ageing, now: u64) -> u64 {
+    let (passed, allowed) = (now - ageing.turned, ageing.cheese.affinage().turn_every * DAY)
+    if passed > allowed { passed - allowed } else { 0 }
+}
+
+pub fn Ageing.wants_turning(ageing: Ageing, now: u64) -> bool { ageing.overdue(now) > 0 }
+
+pub fn Ageing.turns(mut ageing: Ageing, now: u64) {
+    ageing.neglected += ageing.overdue(now)
+    ageing.turned = now
+}
+
+pub fn Ageing.ripeness(ageing: Ageing, now: u64) -> Ripeness {
+    let (days, affinage) = ((now - ageing.made) / DAY, ageing.cheese.affinage())
+    if days < affinage.ripens { .Young } else if days < affinage.ripens + affinage.keeps { .Ripe } else { .Overripe }
+}
+
+pub fn Ageing.quality(ageing: Ageing, now: u64) -> u64 {
+    let affinage = ageing.cheese.affinage()
+    let (age, ripe, spoils) = (now - ageing.made, affinage.ripens * DAY, (affinage.ripens + affinage.keeps) * DAY)
+    let grown = if age < ripe { 200 + 800 * age / ripe } else if age < spoils { 1000 } else { 1000 - std.num.min(900, 100 * (age - spoils) / DAY) }
+    grown - std.num.min(grown, (ageing.neglected + ageing.overdue(now)) * 40 / DAY)
+}

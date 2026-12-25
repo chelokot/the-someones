@@ -1,0 +1,93 @@
+namespace houses
+
+const GLSL_TOOLS: str = "struct HouseSpot { vec3 tone; int code; vec3 at; vec4 bed; vec2 reach; vec3 normal; vec3 eye; vec3 sky; float night; float hour; };
+float houseWhim(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float houseCloud(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 way = fract(p);
+  way = way * way * (3.0 - 2.0 * way);
+  vec4 corners = fract(sin(vec4(0.0, 127.1, 311.7, 438.8) + dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+  return mix(mix(corners.x, corners.y, way.x), mix(corners.z, corners.w, way.x), way.y);
+}
+float houseFill(float edge, float px) { return 1.0 - smoothstep(-px, px, edge); }
+float houseBox(vec2 p, vec2 reach) { vec2 q = abs(p) - reach; return max(q.x, q.y); }
+float houseArch(vec2 at, vec2 reach, float arch) {
+  float crown = length(vec2(at.x / reach.x, (at.y - reach.y + arch) / max(arch, 0.001))) * reach.x - reach.x;
+  return at.y > reach.y - arch ? crown : houseBox(at, reach);
+}
+float houseDuring(float now, vec2 span, float change) { return smoothstep(span.x, span.x + change, now) * (1.0 - smoothstep(span.y, span.y + change, now)); }
+vec2 houseLaid(vec2 at, vec2 unit, float shift, float gap, float px) {
+  at.x += mod(floor(at.y / unit.y), 2.0) * shift * unit.x;
+  vec2 cell = floor(at / unit);
+  vec2 inner = at - cell * unit;
+  vec2 edge = min(inner, unit - inner);
+  float seen = 1.0 - smoothstep(0.3, 0.9, px / min(unit.x, unit.y));
+  return vec2(mix(0.5, houseWhim(cell), seen), (1.0 - smoothstep(gap - px, gap + px, min(edge.x, edge.y))) * seen);
+}
+vec3 houseAcross(vec3 normal) { return abs(normal.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : normalize(vec3(normal.z, 0.0, -normal.x)); }
+vec2 housePlane(vec3 at, vec3 normal) {
+  vec3 across = houseAcross(normal);
+  return vec2(dot(at, across), dot(at, cross(normal, across)));
+}
+vec3 houseRay(HouseSpot s) {
+  vec3 sight = normalize(s.at - s.eye);
+  return vec3(dot(sight, houseAcross(s.normal)), sight.y, min(dot(sight, s.normal), -0.08));
+}
+float housePx(vec2 at) { return max(length(fwidth(at)) * 0.7, 0.0008); }
+float houseLamps(vec3 spot, vec3 normal) {
+  vec2 p = abs(spot.xz);
+  vec2 face = normal.xz * sign(spot.xz);
+  vec2 off = p.yx - HOUSE_LANES;
+  bool isAlongX = abs(off.x) < abs(off.y);
+  if (!isAlongX) { p = p.yx; face = face.yx; off = off.yx; }
+  if (abs(off.x) > 14.0) return 0.0;
+  float pace = isAlongX ? HOUSE_LAMPS.y : HOUSE_LAMPS.z;
+  vec2 way = vec2((floor(p.x / pace) + 0.5) * pace - p.x, HOUSE_LAMP_HIGH - spot.y);
+  float light = 0.0;
+  for (int i = 0; i < 2; i++) {
+    vec3 gap = vec3(way, (i == 0 ? HOUSE_LAMPS.x : -HOUSE_LAMPS.x) - off.x);
+    float far = dot(gap, gap);
+    light += (0.3 + 0.7 * max(0.0, dot(vec3(face.x, normal.y, face.y), gap) * inversesqrt(far))) * smoothstep(81.0, 12.0, far) / (1.2 + far * 0.5);
+  }
+  return light;
+}
+vec3 houseStreetlight(vec3 spot, vec3 normal, vec3 tone, float night) { return night > 0.0 ? tone * vec3(1.0, 0.66, 0.36) * houseLamps(spot, normal) * night * 2.6 : vec3(0.0); }
+"
+
+const GLSL_GLASS: str = "vec4 houseGlassAt(vec3 tone, vec3 spot, vec2 bed, vec3 normal, vec3 eye, vec3 sun, vec3 sunTone, vec3 sky, float night, float lamp) {
+  vec3 sight = normalize(eye - spot);
+  float outside = step(0.0, dot(normal, sight));
+  normal *= outside * 2.0 - 1.0;
+  float facing = dot(normal, sight);
+  float fresnel = 0.08 + 0.7 * pow(1.0 - facing, 4.0);
+  float slant = fract((bed.x + bed.y * 0.7) * 0.55 + 0.1);
+  float streak = smoothstep(0.1, 0.14, slant) * smoothstep(0.34, 0.3, slant) + 0.6 * smoothstep(0.42, 0.44, slant) * smoothstep(0.5, 0.48, slant);
+  float glint = pow(max(0.0, dot(normal, normalize(sight + sun))), 220.0);
+  float shade = mix(0.02, 0.1, outside) + fresnel * mix(0.5, 1.0, outside) + streak * 0.1 * (1.0 - night * 0.7);
+  vec3 light = mix(tone * sky, sky * 1.1, clamp(fresnel * 1.6 + streak * 0.3, 0.0, 1.0)) + sunTone * glint;
+  float glow = lamp * night * outside * (0.5 + 0.5 * facing);
+  return vec4(light + vec3(1.0, 0.56, 0.2) * glow * 0.9, clamp(shade + glint + glow * 0.34, 0.0, 0.96));
+}
+"
+
+const GLSL_ANY: str = "bool isHouse(int code) { return code >= 37 && code <= 72 || code == 240; }
+Surface houseHome(HouseSpot s) {
+  if (s.code >= 63 && s.code <= 70) return houseInner(s);
+  return houseFabric(s);
+}
+Surface houseAt(HouseSpot s) {
+  if (s.code >= 41 && s.code <= 44 || s.code >= 56 && s.code <= 61) return houseGlazed(s);
+  if (s.code == 49 || s.code == 51 || s.code >= 53 && s.code <= 55) return houseCut(s);
+  if (s.code >= 215) return houseTrim(s);
+  return houseHome(s);
+}
+"
+
+pub fn surface_glsl() -> str {
+    "const vec2 HOUSE_LANES = vec2($LANE_Z, $LANE_X);
+const vec3 HOUSE_LAMPS = vec3($LAMP_LINE, $LAMP_STEP_X, $LAMP_STEP_Z);
+const float HOUSE_LAMP_HIGH = $LAMP_HIGH;
+$GLSL_TOOLS$GLSL_WINDOWS$GLSL_FABRIC$GLSL_ANY"
+}
+
+pub fn glass_glsl() -> str { GLSL_GLASS }

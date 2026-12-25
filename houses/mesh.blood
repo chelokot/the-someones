@@ -1,0 +1,111 @@
+namespace houses
+
+const PI: f64 = carving.PI
+const SHARP: f64 = 32767.0
+const BED: f64 = 32.0
+const NEAR: u64 = 2
+const MIDWAY: u64 = 1
+const ALWAYS: u64 = 0
+
+@derive(Copy) struct Point { x: f64, y: f64, z: f64 }
+
+fn point(x: f64, y: f64, z: f64) -> Point { Point { x, y, z } }
+
+fn Point.minus(a: Point, b: Point) -> Point { point(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+fn Point.cross(a: Point, b: Point) -> Point { point(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+fn Point.size(a: Point) -> f64 { (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() }
+
+@derive(Copy) struct Place { at: Point, sin: f64, cos: f64, lean: f64 }
+
+fn place(x: f64, y: f64, z: f64, turn: f64, lean: f64) -> Place { Place { at: point(x, y, z), sin: turn.sin(), cos: turn.cos(), lean } }
+
+fn Place.puts(p: Place, spot: Point) -> Point {
+    let out = spot.z + spot.y * p.lean
+    point(p.at.x + spot.x * p.cos + out * p.sin, p.at.y + spot.y, p.at.z + out * p.cos - spot.x * p.sin)
+}
+
+pub struct Mesh {
+    pub unit: f64
+    pub position: Vec<i16>
+    pub normal: Vec<i8>
+    pub tone: Vec<u8>
+    pub bed: Vec<i16>
+    pub corners: Vec<u32>
+    pub parts: [Part; 4]
+    priv loose: Vec<u32>
+    priv quads: [Vec<u32>; 12]
+}
+
+pub const TRIM_PART: u64 = 0
+pub const FABRIC_PART: u64 = 1
+pub const GLAZED_PART: u64 = 2
+pub const CUT_PART: u64 = 3
+
+@derive(Copy) pub struct Part { pub from: u32, pub shown: [u32; 3] }
+
+fn part_of(code: u8) -> u64 {
+    match code {
+        code if code >= LAMP => TRIM_PART,
+        code if code > QUOINED - WINDOWED - 1 && code < QUOINED || code >= SASH && code <= SHOP_PANE => GLAZED_PART,
+        code if code == RAIL || code == VALANCE || code >= IVY && code < SASH => CUT_PART,
+        _ => FABRIC_PART,
+    }
+}
+
+@derive(Copy) struct Coat { color: u32, code: u8 = PLAIN }
+
+fn Mesh.new(unit: f64) -> Mesh {
+    Mesh { unit, position: [], normal: [], tone: [], bed: [], corners: [], parts: [Part { from: 0, shown: [0; 3] }; 4], loose: [], quads: [[], [], [], [], [], [], [], [], [], [], [], []] }
+}
+
+fn packed(share: f64) -> i16 { (share * SHARP).round().to_i16() }
+
+fn Mesh.quad(mut mesh: Mesh, spots: [Point; 4], beds: [(f64, f64); 4], rest: (f64, f64), coat: Coat, side: i16, reach: u64) {
+    let face = spots[2].minus(spots[0]).cross(spots[3].minus(spots[1]))
+    let share = 127.0 / face.size().max(0.000000001)
+    let normal: [i8; 4] = [(face.x * share).round().to_i8(), (face.y * share).round().to_i8(), (face.z * share).round().to_i8(), 0]
+    let tone: [u8; 4] = [(coat.color >> 16).to_u8(), (coat.color >> 8).to_u8(), coat.color.to_u8(), coat.code]
+    let (third, fourth) = (packed(rest.0 / BED), packed(rest.1 / BED))
+    mesh.quads[part_of(coat.code) * 3 + reach].push((mesh.position.len() / 4).to_u32())
+    for i in 0..4 {
+        let position: [i16; 4] = [packed(spots[i].x / mesh.unit), packed(spots[i].y / mesh.unit), packed(spots[i].z / mesh.unit), side]
+        let bed: [i16; 4] = [packed(beds[i].0 / BED), packed(beds[i].1 / BED), third, fourth]
+        for part in 0..4 {
+            mesh.position.push(position[part])
+            mesh.normal.push(normal[part])
+            mesh.tone.push(tone[part])
+            mesh.bed.push(bed[part])
+        }
+    }
+}
+
+fn Mesh.takes(mut mesh: Mesh, model: carving.Model, at: Place, side: i16) {
+    let first = (mesh.position.len() / 4).to_u32()
+    for i in 0..model.position.len() / 4 {
+        let (x, y, z) = model.spot(i)
+        let own = point(x, y, z)
+        let spot = at.puts(own)
+        let (nx, nz) = (model.normal[i * 4].to_f64(), model.normal[i * 4 + 2].to_f64())
+        mesh.position.append_copy([packed(spot.x / mesh.unit), packed(spot.y / mesh.unit), packed(spot.z / mesh.unit), side])
+        mesh.normal.append_copy([(nx * at.cos + nz * at.sin).round().to_i8(), model.normal[i * 4 + 1], (nz * at.cos - nx * at.sin).round().to_i8(), 0])
+        mesh.bed.append_copy([packed(own.x / BED), packed(own.y / BED), packed(own.z / BED), 0])
+    }
+    mesh.tone.append_copy(model.tone)
+    for corner in model.index { mesh.loose.push(first + corner) }
+}
+
+fn Mesh.settles(mut mesh: Mesh) {
+    mesh.corners.append_copy(mesh.loose)
+    mesh.loose = []
+    for part in 0..4u64 {
+        let from = if part == TRIM_PART { 0u32 } else { mesh.corners.len().to_u32() }
+        mesh.parts[part].from = from
+        for reach in 0..3u64 {
+            for first in mesh.quads[part * 3 + reach] { mesh.corners.append_copy([first, first + 1, first + 2, first, first + 2, first + 3]) }
+            mesh.parts[part].shown[reach] = mesh.corners.len().to_u32() - from
+            mesh.quads[part * 3 + reach] = []
+        }
+    }
+}

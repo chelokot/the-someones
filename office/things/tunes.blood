@@ -1,0 +1,75 @@
+namespace things
+
+pub const CHORDS: [str; 8] = ["G", "Em", "C", "D", "Am", "Bm", "Cadd9", "Dsus4"]
+pub const BAR: f64 = 2.4
+const EIGHTH: f64 = BAR / 8.0
+const SWEEP: f64 = 0.12
+const HOME_FRET: f64 = 2.6
+const SLIDE: f64 = 2.2
+
+@derive(Copy, Eq, Show) pub enum Strings { All, Lowest, Highest }
+
+@derive(Copy) pub struct Stroke { pub eighth: u64, pub strength: f64, pub is_up: bool = false, pub strings: Strings = .All }
+
+const STRUMMED: [Stroke; 6] = [
+    Stroke { eighth: 0, strength: 1.0 }, Stroke { eighth: 2, strength: 0.82 }, Stroke { eighth: 3, strength: 0.5, is_up: true },
+    Stroke { eighth: 5, strength: 0.55, is_up: true }, Stroke { eighth: 6, strength: 0.85 }, Stroke { eighth: 7, strength: 0.5, is_up: true },
+]
+const WALKED: [Stroke; 5] = [
+    Stroke { eighth: 0, strength: 1.0, strings: .Lowest }, Stroke { eighth: 3, strength: 0.7, strings: .Lowest }, Stroke { eighth: 4, strength: 0.85, strings: .Highest },
+    Stroke { eighth: 6, strength: 0.75, strings: .Lowest }, Stroke { eighth: 7, strength: 0.6, strings: .Highest },
+]
+const GUITAR_CHORDS: [str; 8] = ["320003", "022000", "x32010", "xx0232", "x02210", "x24432", "x32030", "xx0233"]
+const UKULELE_CHORDS: [str; 8] = ["0232", "0432", "0003", "2220", "2000", "4222", "0203", "0230"]
+const BASS_CHORDS: [str; 8] = ["35xx", "02xx", "x35x", "x57x", "x02x", "x24x", "x35x", "x57x"]
+
+pub fn Voice.strokes(voice: Voice) -> Vec<Stroke> { if voice == .Bass { [stroke for stroke in WALKED] } else { [stroke for stroke in STRUMMED] } }
+
+pub fn Voice.open_strings(voice: Voice) -> Vec<u64> {
+    match voice {
+        .Ukulele => [67, 60, 64, 69],
+        .Bass => [28, 33, 38, 43],
+        _ => [40, 45, 50, 55, 59, 64],
+    }
+}
+
+pub fn Voice.frets(voice: Voice, chord: u64) -> Vec<Option<u64>> {
+    let shape = match voice { .Ukulele => UKULELE_CHORDS[chord], .Bass => BASS_CHORDS[chord], _ => GUITAR_CHORDS[chord] }
+    [if sign == 120 { .None } else { .Some((sign - 48).to_u64()) } for sign in std.bytes.of_str(shape)]
+}
+
+pub fn Voice.notes(voice: Voice, chord: u64) -> Vec<Option<u64>> {
+    let open = voice.open_strings()
+    let frets = voice.frets(chord)
+    [match frets[i] { .Some(fret) => .Some(open[i] + fret), .None => .None } for i in 0..open.len()]
+}
+
+fn Voice.fretting_hand(voice: Voice, chord: u64) -> f64 {
+    let (pressed, sum) = (0.0f64, 0.0f64)
+    for fret in voice.frets(chord) {
+        match fret {
+            .Some(at) if at > 0 => {
+                pressed += 1.0
+                sum += at.to_f64()
+            },
+            _ => {},
+        }
+    }
+    people.most(1.0, HOME_FRET + (sum / pressed - 2.0) * SLIDE)
+}
+
+pub fn Voice.strum_hand(voice: Voice, seconds: f64) -> f64 {
+    let strokes = voice.strokes()
+    let current: u64 = 0
+    for i in 0..strokes.len() {
+        if strokes[i].eighth.to_f64() * EIGHTH <= seconds { current = i }
+    }
+    let at = strokes[current].eighth.to_f64() * EIGHTH
+    let side = if strokes[current].is_up { 1.0 } else { -1.0 }
+    let since = seconds - at
+    if since < SWEEP { return side * (2.0 * ease(since / SWEEP) - 1.0) }
+    let is_last = current + 1 == strokes.len()
+    let start = if !is_last && strokes[current + 1].is_up { -1.0 } else { 1.0 }
+    let next = if is_last { BAR } else { strokes[current + 1].eighth.to_f64() * EIGHTH }
+    mix(side, start, ease(people.least(1.0, (since - SWEEP) / (next - at - SWEEP))))
+}

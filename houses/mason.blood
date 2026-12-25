@@ -1,0 +1,231 @@
+namespace houses
+
+const SMALL: f64 = 0.1
+const TINY: f64 = 0.05
+const SHALLOW: f64 = 0.3
+const WIDE_ARCH: f64 = 5.0
+const SAME_WALL: f64 = 1.6
+const EDGE_ON: f64 = 0.2
+const SIDES: [f64; 2] = [-1.0, 1.0]
+
+@derive(Copy) struct Opening { x: f64, y: f64, w: f64, h: f64, arch: f64 = 0.0 }
+
+@derive(Copy) struct Span { x0: f64, x1: f64, y0: f64, y1: f64, z: f64 = 0.0 }
+
+@derive(Copy) struct Reveal { depth: f64, color: u32 }
+
+struct Mason { mesh: Mesh, place: Place, dice: carving.Dice, trim: u32, side: i16, openings: Vec<(Point, Point)> }
+
+fn Mason.new(unit: f64) -> Mason {
+    Mason { mesh: Mesh.new(unit), place: place(0.0, 0.0, 0.0, 0.0, 0.0), dice: carving.Dice.new(1), trim: TRIM, side: 0, openings: [] }
+}
+
+fn Mason.roll(mut m: Mason) -> f64 { m.dice.roll() }
+
+fn Mason.any(mut m: Mason, list: [u32]) -> u32 { list[(m.roll() * list.len().to_f64()).to_u64()] }
+
+fn Mason.within(mut m: Mason, x: f64, y: f64, z: f64, turn: f64, draw: (mut Mason) -> ()) { m.leaning(x, y, z, turn, m.place.lean, draw) }
+
+fn Mason.leaning(mut m: Mason, x: f64, y: f64, z: f64, turn: f64, lean: f64, draw: (mut Mason) -> ()) {
+    let from = m.place
+    let (sin, cos) = (turn.sin(), turn.cos())
+    m.place = Place { at: from.puts(point(x, y, z)), sin: from.sin * cos + from.cos * sin, cos: from.cos * cos - from.sin * sin, lean }
+    draw(mut m)
+    m.place = from
+}
+
+fn Mason.lays(mut m: Mason, spots: [Point; 4], coat: Coat, reach: u64) {
+    let (x, y) = (spots[1].minus(spots[0]).size() / 2.0, spots[3].minus(spots[0]).size() / 2.0)
+    m.spreads(spots, [(-x, -y), (x, -y), (x, y), (-x, y)], (x, y), coat, reach)
+}
+
+fn Mason.spreads(mut m: Mason, spots: [Point; 4], beds: [(f64, f64); 4], rest: (f64, f64), coat: Coat, reach: u64) {
+    let at = m.place
+    m.mesh.quad([at.puts(spots[0]), at.puts(spots[1]), at.puts(spots[2]), at.puts(spots[3])], beds, rest, coat, m.side, reach)
+}
+
+fn Mason.quad(mut m: Mason, a: Point, b: Point, c: Point, d: Point, coat: Coat) {
+    let narrow = b.minus(a).size().min(d.minus(a).size())
+    m.lays([a, b, c, d], coat, if narrow < TINY { NEAR } else if narrow < SMALL { MIDWAY } else { ALWAYS })
+}
+
+fn edge_reach(depth: f64, width: f64, height: f64) -> u64 {
+    if depth < SMALL || width < TINY || height < TINY { NEAR } else if depth < SHALLOW { MIDWAY } else { ALWAYS }
+}
+
+fn Mason.edge(mut m: Mason, a: Point, b: Point, c: Point, d: Point, depth: f64, color: u32) {
+    m.lays([a, b, c, d], Coat { color }, edge_reach(depth, b.minus(a).size(), d.minus(a).size()))
+}
+
+fn Mason.sheet(mut m: Mason, x0: f64, x1: f64, y0: f64, y1: f64, z: f64, coat: Coat) {
+    m.quad(point(x0, y0, z), point(x1, y0, z), point(x1, y1, z), point(x0, y1, z), coat)
+}
+
+fn Mason.level(mut m: Mason, x0: f64, x1: f64, y: f64, z0: f64, z1: f64, coat: Coat) {
+    m.quad(point(x0, y, z1), point(x1, y, z1), point(x1, y, z0), point(x0, y, z0), coat)
+}
+
+fn Mason.patch(mut m: Mason, wall: Span, x0: f64, x1: f64, low: (f64, f64), high: (f64, f64), coat: Coat) {
+    if x1 - x0 < 0.001 || high.0 - low.0 < 0.001 && high.1 - low.1 < 0.001 { return }
+    let (x, y) = ((wall.x0 + wall.x1) / 2.0, (wall.y0 + wall.y1) / 2.0)
+    m.spreads(
+        [point(x0, low.0, wall.z), point(x1, low.1, wall.z), point(x1, high.1, wall.z), point(x0, high.0, wall.z)],
+        [(x0 - x, low.0 - y), (x1 - x, low.1 - y), (x1 - x, high.1 - y), (x0 - x, high.0 - y)],
+        (wall.x1 - x, wall.y1 - y), coat, ALWAYS,
+    )
+}
+
+fn bend_of(o: Opening) -> Vec<(f64, f64)> {
+    let steps: u64 = if o.w > WIDE_ARCH { 24 } else { 6 }
+    [((PI * (1.0 - i.to_f64() / steps.to_f64())).cos(), (PI * (1.0 - i.to_f64() / steps.to_f64())).sin()) for i in 0..=steps]
+}
+
+fn from_left(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+fn Mason.pierced(mut m: Mason, wall: Span, openings: [Opening], coat: Coat, reveal: Option<Reveal>) {
+    let holes = [hole for hole in openings]
+    holes.sort_by { (a: Opening, b: Opening) -> std.Ordering => from_left(a.x, b.x) }
+    let from = wall.x0
+    for hole in holes {
+        let (left, right, spring) = (hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y + hole.h - hole.arch)
+        m.patch(wall, from, left, (wall.y0, wall.y0), (wall.y1, wall.y1), coat)
+        m.patch(wall, left, right, (wall.y0, wall.y0), (hole.y, hole.y), coat)
+        if hole.arch == 0.0 {
+            m.patch(wall, left, right, (spring, spring), (wall.y1, wall.y1), coat)
+        } else {
+            let bend = bend_of(hole)
+            for i in 1..bend.len() {
+                let (a, b) = (bend[i - 1], bend[i])
+                m.patch(wall, hole.x + a.0 * hole.w / 2.0, hole.x + b.0 * hole.w / 2.0, (spring + a.1 * hole.arch, spring + b.1 * hole.arch), (wall.y1, wall.y1), coat)
+            }
+        }
+        if reveal is .Some(jamb) { m.jambs(hole, wall.z, jamb) }
+        from = right
+    }
+    m.patch(wall, from, wall.x1, (wall.y0, wall.y0), (wall.y1, wall.y1), coat)
+}
+
+fn Mason.jambs(mut m: Mason, hole: Opening, z: f64, reveal: Reveal) {
+    let spring = hole.y + hole.h - hole.arch
+    let b = block(hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y, spring, z - reveal.depth, z)
+    let edges: [[u64; 4]; 4] = [[0, 3, 7, 4], [2, 1, 5, 6], [1, 0, 4, 5], [3, 2, 6, 7]]
+    for i in 0..if hole.arch == 0.0 { 4u64 } else { 3 } { m.edge(b[edges[i][0]], b[edges[i][1]], b[edges[i][2]], b[edges[i][3]], reveal.depth, reveal.color) }
+    if hole.arch == 0.0 { return }
+    let bend = bend_of(hole)
+    for i in 1..bend.len() {
+        let (ax, ay) = (hole.x + bend[i - 1].0 * hole.w / 2.0, spring + bend[i - 1].1 * hole.arch)
+        let (bx, by) = (hole.x + bend[i].0 * hole.w / 2.0, spring + bend[i].1 * hole.arch)
+        m.lays([point(ax, ay, z), point(bx, by, z), point(bx, by, z - reveal.depth), point(ax, ay, z - reveal.depth)], Coat { color: reveal.color }, edge_reach(reveal.depth, 1.0, 1.0))
+    }
+}
+
+fn block(x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) -> [Point; 8] {
+    [
+        point(x0, y0, z1), point(x1, y0, z1), point(x1, y1, z1), point(x0, y1, z1),
+        point(x0, y0, z0), point(x1, y0, z0), point(x1, y1, z0), point(x0, y1, z0),
+    ]
+}
+
+fn Mason.relief(mut m: Mason, x: f64, y: f64, w: f64, h: f64, out: f64, color: u32, z: f64 = 0.0, code: u8 = PLAIN) {
+    let b = block(x - w / 2.0, x + w / 2.0, y, y + h, z, z + out)
+    m.quad(b[0], b[1], b[2], b[3], Coat { color, code })
+    m.edge(b[1], b[5], b[6], b[2], out, color)
+    m.edge(b[4], b[0], b[3], b[7], out, color)
+    m.edge(b[4], b[5], b[1], b[0], out, color)
+    if out > SMALL { m.edge(b[3], b[2], b[6], b[7], out, color) }
+}
+
+fn Mason.box(mut m: Mason, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, color: u32, code: u8 = PLAIN, top: Option<u8> = .None) {
+    let b = block(x - w / 2.0, x + w / 2.0, y, y + h, z - d / 2.0, z + d / 2.0)
+    let coat = Coat { color, code }
+    m.quad(b[0], b[1], b[2], b[3], coat)
+    m.quad(b[1], b[5], b[6], b[2], coat)
+    m.quad(b[4], b[0], b[3], b[7], coat)
+    m.quad(b[5], b[4], b[7], b[6], coat)
+    m.quad(b[3], b[2], b[6], b[7], Coat { color, code: top ?? code })
+    m.quad(b[4], b[5], b[1], b[0], Coat { color })
+}
+
+fn Mason.walls(mut m: Mason, x0: f64, x1: f64, z0: f64, z1: f64, y0: f64, y1: f64, front: Option<Coat>, side: Coat, back: Option<Coat>) {
+    let b = block(x0, x1, y0, y1, z0, z1)
+    if front is .Some(coat) { m.quad(b[0], b[1], b[2], b[3], coat) }
+    m.quad(b[1], b[5], b[6], b[2], side)
+    m.quad(b[4], b[0], b[3], b[7], side)
+    if back is .Some(coat) { m.quad(b[5], b[4], b[7], b[6], coat) }
+}
+
+fn Mason.lining(mut m: Mason, hole: Opening, width: f64, out: f64, color: u32) {
+    let (x0, x1, y, y1) = (hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y, hole.y + hole.h)
+    let coat = Coat { color }
+    let (outer, inner) = (block(x0 - width, x1 + width, y, y1 + width, 0.0, out), block(x0, x1, y, y1, 0.0, out))
+    m.sheet(x0 - width, x0, y, y1, out, coat)
+    m.sheet(x1, x1 + width, y, y1, out, coat)
+    m.sheet(x0 - width, x1 + width, y1, y1 + width, out, coat)
+    m.edge(outer[4], outer[0], outer[3], outer[7], out, color)
+    m.edge(outer[1], outer[5], outer[6], outer[2], out, color)
+    m.edge(inner[0], inner[4], inner[7], inner[3], out, color)
+    m.edge(inner[5], inner[1], inner[2], inner[6], out, color)
+    m.edge(inner[7], inner[6], inner[2], inner[3], out, color)
+}
+
+fn Mason.archway(mut m: Mason, hole: Opening, width: f64, out: f64, color: u32) {
+    let (half, spring) = (hole.w / 2.0, hole.y + hole.h - hole.arch)
+    let (wide, high) = (half + width, if hole.arch > 0.0 { hole.arch + width } else { 0.0 })
+    let bend = bend_of(hole)
+    for i in 1..bend.len() {
+        let (a, b) = (bend[i - 1], bend[i])
+        let (c, d) = (point(hole.x + b.0 * wide, spring + b.1 * high, out), point(hole.x + a.0 * wide, spring + a.1 * high, out))
+        m.quad(point(hole.x + a.0 * half, spring + a.1 * hole.arch, out), point(hole.x + b.0 * half, spring + b.1 * hole.arch, out), c, d, Coat { color })
+        m.lays([d, c, Point { z: 0.0, ..c }, Point { z: 0.0, ..d }], Coat { color }, edge_reach(out, 1.0, 1.0))
+    }
+}
+
+fn Mason.beam(mut m: Mason, a: (f64, f64), b: (f64, f64), width: f64, out: f64, color: u32, z: f64 = 0.0) {
+    let half = width / 2.0 / (b.0 - a.0).hypot(b.1 - a.1)
+    let (nx, ny) = ((a.1 - b.1) * half, (b.0 - a.0) * half)
+    let (coat, front, side) = (Coat { color }, z + out, edge_reach(out, 1.0, 1.0))
+    let low = [point(a.0 - nx, a.1 - ny, front), point(b.0 - nx, b.1 - ny, front)]
+    let high = [point(a.0 + nx, a.1 + ny, front), point(b.0 + nx, b.1 + ny, front)]
+    m.lays([low[0], low[1], high[1], high[0]], coat, ALWAYS)
+    m.lays([high[0], high[1], Point { z, ..high[1] }, Point { z, ..high[0] }], coat, side)
+    m.lays([Point { z, ..low[0] }, Point { z, ..low[1] }, low[1], low[0]], coat, side)
+}
+
+fn Mason.tube(mut m: Mason, x: f64, y: f64, z: f64, h: f64, low: f64, high: f64, sides: u64, color: u32, capped: bool = true, code: u8 = PLAIN) {
+    let coat = Coat { color, code }
+    let peak = point(x, y + h, z)
+    let from = (0.0f64, 1.0f64)
+    for i in 1..=sides {
+        let turn = i.to_f64() / sides.to_f64() * PI * 2.0
+        let to = (turn.sin(), turn.cos())
+        let (a, b) = (point(x + from.0 * high, peak.y, z + from.1 * high), point(x + to.0 * high, peak.y, z + to.1 * high))
+        m.quad(point(x + from.0 * low, y, z + from.1 * low), point(x + to.0 * low, y, z + to.1 * low), b, a, coat)
+        if capped && high > 0.02 { m.lays([peak, a, b, peak], coat, NEAR) }
+        from = to
+    }
+}
+
+fn Mason.keeps_clear(mut m: Mason, hole: Opening, z: f64) {
+    m.openings.push((m.place.puts(point(hole.x - hole.w / 2.0, hole.y, z)), m.place.puts(point(hole.x + hole.w / 2.0, hole.y + hole.h, z))))
+}
+
+fn Mason.openings_here(m: Mason) -> Vec<Span> {
+    let here = m.place
+    let spans: Vec<Span> = []
+    for (low, high) in m.openings {
+        let (from, to) = (low.minus(here.at), high.minus(here.at))
+        let (left, right) = (from.x * here.cos - from.z * here.sin, to.x * here.cos - to.z * here.sin)
+        let out = (from.x * here.sin + from.z * here.cos).abs().max((to.x * here.sin + to.z * here.cos).abs())
+        if out < SAME_WALL && (right - left).abs() > EDGE_ON { spans.push(Span { x0: left.min(right), x1: left.max(right), y0: from.y, y1: to.y }) }
+    }
+    spans
+}
+
+fn Mason.glazes(mut m: Mason, hole: Opening, z: f64, seed: f64, glazing: u8, joinery: u32) {
+    m.keeps_clear(hole, z)
+    let (x, y) = (hole.w / 2.0, hole.h / 2.0)
+    m.spreads(
+        [point(hole.x - x, hole.y, z), point(hole.x + x, hole.y, z), point(hole.x + x, hole.y + hole.h, z), point(hole.x - x, hole.y + hole.h, z)],
+        [(-x, -y), (x, -y), (x, y), (-x, y)], (hole.arch, seed * BED), Coat { color: joinery, code: glazing }, ALWAYS,
+    )
+}

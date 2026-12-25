@@ -1,0 +1,147 @@
+namespace nature
+
+const GOLDEN: f64 = 2.39996
+const TURN: f64 = 6.283
+const LAYERS: [u8; 4] = [CORE, TRIM, TWIGS, TRIM]
+const BURIED: f64 = 0.72 * 0.72
+const HEART: f64 = 0.66
+const THINNED: f64 = 0.76
+
+const OAK: [u32; 3] = [0x21462f, 0x4d8238, 0xa9c95a]
+const MOSS: [u32; 3] = [0x23492f, 0x468038, 0x9ec663]
+const OLIVE: [u32; 3] = [0x34502f, 0x6f8f3d, 0xc3cd6c]
+const LINDEN: [u32; 3] = [0x24502f, 0x5c943c, 0xbbd566]
+const PLANE_GREEN: [u32; 3] = [0x2b5234, 0x6b9a44, 0xc6d873]
+const PINE_GREEN: [u32; 3] = [0x173a35, 0x2f6349, 0x7fa56a]
+const WILLOW: [u32; 3] = [0x33603a, 0x7ba346, 0xcadb78]
+const GOLD: [u32; 3] = [0x6f6a2c, 0xb9a748, 0xecdb86]
+const BLOSSOM: [u32; 3] = [0xa8647d, 0xe3a5b4, 0xfde9e6]
+
+@derive(Copy) struct Mass { middle: (f64, f64, f64), radius: (f64, f64, f64) }
+
+@derive(Copy) struct Foliage { shades: [u32; 3], kind: u8, size: f64, cover: f64, flex: f64 }
+
+@derive(Copy) struct Fringe { size: f64, drop: (f64, f64), columns: u64, floor: f64 }
+
+struct Crown { heart: (f64, f64, f64), bottom: f64, height: f64, reach: f64 }
+
+fn shade_at(shades: [u32; 3], light: f64) -> u32 {
+    let lit = light.min(1.0).max(0.0)
+    let eased = if lit < 0.5 { 2.0 * lit * lit } else { 1.0 - 2.0 * (1.0 - lit) * (1.0 - lit) }
+    if eased < 0.5 { blend(shades[0], shades[1], eased * 2.0) } else { blend(shades[1], shades[2], eased * 2.0 - 1.0) }
+}
+
+fn middle_of(masses: [Mass]) -> (f64, f64, f64) {
+    let sum: (f64, f64, f64) = carving.FLAT
+    for mass in masses { sum = along(sum, mass.middle, 1.0) }
+    let count = masses.len().to_f64()
+    (sum.0 / count, sum.1 / count, sum.2 / count)
+}
+
+fn Crown.of(masses: [Mass]) -> Crown {
+    let heart = middle_of(masses)
+    let bottom = masses[0].middle.1
+    let (top, reach) = (bottom, 0.0f64)
+    for mass in masses {
+        bottom = bottom.min(mass.middle.1 - mass.radius.1)
+        top = top.max(mass.middle.1 + mass.radius.1)
+        reach = reach.max((mass.middle.0 - heart.0).hypot(mass.middle.2 - heart.2) + mass.radius.0)
+    }
+    Crown { heart, bottom, height: top - bottom, reach }
+}
+
+fn Mass.holds(mass: Mass, at: (f64, f64, f64)) -> bool {
+    let away = ((at.0 - mass.middle.0) / mass.radius.0, (at.1 - mass.middle.1) / mass.radius.1, (at.2 - mass.middle.2) / mass.radius.2)
+    away.0 * away.0 + away.1 * away.1 + away.2 * away.2 < BURIED
+}
+
+fn Seedling.clothes(mut s: Seedling, masses: [Mass], foliage: Foliage, mut dice: carving.Dice) {
+    let crown = Crown.of(masses)
+    let size = size_step(foliage.size)
+    let shades = foliage.shades
+    s.wears(LEAFY)
+    for mass in masses { s.masses.push(mass) }
+    for mass in masses {
+        let (cx, cy, cz) = mass.middle
+        let (rx, ry, rz) = mass.radius
+        s.core.dome((cx, cy + ry * 0.1, cz), (rx * HEART, ry * HEART, rz * HEART), 3, 6,-1.0, foliage.flex * 0.7, { up => blend(shades[0], shades[1], 0.15 + up * 0.45) }, { _ => 1.0 })
+    }
+    for own in 0..masses.len() {
+        let (cx, cy, cz) = masses[own].middle
+        let (rx, ry, rz) = masses[own].radius
+        let roof: f64 = 0.0
+        for mass in masses {
+            if mass.middle.1 > cy + ry * 0.5 && (mass.middle.0 - cx).hypot(mass.middle.2 - cz) < mass.radius.0 { roof += 1.0 }
+        }
+        let shelter = (roof * 0.12).min(0.24)
+        let count = (foliage.cover * THINNED * 4.19 * (rx * ry + ry * rz + rx * rz) / (carving.PI * foliage.size * foliage.size) + 0.5).floor()
+        let turn = dice.roll() * TURN
+        for i in 0..count.to_u64() {
+            let up = 1.0 - 2.0 * (i.to_f64() + 0.5) / count
+            if up < -0.45 && dice.roll() < 0.3 { continue }
+            let flat = (1.0 - up * up).sqrt()
+            let (east, south) = ((i.to_f64() * GOLDEN + turn).cos() * flat, (i.to_f64() * GOLDEN + turn).sin() * flat)
+            let reach = mix(0.66, 1.04, dice.roll().sqrt())
+            let at = (cx + east * rx * reach, cy + up * ry * reach, cz + south * rz * reach)
+            let is_buried = false
+            for other in 0..masses.len() {
+                if other != own && masses[other].holds(at) {
+                    is_buried = true
+                    break
+                }
+            }
+            if is_buried { continue }
+            let (ox, oy, oz) = (at.0 - crown.heart.0, (at.1 - crown.heart.1) * 0.8, at.2 - crown.heart.2)
+            let pull = 0.45 / (ox * ox + oy * oy + oz * oz + 0.000001).sqrt()
+            let (nx, ny, nz) = (east + ox * pull, up + oy * pull + 0.3, south + oz * pull)
+            let scale = 127.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+            let rise = (at.1 - crown.bottom) / crown.height
+            let light = 0.33 + 0.26 * rise + 0.33 * up + 0.5 * (reach - 0.86) - shelter + (dice.roll() - 0.5) * 0.2
+            let pick = dice.roll()
+            s.leaf(Leaf {
+                layer: LAYERS[i % 4], kind: foliage.kind, size: size + if pick > 0.78 { 1 } else if pick < 0.3 * reach { -1 } else { 0 }, at,
+                facing: (nx * scale, ny * scale, nz * scale), color: shade_at(shades, light), flex: foliage.flex * mix(0.6, 1.0, rise),
+            })
+        }
+    }
+}
+
+fn Seedling.sheds(mut s: Seedling, masses: [Mass], shades: [u32; 3], petals: u64, mut dice: carving.Dice) {
+    for i in 0..petals {
+        let mass = masses[i % masses.len()]
+        let turn = dice.roll() * TURN
+        let at = (mass.middle.0 + turn.cos() * mass.radius.0, mass.middle.1 - mass.radius.1 * 0.3, mass.middle.2 + turn.sin() * mass.radius.2)
+        s.twigs.card(Card { at: grid(at), half: LEAF_SIZES[0], facing: (0.0, 127.0, 0.0), color: blend(shades[1], shades[2], dice.roll() * 0.7), skin: DRIFT, code: MATTE + 6 })
+    }
+}
+
+fn Seedling.drapes(mut s: Seedling, masses: [Mass], shades: [u32; 3], fringe: Fringe, mut dice: carving.Dice) {
+    let crown = Crown.of(masses)
+    let size = size_step(fringe.size)
+    for mass in masses {
+        let (cx, cy, cz) = mass.middle
+        let (ex, ez) = (cx - crown.heart.0, cz - crown.heart.2)
+        let is_outer = ex.hypot(ez) > crown.reach * 0.25
+        let long = mix(fringe.drop.0, fringe.drop.1, dice.roll())
+        for column in 0..fringe.columns {
+            let spread = (column.to_f64() + 0.5) / fringe.columns.to_f64() - 0.5
+            let turn = ez.atan2(ex) + spread * if is_outer { 3.6 } else { TURN } + (dice.roll() - 0.5) * 0.3
+            let (east, south) = (turn.cos(), turn.sin())
+            let out = mix(0.7, 1.04, dice.roll())
+            let from = cy + mass.radius.1 * 0.3
+            let lowest = fringe.floor + dice.roll() * 0.3
+            let hem = lowest.max(from - long * mix(0.6, 1.0, (spread * carving.PI).cos()) * mix(0.7, 1.15, dice.roll()))
+            let links = ((from - hem) / (fringe.size * 1.25) + 0.5).floor().max(1.0).to_u64()
+            for link in 0..links {
+                let t = (link.to_f64() + 0.5) / links.to_f64()
+                let swell = out * (1.0 + 0.16 * ((t * 1.6).min(1.0) * 1.885).sin())
+                let light = 0.74 - 0.46 * t + 0.5 * (out - 0.86) + (dice.roll() - 0.5) * 0.2
+                s.leaf(Leaf {
+                    layer: LAYERS[(column + link * 2) % 4], kind: SPRIG, size: size - if dice.roll() < 0.3 { 1 } else { 0 },
+                    at: (cx + east * mass.radius.0 * swell, mix(from, hem, t), cz + south * mass.radius.2 * swell),
+                    facing: (east * 119.0, 42.0, south * 119.0), color: shade_at(shades, light), flex: mix(0.35, 1.0, t),
+                })
+            }
+        }
+    }
+}

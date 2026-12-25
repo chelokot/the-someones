@@ -1,0 +1,224 @@
+namespace nature
+
+pub const PATCH: f64 = 4.0
+pub const MASK_LAYERS: u64 = 3
+const BLADES: u64 = 1900
+const FULL_WITHIN: f64 = 8.0
+const THINS: f64 = 1.25
+const GROWING: f64 = 0.3
+const FURTHEST: f64 = 80.0
+const TEXELS_PER_PATCH: u64 = 32
+const FINE: f64 = 8.0
+const HIGHEST: f64 = 0.8
+const STILL_GRASS: u8 = 41
+const STILL_SHAG: u8 = 51
+const MOWN_WITHIN: f64 = 30.0
+const REACHES: [(f64, u64); 9] = [(0.0, 3), (2.5, 2), (6.5, 1), (11.0, 1), (18.0, 1), (25.0, 1), (35.0, 1), (48.0, 1), (62.0, 1)]
+
+@derive(Copy) pub struct Turf { pub tall: f64, pub shag: f64 = 0.0, pub bloom: f64 = 0.0 }
+
+pub struct Tuft { pub blade: Vec<i16>, pub root: Vec<i16>, pub index: Vec<u32> }
+
+pub struct Swath { pub steps: u64, pub corners: u64, pub cells: Vec<f32> }
+
+pub struct Lawn { low: (f64, f64), patches: u64, pub mask: Vec<u8> }
+
+fn share(x: f64) -> i16 { (x * FULLY_OPEN).round().to_i16() }
+
+pub fn tuft(steps: u64) -> Tuft {
+    let dice = carving.Dice.new(77)
+    let clumps: Vec<(f64, f64, f64)> = [(dice.roll() * PATCH, dice.roll() * PATCH, dice.roll()) for _ in 0..BLADES / 9]
+    let grass = Tuft { blade: [], root: [], index: [] }
+    let corners = (steps * 2 + 1).to_u32()
+    for i in 0..BLADES {
+        let (cx, cz, hue) = clumps[i % clumps.len()]
+        let turn = dice.roll()
+        let spread = dice.roll().sqrt() * 0.2
+        let x = (cx + (turn * TAU).cos() * spread).rem_euclid(PATCH) / PATCH
+        let z = (cz + (turn * TAU).sin() * spread).rem_euclid(PATCH) / PATCH
+        let seed = dice.roll()
+        let first = i.to_u32() * corners
+        for corner in 0..corners {
+            let side: f64 = if corner + 1 == corners { 0.0 } else if corner % 2 == 0 { -1.0 } else { 1.0 }
+            grass.blade.append_copy([share(side), share((corner / 2).to_f64() / steps.to_f64()), share(turn), share(seed)])
+            grass.root.append_copy([share(x), share(z), share(hue), share(i.to_f64() / BLADES.to_f64())])
+        }
+        for low in 0..steps.to_u32() - 1 { grass.index.append_copy([first + low * 2, first + low * 2 + 1, first + low * 2 + 3, first + low * 2, first + low * 2 + 3, first + low * 2 + 2]) }
+        grass.index.append_copy([first + corners - 3, first + corners - 2, first + corners - 1])
+    }
+    grass
+}
+
+pub fn Lawn.new(low: (f64, f64), side: f64, turf: Turf) -> Lawn {
+    let patches = (side / PATCH).ceil().to_u64()
+    let texels = patches * TEXELS_PER_PATCH * patches * TEXELS_PER_PATCH
+    let mask = Vec.filled(texels, level(turf.tall))
+    for layer in [turf.shag, turf.bloom] {
+        for _ in 0..texels { mask.push(level(layer)) }
+    }
+    Lawn { low, patches, mask }
+}
+
+fn level(x: f64) -> u8 { (x * 255.0).round().to_u8() }
+
+pub fn Lawn.texels(lawn: Lawn) -> u64 { lawn.patches * TEXELS_PER_PATCH }
+
+pub fn Lawn.area(lawn: Lawn) -> Vec<f32> {
+    let share = (1.0 / (lawn.patches.to_f64() * PATCH)).to_f32()
+    [lawn.low.0.to_f32(), lawn.low.1.to_f32(), share, share]
+}
+
+fn Lawn.cell(lawn: Lawn, metres: f64, beyond: f64) -> u64 { (metres * FINE + beyond).max(0.0).min(lawn.texels().to_f64()).to_u64() }
+
+fn Lawn.brushes(mut lawn: Lawn, low: (f64, f64), high: (f64, f64), turf: Turf, weight: (f64, f64) -> f64) {
+    let size = lawn.texels()
+    for row in lawn.cell(low.1 - lawn.low.1, -1.0)..lawn.cell(high.1 - lawn.low.1, 2.0) {
+        for column in lawn.cell(low.0 - lawn.low.0, -1.0)..lawn.cell(high.0 - lawn.low.0, 2.0) {
+            let share = weight(lawn.low.0 + (column.to_f64() + 0.5) / FINE, lawn.low.1 + (row.to_f64() + 0.5) / FINE).max(0.0).min(1.0)
+            if share == 0.0 { continue }
+            for (layer, goal) in [(0u64, turf.tall), (1, turf.shag), (2, turf.bloom)] {
+                let at = layer * size * size + row * size + column
+                lawn.mask[at] = level(mix(lawn.mask[at].to_f64() / 255.0, goal, share))
+            }
+        }
+    }
+}
+
+fn covered(inside: f64) -> f64 { inside * FINE + 0.5 }
+
+pub fn Lawn.field(mut lawn: Lawn, middle: (f64, f64), half: (f64, f64), turf: Turf) {
+    lawn.brushes((middle.0 - half.0, middle.1 - half.1), (middle.0 + half.0, middle.1 + half.1), turf) { x, z =>
+        covered((half.0 - (x - middle.0).abs()).min(half.1 - (z - middle.1).abs()))
+    }
+}
+
+pub fn Lawn.disc(mut lawn: Lawn, middle: (f64, f64), radius: f64, soft: f64, turf: Turf) {
+    let reach = radius + soft
+    lawn.brushes((middle.0 - reach, middle.1 - reach), (middle.0 + reach, middle.1 + reach), turf) { x, z =>
+        let away = (x - middle.0).hypot(z - middle.1)
+        if soft > 0.0 { 1.0 - std.f64.smoothstep(radius, reach, away) } else { covered(radius - away) }
+    }
+}
+
+pub fn Lawn.path(mut lawn: Lawn, from: (f64, f64), to: (f64, f64), wide: f64) {
+    let half = wide / 2.0
+    let (ex, ez) = (to.0 - from.0, to.1 - from.1)
+    lawn.brushes((from.0.min(to.0) - half, from.1.min(to.1) - half), (from.0.max(to.0) + half, from.1.max(to.1) + half), Turf { tall: 0.0 }) { x, z =>
+        let along = (((x - from.0) * ex + (z - from.1) * ez) / (ex * ex + ez * ez)).max(0.0).min(1.0)
+        covered(half - (x - from.0 - ex * along).hypot(z - from.1 - ez * along))
+    }
+}
+
+fn Lawn.is_bare(lawn: Lawn, column: u64, row: u64, away: f64) -> bool {
+    let (layer, least) = if away < MOWN_WITHIN { (0u64, STILL_GRASS) } else { (1u64, STILL_SHAG) }
+    for z in 0..TEXELS_PER_PATCH {
+        let first = ((layer * lawn.texels()) + row * TEXELS_PER_PATCH + z) * lawn.texels() + column * TEXELS_PER_PATCH
+        for level in lawn.mask[first..first + TEXELS_PER_PATCH] {
+            if level >= least { return false }
+        }
+    }
+    true
+}
+
+pub fn Lawn.swaths(lawn: Lawn, eye: (f64, f64, f64), sees: ((f64, f64, f64), (f64, f64, f64)) -> bool) -> Vec<Swath> {
+    let swaths: Vec<Swath> = []
+    for (from, steps) in REACHES {
+        let blades = (BLADES.to_f64() * ((1.0 + GROWING) * (FULL_WITHIN / from.max(0.001)).pow(THINS)).min(1.0)).ceil().to_u64()
+        swaths.push(Swath { steps, corners: blades * (steps * 2 - 1) * 3, cells: [] })
+    }
+    for row in 0..lawn.patches {
+        for column in 0..lawn.patches {
+            let (x, z) = (lawn.low.0 + column.to_f64() * PATCH, lawn.low.1 + row.to_f64() * PATCH)
+            let away = ((x - eye.0).max(eye.0 - x - PATCH).max(0.0)).hypot((z - eye.2).max(eye.2 - z - PATCH).max(0.0)).hypot((eye.1 - HIGHEST).max(0.0))
+            if away > FURTHEST || !sees((x - 0.3, 0.0, z - 0.3), (x + PATCH + 0.3, HIGHEST, z + PATCH + 0.3)) || lawn.is_bare(column, row, away) { continue }
+            let reach = REACHES.len() - 1
+            while REACHES[reach].0 > away { reach -= 1 }
+            swaths[reach].cells.append_copy([x.to_f32(), z.to_f32()])
+        }
+    }
+    swaths
+}
+
+pub fn lawn_glsl() -> str {
+    "vec3 lawnTone(vec2 p) {
+  float broad = softNoise(p * 0.11 + 7.0);
+  float patchy = softNoise(p * 0.42);
+  vec3 fresh = mix(vec3(0.075, 0.2, 0.045), vec3(0.17, 0.32, 0.06), broad);
+  return mix(fresh, vec3(0.27, 0.37, 0.085), smoothstep(0.5, 0.95, patchy) * 0.55);
+}
+vec3 lawnGround(vec2 p, float away) {
+  float far = smoothstep(0.03, 0.12, length(fwidth(p)) * 0.7);
+  vec3 tone = lawnTone(p) * mix(0.7 + 0.6 * softNoise(p * vec2(11.0, 6.0)), 1.0, far);
+  return tone * mix(0.5, 1.0, smoothstep(7.0, $MOWN_WITHIN, away));
+}
+"
+}
+
+pub fn grass_vertex_glsl() -> str {
+    "in vec4 position;
+in vec4 bed;
+out vec4 vBlade;
+out vec3 vBloom;
+uniform sampler2DArray uTurf;
+uniform vec4 uTurfArea;
+void growBlade(vec2 cell, float ground, vec3 eye, float time, out vec3 spot, out vec3 facing) {
+  float quarter = floor(hash21(cell + 0.5) * 4.0) * 1.570796;
+  mat2 spin = mat2(cos(quarter), sin(quarter), -sin(quarter), cos(quarter));
+  vec2 root = cell + ${PATCH / 2.0} + spin * (bed.xy - 0.5) * $PATCH;
+  vec2 place = (root - uTurfArea.xy) * uTurfArea.zw;
+  float mown = textureLod(uTurf, vec3(place, 0.0), 0.0).r;
+  float shag = textureLod(uTurf, vec3(place, 1.0), 0.0).r;
+  float bloom = textureLod(uTurf, vec3(place, 2.0), 0.0).r;
+  float t = position.y;
+  float seed = position.w;
+  float clump = softNoise(root * 0.55 + 3.0);
+  float pick = hash21(vec2(seed, bed.z) * 91.0);
+  float away = distance(eye, vec3(root.x, ground, root.y));
+  float share = pow($FULL_WITHIN / away, $THINS) * smoothstep(${FURTHEST}, ${FURTHEST * 0.7}, away);
+  float keep = step(0.16, mown) * step(hash21(root * 3.1), 0.25 + mown) * max(smoothstep(${MOWN_WITHIN}, ${MOWN_WITHIN * 0.55}, away), smoothstep(0.2, 0.5, shag));
+  keep *= clamp((share * ${1.0 + GROWING} - bed.w) / (share * $GROWING), 0.0, 1.0);
+  bool isFlower = pick > 1.0 - 0.05 * bloom * smoothstep(0.4, 0.75, softNoise(root * 0.8 + 11.0));
+  bool isBloom = isFlower && t > 0.4;
+  float tall = mown * (0.55 + 0.75 * clump) * (0.6 + 0.7 * seed) * (0.37 + 0.5 * shag * smoothstep(0.25, 0.8, clump));
+  if (isFlower) {
+    t = t > 0.0 ? mix(0.82, 1.0, t) : 0.0;
+    tall = tall * 0.8 + 0.1;
+  }
+  float grown = max(0.12, min(1.0, share));
+  tall *= keep * pow(grown, -0.25);
+  float wide = keep * mix(0.011, 0.019, seed) * (1.0 - t * 0.55) / pow(grown, 0.9);
+  if (isBloom) wide *= 3.2;
+  float turn = position.z * 6.283185 + quarter;
+  vec2 lean = vec2(cos(turn), sin(turn)) * (0.2 + 0.6 * seed * seed);
+  float gust = gustAt(root, time);
+  vec3 wind = (swayed(vec3(root.x, 0.0, root.y), 255, seed, time) - vec3(root.x, 0.0, root.y)) * (1.72 + 1.53 * shag);
+  vec2 parted = share > 0.7 ? partedBy(vec3(root.x, ground, root.y), 0.85) : vec2(0.0);
+  float pressed = min(1.0, length(parted));
+  vec2 bent = lean + wind.xz + parted * 1.3;
+  float bend = pow(t, 1.6);
+  spot = vec3(root.x, ground, root.y);
+  spot.xz += vec2(-sin(turn), cos(turn)) * position.x * wide + bent * bend * tall;
+  spot.y += t * tall * (1.0 - pressed * 0.6) * (1.0 - 0.2 * bend * dot(bent, bent));
+  facing = normalize(vec3(cos(turn) * 0.45 - sin(turn) * position.x * 0.5, 1.0, sin(turn) * 0.45 + cos(turn) * position.x * 0.5));
+  vec3 low = lawnTone(root) * 0.62;
+  vec3 high = mix(lawnTone(root + 1.3) * 1.5, vec3(0.3, 0.42, 0.07), bed.z * 0.35);
+  high = mix(high, vec3(0.55, 0.42, 0.15), step(0.93, hash21(vec2(bed.z, seed) * 57.0)) * 0.7);
+  vBlade = vec4(mix(low, high, t) * (0.88 + gust * t * 0.4), mix(0.3, 1.0, smoothstep(0.0, 0.75, t)) * mix(1.0, 0.8, shag * (1.0 - t)));
+  float hue = hash21(floor(root * 0.7) + 5.0);
+  vec3 petals = hue < 0.4 ? vec3(0.86, 0.85, 0.78) : hue < 0.65 ? vec3(0.9, 0.62, 0.08) : hue < 0.85 ? vec3(0.45, 0.3, 0.72) : vec3(0.82, 0.32, 0.45);
+  vBloom = isBloom ? petals : vec3(0.0);
+  if (isBloom) vBlade.rgb = petals;
+}
+"
+}
+
+pub fn grass_light_glsl() -> str {
+    "vec3 litBlade(vec4 blade, vec3 bloom, vec3 normal, vec3 toEye, vec3 toSun, vec3 sun, vec3 sky, vec3 earth) {
+  float slope = dot(normal, toSun);
+  float through = pow(max(0.0, dot(-toEye, toSun)), 3.0) * 0.8 + 0.12;
+  float sheen = pow(max(0.0, dot(normal, normalize(toEye + toSun))), 18.0) * 0.07 * blade.a;
+  vec3 passed = blade.rgb * (0.4 + blade.rgb * vec3(3.0, 2.4, 0.8)) * through * step(bloom.r + bloom.b, 0.01);
+  return blade.rgb * (mix(earth, sky, normal.y * 0.5 + 0.5) * blade.a + sun * max(0.0, slope * 0.8 + 0.2) * mix(0.45, 1.0, blade.a)) + sun * (passed * blade.a + sheen);
+}
+"
+}

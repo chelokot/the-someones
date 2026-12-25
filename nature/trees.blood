@@ -1,0 +1,277 @@
+namespace nature
+
+const DARK_BARK: u32 = 0x2a2420
+const IRON: u32 = 0x39424f
+const STAKE: u32 = 0xb08a5f
+const SOIL: u32 = 0x4a3a2e
+const UPWARD: (f64, f64, f64) = (0.0, 1.0, 0.0)
+
+const OAK_BARK: Bark = Bark { skin: FURROWED, low: 0x5d4d40, high: 0x7d6a56 }
+const GREY_BARK: Bark = Bark { skin: SMOOTH, low: 0x625a50, high: 0x847a6c }
+const BIRCH_BARK: Bark = Bark { skin: BIRCH, low: 0xe6e1d8, high: 0xefe9e0 }
+const CHERRY_BARK: Bark = Bark { skin: BANDED, low: 0x4d3530, high: 0x70493f }
+const PLANE_BARK: Bark = Bark { skin: PLANE, low: 0xa9a083, high: 0xc3bb99 }
+const PINE_BARK: Bark = Bark { skin: PINE, low: 0x5d463b, high: 0xc07848 }
+
+@derive(Copy) struct Tier { y: f64, reach: f64, count: u64, size: f64, flat: f64 }
+
+@derive(Copy) struct Bark { skin: u8, low: u32, high: u32 }
+
+@derive(Copy) struct Trunk { bark: Bark, girth: f64, fork: f64, top: f64, lean: f64, crook: f64, limbs: u64, slope: f64, roots: u64 = 5, turn: f64 = 0.0, phase: f64 = 0.0 }
+
+struct TreeForm { seed: u64, trunk: Trunk, foliage: Foliage, tiers: Vec<Tier>, fringe: Option<Fringe> = .None, petals: u64 = 0 }
+
+fn Trunk.at(trunk: Trunk, y: f64) -> (f64, f64, f64) {
+    let t = y.max(0.0) / trunk.top
+    let sway = trunk.crook * (t * 5.2 + trunk.phase).sin() * (t * 3.0).min(1.0)
+    let (east, south) = (trunk.turn.cos(), trunk.turn.sin())
+    (east * trunk.lean * t * t + south * sway, y, south * trunk.lean * t * t - east * sway)
+}
+
+fn Trunk.thick(trunk: Trunk, y: f64) -> f64 {
+    let up = y.max(0.0)
+    trunk.girth * (0.2 + 0.8 * (1.0 - up / trunk.top).max(0.0).pow(0.75)) + trunk.girth * 0.95 * (-up / trunk.girth * 1.5).exp()
+}
+
+fn Trunk.tone(trunk: Trunk, y: f64, side: u64) -> u32 {
+    blend(blend(trunk.bark.low, trunk.bark.high, y / trunk.top * 1.5), DARK_BARK, (side % 3).to_f64() * 0.05)
+}
+
+fn Trunk.offset(trunk: Trunk, at: (f64, f64, f64)) -> f64 {
+    let middle = trunk.at(at.1)
+    (at.0 - middle.0).hypot(at.2 - middle.2)
+}
+
+fn curve(from: (f64, f64, f64), knee: (f64, f64, f64), to: (f64, f64, f64), count: u64) -> Vec<(f64, f64, f64)> {
+    [
+        along(along((from.0 * (1.0 - t) * (1.0 - t), from.1 * (1.0 - t) * (1.0 - t), from.2 * (1.0 - t) * (1.0 - t)), knee, 2.0 * t * (1.0 - t)), to, t * t)
+        for t in [i.to_f64() / count.to_f64() for i in 0..=count]
+    ]
+}
+
+fn spot_on(path: [(f64, f64, f64)], t: f64) -> (f64, f64, f64) {
+    let place = t.min(0.9999) * (path.len() - 1).to_f64()
+    toward(path[place.to_u64()], path[place.to_u64() + 1], place.fract())
+}
+
+fn twist(mut dice: carving.Dice, crook: f64) -> (f64, f64, f64) {
+    let across = (dice.roll() - 0.5) * crook
+    let up = (dice.roll() - 0.5) * crook * 0.6
+    (across, up, (dice.roll() - 0.5) * crook)
+}
+
+fn raises(tiers: [Tier], trunk: Trunk, mut dice: carving.Dice) -> Vec<Mass> {
+    let masses: Vec<Mass> = []
+    for level in 0..tiers.len() {
+        let tier = tiers[level]
+        let turn = level.to_f64() * 1.1 + dice.roll() * 0.8
+        let count = tier.count.to_f64()
+        for i in 0..tier.count {
+            let a = turn + i.to_f64() / count * TAU + (dice.roll() - 0.5) * 2.4 / count
+            let out = tier.reach * mix(0.78, 1.12, dice.roll())
+            let height = tier.y + (dice.roll() - 0.5) * tier.size
+            let (x, _, z) = trunk.at(height)
+            let r = tier.size * mix(0.78, 1.18, dice.roll())
+            masses.push(Mass { middle: (x + a.cos() * out, height, z + a.sin() * out), radius: (r, r * tier.flat, r * mix(0.86, 1.1, dice.roll())) })
+        }
+    }
+    masses
+}
+
+fn boughs(masses: [Mass], trunk: Trunk) -> Vec<Vec<Mass>> {
+    let outer: Vec<Mass> = []
+    for mass in masses {
+        if trunk.offset(mass.middle) > trunk.girth * 2.0 { outer.push(mass) }
+    }
+    outer.sort_by { a, b => a.middle.2.atan2(a.middle.0).cmp(b.middle.2.atan2(b.middle.0)) }
+    let groups: Vec<Vec<Mass>> = [[] for _ in 0..std.num.min(trunk.limbs, outer.len())]
+    for i in 0..outer.len() { groups[(i.to_f64() / outer.len().to_f64() * groups.len().to_f64()).to_u64()].push(outer[i]) }
+    groups
+}
+
+fn TreeForm.grows(form: TreeForm) -> Seedling {
+    let s = Seedling.new()
+    let dice = carving.Dice.new(form.seed)
+    let trunk = form.trunk
+    trunk.turn = dice.roll() * TURN
+    trunk.phase = dice.roll() * TURN
+    let girth = trunk.girth
+
+    s.wears(trunk.bark.skin)
+    let heights: Vec<f64> = [-0.06, girth * 0.3, girth * 1.1, girth * 2.6]
+    for t in [0.3f64, 0.5, 0.68, 0.84, 1.0] { heights.push(mix(girth * 2.6, trunk.top, t)) }
+    s.core.tube([trunk.at(y) for y in heights], [trunk.thick(y) for y in heights], 9, { ring, side => trunk.tone(heights[ring], side) }, { ring => 0.12 * (heights[ring] / trunk.top) * (heights[ring] / trunk.top) })
+    for i in 0..trunk.roots {
+        let a = trunk.phase + i.to_f64() / trunk.roots.to_f64() * TAU + (dice.roll() - 0.5) * 0.5
+        let reach = girth * mix(2.6, 3.6, dice.roll())
+        let path = [round(a, girth * 0.7), round(a, girth * 1.7), round(a + 0.2, reach)]
+        s.twigs.tube([along(path[0], UPWARD, girth * 0.95), along(path[1], UPWARD, girth * 0.1), along(path[2], UPWARD, -girth * 0.22)],[girth * 0.42, girth * 0.27, girth * 0.12], 5, { _, side => trunk.tone(0.0, side) }, { _ => 0.0 })
+    }
+
+    s.wears(trunk.bark.skin + BRANCH)
+    let masses = raises(form.tiers, trunk, mut dice)
+    for bough in boughs(masses, trunk) { s.limbs(bough, trunk, mut dice) }
+    s.clothes(masses, form.foliage, mut dice)
+    if form.fringe is .Some(fringe) { s.drapes(masses, form.foliage.shades, fringe, mut dice) }
+    s.sheds(masses, form.foliage.shades, form.petals, mut dice)
+    s
+}
+
+fn TreeForm.aged(move form: TreeForm, seed: u64, age: f64) -> TreeForm {
+    let size = age.pow(0.7)
+    form.seed += seed * 97
+    form.trunk = Trunk { girth: form.trunk.girth * age, fork: form.trunk.fork * size, top: form.trunk.top * size, lean: form.trunk.lean * size, crook: form.trunk.crook * size, ..form.trunk }
+    form.tiers = [
+        Tier { y: tier.y * size, reach: tier.reach * size, size: tier.size * size, count: (tier.count.to_f64() * (0.4 + 0.6 * age).min(1.0)).ceil().to_u64(), flat: tier.flat }
+        for tier in form.tiers
+    ]
+    if form.fringe is .Some(fringe) { form.fringe = .Some(Fringe { drop: (fringe.drop.0 * size, fringe.drop.1 * size), floor: fringe.floor * size, ..fringe }) }
+    form
+}
+
+pub fn aged_tree(name: str, seed: u64, age: f64) -> Option<Plant> {
+    if tree(name) is .Some(form) { .Some(form.aged(seed, age).grows().grown()) } else { .None }
+}
+
+fn Seedling.limbs(mut s: Seedling, bough: [Mass], trunk: Trunk, mut dice: carving.Dice) {
+    let is_single = bough.len() == 1
+    let goal = middle_of(bough)
+    let base = trunk.at((trunk.fork * mix(0.92, 1.12, dice.roll())).max((trunk.top * 0.9).min(goal.1 - trunk.offset(goal) * trunk.slope)))
+    let knee = between(base, goal, (0.5, if trunk.slope > 0.6 { 0.62 } else { 0.34 }, 0.5))
+    let tip = if is_single { goal } else { along(goal, UPWARD, -bough[0].radius.1 * 0.4) }
+    let limb = curve(base, along(knee, twist(mut dice, trunk.crook), 2.0), tip, 6)
+    let thick = (trunk.thick(base.1) * 0.72).min(trunk.girth * if is_single { 0.34 } else { 0.56 })
+    s.core.tube(limb, [k * thick for k in [1.15f64, 0.88, 0.76, 0.64, 0.52, 0.4, 0.26]], 6, { ring, side => trunk.tone(limb[ring].1, side) }, { ring => 0.05 + ring.to_f64() * 0.04 })
+    for mass in bough {
+        let from = spot_on(limb, mix(0.45, 0.8, dice.roll()))
+        let heart = along(mass.middle, UPWARD, -mass.radius.1 * 0.25)
+        if !is_single {
+            let middle = along(between(from, heart, (0.5, 0.36, 0.5)), twist(mut dice, trunk.crook), 0.7)
+            s.twigs.tube(curve(from, middle, heart, 4), [k * thick for k in [0.5f64, 0.38, 0.3, 0.22, 0.14]], 5, { _, side => trunk.tone(mass.middle.1, side) },{ ring => 0.18 + ring.to_f64() * 0.06 })
+        }
+        for _ in 0..3u64 {
+            let a = dice.roll() * TURN
+            let end = (mass.middle.0 + a.cos() * mass.radius.0 * 0.8, mass.middle.1 + mass.radius.1 * mix(-0.1, 0.6, dice.roll()), mass.middle.2 + a.sin() * mass.radius.2 * 0.8)
+            s.trim.tube([heart, end], [thick * 0.15, thick * 0.05], 3, { _, side => trunk.tone(mass.middle.1, side) },{ ring => 0.42 + ring.to_f64() * 0.2 })
+        }
+    }
+}
+
+fn tier(y: f64, reach: f64, count: u64, size: f64, flat: f64) -> Tier { Tier { y, reach, count, size, flat } }
+
+fn birch(shades: [u32; 3], seed: u64) -> TreeForm {
+    TreeForm {
+        seed, trunk: Trunk { bark: BIRCH_BARK, girth: 0.085, fork: 1.2, top: 4.5, lean: 0.24, crook: 0.07, limbs: 13, slope: 1.35, roots: 3 },
+        foliage: Foliage { shades, kind: OVAL, size: 0.2, cover: 1.33, flex: 0.95 },
+        tiers: [tier(2.05, 0.62, 3, 0.42, 0.8), tier(2.75, 0.66, 4, 0.46, 0.82), tier(3.45, 0.46, 3, 0.44, 0.9), tier(4.1, 0.24, 2, 0.38, 1.0), tier(4.62, 0.0, 1, 0.3, 1.15)],
+        fringe: .Some(Fringe { size: 0.22, drop: (0.3, 0.75), columns: 6, floor: 1.15 }),
+    }
+}
+
+fn linden() -> TreeForm {
+    TreeForm {
+        seed: 64, trunk: Trunk { bark: GREY_BARK, girth: 0.17, fork: 1.5, top: 4.3, lean: 0.06, crook: 0.06, limbs: 7, slope: 1.1 },
+        foliage: Foliage { shades: LINDEN, kind: OVAL, size: 0.23, cover: 1.92, flex: 0.65 },
+        tiers: [tier(1.85, 0.78, 5, 0.56, 0.8), tier(2.45, 1.02, 7, 0.56, 0.86), tier(3.15, 0.88, 6, 0.58, 0.9), tier(3.85, 0.52, 4, 0.56, 0.95), tier(4.55, 0.14, 2, 0.48, 1.1)],
+    }
+}
+
+fn tree(name: str) -> Option<TreeForm> {
+    .Some(match name {
+        "grand_oak" => TreeForm {
+            seed: 101, trunk: Trunk { bark: OAK_BARK, girth: 0.36, fork: 1.75, top: 5.2, lean: 0.35, crook: 0.3, limbs: 6, slope: 0.4, roots: 7 },
+            foliage: Foliage { shades: OAK, kind: LOBED, size: 0.32, cover: 2.22, flex: 0.7 },
+            tiers: [tier(3.1, 2.5, 7, 0.98, 0.62), tier(4.4, 2.05, 6, 1.08, 0.68), tier(5.6, 1.1, 4, 1.06, 0.7), tier(6.35, 0.0, 1, 0.95, 0.72)],
+        },
+        "oak_a" => TreeForm {
+            seed: 138, trunk: Trunk { bark: OAK_BARK, girth: 0.18, fork: 1.3, top: 3.3, lean: 0.2, crook: 0.18, limbs: 5, slope: 0.5 },
+            foliage: Foliage { shades: OAK, kind: LOBED, size: 0.24, cover: 2.0, flex: 0.7 },
+            tiers: [tier(2.05, 1.35, 6, 0.54, 0.66), tier(2.6, 1.1, 6, 0.6, 0.7), tier(3.25, 0.85, 5, 0.62, 0.72), tier(3.85, 0.26, 2, 0.6, 0.8)],
+        },
+        "oak_b" => TreeForm {
+            seed: 175, trunk: Trunk { bark: OAK_BARK, girth: 0.17, fork: 1.35, top: 3.5, lean: 0.28, crook: 0.2, limbs: 5, slope: 0.75 },
+            foliage: Foliage { shades: OLIVE, kind: LOBED, size: 0.24, cover: 2.0, flex: 0.7 },
+            tiers: [tier(2.25, 0.95, 5, 0.58, 0.72), tier(3.1, 0.85, 5, 0.6, 0.8), tier(3.95, 0.34, 2, 0.58, 0.9)],
+        },
+        "maple" => TreeForm {
+            seed: 212, trunk: Trunk { bark: GREY_BARK, girth: 0.16, fork: 1.35, top: 3.4, lean: 0.12, crook: 0.1, limbs: 5, slope: 0.95 },
+            foliage: Foliage { shades: LINDEN, kind: STAR, size: 0.24, cover: 1.92, flex: 0.7 },
+            tiers: [tier(1.95, 0.8, 5, 0.54, 0.76), tier(2.5, 1.08, 7, 0.55, 0.8), tier(3.15, 0.86, 5, 0.6, 0.84), tier(3.8, 0.36, 3, 0.56, 0.86)],
+        },
+        "linden" => linden(),
+        "plane" => TreeForm {
+            seed: 305, trunk: Trunk { bark: PLANE_BARK, girth: 0.27, fork: 3.3, top: 6.3, lean: 0.25, crook: 0.2, limbs: 6, slope: 0.95, roots: 6 },
+            foliage: Foliage { shades: PLANE_GREEN, kind: STAR, size: 0.32, cover: 2.0, flex: 0.75 },
+            tiers: [tier(4.7, 1.75, 6, 0.82, 0.68), tier(5.7, 1.65, 6, 0.86, 0.76), tier(6.8, 0.75, 3, 0.86, 0.78), tier(7.4, 0.0, 1, 0.7, 0.85)],
+        },
+        "robinia" => TreeForm {
+            seed: 77, trunk: Trunk { bark: OAK_BARK, girth: 0.16, fork: 1.6, top: 4.2, lean: 0.4, crook: 0.3, limbs: 5, slope: 0.85 },
+            foliage: Foliage { shades: OLIVE, kind: FEATHER, size: 0.3, cover: 1.55, flex: 0.95 },
+            tiers: [tier(2.6, 1.15, 4, 0.56, 0.55), tier(3.5, 0.95, 4, 0.58, 0.56), tier(4.4, 0.5, 3, 0.55, 0.6)],
+        },
+        "cherry" => TreeForm {
+            seed: 249, trunk: Trunk { bark: CHERRY_BARK, girth: 0.15, fork: 0.95, top: 2.3, lean: 0.2, crook: 0.22, limbs: 5, slope: 0.7 },
+            foliage: Foliage { shades: BLOSSOM, kind: PETAL, size: 0.17, cover: 1.55, flex: 0.65 },
+            tiers: [tier(2.1, 1.3, 7, 0.52, 0.6), tier(2.75, 0.8, 5, 0.56, 0.66), tier(3.2, 0.1, 1, 0.56, 0.7)],
+            petals: 26,
+        },
+        "birch" => birch(LINDEN, 7),
+        "birch_gold" => birch(GOLD, 19),
+        "poplar" => TreeForm {
+            seed: 5, trunk: Trunk { bark: GREY_BARK, girth: 0.13, fork: 0.5, top: 5.2, lean: 0.05, crook: 0.05, limbs: 9, slope: 2.6 },
+            foliage: Foliage { shades: MOSS, kind: OVAL, size: 0.23, cover: 1.41, flex: 0.8 },
+            tiers: [
+                tier(1.0, 0.24, 3, 0.34, 1.5), tier(1.6, 0.32, 4, 0.38, 1.7), tier(2.3, 0.32, 4, 0.4, 1.75), tier(3.0, 0.3, 4, 0.38, 1.8),
+                tier(3.7, 0.24, 3, 0.36, 1.8), tier(4.4, 0.16, 2, 0.32, 1.9), tier(5.05, 0.04, 1, 0.27, 2.4),
+            ],
+        },
+        "pine_a" => TreeForm {
+            seed: 3, trunk: Trunk { bark: PINE_BARK, girth: 0.17, fork: 2.5, top: 4.9, lean: 0.45, crook: 0.2, limbs: 9, slope: 0.12, roots: 4 },
+            foliage: Foliage { shades: PINE_GREEN, kind: NEEDLE, size: 0.26, cover: 1.78, flex: 0.45 },
+            tiers: [tier(3.05, 1.15, 3, 0.62, 0.36), tier(3.85, 0.95, 4, 0.68, 0.38), tier(4.65, 0.6, 3, 0.68, 0.42), tier(5.2, 0.0, 1, 0.72, 0.45)],
+        },
+        "pine_b" => TreeForm {
+            seed: 8, trunk: Trunk { bark: PINE_BARK, girth: 0.1, fork: 0.45, top: 3.4, lean: 0.1, crook: 0.06, limbs: 15, slope: -0.05, roots: 3 },
+            foliage: Foliage { shades: PINE_GREEN, kind: NEEDLE, size: 0.2, cover: 1.48, flex: 0.4 },
+            tiers: [tier(0.8, 0.78, 5, 0.44, 0.5), tier(1.5, 0.62, 5, 0.42, 0.52), tier(2.2, 0.42, 4, 0.38, 0.55), tier(2.85, 0.2, 3, 0.3, 0.7), tier(3.4, 0.0, 1, 0.22, 1.5)],
+        },
+        "willow" => TreeForm {
+            seed: 23, trunk: Trunk { bark: OAK_BARK, girth: 0.25, fork: 1.35, top: 3.0, lean: 0.45, crook: 0.24, limbs: 6, slope: 1.0, roots: 6 },
+            foliage: Foliage { shades: WILLOW, kind: OVAL, size: 0.2, cover: 0.96, flex: 0.6 },
+            tiers: [tier(3.05, 1.45, 8, 0.66, 0.66), tier(3.7, 0.95, 5, 0.74, 0.68), tier(4.2, 0.1, 1, 0.8, 0.62)],
+            fringe: .Some(Fringe { size: 0.42, drop: (0.9, 2.9), columns: 12, floor: 0.7 }),
+        },
+        _ => return .None,
+    })
+}
+
+fn Sculptor.grate(mut m: Sculptor) {
+    for side in [-1.0f64, 1.0] {
+        m.box((side * 0.56, 0.0, 0.0), (0.06, 0.03, 1.18), IRON)
+        m.box((0.0, 0.0, side * 0.56), (1.06, 0.03, 0.06), IRON)
+        for lane in [0.16f64, 0.26, 0.36, 0.46] { m.box((side * lane, 0.0, 0.0), (0.045, 0.022, 1.06), IRON) }
+    }
+}
+
+fn tree_pit() -> Sculptor {
+    let m = Sculptor.new()
+    m.box(carving.FLAT, (1.1, 0.012, 1.1), SOIL)
+    m.grate()
+    m
+}
+
+fn street_tree() -> Seedling {
+    let form = linden()
+    form.seed = 90
+    form.trunk = Trunk { girth: 0.055, fork: 1.75, top: 3.2, crook: 0.03, limbs: 4, roots: 0, ..form.trunk }
+    form.foliage.size = 0.22
+    form.tiers = [tier(2.15, 0.36, 4, 0.36, 0.9), tier(2.75, 0.32, 3, 0.36, 0.95), tier(3.25, 0.0, 1, 0.34, 1.1)]
+    let s = form.grows()
+    s.wears(0)
+    for side in [-1.0f64, 1.0] {
+        s.core.tube([(side * 0.3, -0.05, 0.0), (side * 0.29, 1.62, 0.0), (side * 0.29, 1.65, 0.0)], [0.032, 0.03, 0.012], 6, { _, _ => STAKE }, { _ => 0.0 })
+        s.core.tube([(side * 0.29, 1.48, 0.0), (side * 0.05, 1.5, 0.05)], [0.014, 0.014], 4, { _, _ => IRON }, { _ => 0.0 })
+    }
+    s.core.grate()
+    s
+}

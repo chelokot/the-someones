@@ -1,0 +1,289 @@
+namespace food
+
+const CELLAR_BRICKS: [u32; 4] = [0x936a57, 0xa17a64, 0x84604f, 0xae8870]
+const LEDGE_STONE: u32 = 0xc9b79a
+const PASTE: u32 = 0xf6e0a0
+const RIND: u32 = 0xb98f55
+const DARK_RIND: u32 = 0x8f6230
+const SPRUCE: u32 = 0xc79c66
+const STRAW: u32 = 0xd8b75f
+const SLATE: u32 = 0x2f3a3a
+const CHALK: u32 = 0xf4f1e6
+const TWINE: u32 = 0xc9b48a
+const MOULD: [u32; 5] = [0x9fb2ae, 0x6d8fa8, 0x4f7388, 0x8aa6a4, 0xc9cdb8]
+const BAY_WIDTH: f64 = 2.07
+const BAY_DEPTH: f64 = 0.34
+const PIER: f64 = 0.34
+const SPRING: f64 = 1.92
+const BAY_RISE: f64 = 0.64
+const BAY_TOP: f64 = 2.8
+const ARCH_STEPS: u64 = 12
+const VAULT_DEPTH: f64 = 2.15
+const VAULT_RISE: f64 = 0.86
+const WHEEL_RADIUS: f64 = 0.28
+const WHEEL_HEIGHT: f64 = 0.16
+const RIND_THICK: f64 = 0.014
+const SLICE_TURN: f64 = PI / 60.0
+const BALANCE_ARM: f64 = 0.3
+const BALANCE_PIVOT: f64 = 0.56
+const PAN_HANG: f64 = 0.34
+const PAN: f64 = 0.18
+const CLOCHE: f64 = 0.17
+
+fn rim(radius: f64, turn: f64) -> (f64, f64) { (turn.cos() * radius, turn.sin() * radius) }
+
+fn sector(mut a: carving.Carver, from: f64, to: f64, steps: u64) {
+    let inner = [rim(WHEEL_RADIUS - RIND_THICK, from + (to - from) * share(i, steps)) for i in 0..=steps]
+    let outer = [rim(WHEEL_RADIUS, from + (to - from) * share(i, steps)) for i in 0..=steps]
+    let heart: [(f64, f64); 1] = [(0.0, 0.0)]
+    a.plate(carving.joined(heart, inner), WHEEL_HEIGHT - RIND_THICK * 2.0, (0.0, 0.0, RIND_THICK), PASTE)
+    for z in [0.0f64, WHEEL_HEIGHT - RIND_THICK] { a.plate(carving.joined(heart, outer), RIND_THICK, (0.0, 0.0, z), RIND) }
+    for i in 0..steps { a.plate([inner[i], outer[i], outer[i + 1], inner[i + 1]], WHEEL_HEIGHT, FLAT, RIND) }
+}
+
+fn brick_arch(i: u64) -> (f64, f64) {
+    let (x, z) = rim(1.0, PI - share(i, ARCH_STEPS) * PI)
+    (x * (BAY_WIDTH - PIER) / 2.0, SPRING + z * BAY_RISE)
+}
+
+fn brick_bay(mut a: carving.Carver) {
+    let radius = (BAY_WIDTH - PIER) / 2.0
+    a.at((0.0, BAY_DEPTH / 2.0, 0.0), FACING) { mut a =>
+        for i in 0..ARCH_STEPS {
+            let ((x0, z0), (x1, z1)) = (brick_arch(i), brick_arch(i + 1))
+            a.plate([(x0, z0), (x1, z1), (x1, BAY_TOP), (x0, BAY_TOP)], BAY_DEPTH, FLAT, CELLAR_BRICKS[0])
+        }
+        for side in SIDES { a.plate([(side * radius, SPRING), (side * BAY_WIDTH / 2.0, SPRING), (side * BAY_WIDTH / 2.0, BAY_TOP), (side * radius, BAY_TOP)], BAY_DEPTH, FLAT, CELLAR_BRICKS[0]) }
+    }
+    for i in 0..=ARCH_STEPS {
+        let turn = PI - share(i, ARCH_STEPS) * PI
+        a.box((0.17, BAY_DEPTH + 0.05, 0.19), (turn.cos() * (radius + 0.07), 0.0, SPRING + 0.1 + turn.sin() * (BAY_RISE - 0.02)), CELLAR_BRICKS[i % 3 + 1], bevel: 0.012, turn: (0.0, -turn, 0.0))
+    }
+}
+
+fn brick_pier(mut a: carving.Carver) {
+    a.box((PIER, BAY_DEPTH, SPRING), (0.0, 0.0, SPRING / 2.0), 0x77594b)
+    a.box((PIER + 0.08, BAY_DEPTH + 0.08, 0.12), (0.0, 0.0, 0.06), LEDGE_STONE, bevel: 0.015)
+    a.box((PIER + 0.08, BAY_DEPTH + 0.08, 0.09), (0.0, 0.0, SPRING - 0.045), LEDGE_STONE, bevel: 0.015)
+    let rise = (SPRING - 0.24) / 14.0
+    for row in 0..14u64 {
+        for part in SIDES {
+            let wide = if (row % 2 == 0) == (part < 0.0) { 0.21 } else { 0.12 }
+            a.box((wide - 0.012, BAY_DEPTH + 0.024, rise - 0.014), (part * (PIER / 2.0 - wide / 2.0 + 0.008), 0.0, 0.13 + rise * (row.to_f64() + 0.5)), a.any(CELLAR_BRICKS), bevel: 0.008)
+        }
+    }
+}
+
+fn vault_bay(mut a: carving.Carver) {
+    let rows = [[(x * BAY_WIDTH, (share(row, 9) * PI).cos() * VAULT_DEPTH / 2.0, SPRING + (share(row, 9) * PI).sin() * VAULT_RISE) for x in [-0.5f64, -0.25, 0.0, 0.25, 0.5]] for row in 0..=9u64]
+    let dice = a.dice
+    a.sheet(rows, (0.0, 0.0, 20.0), 20.0) { _, _ => carving.Skin { color: CELLAR_BRICKS[(dice.roll() * 4.0).to_u64()] } }
+    for row in 1..9u64 {
+        let turn = share(row, 9) * PI
+        a.box((0.14, 0.34, 0.05), (0.0, turn.cos() * (VAULT_DEPTH - 0.06) / 2.0, SPRING + turn.sin() * (VAULT_RISE - 0.03)), CELLAR_BRICKS[3], bevel: 0.01, turn: (turn - UP, 0.0, 0.0))
+    }
+}
+
+fn ripening_rack(mut a: carving.Carver) {
+    let (width, depth, tall) = (1.96f64, 0.5f64, 1.59f64)
+    for x in [-1.0f64, 0.0, 1.0] {
+        for y in SIDES { a.box((0.055, 0.055, tall), (x * (width / 2.0 - 0.03), y * (depth / 2.0 - 0.03), tall / 2.0), carving.WALNUT, bevel: 0.006) }
+    }
+    for z in [0.22f64, 0.66, 1.1, 1.54] {
+        for y in [-0.155f64, 0.0, 0.155] { a.box((width, 0.145, 0.035), (0.0, y, z - 0.0175), SPRUCE, bevel: 0.006) }
+    }
+}
+
+fn alpine_wheel(mut a: carving.Carver) {
+    let (radius, height, bulge) = (0.2f64, 0.105f64, 0.006f64)
+    a.good { mut a =>
+        a.lathe([(radius - 0.02, 0.0), (radius + bulge * 0.6, height * 0.2), (radius + bulge, height * 0.5), (radius + bulge * 0.6, height * 0.8), (radius - 0.02, height)], FLAT, WHITE, 20, smooth: .Some(50.0), look: .Paint)
+        for z in [0.03f64, 0.075] { a.ring(0.204, 0.005, (0.0, 0.0, z), DARK_RIND, 20, 4) }
+        a.ring(0.13, 0.004, (0.0, 0.0, height), DARK_RIND, 16, 4)
+    }
+}
+
+fn waxed_ball(mut a: carving.Carver) {
+    a.good { mut a =>
+        a.ball(0.15, (0.0, 0.0, 0.115), WHITE, 3, look: .Paint, stretch: (1.0, 1.0, 0.77))
+        a.cylinder(0.055, 0.004, (0.0, 0.0, 0.228), carving.CREAM, 14)
+        a.write("S", 0.06, (0.0, 0.0, 0.234), carving.IRON, (-UP, 0.0, 0.0), 0.004)
+    }
+}
+
+fn ash_log(mut a: carving.Carver) {
+    for (x, tone) in [(-0.09f64, 0x6f7272u32), (0.09, 0x7c7f7e)] {
+        a.at((x, 0.17, 0.07), FACING) { mut a =>
+            a.lathe([(0.062, 0.0), (0.072, 0.02), (0.066, 0.17), (0.072, 0.32), (0.062, 0.34)], FLAT, tone, 14, smooth: .Some(50.0))
+            a.cylinder(0.05, 0.004, (0.0, 0.0, 0.339), carving.CREAM, 14)
+        }
+    }
+    a.box((0.34, 0.36, 0.012), (0.0, 0.0, 0.006), STRAW, bevel: 0.004)
+}
+
+fn blue_drum(mut a: carving.Carver) {
+    a.good { mut a =>
+        a.lathe([(0.105, 0.0), (0.12, 0.02), (0.12, 0.17), (0.105, 0.19), (0.0, 0.19)], FLAT, carving.CREAM, 24, smooth: .Some(40.0))
+        for i in 0..44u64 {
+            a.at(FLAT, (0.0, 0.0, i.to_f64() * GOLDEN)) { mut a => a.ball(0.007 + a.random().pow(2.0) * 0.014, (0.119, 0.0, 0.028 + a.random() * 0.134), a.any(MOULD), 1, stretch: (0.2, 1.5, 0.75), turn: (a.random() * TAU, 0.0, 0.0), rough: .Some(0.25)) }
+        }
+        a.scattered(26, 0.092) { mut a, x, y => a.ball(0.006 + a.random().pow(2.0) * 0.014, (x, y, 0.19), a.any(MOULD), 1, stretch: (1.6, 0.7, 0.16), turn: (0.0, 0.0, a.random() * TAU), rough: .Some(0.25)) }
+    }
+}
+
+fn cloth_drum(mut a: carving.Carver) {
+    a.good { mut a =>
+        a.lathe([(0.145, 0.0), (0.165, 0.02), (0.165, 0.2), (0.145, 0.22)], FLAT, 0xe9ddc4, 14, smooth: .Some(40.0))
+        for z in [0.045f64, 0.11, 0.175] { a.ring(0.167, 0.006, (0.0, 0.0, z), 0xb59b6e, 14, 4) }
+        for turn in [0.0f64, UP] { a.box((0.3, 0.014, 0.008), (0.0, 0.0, 0.222), 0xb59b6e, turn: (0.0, 0.0, turn)) }
+    }
+}
+
+fn marble_counter(mut a: carving.Carver) {
+    let (width, depth, top) = (2.5f64, 0.74f64, 0.95f64)
+    a.box((width, depth, top - 0.07), (0.0, 0.0, (top - 0.07) / 2.0), WHITE, bevel: 0.01, look: .Paint)
+    a.box((width + 0.08, depth + 0.08, 0.07), (0.0, 0.0, top - 0.035), 0xf1ede4, bevel: 0.018)
+    a.box((width + 0.02, depth + 0.02, 0.1), (0.0, 0.0, 0.05), carving.IRON)
+    carving.along(4, width) { x, _ =>
+        a.box((0.54, 0.025, 0.62), (x, -depth / 2.0 - 0.004, 0.5), carving.OAK, bevel: 0.01)
+        a.box((0.46, 0.02, 0.54), (x, -depth / 2.0 - 0.016, 0.5), WHITE, bevel: 0.008, look: .Paint)
+    }
+    for i in 0..6u64 {
+        let x = i.to_f64() * 0.42
+        a.tube([(x - 1.1, -0.24, top + 0.0005), (x - 0.98, 0.02, top + 0.0005), (x - 0.92, 0.25, top + 0.0005)], 0.0016, 0xcfcac2, 4)
+    }
+}
+
+fn cutting_block(mut a: carving.Carver) {
+    a.cylinder(WHEEL_RADIUS + 0.05, 0.045, FLAT, carving.OAK, 28, bevel: 0.012)
+    a.cylinder(0.008, WHEEL_HEIGHT + 0.3, (0.0, 0.0, 0.04), carving.STEEL, 8)
+    a.ball(0.016, (0.0, 0.0, WHEEL_HEIGHT + 0.35), carving.BRASS, 1)
+}
+
+fn great_wheel(mut a: carving.Carver) {
+    let cut = WHEEL_SLICES.to_f64() * SLICE_TURN
+    for i in 0..5u64 { sector(mut a, cut + (TAU - cut) * share(i, 5), cut + (TAU - cut) * share(i + 1, 5), 6) }
+}
+
+fn great_slice(mut a: carving.Carver) { sector(mut a, 0.0, SLICE_TURN, 1) }
+
+fn wire_bow(mut a: carving.Carver) {
+    let reach = WHEEL_RADIUS + 0.045
+    a.box((reach, 0.02, 0.022), (reach / 2.0, 0.0, 0.215), carving.STEEL, bevel: 0.005)
+    a.box((0.018, 0.018, 0.22), (reach, 0.0, 0.11), carving.STEEL, bevel: 0.004)
+    a.cylinder(0.018, 0.04, (0.0, 0.0, 0.196), carving.STEEL, 10, bevel: 0.004)
+    a.box((reach, 0.004, 0.004), (reach / 2.0, 0.0, 0.002), carving.IRON)
+    a.cylinder(0.021, 0.12, (reach, 0.0, 0.225), carving.WALNUT, 10, bevel: 0.008)
+}
+
+fn balance_stand(mut a: carving.Carver) {
+    a.box((0.34, 0.2, 0.05), (0.0, 0.0, 0.025), carving.WALNUT, bevel: 0.012)
+    a.lathe([(0.045, 0.05), (0.02, 0.09), (0.014, 0.3), (0.022, 0.33), (0.012, 0.36), (0.012, BALANCE_PIVOT - 0.02), (0.02, BALANCE_PIVOT), (0.0, BALANCE_PIVOT + 0.035)], (0.0, 0.015, 0.0), carving.BRASS, 12, TURNED)
+    a.box((0.13, 0.008, 0.09), (0.0, 0.006, 0.26), carving.CREAM, bevel: 0.003)
+    a.box((0.004, 0.003, 0.05), (0.0, 0.0, 0.265), carving.IRON)
+}
+
+fn balance_beam(mut a: carving.Carver) {
+    a.tube([(-BALANCE_ARM, 0.0, 0.0), (-BALANCE_ARM * 0.6, 0.0, 0.03), (0.0, 0.0, 0.02), (BALANCE_ARM * 0.6, 0.0, 0.03), (BALANCE_ARM, 0.0, 0.0)], 0.012, carving.BRASS, 7)
+    a.box((0.006, 0.006, 0.28), (0.0, -0.008, -0.14), carving.IRON)
+    for side in SIDES { a.ball(0.016, (side * BALANCE_ARM, 0.0, 0.0), carving.BRASS, 1) }
+    a.cylinder(0.024, 0.02, (0.0, 0.01, 0.012), carving.BRASS, 10, bevel: 0.004, turn: FACING)
+}
+
+fn balance_pan(mut a: carving.Carver) {
+    a.lathe([(0.02, -PAN_HANG - 0.02), (PAN * 0.8, -PAN_HANG - 0.012), (PAN, 0.012 - PAN_HANG), (PAN - 0.008, 0.014 - PAN_HANG), (PAN * 0.78, -PAN_HANG - 0.004), (0.0, -PAN_HANG - 0.006)], FLAT, carving.BRASS, 20, smooth: .Some(50.0), open: true)
+    for turn in around(3) { a.tube([FLAT, on_circle(0.5 + turn, PAN - 0.004, 0.012 - PAN_HANG)], 0.0028, carving.BRASS, 4) }
+}
+
+fn brass_weight(mut a: carving.Carver) { a.lathe([(0.034, 0.0), (0.036, 0.004), (0.036, 0.05), (0.03, 0.056), (0.012, 0.06), (0.01, 0.068), (0.017, 0.078), (0.012, 0.09), (0.0, 0.092)], FLAT, carving.BRASS, 14, smooth: .Some(50.0)) }
+
+fn cloche_plate(mut a: carving.Carver) { a.lathe([(CLOCHE * 0.5, 0.0), (CLOCHE + 0.03, 0.022), (CLOCHE + 0.03, 0.03), (0.0, 0.03)], FLAT, 0x35506a, 20, smooth: .Some(40.0)) }
+
+fn cheese_cubes(mut a: carving.Carver) {
+    for i in 0..14u64 { a.box((0.03, 0.03, 0.03), on_circle(i.to_f64() * 2.4, 0.028 * i.to_f64().sqrt(), if i < 4 { 0.045 } else { 0.015 }), if i % 3 == 0 { 0xf0b95a } else { PASTE }, bevel: 0.005, turn: (0.0, 0.0, i.to_f64() * 0.7)) }
+}
+
+fn cloche(mut a: carving.Carver) {
+    a.lathe([(CLOCHE, 0.0), (CLOCHE + 0.004, 0.02), (CLOCHE * 0.96, 0.08), (CLOCHE * 0.7, 0.145), (0.03, 0.17), (0.012, 0.18), (0.022, 0.2), (0.018, 0.215), (0.0, 0.22)], FLAT, WHITE, 20, THROWN)
+    a.ring(CLOCHE + 0.002, 0.005, (0.0, 0.0, 0.03), 0x3f6c96, 20, 4)
+    a.ring(CLOCHE * 0.95, 0.003, (0.0, 0.0, 0.085), 0x3f6c96, 20, 4)
+}
+
+fn desk_bell(mut a: carving.Carver) {
+    a.cylinder(0.055, 0.012, FLAT, carving.WALNUT, 16, bevel: 0.004)
+    a.lathe([(0.048, 0.014), (0.044, 0.034), (0.02, 0.05), (0.0, 0.053)], FLAT, carving.BRASS, 16, TURNED)
+    a.cylinder(0.007, 0.014, (0.0, 0.0, 0.052), carving.STEEL, 8, bevel: 0.002)
+}
+
+fn hanging_cheeses(mut a: carving.Carver) {
+    a.cylinder(0.018, 1.7, (-0.85, 0.0, -0.16), carving.IRON, 8, turn: (0.0, UP, 0.0))
+    for side in SIDES { a.box((0.02, 0.02, 0.16), (side * 0.7, 0.0, -0.08), carving.IRON) }
+    for (i, drop) in carving.numbered([0.1f64, 0.18, 0.08, 0.2, 0.12, 0.16]) {
+        let x = (share(i * 2 + 1, 12) - 0.5) * 1.6
+        a.box((0.006, 0.006, drop + 0.04), (x, 0.0, -0.17 - drop / 2.0), TWINE)
+        a.at((x, 0.0, -0.19 - drop), (0.0, 0.0, i.to_f64())) { mut a =>
+            a.ball(0.034, (0.0, 0.0, -0.03), 0xd89a3c, 2)
+            a.ball(0.075, (0.0, 0.0, -0.13), a.any([0xd89a3cu32, 0xe0ab4e, 0xc98a34]), 2, stretch: (1.0, 1.0, 1.25))
+            for turn in [0.0f64, 1.05, 2.1] { a.ring(0.082, 0.004, (0.0, 0.0, -0.13), TWINE, 14, 4, (UP, 0.0, turn)) }
+        }
+    }
+}
+
+fn cellar_lantern(mut a: carving.Carver) {
+    a.box((0.01, 0.01, 0.34), (0.0, 0.0, -0.17), carving.IRON)
+    a.cylinder(0.09, 0.02, (0.0, 0.0, -0.36), carving.IRON, 12, bevel: 0.006)
+    a.lathe([(0.055, -0.54), (0.07, -0.47), (0.055, -0.37)], FLAT, 0xffd48a, 12, smooth: .Some(60.0), look: .Glow)
+    for turn in around(6) { a.box((0.008, 0.008, 0.2), on_circle(turn, 0.08, -0.46), carving.IRON) }
+    a.cylinder(0.085, 0.018, (0.0, 0.0, -0.57), carving.IRON, 12, bevel: 0.006)
+}
+
+fn order_slate(mut a: carving.Carver) {
+    a.box((1.3, 0.03, 0.86), FLAT, carving.WALNUT, bevel: 0.008)
+    a.box((1.2, 0.012, 0.76), (0.0, -0.014, 0.0), SLATE)
+    a.write("CARE", 0.085, (0.0, -0.024, 0.24), CHALK, FLAT, 0.006)
+    a.write("NOT SPEED", 0.085, (0.0, -0.024, 0.1), CHALK, FLAT, 0.006)
+    let strokes: Vec<Vec<(f64, f64)>> = [[(0.0, -0.3), (0.0, -0.06)], [(-0.24, -0.1), (0.24, -0.1)]]
+    for side in SIDES { strokes.push([(side * 0.33, -0.22), (side * 0.24, -0.1), (side * 0.15, -0.22), (side * 0.33, -0.22)]) }
+    strokes.push([(-0.1, -0.3), (0.1, -0.3)])
+    for stroke in strokes { a.tube([(x, -0.024, z) for (x, z) in stroke], 0.006, CHALK, 4) }
+}
+
+fn milk_can(mut a: carving.Carver) {
+    a.lathe([(0.15, 0.0), (0.16, 0.02), (0.16, 0.4), (0.09, 0.52), (0.09, 0.58), (0.115, 0.6), (0.115, 0.64), (0.0, 0.66)], FLAT, carving.STEEL, 16, smooth: .Some(40.0))
+    for side in SIDES { a.tube([(side * 0.1, 0.0, 0.5), (side * 0.18, 0.0, 0.5), (side * 0.18, 0.0, 0.4), (side * 0.155, 0.0, 0.38)], 0.011, carving.STEEL, 6) }
+}
+
+fn straw_crate(mut a: carving.Carver) {
+    let (width, depth, height) = (0.62f64, 0.46f64, 0.34f64)
+    for z in [0.05f64, 0.16, 0.27] {
+        for side in SIDES {
+            a.box((width, 0.018, 0.085), (0.0, side * (depth / 2.0 - 0.009), z), SPRUCE, bevel: 0.004)
+            a.box((0.018, depth - 0.036, 0.085), (side * (width / 2.0 - 0.009), 0.0, z), SPRUCE, bevel: 0.004)
+        }
+    }
+    a.box((width - 0.036, depth - 0.036, 0.02), (0.0, 0.0, 0.02), SPRUCE)
+    a.box((width - 0.05, depth - 0.05, 0.05), (0.0, 0.0, height - 0.045), STRAW, bevel: 0.02)
+    for _ in 0..12 { a.box((0.16, 0.008, 0.008), ((a.random() - 0.5) * (width - 0.2), (a.random() - 0.5) * (depth - 0.14), height - 0.018), a.any([STRAW, 0xe6cb7c, 0xbf9b45]), turn: (0.0, 0.1, a.random() * 3.0)) }
+}
+
+fn tasting_barrel(mut a: carving.Carver) {
+    let (radius, top) = (0.36f64, 0.78f64)
+    a.turned([(radius * 0.8, 0.0), (radius * 0.95, top * 0.25), (radius, top * 0.5), (radius * 0.95, top * 0.75), (radius * 0.8, top - 0.04)], FLAT, carving.OAK, 18)
+    for (z, reach) in [(0.1f64, 0.87f64), (0.27, 0.97), (0.5, 0.98), (0.66, 0.9)] { a.cylinder(radius * reach + 0.006, 0.035, (0.0, 0.0, z), carving.IRON, 18) }
+    a.cylinder(radius + 0.05, 0.04, (0.0, 0.0, top - 0.04), carving.WALNUT, 22, bevel: 0.012)
+}
+
+fn milk_stool(mut a: carving.Carver) {
+    a.cylinder(0.17, 0.045, (0.0, 0.0, 0.415), carving.OAK, 16, bevel: 0.014)
+    for turn in around(3) { a.tube([on_circle(0.5 + turn, 0.1, 0.42), on_circle(0.5 + turn, 0.17, 0.0)], 0.018, carving.WALNUT, 7) }
+}
+
+fn grape_plate(mut a: carving.Carver) {
+    a.cylinder(0.13, 0.014, FLAT, SLATE, 18, bevel: 0.004)
+    for i in 0..13u64 {
+        let (x, y, z) = on_circle(i.to_f64() * 2.4, 0.012 * i.to_f64().sqrt(), if i < 4 { 0.05 } else { 0.03 })
+        a.ball(0.016, (x + 0.045, y + 0.02, z), 0x5c3a63, 1)
+    }
+    a.plate([(0.0, 0.0), (0.09, 0.02), (0.08, 0.055)], 0.035, (-0.09, -0.06, 0.014), PASTE, bevel: 0.003)
+    a.plate([(0.0, 0.0), (0.08, -0.01), (0.085, 0.03)], 0.03, (-0.1, 0.02, 0.014), carving.CREAM, bevel: 0.003)
+}

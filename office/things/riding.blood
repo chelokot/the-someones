@@ -1,0 +1,481 @@
+namespace things
+
+const TICK_MS: i64 = 8
+const TICK: f64 = 0.008
+const HEAVY: f64 = 20.5
+const SKATE_TIGHTEST: f64 = 0.9
+const SKATE_GRIPS: f64 = 16.0
+const EAGER: f64 = 7.0
+const TOO_STEEP_TO_PUSH: f64 = 0.3
+const SKATE_ROLLS: f64 = 1.2
+const POPS: f64 = 6.0
+const LOOSE: f64 = 0.015
+const HALVINGS: u64 = 8
+const LONGEST_TRICK: f64 = 0.92
+const SHORTEST_TRICK: f64 = 0.3
+const WALKING_PACE: f64 = 3.0
+pub const PUSHED_SPEED: f64 = 14.5
+pub const PEDALLED_SPEED: f64 = 16.0
+
+@derive(Copy) pub struct Ground { pub height: f64 = 0.0, pub east: f64 = 0.0, pub south: f64 = 0.0, pub is_deck: bool = false }
+
+@derive(Copy) pub struct TrickMade { pub which: u64, pub began: i64, pub lasts: i64 }
+
+@derive(Copy) pub struct Skating {
+    pub at: people.V3
+    pub velocity: people.V3 = HERE
+    pub yaw: f64
+    pub ground: Ground
+    pub is_up: bool = false
+    pub ms: i64
+    pub trick: Option<TrickMade> = .None
+    speed: f64 = 0.0
+    spin: f64 = 0.0
+    downhill: f64 = 0.0
+    left: f64 = 0.0
+    is_popping: bool = false
+    tricks: u64 = 0
+}
+
+pub fn Skating.new(at: people.V3, yaw: f64, ground: Ground, now: i64) -> Skating { Skating { at, yaw, ground, ms: now } }
+
+fn Ground.grade(ground: Ground, yaw: f64) -> f64 { ground.east * yaw.sin() + ground.south * yaw.cos() }
+
+pub fn Skating.jumps(skating: Skating, ride: Ride) -> Skating {
+    if !skating.is_up { return Skating { is_popping: true, ..skating } }
+    let seconds = people.least(LONGEST_TRICK, skating.left * LONGEST_TRICK)
+    let is_busy = skating.trick is .Some(trick) && skating.ms < trick.began + trick.lasts
+    if is_busy || seconds < SHORTEST_TRICK { return skating }
+    let trick = TrickMade { which: skating.tricks % ride.tricks(), began: skating.ms, lasts: (seconds * 1000.0).to_i64() }
+    Skating { trick: .Some(trick), tricks: skating.tricks + 1, ..skating }
+}
+
+pub fn Skating.step(skating: Skating, heading: Option<f64>, top_speed: f64, now: i64, park: (f64, f64, f64) -> Ground, walks: (people.V3, people.V3) -> people.V3) -> Skating {
+    let next = skating
+    while next.ms + TICK_MS <= now {
+        next.ms += TICK_MS
+        next.steer(heading, top_speed)
+        let from = next.at
+        next.at = walks(from, from.along(level(next.velocity), TICK))
+        next.settle(from, park)
+    }
+    next
+}
+
+fn Skating.steer(mut s: Skating, heading: Option<f64>, top_speed: f64) {
+    if s.is_up {
+        s.yaw += s.spin * TICK
+        return
+    }
+    let grade = s.ground.grade(s.yaw)
+    s.speed = level(s.velocity).size() * (1.0f64).hypot(grade)
+    match heading {
+        .None => s.speed = people.most(0.0, s.speed - SKATE_ROLLS * TICK),
+        .Some(wished) => {
+            let off = people.turn_between(s.yaw, wished)
+            let is_flat = grade.abs() < TOO_STEEP_TO_PUSH
+            let along = people.most(0.0, off.cos())
+            let wanted = people.most(WALKING_PACE, top_speed * along * along)
+            let slows = if is_flat && off.cos() < -0.3 { 15.0 } else { SKATE_ROLLS }
+            s.speed = if is_flat && s.speed < wanted { people.least(wanted, s.speed + 9.0 * TICK) } else { people.most(if is_flat { wanted } else { 0.0 }, s.speed - slows * TICK) }
+            let fastest = people.least(s.speed / SKATE_TIGHTEST, SKATE_GRIPS / people.most(0.1, s.speed))
+            s.yaw += people.held(off * EAGER, -fastest, fastest) * TICK
+        },
+    }
+    s.roll()
+}
+
+fn Skating.roll(mut s: Skating) { s.velocity = facing(s.yaw).times(s.speed / (1.0f64).hypot(s.ground.grade(s.yaw))) }
+
+fn Skating.settle(mut s: Skating, from: people.V3, park: (f64, f64, f64) -> Ground) {
+    let ground = park(s.at.x, s.at.z, s.at.y)
+    if s.is_up { s.fall(ground) } else { s.follow(from, ground, park) }
+    s.ground = ground
+    if s.speed < 0.0 {
+        s.speed = -s.speed
+        s.yaw += PI
+    }
+    if !s.is_up { s.roll() }
+    s.left = (s.velocity.y + (s.velocity.y * s.velocity.y + 2.0 * HEAVY * people.most(0.0, s.at.y - ground.height)).sqrt()) / HEAVY
+}
+
+fn Skating.rise_on(s: Skating, ground: Ground) -> f64 {
+    let grade = ground.grade(s.yaw)
+    s.speed * grade / (1.0f64).hypot(grade)
+}
+
+fn Skating.follow(mut s: Skating, from: people.V3, ground: Ground, park: (f64, f64, f64) -> Ground) {
+    let rise = s.rise_on(s.ground)
+    if s.is_popping {
+        s.take_off(rise + POPS, TICK)
+        return
+    }
+    let is_deck_ahead = ground.is_deck && rise > 0.0
+    if !s.leaves(ground, rise, is_deck_ahead, TICK) {
+        s.climb_to(ground.height)
+        return
+    }
+    let (held, gone, lip) = (0.0f64, 1.0f64, s.ground)
+    for _ in 0..HALVINGS {
+        let share = (held + gone) / 2.0
+        let there = park(mix(from.x, s.at.x, share), mix(from.z, s.at.z, share), s.at.y)
+        if s.leaves(there, rise, is_deck_ahead, share * TICK) { gone = share } else {
+            held = share
+            lip = there
+        }
+    }
+    if held > 0.0 { s.climb_to(lip.height) }
+    if s.speed <= 0.0 { return }
+    let left = (1.0 - held) * TICK
+    if is_deck_ahead { s.shoot_up(lip, v(mix(from.x, s.at.x, held), s.at.y, mix(from.z, s.at.z, held)), left) } else { s.take_off(s.rise_on(lip), left) }
+}
+
+fn Skating.leaves(s: Skating, ground: Ground, rise: f64, is_deck_ahead: bool, seconds: f64) -> bool {
+    if is_deck_ahead { ground.is_deck } else { s.at.y + rise * seconds - HEAVY / 2.0 * seconds * seconds > ground.height + LOOSE }
+}
+
+fn Skating.climb_to(mut s: Skating, height: f64) {
+    let left = s.speed * s.speed - 2.0 * HEAVY * (height - s.at.y)
+    s.speed = if left < 0.0 { -(-left).sqrt() } else { left.sqrt() }
+    s.at.y = height
+    s.velocity.y = 0.0
+}
+
+fn Skating.shoot_up(mut s: Skating, lip: Ground, at: people.V3, seconds: f64) {
+    let uphill = lip.east.atan2(lip.south)
+    let off = people.turn_between(uphill, s.yaw)
+    let climb = s.speed * off.cos()
+    s.at = at
+    s.velocity = facing(uphill + UP).times(s.speed * off.sin())
+    s.take_off(climb, seconds)
+    let swing = if off < 0.0 { -1.0 } else { 1.0 } * (PI - 2.0 * off.abs())
+    s.spin = swing * HEAVY / (2.0 * climb)
+    s.downhill = s.yaw + swing
+}
+
+fn Skating.take_off(mut s: Skating, rise: f64, seconds: f64) {
+    s.is_up = true
+    s.is_popping = false
+    s.spin = 0.0
+    s.velocity.y = rise
+    s.fly(seconds)
+}
+
+fn Skating.fly(mut s: Skating, seconds: f64) {
+    s.at.y += s.velocity.y * seconds - HEAVY / 2.0 * seconds * seconds
+    s.velocity.y -= HEAVY * seconds
+}
+
+fn Skating.fall(mut s: Skating, ground: Ground) {
+    s.fly(TICK)
+    if s.at.y > ground.height { return }
+    let across = level(s.velocity).size()
+    if s.spin != 0.0 { s.yaw = s.downhill }
+    let grade = ground.grade(s.yaw)
+    s.speed = if s.spin == 0.0 { (across + s.velocity.y * grade) / (1.0f64).hypot(grade) } else { across.hypot(s.velocity.y) }
+    s.climb_to(ground.height)
+    s.is_up = false
+    s.spin = 0.0
+}
+
+const BIKE_TIGHTEST: f64 = 1.15
+const BIKE_GRIPS: f64 = 15.0
+const BIKE_WHEELS_AT: f64 = 0.56
+const BIKE_WHEEL: f64 = 0.28
+
+@derive(Copy) pub struct Cycling { pub at: people.V3, pub yaw: f64, pub speed: f64 = 0.0, pub ms: i64 }
+
+pub fn Cycling.step(cycling: Cycling, heading: Option<f64>, top_speed: f64, now: i64, room: Room) -> Cycling {
+    let next = cycling
+    while next.ms + TICK_MS <= now {
+        next.ms += TICK_MS
+        match heading {
+            .None => next.speed = people.most(0.0, next.speed - 2.4 * TICK),
+            .Some(wished) => {
+                let off = people.turn_between(next.yaw, wished)
+                let along = people.most(0.0, off.cos())
+                let wanted = people.most(WALKING_PACE, top_speed * along * along)
+                next.speed += people.held(wanted - next.speed, -20.0 * TICK, 9.0 * TICK)
+                let fastest = people.least(next.speed / BIKE_TIGHTEST, BIKE_GRIPS / people.most(0.1, next.speed))
+                next.yaw += people.held(off * EAGER, -fastest, fastest) * TICK
+            },
+        }
+        next.at = next.at.along(facing(next.yaw), next.speed * TICK)
+        let (push, twist) = room.frees(next.at, next.yaw, BIKE_WHEELS_AT, BIKE_WHEELS_AT, BIKE_WHEEL)
+        next.at = next.at.plus(push)
+        next.yaw += twist
+    }
+    next
+}
+
+fn Room.frees(room: Room, at: people.V3, yaw: f64, ahead: f64, behind: f64, radius: f64) -> (people.V3, f64) {
+    let front = room.pushes_out(at.along(facing(yaw), ahead), radius)
+    let rear = room.pushes_out(at.along(facing(yaw), -behind), radius)
+    (front.plus(rear), front.minus(rear).dot(facing(yaw + UP)) / (ahead + behind))
+}
+
+fn Room.pushes_out(room: Room, at: people.V3, radius: f64) -> people.V3 {
+    let free = at
+    for solid in room.solids {
+        if solid.bottom >= at.y + OVER_STREET || solid.top <= at.y + EVEN { continue }
+        let gap = solid.gap(free.x, free.z)
+        if gap < radius { free = free.along(solid.away(free.x, free.z), radius - gap) }
+    }
+    free.minus(at)
+}
+
+pub fn Kind.pushed_beside(kind: Kind, room: Room, feet: people.Place) -> people.V3 {
+    if kind.carry is .Beside { side, ahead, .. } && kind.body is .Rigid(body) {
+        let reach = body.size.z / 2.0 - BIKE_WHEEL
+        return room.frees(feet.at.plus(people.Turn.about(people.UP, feet.yaw).apply(v(side, 0.0, ahead))), feet.yaw, reach, reach, BIKE_WHEEL).0
+    }
+    HERE
+}
+
+@derive(Copy) struct TrickPose { roll: f64 = 0.0, spin: f64 = 0.0, hop: f64 = 0.0, feet: f64 = 0.0, tuck: f64 = 0.0, arms: f64 = 0.0, in_hand: f64 = 0.0, bar: f64 = 0.0, apart: f64 = 0.0 }
+
+const NO_TRICK: TrickPose = TrickPose {}
+
+fn hump(p: f64, up: (f64, f64), down: (f64, f64)) -> f64 { people.smooth(up.0, up.1, p) * (1.0 - people.smooth(down.0, down.1, p)) }
+
+pub fn Ride.tricks(ride: Ride) -> u64 { match ride { .Board => 4, .Scooter | .Blades => 3, .Bicycle => 1 } }
+
+fn Ride.trick(ride: Ride, which: u64, p: f64) -> TrickPose {
+    let arc = (p * PI).sin()
+    let round = TAU * ease(p)
+    let off_the_bar = hump(p, (0.02, 0.18), (0.82, 0.98))
+    let bar = TAU * people.smooth(0.18, 0.82, p)
+    let feet = 0.13 * hump(p, (0.0, 0.24), (0.74, 1.0))
+    match (ride, which) {
+        (.Board, 0) => TrickPose { roll: TAU * people.smooth(0.08, 0.86, p), hop: 0.12 * arc, feet, tuck: 0.6 * arc, arms: arc },
+        (.Board, 1) => TrickPose { roll: -TAU * people.smooth(0.1, 0.84, p), spin: round, hop: 0.16 * arc, feet, tuck: 0.75 * arc, arms: 0.6 * arc },
+        (.Board, 2) => TrickPose { arms: arc.sqrt(), in_hand: hump(p, (0.06, 0.34), (0.66, 0.96)) },
+        (.Board, _) => TrickPose { spin: 2.0 * round, tuck: arc.sqrt() },
+        (.Scooter, 0) => TrickPose { bar, arms: off_the_bar, tuck: 0.4 * arc },
+        (.Scooter, 1) => TrickPose { spin: round, tuck: 0.7 * arc },
+        (.Scooter, _) => TrickPose { spin: -round, bar: -bar, arms: off_the_bar, tuck: 0.5 * arc },
+        (.Blades, 0) => TrickPose { spin: round, tuck: 0.5 * arc, arms: 0.3 * arc },
+        (.Blades, 1) => TrickPose { apart: arc.pow(0.6), arms: arc.sqrt() },
+        (.Blades, _) => TrickPose { spin: -2.0 * round, tuck: arc.sqrt() },
+        (.Bicycle, _) => NO_TRICK,
+    }
+}
+
+@derive(Copy) pub struct RideStep { pub speed: f64, pub turning: f64 = 0.0, pub slope: f64 = 0.0, pub climb: f64 = 0.0, pub is_aloft: bool = false, pub trick: Option<TrickMade> = .None }
+
+@derive(Copy) pub struct Rider {
+    pub ms: i64
+    pub speed: f64 = 0.0
+    pub travel: f64 = 0.0
+    pub pedalling: f64 = 0.0
+    pub steer: f64 = 0.0
+    pub lean: f64 = 0.0
+    pub landed: u64 = 0
+    push: f64 = 0.0
+    pitch: f64 = 0.0
+    squash: f64 = 0.0
+    pushing: f64 = 0.0
+    pushed: f64 = 0.0
+    climb: f64 = 0.0
+    is_aloft: bool = false
+    trick: TrickPose = NO_TRICK
+}
+
+const SETTLES: f64 = 9.0
+const SLOWEST_RIDE: f64 = 0.4
+const DEEPEST_CROUCH: f64 = 0.3
+
+fn Ride.push_seconds(ride: Ride) -> f64 { match ride { .Board => 0.72, .Scooter => 0.78, .Blades => 1.15, .Bicycle => 1.0 } }
+
+pub fn Rider.step(rider: Rider, ride: Ride, now: i64, step: RideStep) -> Rider {
+    let r = rider
+    let is_bike = ride == .Bicycle
+    let catch_up = 1.0 - (-TICK * SETTLES).exp()
+    let deepest = if is_bike { 0.52 } else { 0.5 }
+    while r.ms + TICK_MS <= now {
+        r.ms += TICK_MS
+        if r.is_aloft && !step.is_aloft {
+            r.squash = people.least(DEEPEST_CROUCH, -r.climb * 0.03)
+            r.landed += 1
+        }
+        r.is_aloft = step.is_aloft
+        r.climb = if step.is_aloft { step.climb } else { 0.0 }
+        r.push += ((step.speed - r.speed) / TICK - r.push) * catch_up
+        r.speed += (step.speed - r.speed) * catch_up
+        r.squash *= 1.0 - catch_up
+        let rolling = if is_bike { people.most(SLOWEST_RIDE, r.speed) } else { r.speed }
+        let lean = if step.is_aloft { 0.0 } else { people.held((rolling * step.turning / HEAVY).atan(), -deepest, deepest) }
+        r.lean += (lean - r.lean) * catch_up
+        if !step.is_aloft { r.travel += step.speed * TICK }
+        if is_bike {
+            r.steer += (people.held(((carving.AHEAD.0 - carving.REAR.0) * step.turning / rolling).atan(), -0.6, 0.6) - r.steer) * catch_up
+            r.pitch = step.slope
+            if r.speed > SLOWEST_RIDE && r.push > -1.2 { r.pedalling += step.speed * TICK / METRES_PER_PEDAL_TURN * TAU }
+            continue
+        }
+        let nose = people.held(-0.06 * step.climb, -0.5, 0.5)
+        r.pitch += (if step.is_aloft { nose } else { step.slope } - r.pitch) * (1.0 - (-TICK * SETTLES * 2.0).exp())
+        let is_pushing = !step.is_aloft && r.speed > SLOWEST_RIDE && r.push > -0.8 && step.slope.abs() < TOO_STEEP_TO_PUSH
+        r.pushing += (if is_pushing { 1.0 } else { 0.0 } - r.pushing) * (1.0 - (-TICK * 5.0).exp())
+        r.pushed += TICK / ride.push_seconds()
+        r.pushed -= r.pushed.floor()
+        r.trick = NO_TRICK
+        if step.trick is .Some(made) && r.ms >= made.began && r.ms < made.began + made.lasts { r.trick = ride.trick(made.which, (r.ms - made.began).to_f64() / made.lasts.to_f64()) }
+        r.steer = if ride == .Scooter { r.lean * 0.5 + r.trick.bar } else { r.lean }
+    }
+    r
+}
+
+@derive(Copy) struct Mount { feet: people.V3, frame: people.Turn, offset: people.V3, stance: people.Turn }
+
+fn Mount.seat(mount: Mount, mut skeleton: people.Skeleton) {
+    let body = people.Bone.Body.slot()
+    skeleton.joints[body].turn = mount.frame.times(mount.stance)
+    skeleton.joints[body].at = mount.frame.apply(mount.offset).times(1.0 / skeleton.scale)
+}
+
+fn Mount.foot(mount: Mount, mut skeleton: people.Skeleton, side: f64, spot: people.V3, sole: people.Turn) {
+    let back = mount.stance.back()
+    let hip = skeleton.joints[people.leg_of(side).slot()].at
+    skeleton.bend_leg(side, back.apply(spot.along(people.UP, skeleton.leg.sole_height * skeleton.scale).minus(mount.offset)).times(1.0 / skeleton.scale).minus(hip), people.DEEPEST_KNEE)
+    skeleton.joints[people.ankle_of(side).slot()].turn = skeleton.leg_turn(side).back().times(back).times(sole)
+}
+
+fn Mount.spot(mount: Mount) -> Spot { Spot { at: mount.feet, turn: mount.frame } }
+
+fn bend_back(mut skeleton: people.Skeleton, hunch: f64, twist: f64, head: people.V3) {
+    skeleton.joints[people.Bone.Spine.slot()].turn_about(skeleton.joints[people.leg_of(1.0).slot()].at.y, hunch, twist, 0.0)
+    skeleton.neck.turn_about(skeleton.joints[people.Bone.Head.slot()].at.y, head.x, head.y, head.z)
+}
+
+@derive(Copy) struct Kick { aside: f64, from: f64, to: f64, lift: f64 }
+
+fn Kick.at(kick: Kick, p: f64) -> people.V3 {
+    let back = people.most(0.0, (p - 0.62) / 0.38)
+    if p > 0.22 && p < 0.62 { return v(kick.aside, 0.0, mix(kick.from, kick.to, (p - 0.22) / 0.4)) }
+    if back > 0.0 { v(kick.aside, kick.lift * (1.0 + (back * PI).sin()) * back, mix(kick.to, kick.from, back)) } else { v(kick.aside, kick.lift * (1.0 - p / 0.22), kick.from) }
+}
+
+fn Rider.crouch(rider: Rider, standing: f64, fast: f64, tuck: f64) -> f64 { people.least(DEEPEST_CROUCH, standing + fast * people.least(1.0, rider.speed / 15.0) + rider.squash + tuck * rider.trick.tuck) }
+
+pub fn Ride.pose(ride: Ride, rider: Rider, mut skeleton: people.Skeleton, feet: people.Place) -> (Spot, Motion) {
+    rest_wrists(mut skeleton)
+    let motion = Motion { travel: rider.travel, steer: rider.steer, pedalling: rider.pedalling }
+    match ride {
+        .Bicycle => (rider.cycles(mut skeleton, feet), motion),
+        .Board => (rider.skates(mut skeleton, feet), motion),
+        .Scooter => (rider.scoots(mut skeleton, feet), motion),
+        .Blades => {
+            let (spot, boots) = rider.blades(mut skeleton, feet)
+            (spot, Motion { feet: .Some(boots), ..motion })
+        },
+    }
+}
+
+const PALM_DOWN: people.V3 = people.V3 { x: 0.0, y: -1.0, z: 0.0 }
+const BALL_OF_FOOT: f64 = 0.085
+
+fn Rider.cycles(rider: Rider, mut skeleton: people.Skeleton, feet: people.Place) -> Spot {
+    let hips = skeleton.joints[people.leg_of(1.0).slot()].at.y * skeleton.scale
+    let turn = people.Turn.yxz(rider.pitch, feet.yaw, -rider.lean)
+    let mount = Mount { feet: feet.at, frame: turn, offset: v(0.0, BIKE_HIP.1 - hips, BIKE_HIP.0), stance: people.UNTURNED }
+    mount.seat(mut skeleton)
+    for side in SIDES {
+        let toes = 0.14 + 0.16 * side * rider.pedalling.sin()
+        let sole = skeleton.leg.sole_height * skeleton.scale
+        let tilt = people.Turn.about(people.RIGHT, toes)
+        let ankle = pedal_at(side, BIKE_FEET, rider.pedalling).plus(tilt.apply(v(0.0, sole + 0.011, -BALL_OF_FOOT)))
+        mount.foot(mut skeleton, side, ankle.along(people.UP, -sole), tilt)
+    }
+    let back = 0.27 + rider.steer.abs() * 0.4
+    bend_back(mut skeleton, back, rider.steer * 0.8, v(-back * 0.8, rider.steer * -0.3, rider.lean * 0.8))
+    let bars = steered(carving.HEAD_LOW, carving.HEAD_HIGH, rider.steer)
+    let along = v(rider.steer.sin(), 0.0, rider.steer.cos())
+    for side in SIDES { holds_on(mut skeleton, feet.at, side, Grip { at: bars.point(v(side * BIKE_GRIP.x, BIKE_GRIP.y, BIKE_GRIP.z)), palm: PALM_DOWN, fingers: .Some(along), fold: 0.8 }, mount.spot(), 1.0) }
+    mount.spot()
+}
+
+fn raises_arms(mut skeleton: people.Skeleton, side: f64, low: people.V3, high: people.V3, share: f64, out: f64) {
+    let spot = low.toward(high, share)
+    skeleton.reach(side, v(side * spot.x, spot.y, spot.z).times(1.0 / skeleton.scale), side * out, .Loose)
+}
+
+fn Rider.skates(rider: Rider, mut skeleton: people.Skeleton, feet: people.Place) -> Spot {
+    let trick = rider.trick
+    let crouch = rider.crouch(0.07, 0.1, 0.24)
+    let facing_to = mix(-1.25, -0.4, rider.pushing)
+    let mount = Mount {
+        feet: feet.at, frame: people.Turn.yxz(rider.pitch, feet.yaw + trick.spin, -rider.lean * 0.3), offset: v(0.0, BOARD_TOP + trick.hop - crouch, rider.pushing * 0.132),
+        stance: people.Turn.about(people.AHEAD, -rider.lean * 0.7).times(people.Turn.about(people.UP, facing_to)),
+    }
+    mount.seat(mut skeleton)
+    let kick = Kick { aside: -0.25, from: 0.24, to: -0.62, lift: 0.1 }
+    for (side, forward, toes, pushed) in [(-1.0f64, -0.25f64, -1.4f64, -0.15f64), (1.0, 0.22, -1.05, -0.3)] {
+        let foot_turn = mix(toes, pushed, rider.pushing)
+        let spot = v(0.0, BOARD_TOP + trick.feet + trick.hop * (1.0 - trick.in_hand), forward)
+        if side < 0.0 { spot = spot.toward(kick.at(rider.pushed), rider.pushing) }
+        let planted = spot.along(facing(foot_turn), -0.05).toward(v(side * 0.03, BOARD_TOP - 0.05, side * 0.09), trick.in_hand)
+        mount.foot(mut skeleton, side, planted, people.Turn.about(people.UP, foot_turn))
+    }
+    let hunch = 0.12 + crouch * 1.5
+    let bent = hunch * (1.0 - trick.in_hand)
+    let twist = -facing_to * 0.35
+    bend_back(mut skeleton, bent, twist, v(-bent * 0.6, -facing_to - twist, 0.0))
+    let raise = people.most(trick.arms, if rider.is_aloft { 0.45 } else { 0.0 })
+    for side in SIDES { raises_arms(mut skeleton, side, v(0.24, -0.42, 0.12), v(0.46, 0.04, 0.02), raise, 0.36) }
+    let flip = people.Turn.about(people.AHEAD, if trick.in_hand > 0.0 { trick.in_hand * UP } else { trick.roll })
+    let middle = v(0.0, BOARD_TOP / 2.0 + trick.hop, 0.0).toward(v(0.0, 1.42, -0.72), trick.in_hand)
+    let turn = mount.frame.times(flip)
+    Spot { at: feet.at.plus(mount.frame.apply(middle)).plus(turn.apply(v(0.0, -BOARD_TOP / 2.0, 0.0))), turn }
+}
+
+fn Rider.scoots(rider: Rider, mut skeleton: people.Skeleton, feet: people.Place) -> Spot {
+    let crouch = rider.crouch(0.05, 0.05, 0.2)
+    let mount = Mount {
+        feet: feet.at, frame: people.Turn.yxz(rider.pitch, feet.yaw + rider.trick.spin, -rider.lean * 0.6), offset: v(0.0, SCOOTER_DECK - crouch, -0.13),
+        stance: people.Turn.about(people.AHEAD, -rider.lean * 0.4),
+    }
+    mount.seat(mut skeleton)
+    let kick = Kick { aside: -0.2, from: 0.2, to: -0.55, lift: 0.09 }
+    for (side, across, forward) in [(-1.0f64, -0.045f64, -0.17f64), (1.0, 0.04, -0.02)] {
+        let spot = v(across, SCOOTER_DECK, forward)
+        mount.foot(mut skeleton, side, if side < 0.0 { spot.toward(kick.at(rider.pushed), rider.pushing) } else { spot }, people.Turn.about(people.UP, side * 0.16))
+    }
+    let hunch = 0.1 + crouch * 0.9
+    bend_back(mut skeleton, hunch, 0.0, v(-hunch * 0.8, 0.0, rider.lean * 0.5))
+    let bars = steered(STEM_LOW, STEM_HIGH, rider.lean * 0.5)
+    for side in SIDES {
+        raises_arms(mut skeleton, side, v(0.5, 0.12, 0.05), v(0.5, 0.12, 0.05), 0.0, 0.5)
+        let grip = Grip { at: bars.point(v(side * SCOOTER_GRIP, HANDLEBAR.1 + 0.0185, HANDLEBAR.0)), palm: PALM_DOWN, fingers: .Some(people.AHEAD), fold: 0.8 }
+        if rider.trick.arms < 1.0 { holds_on(mut skeleton, feet.at, side, grip, mount.spot(), 1.0 - rider.trick.arms) }
+    }
+    mount.spot()
+}
+
+const ANKLE_BEHIND: f64 = 0.034
+const HIPS_BACK: f64 = 1.15
+
+fn Rider.blades(rider: Rider, mut skeleton: people.Skeleton, feet: people.Place) -> (Spot, (people.Frame, people.Frame)) {
+    let trick = rider.trick
+    let crouch = rider.crouch(0.06, 0.14, 0.24)
+    let beat = rider.pushed * TAU
+    let sole = SOLE_TOP * skeleton.scale
+    let mount = Mount { feet: feet.at, frame: people.Turn.yxz(rider.pitch, feet.yaw + trick.spin, -rider.lean), offset: v(beat.sin() * 0.09 * rider.pushing, sole - crouch, -crouch * HIPS_BACK), stance: people.UNTURNED }
+    mount.seat(mut skeleton)
+    let boots = [moved(HERE), moved(HERE)]
+    for i in 0..2u64 {
+        let side = SIDES[i]
+        let phase = beat - side * UP
+        let out = people.most(0.0, phase.sin())
+        let lifted = if phase.sin() > 0.0 && phase.cos() < 0.0 { 0.1 * out * rider.pushing } else { 0.0 }
+        let turn = people.Turn.about(people.UP, side * mix(0.06, 0.55 * out, rider.pushing) + side * trick.apart * 0.5)
+        let spot = v(side * (mix(0.09, 0.1 + 0.24 * out, rider.pushing) + 0.32 * trick.apart), sole + lifted + trick.tuck * 0.05, mix(-side * 0.09, 0.08 - 0.3 * out, rider.pushing) * (1.0 - trick.apart))
+        boots[i] = people.Frame.of(spot, turn, people.ONE.times(skeleton.scale)).times(moved(v(0.0, -SOLE_TOP, ANKLE_BEHIND)))
+        mount.foot(mut skeleton, side, spot, turn)
+    }
+    let hunch = 0.08 + crouch * 1.7
+    bend_back(mut skeleton, hunch, 0.0, v(-hunch * 0.75, 0.0, rider.lean * 0.6))
+    let raise = people.most(trick.arms, if rider.is_aloft { 0.35 } else { 0.0 })
+    for side in SIDES { raises_arms(mut skeleton, side, v(0.2, -0.44, 0.1 + (beat + side * UP).sin() * 0.34 * rider.pushing), v(0.46, 0.04, 0.02), raise, 0.34) }
+    (mount.spot(), (boots[0], boots[1]))
+}

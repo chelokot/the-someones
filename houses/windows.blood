@@ -1,0 +1,123 @@
+namespace houses
+
+const GLSL_WINDOWS: str = "const vec4 HOUSE_BARS[5] = vec4[5](vec4(3.0, 4.0, 0.011, 0.011), vec4(2.0, -0.62, 0.03, 0.012), vec4(-0.42, -0.46, 0.016, 0.016), vec4(1.0, 1.0, 0.0, 0.0), vec4(2.0, 2.94, 0.02, 0.014));
+const vec3 HOUSE_RAILS[5] = vec3[5](vec3(0.5, 0.03, 0.0), vec3(0.0, 0.03, 0.42), vec3(0.0), vec3(0.71, 0.022, 0.0), vec3(0.66, 0.025, 0.0));
+const vec3 HOUSE_PAPERS[8] = vec3[8](vec3(0.62, 0.47, 0.28), vec3(0.3, 0.42, 0.34), vec3(0.55, 0.3, 0.22), vec3(0.34, 0.42, 0.52), vec3(0.68, 0.6, 0.46), vec3(0.5, 0.36, 0.44), vec3(0.62, 0.52, 0.24), vec3(0.25, 0.32, 0.36));
+const vec3 HOUSE_CLOTHS[6] = vec3[6](vec3(0.78, 0.71, 0.58), vec3(0.55, 0.16, 0.12), vec3(0.17, 0.33, 0.3), vec3(0.75, 0.52, 0.2), vec3(0.4, 0.5, 0.62), vec3(0.8, 0.77, 0.7));
+struct HouseView { vec3 day; vec3 lit; };
+vec3 houseGoods(vec2 at, vec2 unit, float seed) {
+  vec2 cell = floor(at / unit);
+  vec2 inner = fract(at / unit);
+  float whim = houseWhim(cell + seed * 91.0);
+  vec3 good = mix(mix(vec3(0.72, 0.28, 0.16), vec3(0.8, 0.63, 0.26), fract(whim * 7.0)), mix(vec3(0.2, 0.42, 0.38), vec3(0.78, 0.72, 0.6), fract(whim * 13.0)), step(0.5, fract(whim * 3.0)));
+  float isThere = step(inner.y, 0.35 + 0.5 * whim) * step(0.1, inner.x) * step(inner.x, 0.9) * step(0.12, whim);
+  vec3 board = mix(vec3(0.2, 0.13, 0.08), vec3(0.42, 0.28, 0.17), step(0.9, inner.y));
+  return mix(board, good, isThere);
+}
+bool houseCurtain(vec2 at, vec2 reach, vec2 pace, float seed, float day, inout HouseView view) {
+  float taste = fract(seed * 3.17);
+  float drawn = fract(seed * 83.0) < 0.5 ? houseDuring(day, vec2(0.25 + 0.17 * fract(seed * 47.0), 0.74 + 0.05 * fract(seed * 59.0)), 0.006) : 0.0;
+  vec2 hung = (at + pace * 0.08) / reach;
+  float open = taste < 0.42 ? mix(0.62, 0.02, drawn) : 1.0;
+  float low = taste < 0.42 || taste > 0.7 ? 1.0 : mix(1.0 - 1.1 * fract(seed * 7.9), -1.0, drawn);
+  if (abs(hung.x) <= open && hung.y <= low) return false;
+  vec3 cloth = HOUSE_CLOTHS[int(fract(seed * 29.0) * 6.0)] * (taste < 0.42 ? 0.82 + 0.18 * cos(hung.x * reach.x * 60.0) : 0.86 + 0.14 * step(0.3, fract(hung.y * reach.y * 14.0)));
+  view = HouseView(cloth * 0.55, cloth * 0.55);
+  return true;
+}
+bool housePlant(vec2 at, vec2 reach, vec2 pace, float seed, inout HouseView view) {
+  if (fract(seed * 71.0) > 0.42 || reach.y < 0.4) return false;
+  vec2 sprig = at + pace * 0.2 + vec2(reach.x * (fract(seed * 43.0) - 0.5), reach.y);
+  if (abs(sprig.x) > 0.2 || sprig.y > 0.5) return false;
+  float turn = atan(sprig.x, sprig.y - 0.15);
+  float plant = min(max(abs(sprig.x) - 0.055 - sprig.y * 0.2, sprig.y - 0.14), length((sprig - vec2(0.0, 0.26)) * vec2(1.0, 0.8)) - 0.12 - 0.045 * cos(turn * 7.0 + seed * 40.0));
+  if (plant > 0.0) return false;
+  vec3 leaf = sprig.y < 0.14 ? vec3(0.4, 0.17, 0.09) : mix(vec3(0.07, 0.2, 0.06), vec3(0.5, 0.16, 0.2), step(0.8, fract(seed * 29.0)) * step(0.27, sprig.y));
+  view = HouseView(leaf * 0.7, leaf * 0.16);
+  return true;
+}
+HouseView houseRoom(vec2 at, vec2 reach, vec2 room, float sill, vec3 ray, float seed, bool isShop, float hour) {
+  vec2 pace = ray.xy / -ray.z;
+  HouseView view;
+  if (!isShop && (housePlant(at, reach, pace, seed, view) || houseCurtain(at, reach, pace, seed, fract(hour / 24.0 + 0.5), view))) return view;
+  vec2 spot = vec2(at.x + (fract(seed * 43.0) - 0.5) * 0.6, at.y + reach.y + sill - room.y);
+  vec2 far = (room - spot * sign(pace)) / (abs(pace) + 1e-4);
+  float back = isShop ? 2.6 : 3.2;
+  float deep = min(min(far.x, far.y), back);
+  vec2 hit = spot + pace * deep;
+  vec3 paper = HOUSE_PAPERS[int(fract(seed * 5.31) * 8.0)];
+  vec3 tone = paper;
+  if (deep == back) {
+    if (isShop || fract(seed * 13.7) < 0.3) tone = hit.y > 0.85 ? paper : houseGoods(hit, isShop ? vec2(0.22, 0.46) : vec2(0.09, 0.36), seed);
+    else {
+      vec2 hung = abs(hit - vec2(fract(seed * 29.0) - 0.5, 0.3)) - vec2(0.42, 0.3);
+      float frame = max(hung.x, hung.y);
+      tone = frame < -0.05 ? mix(vec3(0.3, 0.45, 0.42), vec3(0.75, 0.55, 0.32), smoothstep(-0.2, 0.4, hit.y + 0.2 * sin(hit.x * 5.0 + seed * 40.0))) : frame < 0.0 ? vec3(0.16, 0.1, 0.06) : paper;
+    }
+  } else if (far.y < far.x) tone = pace.y > 0.0 ? vec3(0.72, 0.68, 0.6) : vec3(0.36, 0.22, 0.12);
+  else tone = paper * 0.82;
+  vec2 stands = spot + pace * 1.5 + vec2(0.0, room.y);
+  float kind = fract(seed * 17.0);
+  bool isSolid = stands.y < 0.1 ? false : kind < 0.35 ? houseBox(stands - vec2(-0.3, 0.42), vec2(0.95, 0.42)) < 0.0 : kind < 0.7 ? houseBox(stands - vec2(0.4, 0.72), vec2(0.7, 0.05)) < 0.0 || houseBox(abs(stands - vec2(0.4, 0.36)) - vec2(0.6, 0.0), vec2(0.05, 0.36)) < 0.0 : houseBox(stands - vec2(0.7, 0.9), vec2(0.35, 0.9)) < 0.0;
+  if (isSolid && deep > 1.5) tone = mix(vec3(0.32, 0.18, 0.1), HOUSE_CLOTHS[int(fract(seed * 23.0) * 6.0)], step(kind, 0.35));
+  bool isHung = fract(seed * 67.0) < 0.5;
+  vec2 lamp = spot + pace * 1.7 - (isHung ? vec2(0.0, 0.62) : vec2(0.62, -0.12));
+  float bulb = isShop ? length(lamp * vec2(1.0, 1.35)) - 0.16 : max(abs(lamp.x) - 0.24 + lamp.y * 0.6, abs(lamp.y) - 0.13);
+  if (!isShop && deep > 1.7 && abs(lamp.x) < 0.014 && (isHung ? lamp.y > 0.1 : lamp.y < -0.1)) tone = vec3(0.12, 0.09, 0.06);
+  float isLamp = deep > 1.7 ? houseFill(bulb, 0.02) : 0.0;
+  vec3 gap = vec3(hit - vec2(0.0, 0.7), deep - 1.7);
+  view = HouseView(tone * (0.46 - 0.09 * deep), mix(tone * (0.35 + 1.1 / (0.8 + dot(gap, gap))), vec3(1.7, 1.4, 1.0), isLamp));
+  float beat = hour * 2.6 + seed * 61.0;
+  float walk = fract(beat) * 4.0;
+  if (walk < 1.0 && houseWhim(vec2(floor(beat), seed)) < 0.5) {
+    vec2 body = vec2(spot.x + pace.x * 0.6 - (walk * 2.0 - 1.0) * (room.x + 0.4), spot.y + pace.y * 0.6 + room.y);
+    view.lit *= 1.0 - 0.8 * houseFill(min(length((body - vec2(0.0, 1.6)) / vec2(0.1, 0.13)) - 1.0, length((body - vec2(0.0, 1.0)) / vec2(0.22, 0.5)) - 1.0), 0.1);
+  }
+  return view;
+}
+vec3 houseEvening(float seed, float night, float hour) {
+  float day = fract(hour / 24.0 + 0.5);
+  float mood = fract(seed * 57.0);
+  if (mood < 0.3 || night < 0.1) return vec3(0.0);
+  bool isOwl = fract(seed * 111.0) > 0.76;
+  float power = smoothstep(0.1, 0.45, night) * max(houseDuring(day, vec2(0.215 + 0.1 * fract(seed * 31.0), isOwl ? 0.8 : 0.45 + 0.2 * fract(seed * 73.0)), 0.002), step(0.8, fract(seed * 131.0)) * houseDuring(day, vec2(0.68 + 0.07 * fract(seed * 19.0), 0.78), 0.002));
+  if (mood < 0.4) {
+    float reel = hour * 90.0 + seed * 90.0;
+    return vec3(0.4, 0.62, 1.0) * power * (0.35 + 0.6 * mix(houseWhim(vec2(floor(reel), seed)), houseWhim(vec2(floor(reel) + 1.0, seed)), smoothstep(0.7, 1.0, fract(reel))));
+  }
+  float warmth = fract(seed * 23.0);
+  return vec3(1.0, 0.62 + 0.18 * warmth, 0.28 + 0.26 * warmth) * (0.85 + 0.7 * fract(seed * 91.0)) * power;
+}
+vec3 houseGlass(vec3 inside, vec2 at, vec3 ray, vec3 sky, float night, float seed) {
+  float fresnel = 0.1 + 0.5 * pow(1.0 - clamp(-ray.z, 0.0, 1.0), 3.0);
+  vec3 mirror = mix(sky * 0.5, sky * 0.5 + 0.3, smoothstep(0.42, 0.72, houseCloud(at * 0.7 + seed * 30.0 + ray.xy * 1.4)));
+  float slant = fract((at.x + at.y * 0.7) * 0.28 + seed);
+  fresnel += 0.1 * smoothstep(0.1, 0.12, slant) * smoothstep(0.3, 0.28, slant);
+  return mix(inside, mirror, min(fresnel, 1.0) * (1.0 - night * 0.75));
+}
+Surface housePane(HouseSpot s, vec3 ray, float px) {
+  vec2 at = s.bed.xy;
+  vec2 reach = s.reach;
+  int glazing = s.code - 56;
+  float seed = fract(s.bed.w / 32.0);
+  bool isShop = glazing == 5;
+  float frame = 0.0;
+  float shadow = smoothstep(0.4, 0.0, reach.y - at.y);
+  if (!isShop) {
+    vec4 bars = HOUSE_BARS[glazing];
+    vec3 rail = HOUSE_RAILS[glazing];
+    vec2 glazed = reach * 2.0 - vec2(0.0, rail.z);
+    vec2 bay = glazed / max(vec2(1.0), mix(floor(glazed / abs(bars.xy)), bars.xy, step(0.0, bars.xy)));
+    vec2 near = abs(fract(vec2(at.x + reach.x, reach.y - at.y) / bay + 0.5) - 0.5) * bay - bars.zw;
+    float up = at.y + reach.y;
+    frame = houseFill(min(min(min(near.x, near.y), abs(up - rail.x * reach.y * 2.0 - rail.z) - rail.y), min(up - rail.z, -houseArch(at, reach, s.bed.z) - 0.06)), px);
+  }
+  vec3 joinery = s.tone * (1.0 - 0.26 * shadow);
+  if (frame > 0.996) return Surface(joinery, 0.7, vec3(0.0));
+  float home = isShop ? seed : floor(seed * 256.0) / 256.0;
+  HouseView view = houseRoom(at, reach, vec2(isShop ? 2.4 : reach.x + 1.3, 1.33), isShop ? 0.4 : clamp(2.4 - reach.y * 2.0, 0.1, 0.9), ray, home, isShop, s.hour);
+  vec3 pane = houseGlass(view.day * mix(1.0, 0.22, s.night), at, ray, s.sky, s.night, fract(seed * 7.0)) * (1.0 - 0.36 * shadow * (1.0 - s.night * 0.8));
+  vec3 lamp = isShop ? vec3(1.0, 0.76, 0.44) * smoothstep(0.1, 0.45, s.night) * mix(0.3, 1.25, houseDuring(fract(s.hour / 24.0 + 0.5), vec2(0.18, 0.4 + 0.08 * fract(seed * 17.0)), 0.004)) : houseEvening(home, s.night, s.hour);
+  return Surface(mix(pane, joinery, frame), mix(0.16, 0.7, frame), view.lit * lamp * (1.0 - frame) * 0.62);
+}
+"

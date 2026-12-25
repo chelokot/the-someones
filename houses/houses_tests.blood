@@ -1,0 +1,179 @@
+namespace houses
+
+const KNEE: f64 = 0.4
+const CHEST: f64 = 1.2
+
+fn yard_homes() -> (town.World, Homes) {
+    let w = yard.furnish(4, yard.everything())
+    let built = homes(w)
+    (w, built)
+}
+
+fn Mesh.spot(mesh: Mesh, corner: u32) -> Point {
+    let i = corner.to_u64() * 4
+    let spot = [(mesh.position[i + axis].to_f64() / SHARP * mesh.unit) for axis in 0..3u64]
+    point(spot[0], spot[1], spot[2])
+}
+
+fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn Mesh.first_hit(mesh: Mesh, from: Point, to: Point) -> Option<u32> {
+    let way = to.minus(from)
+    let nearest = 1.0f64
+    let hit: Option<u32> = .None
+    for i in 0..mesh.corners.len() / 3 {
+        let a = mesh.spot(mesh.corners[i * 3])
+        let (ab, ac) = (mesh.spot(mesh.corners[i * 3 + 1]).minus(a), mesh.spot(mesh.corners[i * 3 + 2]).minus(a))
+        let across = way.cross(ac)
+        let area = ab.dot(across)
+        if area.abs() < 0.0000000001 { continue }
+        let start = from.minus(a)
+        let u = start.dot(across) / area
+        let along = start.cross(ab)
+        let v = way.dot(along) / area
+        let far = ac.dot(along) / area
+        if u < 0.0 || v < 0.0 || u + v > 1.0 || far < 0.0 || far >= nearest { continue }
+        nearest = far
+        hit = .Some(mesh.corners[i * 3])
+    }
+    hit
+}
+
+fn Mesh.look_of(mesh: Mesh, corner: Option<u32>) -> str {
+    let .Some(n) = corner else { return "nothing" }
+    let i = n.to_u64() * 4
+    "${mesh.tone[i]}.${mesh.tone[i + 1]}.${mesh.tone[i + 2]}.${mesh.tone[i + 3]}"
+}
+
+fn Mesh.is_sound(mesh: Mesh) -> bool {
+    let count = mesh.position.len()
+    if mesh.normal.len() != count || mesh.tone.len() != count || mesh.bed.len() != count { return false }
+    let until = 0u32
+    for part in mesh.parts {
+        if part.from != until || part.shown[0] > part.shown[1] || part.shown[1] > part.shown[2] { return false }
+        until += part.shown[2]
+    }
+    if until.to_u64() != mesh.corners.len() || until % 3 != 0 { return false }
+    for corner in mesh.corners { if corner.to_u64() * 4 >= count { return false } }
+    true
+}
+
+fn metres(pos: town.Pos) -> Point { point(to_metres(pos.x), 0.0, to_metres(pos.z)) }
+
+fn distance_to(site: town.Site, spot: Point) -> f64 {
+    let (from, half) = (spot.minus(metres(site.middle)), metres(site.half))
+    (from.x.abs() - half.x).max(from.z.abs() - half.z)
+}
+
+fn wall_of(site: town.Site, heading: u64) -> (Place, f64) {
+    let turn = heading.to_f64() * PI / 2.0
+    let (middle, half) = (metres(site.middle), metres(site.half))
+    let (long, out) = if heading % 2 == 0 { (half.x, half.z) } else { (half.z, half.x) }
+    (place(middle.x + turn.sin() * out, 0.0, middle.z + turn.cos() * out, turn, 0.0), long)
+}
+
+fn sheltered(w: town.World) -> Vec<town.Site> { [site.clone() for site in w.sites if site.sheltered] }
+
+test "every mesh can be drawn whole or part by part" {
+    let (_, built) = yard_homes()
+    let town = street()
+    assert built.walls.is_sound() && built.roofs.is_sound() && built.glass.is_sound() && town.ground.is_sound()
+    assert [i for i in 0..town.rows.len() if !town.rows[i].mesh.is_sound()].len() == 0
+}
+
+test "a person passes through the door of the site and through nothing else" {
+    let (w, built) = yard_homes()
+    let wrong: Vec<str> = []
+    for site in sheltered(w) {
+        let doorways = 0u64
+        for heading in 0..4u64 {
+            let (wall, half) = wall_of(site, heading)
+            for step in 0..60u64 {
+                let x = (step.to_f64() + 0.5) / 60.0 * half * 2.0 - half
+                let gap = wall.puts(point(x, 0.0, 0.0)).minus(metres(site.door)).size()
+                let is_door = gap < 0.42
+                if !is_door && gap < 0.62 { continue }
+                if is_door { doorways += 1 }
+                for y in [KNEE, CHEST] {
+                    if y == CHEST && !is_door { continue }
+                    let is_open = built.walls.first_hit(wall.puts(point(x, y, 0.9)), wall.puts(point(x, y, -0.5))).is_none()
+                    if is_open != is_door { wrong.push("${site.name} $heading $x $y") }
+                }
+            }
+        }
+        assert doorways > 0
+    }
+    assert std.text.join(wrong, ", ") == ""
+}
+
+test "whatever stands above the floor sinks with the wall it belongs to" {
+    let (w, built) = yard_homes()
+    let sites = sheltered(w)
+    let (stuck, misplaced) = (0u64, 0u64)
+    for corner in built.walls.corners {
+        let spot = built.walls.spot(corner)
+        let code = built.walls.position[corner.to_u64() * 4 + 3]
+        if code == 0 {
+            if spot.y > 0.05 { stuck += 1 }
+            continue
+        }
+        let nearest = 0u64
+        for i in 1..sites.len() { if distance_to(sites[i], spot) < distance_to(sites[nearest], spot) { nearest = i } }
+        let (wall, _) = wall_of(sites[nearest], ((code - 1) % 4).to_u64())
+        let from = spot.minus(wall.at)
+        if from.x * wall.sin + from.z * wall.cos < -0.3 { misplaced += 1 }
+    }
+    assert stuck == 0
+    assert misplaced == 0
+}
+
+test "no two homes share a wall, a floor and a wallpaper" {
+    let (w, built) = yard_homes()
+    let looks: Vec<str> = []
+    for site in sheltered(w) {
+        let (back, half) = wall_of(site, 0)
+        let corner = half - 0.35
+        let middle = metres(site.middle)
+        let outside = built.walls.look_of(built.walls.first_hit(back.puts(point(corner, KNEE, 0.9)), back.puts(point(corner, KNEE, -0.5))))
+        let paper = built.walls.look_of(built.walls.first_hit(back.puts(point(corner, KNEE, -0.5)), back.puts(point(corner, KNEE, 0.9))))
+        let floor = built.walls.look_of(built.walls.first_hit(point(middle.x, 1.0, middle.z), point(middle.x, -1.0, middle.z)))
+        let look = "$outside $paper $floor"
+        assert !look.contains("nothing") && !looks.contains(look)
+        looks.push(look)
+    }
+    assert looks.len() >= 7
+}
+
+test "the town keeps off the yard and costs what was agreed" {
+    let (_, built) = yard_homes()
+    let town = street()
+    let inside = 0u64
+    let corners = built.walls.corners.len() + built.roofs.corners.len() + built.glass.corners.len() + town.ground.corners.len()
+    for row in town.rows { corners += row.mesh.corners.len() }
+    for i in 0..town.ground.corners.len() / 3 {
+        let spots = [town.ground.spot(town.ground.corners[i * 3 + k]) for k in 0..3u64]
+        let is_off = false
+        for way in [1.0f64, -1.0] {
+            if [s for s in spots if s.x * way < EDGE_X - 0.6].is_empty() || [s for s in spots if s.z * way < EDGE_Z - 0.6].is_empty() { is_off = true }
+        }
+        if !is_off { inside += 1 }
+    }
+    assert inside == 0
+    assert [i for i in 0..town.rows.len() if town.rows[i].low.0 < EDGE_X && town.rows[i].high.0 > -EDGE_X && town.rows[i].low.2 < EDGE_Z && town.rows[i].high.2 > -EDGE_Z].len() == 0
+    assert corners / 3 < 350000
+}
+
+test "no house stands between the eye and the yard" {
+    let town = street()
+    assert town.seen_from((0.0, 12.0, 0.0)).len() == town.rows.len()
+    for eye in [(4.0f64, 26.0f64, 58.0f64), (60.0, 22.0, 6.0), (-52.0, 30.0, -48.0)] {
+        let seen = town.seen_from(eye)
+        assert seen.len() < town.rows.len()
+        for i in 1..seen.len() { assert town.rows[seen[i - 1].row].away(eye) <= town.rows[seen[i].row].away(eye) }
+        for sight in seen {
+            for to in [(0.0f64, 0.0f64), (20.0, 14.0), (-20.0, -14.0)] {
+                assert town.rows[sight.row].mesh.first_hit(point(eye.0, eye.1, eye.2), point(to.0, 0.0, to.1)).is_none()
+            }
+        }
+    }
+}

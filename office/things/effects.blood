@@ -1,0 +1,318 @@
+namespace things
+
+@derive(Copy) pub struct Mote { pub at: people.V3, pub turn: people.Turn = people.UNTURNED, pub size: people.V3, pub color: u32, pub opacity: f64 = 1.0 }
+
+fn between(mut dice: carving.Dice, low: f64, high: f64) -> f64 { low + dice.roll() * (high - low) }
+
+fn seconds_of(ms: i64) -> f64 { ms.to_f64() / 1000.0 }
+
+const BLOW_MS: i64 = 750
+const BUBBLE_SLOWS: f64 = 0.55
+const POPS_NEAR: f64 = 0.34
+const TALLEST: f64 = 1.85
+
+@derive(Copy) pub struct Bubble { pub radius: f64, pub born: i64, pub pops: i64, from: people.V3, push: people.V3, phase: f64 }
+
+pub fn blows(seed: u64, mouth: people.V3, ahead: people.V3, is_giant: bool, now: i64, room: Room) -> Vec<Bubble> {
+    let dice = carving.Dice.new(seed)
+    let near = room.near(mouth.x, mouth.z, 8.0)
+    let count = if is_giant { 2i64 } else { 20 }
+    let bubbles: Vec<Bubble> = []
+    for i in 0..count {
+        let pace = if is_giant { between(mut dice, 0.55, 1.05) } else { between(mut dice, 1.1, 2.6) }
+        let aside = v(dice.roll() - 0.5, dice.roll() * 0.6 - 0.1, dice.roll() - 0.5).times(if is_giant { 0.5 } else { 0.7 })
+        let girth = dice.roll()
+        let bubble = Bubble {
+            radius: if is_giant { 0.3 + girth * girth * 0.26 } else { 0.032 + girth * girth * 0.088 }, born: now + i * BLOW_MS / count, pops: 0,
+            from: mouth, push: ahead.times(pace).plus(aside), phase: dice.roll(),
+        }
+        let lasts = if is_giant { between(mut dice, 9.0, 15.0) } else { between(mut dice, 4.0, 9.0) }
+        bubble.pops = bubble.born + near.first_block(bubble, (lasts * 1000.0).to_i64())
+        bubbles.push(bubble)
+    }
+    bubbles
+}
+
+fn Room.first_block(room: Room, bubble: Bubble, lasts: i64) -> i64 {
+    for i in 1..=lasts / FLIGHT_STEP_MS {
+        if room.touched(bubble.drifts(i * FLIGHT_STEP_MS), 0.0).is_some() { return (i - 1) * FLIGHT_STEP_MS }
+    }
+    lasts
+}
+
+fn Bubble.drifts(bubble: Bubble, age_ms: i64) -> people.V3 {
+    let age = seconds_of(age_ms)
+    let sway = v((age * 1.7 + bubble.phase * 9.0).sin() * 0.05 - 0.2 * age, (age * 2.3 + bubble.phase * 17.0).sin() * 0.04 + 0.13 * age, (age * 1.3 + bubble.phase * 11.0).cos() * 0.05 + 0.09 * age)
+    bubble.from.along(bubble.push, BUBBLE_SLOWS * (1.0 - (-age / BUBBLE_SLOWS).exp())).plus(sway)
+}
+
+pub fn Bubble.at(bubble: Bubble, now: i64) -> Option<Mote> {
+    if now < bubble.born || now > bubble.pops { return .None }
+    let age = seconds_of(now - bubble.born)
+    let grown = bubble.radius * people.least(1.0, age / (0.12 + bubble.radius * 1.6))
+    let wobble = if bubble.radius < 0.2 { 0.0 } else { (age * 3.4 + bubble.phase * 9.0).sin() * 0.075 }
+    .Some(Mote { at: bubble.drifts(now - bubble.born), size: v(grown * (1.0 + wobble), grown * (1.0 - wobble), grown), color: 0xeaf6ff, opacity: 0.13 })
+}
+
+pub fn Bubble.is_touched(bubble: Bubble, now: i64, feet: people.V3) -> bool {
+    if now - bubble.born < 550 { return false }
+    let away = bubble.drifts(now - bubble.born).minus(feet)
+    away.x.hypot(away.z) < POPS_NEAR + bubble.radius / 2.0 && away.y < TALLEST
+}
+
+const WATER_DROPS: u64 = 130
+const RUBBER_SCRAPS: u64 = 9
+const DROPS_FALL: f64 = 9.0
+const DROPS_SLOW: f64 = 1.6
+const WATER: [u32; 4] = [0xf2fbff, 0xcdeeff, 0xaee2f8, 0x8fd2f2]
+
+@derive(Copy) pub struct Drop { from: people.V3, push: people.V3, size: f64, color: u32, opacity: f64 }
+
+pub fn splashes(seed: u64, from: people.V3, rubber: u32) -> Vec<Drop> {
+    let dice = carving.Dice.new(seed)
+    let drops: Vec<Drop> = []
+    for i in 0..WATER_DROPS + RUBBER_SCRAPS {
+        let is_rubber = i >= WATER_DROPS
+        let (around, rise) = (dice.roll() * TAU, between(mut dice, -0.35, 1.0))
+        let pace = between(mut dice, 0.6, 1.0) * if is_rubber { 2.4 } else { between(mut dice, 1.2, 4.6) }
+        let out = (1.0 - rise * rise * 0.8).sqrt()
+        let size = if is_rubber { 0.022 } else { 0.009 + 0.03 * dice.roll().pow(2.5) }
+        let opacity = if is_rubber { 1.0 } else { between(mut dice, 0.35, 0.75) }
+        drops.push(Drop { from, push: v(around.cos() * out, rise * 0.85 + 0.15, around.sin() * out).times(pace), size, color: if is_rubber { rubber } else { WATER[i % 4] }, opacity })
+    }
+    drops
+}
+
+pub fn Drop.at(drop: Drop, age_ms: i64, ground: f64) -> Option<Mote> {
+    let age = seconds_of(age_ms)
+    let slowed = (-DROPS_SLOW * age).exp()
+    let at = drop.from.along(drop.push, (1.0 - slowed) / DROPS_SLOW).along(people.UP, -DROPS_FALL / 2.0 * age * age)
+    if at.y < ground { return .None }
+    let speed = drop.push.times(slowed).along(people.UP, -DROPS_FALL * age)
+    .Some(Mote { at, turn: people.Turn.between(people.AHEAD, speed.unit()), size: v(drop.size, drop.size, drop.size * people.least(3.0, 1.0 + speed.size() * 0.34)), color: drop.color, opacity: drop.opacity })
+}
+
+const PARTY: [u32; 7] = [0xf2603c, 0xf7c948, 0x3aa7a0, 0xf07fa5, 0x6d8fe0, 0x9ccc3c, 0xfff1d6]
+const FLAKES: u64 = 120
+const CURLS: u64 = 12
+const LIES_MS: i64 = 45000
+const SHRINKS_MS: i64 = 1500
+const CONFETTI_FALLS: f64 = 6.2
+const LONGEST_FALL: i64 = 400
+
+@derive(Copy) pub struct Flake { pub is_curl: bool, from: people.V3, push: people.V3, turn: people.Turn, axis: people.V3, spin: f64, phase: f64, size: people.V3, color: u32, halts: i64, lands: i64, lies_at: f64 }
+
+pub fn pops_confetti(seed: u64, mouth: people.V3, ahead: people.V3, land: (f64, f64, f64) -> f64, room: Room) -> Vec<Flake> {
+    let dice = carving.Dice.new(seed)
+    let near = room.near(mouth.x, mouth.z, 7.0)
+    let flakes: Vec<Flake> = []
+    for i in 0..FLAKES + CURLS {
+        let is_curl = i >= FLAKES
+        let way = v(dice.roll() - 0.5, dice.roll() - 0.5, dice.roll() - 0.5).times(1.1).plus(ahead).unit()
+        let pace = 7.0 + dice.roll().pow(1.5) * 13.0
+        let width = between(mut dice, 0.02, 0.038)
+        let turn = people.Turn.xyz(dice.roll() * 6.0, dice.roll() * 6.0, dice.roll() * 6.0)
+        let axis = v(dice.roll() - 0.5, dice.roll() - 0.5, dice.roll() - 0.501).unit()
+        let curl = between(mut dice, 0.09, 0.16)
+        let flake = Flake {
+            is_curl, from: mouth, push: way.times(pace), turn, axis, spin: between(mut dice, 5.0, 16.0), phase: dice.roll() * 6.0,
+            size: if is_curl { v(curl, curl, curl) } else { v(width, 1.0, width * between(mut dice, 0.8, 1.6)) }, color: PARTY[(dice.roll() * 6.999).to_u64()], halts: LONGEST_FALL * 33, lands: LONGEST_FALL * 33, lies_at: 0.0,
+        }
+        flakes.push(flake.settled(land, near))
+    }
+    flakes
+}
+
+fn Flake.settled(flake: Flake, land: (f64, f64, f64) -> f64, room: Room) -> Flake {
+    let now = flake
+    for i in 1..LONGEST_FALL {
+        let ms = i * 33
+        let at = now.falls(ms)
+        if now.halts > ms && room.touched(at, 0.0).is_some() { now.halts = ms - 33 }
+        let floor = floor_under(land, room, now.falls(ms), 0.1) + 0.016 + now.phase * 0.001
+        if now.falls(ms).y <= floor { return Flake { lands: ms, lies_at: floor, ..now } }
+    }
+    now
+}
+
+fn Flake.falls(flake: Flake, ms: i64) -> people.V3 {
+    let drag = if flake.is_curl { 3.6 } else { 4.6 }
+    let drop = CONFETTI_FALLS / drag
+    let (down, across) = (seconds_of(ms), seconds_of(std.num.min(ms, flake.halts)))
+    let flown = (1.0 - (-drag * across).exp()) / drag
+    let aloft = (1.0 - (-drag * down).exp()) / drag
+    flake.from.plus(v(
+        flake.push.x * flown + ((across * 3.1 + flake.phase).sin() - flake.phase.sin()) * 0.1,
+        (flake.push.y + drop) * aloft - drop * down,
+        flake.push.z * flown + ((across * 2.7 + flake.phase * 2.0).cos() - (flake.phase * 2.0).cos()) * 0.1,
+    ))
+}
+
+pub fn Flake.at(flake: Flake, age: i64) -> Option<Mote> {
+    let left = people.least(1.0, 1.0 - (age - flake.lands - LIES_MS).to_f64() / SHRINKS_MS.to_f64())
+    if left <= 0.0 { return .None }
+    let mote = Mote { at: flake.falls(std.num.min(age, flake.lands)), size: flake.size.times(left), color: flake.color }
+    if age < flake.lands { .Some(Mote { at: v(mote.at.x, if age + 33 > flake.lands { people.most(mote.at.y, flake.lies_at) } else { mote.at.y }, mote.at.z), turn:people.Turn.about(flake.axis, flake.spin * seconds_of(age)).times(flake.turn), ..mote }) } else {
+        .Some(Mote { at: v(mote.at.x, flake.lies_at, mote.at.z), turn: people.Turn.about(people.UP, flake.phase * 5.0), ..mote })
+    }
+}
+
+const WHOLLY_WET: i64 = 1000
+const DRIES_MS: i64 = 32000
+const SOAKS_MS: i64 = 12000
+
+@derive(Copy) pub struct Soaked { pub wetness: i64 = 0, pub since: i64 = 0 }
+
+pub fn Soaked.at(soaked: Soaked, now: i64) -> i64 { std.num.max(0, soaked.wetness - (now - soaked.since) * WHOLLY_WET / DRIES_MS) }
+
+pub fn Soaked.splashed(soaked: Soaked, distance: f64, now: i64) -> Soaked {
+    let caught = ((1.2 - distance / 1.25) * WHOLLY_WET.to_f64()).to_i64()
+    if caught <= 0 { soaked } else { Soaked { wetness: std.num.min(WHOLLY_WET, soaked.at(now) + caught), since: now } }
+}
+
+pub fn Soaked.rained(soaked: Soaked, rain: i64, ms: i64, now: i64) -> Soaked {
+    let wetness = soaked.at(now)
+    if wetness >= rain * 3 / 4 { soaked } else { Soaked { wetness: std.num.min(rain * 3 / 4, wetness + rain * ms / SOAKS_MS), since: now } }
+}
+
+pub const ROPE_LENGTH: f64 = 4.2
+const ROPE_PIECES: u64 = 20
+
+pub fn hangs(from: people.V3, to: people.V3, length: f64, land: (f64, f64, f64) -> f64, now: i64) -> Vec<people.V3> {
+    let span = to.minus(from).size()
+    let spare = people.most(0.0, length - span)
+    let sag = (3.0 * span * spare / 8.0).sqrt()
+    let across = to.minus(from).cross(people.UP)
+    let aside = if across.size() > 0.0 { across.unit() } else { people.RIGHT }
+    let hum = if spare == 0.0 { (seconds_of(now) * 46.0).sin() * 0.012 } else { 0.0 }
+    let points: Vec<people.V3> = []
+    for i in 0..=ROPE_PIECES {
+        let share = i.to_f64() / ROPE_PIECES.to_f64()
+        let belly = 4.0 * share * (1.0 - share)
+        let at = from.toward(to, share)
+        let floor = land(at.x, at.z, at.y) + 0.014
+        let low = at.y - sag * belly
+        let lies = people.held((floor - low) * 4.0, 0.0, 1.0)
+        points.push(v(at.x, people.most(low, floor) + hum * belly, at.z).along(aside, (share * PI * 5.0).sin() * 0.16 * lies * people.least(1.0, spare)))
+    }
+    points
+}
+
+fn strung(from: people.V3, to: people.V3) -> people.Frame {
+    let way = to.minus(from)
+    people.Frame.of(from, people.Turn.between(people.AHEAD, way.unit()), v(1.0, 1.0, way.size()))
+}
+
+fn strands(points: Vec<people.V3>, model: str) -> Vec<Piece> { [Piece { model: model.clone(), frame: strung(points[i], points[i + 1]) } for i in 0..points.len() - 1] }
+
+pub fn rope_pieces(points: Vec<people.V3>) -> Vec<Piece> {
+    let pieces = strands(points, "tug_rope#strand")
+    let middle = points.len() / 2
+    pieces.push(Piece { model: "tug_rope#flag", frame: people.Frame.of(points[middle], people.Turn.between(people.AHEAD, points[middle + 1].minus(points[middle]).unit()), people.ONE) })
+    pieces
+}
+
+const DRAWN_MS: i64 = 9000
+const SWEPT_MS: i64 = 500
+const FADES_MS: i64 = 2500
+
+@derive(Copy) pub struct Streak { pub from: people.V3, pub to: people.V3, pub gone: i64 }
+
+pub fn draws_streak(mut streaks: Vec<Streak>, from: people.V3, to: people.V3, is_drawing: bool, now: i64) -> bool {
+    let length = to.minus(from).size()
+    if length < 0.012 { return false }
+    if length < 0.6 { streaks.push(Streak { from, to, gone: now + if is_drawing { DRAWN_MS } else { SWEPT_MS } }) }
+    true
+}
+
+pub fn Streak.glow(streak: Streak, now: i64) -> f64 { people.held((streak.gone - now).to_f64() / FADES_MS.to_f64(), 0.0, 1.0) }
+
+const DOWNWIND: people.V3 = people.V3 { x: 0.82, y: 0.0, z: 0.57 }
+
+pub fn gust_at(at: people.V3, seconds: f64) -> f64 {
+    let (along, across) = (at.dot(DOWNWIND), at.z * DOWNWIND.x - at.x * DOWNWIND.z)
+    let front = 0.5 + 0.5 * (along * 0.26 - seconds * 1.55 + (across * 0.19 + seconds * 0.17).sin() * 1.6).sin()
+    let strength = 0.5 + 0.5 * (across * 0.31 + along * 0.07 - seconds * 0.4 + 1.7 * (along * 0.11 - seconds * 0.66).sin()).sin()
+    people.held(0.12 + front * front * front * (0.35 + 0.75 * strength) + (along * 1.1 - seconds * 3.4 + across * 0.5).sin() * 0.07, 0.0, 1.0)
+}
+
+const LINE: f64 = 10.5
+const LINE_INDOORS: f64 = 1.0
+const KITE_BOWS: u64 = 7
+const BOWS_APART: f64 = 0.36
+
+pub struct Kite { pub at: people.V3, pub tail: Vec<people.V3>, pub ms: i64, pub gust: f64 = 0.0, speed: people.V3, length: f64, seed: f64 }
+
+pub fn Kite.new(hand: people.V3, seed: u64, now: i64) -> Kite {
+    let at = hand.along(people.UP, 1.0)
+    Kite { at, tail: [at for _ in 0..KITE_BOWS], ms: now, speed: HERE, length: 0.6, seed: seed.to_f64() * 1.7 }
+}
+
+pub fn Kite.step(mut kite: Kite, hand: people.V3, running: people.V3, is_outdoors: bool, now: i64) {
+    let pace = level(running).size()
+    let run = level(running).times(people.least(1.0, 4.0 / people.most(0.001, pace)))
+    while kite.ms + TICK_MS <= now {
+        kite.ms += TICK_MS
+        let seconds = seconds_of(kite.ms)
+        kite.length += people.held(if is_outdoors { LINE } else { LINE_INDOORS } - kite.length, -45.0 * TICK, 4.5 * TICK)
+        kite.gust = if is_outdoors { gust_at(kite.at, seconds) } else { 0.0 }
+        let lift = people.least(1.0, kite.gust * 0.75 + run.size() / 4.0 + 0.18)
+        let clock = seconds + kite.seed * 7.0
+        let wander = (clock * 0.23).sin() * 0.38 + (clock * 0.61).sin() * 0.152
+        let away = people.Turn.about(people.UP, wander).apply(DOWNWIND.times(1.6).minus(run).unit())
+        let climb = if is_outdoors { 0.42 + 0.5 * lift + (clock * 1.037).sin() * 0.13 } else { 1.35 }
+        let aim = hand.along(away, climb.cos() * kite.length).along(people.UP, climb.sin() * kite.length)
+        kite.speed = kite.speed.along(aim.minus(kite.at), 5.5 * TICK).times((-2.6 * TICK).exp())
+        kite.at = kite.at.along(kite.speed, TICK)
+        let line = kite.at.minus(hand)
+        if line.size() > kite.length { kite.at = hand.along(line.unit(), kite.length) }
+        kite.trails(kite.frame(hand).point(KITE_TAIL), seconds)
+    }
+}
+
+fn Kite.trails(mut kite: Kite, root: people.V3, seconds: f64) {
+    let before = root
+    let blown = 1.2 + kite.gust * 3.0
+    for i in 0..KITE_BOWS {
+        let wave = (seconds * 4.4 - i.to_f64() * 0.8 + kite.seed).sin() * (1.1 + kite.gust * 2.0)
+        let push = v(DOWNWIND.x * blown - DOWNWIND.z * wave, -2.6 + kite.gust * 1.4, DOWNWIND.z * blown + DOWNWIND.x * wave)
+        let bow = kite.tail[i].along(push, TICK)
+        bow = before.along(bow.minus(before).unit(), BOWS_APART)
+        kite.tail[i] = bow
+        before = bow
+    }
+}
+
+pub fn Kite.frame(kite: Kite, hand: people.V3) -> people.Frame {
+    let up = kite.at.minus(hand).unit()
+    let across = people.UP.cross(up).unit()
+    let nose = up.cross(across).along(across, kite.speed.dot(across) * -0.22).unit()
+    people.Frame { right: up.cross(nose).times(1.9), up: up.times(1.9), ahead: nose.times(1.9), at: kite.at }
+}
+
+pub fn Kite.pieces(kite: Kite, hand: people.V3) -> Vec<Piece> {
+    let frame = kite.frame(hand)
+    let slack = 0.09 * kite.at.minus(hand).size() * (1.3 - kite.gust)
+    let line = [hand.toward(kite.at, share).along(people.UP, -4.0 * slack * share * (1.0 - share)) for share in people.steps(0.0, 1.0, 14)]
+    let pieces = strands(line, "kite#line")
+    pieces.push(Piece { model: "kite#sail", frame })
+    let before = frame.point(KITE_TAIL)
+    for bow in kite.tail {
+        pieces.push(Piece { model: "kite#line", frame: strung(before, bow) })
+        pieces.push(Piece { model: "kite#bow", frame: people.Frame.of(bow, people.Turn.between(people.AHEAD, bow.minus(before).unit()), v(2.1, 2.1, 2.1)) })
+        before = bow.clone()
+    }
+    pieces
+}
+
+const SWISH_MS: i64 = 1800
+
+pub fn Hoop.net(hoop: Hoop, push: people.V3, since: i64) -> people.Frame {
+    let hung = people.Frame.of(hoop.ring, people.Turn.about(people.UP, hoop.yaw), people.ONE)
+    if since < 0 || since >= SWISH_MS { return hung }
+    let seconds = seconds_of(since)
+    let left = (-2.8 * seconds).exp() * (1.0 - people.smooth(1.2, 1.8, seconds))
+    let long = 1.0 + 0.55 * (seconds * 13.0).sin() * (-4.2 * seconds).exp()
+    let sway = people.Turn.about(people.UP.cross(level(push).unit()), -0.6 * (seconds * 9.5).sin() * left)
+    placed(hoop.ring, sway).times(people.Frame.of(HERE, people.Turn.about(people.UP, hoop.yaw), v(1.0, long, 1.0)))
+}

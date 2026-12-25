@@ -1,0 +1,371 @@
+namespace houses
+
+const CANAL_LEAN: f64 = 0.02
+const TIMBER_LEAD: f64 = 0.14
+const LOFT_STONE: u32 = 0xb5a690
+const HATCHES: [u32; 3] = [0x743c38, 0x3d5a4c, 0x2f4468]
+const HEIGHTS: [f64; 4] = [2.0, 1.86, 1.6, 1.4]
+
+@derive(Copy, Eq) enum Cap { Slab, Hip, Balcony }
+
+@derive(Copy) struct Level { y: f64, h: f64, sill: f64, hole: f64 }
+
+struct Bay { bulge: Bulge, levels: Vec<Level>, cap: Cap }
+
+fn upper_levels(highest: u64, sill: f64, hole: f64) -> Vec<Level> { [Level { y: floor_at(floor), h: STOREY, sill, hole } for floor in 1..=highest] }
+
+fn Front.bay(front: Front) -> f64 { front.w / front.columns.to_f64() }
+
+fn Front.at(front: Front, column: u64) -> f64 { (column.to_f64() + 0.5) * front.bay() - front.w / 2.0 }
+
+fn Mason.slab(mut m: Mason, bulge: Bulge, y: f64, h: f64, grow: f64) {
+    let (x, a, c, front) = (bulge.x, bulge.half + bulge.out + grow, bulge.half + grow * 0.5, bulge.out + grow)
+    let coat = Coat { color: m.trim }
+    for level in [y, y + h] { m.quad(point(x - a, level, 0.0), point(x + a, level, 0.0), point(x + c, level, front), point(x - c, level, front), coat) }
+    m.sheet(x - c, x + c, y, y + h, front, coat)
+    for side in SIDES { m.quad(point(x + side * c, y, front), point(x + side * a, y, 0.0), point(x + side * a, y + h, 0.0), point(x + side * c, y + h, front), coat) }
+}
+
+fn Mason.railing(mut m: Mason, bulge: Bulge, y: f64) {
+    let (x, a, c, front, high) = (bulge.x, bulge.half + bulge.out + 0.1, bulge.half + 0.05, bulge.out + 0.1, y + 0.84)
+    let coat = Coat { color: IRON, code: RAIL }
+    m.sheet(x - c, x + c, y, high, front, coat)
+    for side in SIDES { m.quad(point(x + side * a, y, 0.0), point(x + side * c, y, front), point(x + side * c, high, front), point(x + side * a, high, 0.0), coat) }
+}
+
+fn Mason.raises_bay(mut m: Mason, house: House, bay: Bay) {
+    let (bulge, trim) = (bay.bulge, m.trim)
+    let (x, half, out) = (bulge.x, bulge.half, bulge.out)
+    let wing = out * 2.0f64.sqrt()
+    let (low, last) = (bay.levels[0].y, bay.levels[bay.levels.len() - 1])
+    let top = last.y + last.h
+    if low > 0.0 {
+        m.slab(bulge, low - 0.12, 0.16, 0.08)
+        if house.b.sign.is_none() { for side in SIDES { m.relief(x + side * half * 0.8, low - 0.56, 0.14, 0.44, out * 0.7, trim) } }
+    }
+    for level in bay.levels {
+        let seed = m.roll()
+        m.within(x, 0.0, out, 0.0) { mut m => m.bay_face(house, level, half * 2.0, half * 1.42, seed) }
+        for side in SIDES { m.within(x + side * (half + out / 2.0), 0.0, out / 2.0, side * PI / 4.0) { mut m => m.bay_face(house, level, wing, wing * 0.62, seed) } }
+    }
+    m.slab(bulge, top - 0.02, 0.16, 0.14)
+    if bay.cap == .Balcony { m.railing(bulge, top + 0.14) }
+    if bay.cap != .Hip { return }
+    let (y, a, c, front, peak, inner) = (top + 0.14, half + out + 0.1, half + 0.05, out + 0.1, top + 0.76, half * 0.7)
+    let slate = Coat { color: SLATE_BLUE, code: SLATE }
+    m.quad(point(x - c, y, front), point(x + c, y, front), point(x + inner, peak, 0.0), point(x - inner, peak, 0.0), slate)
+    for side in SIDES { m.quad(point(x + side * a, y, 0.0), point(x + side * c, y, front), point(x + side * inner, peak, 0.0), point(x + side * inner, peak, 0.0), slate) }
+}
+
+fn Mason.bay_face(mut m: Mason, house: House, level: Level, width: f64, wide: f64, seed: f64) {
+    let hole = Opening { x: 0.0, y: level.y + level.sill, w: wide, h: level.hole }
+    m.pierced(Span { x0: -width / 2.0, x1: width / 2.0, y0: level.y, y1: level.y + level.h }, [hole], Coat { color: house.b.color, code: house.b.wall }, .Some(Reveal { depth: 0.1, color: m.trim }))
+    m.glazes(hole, -0.1, seed, house.glazing, house.sash)
+    m.surround(hole, 0.08, 0.04, m.trim)
+    m.relief(0.0, hole.y - 0.08, width, 0.08, 0.1, m.trim)
+    m.relief(0.0, level.y + level.h - 0.2, width, 0.12, 0.05, m.trim)
+}
+
+fn House.terrace_bay(house: House, front: Front) -> Option<Bay> {
+    let b = house.b
+    if !front.is_street { return .None }
+    let highest = b.floors - if house.character < 0.5 { 1 } else { 2 }
+    if b.sign.is_none() {
+        let .Some(bulge) = b.ground().bay else { return .None }
+        let levels: Vec<Level> = [Level { y: 0.0, h: DOOR_ZONE, sill: 0.86, hole: 1.72 }]
+        levels.append_copy(upper_levels(highest, 0.72, 1.6))
+        return .Some(Bay { bulge, levels, cap: .Hip })
+    }
+    if front.w < 5.4 || b.floors < 3 || b.wall != BRICK || house.character > 0.66 { return .None }
+    let side: f64 = if house.character < 0.33 { -1.0 } else { 1.0 }
+    .Some(Bay { bulge: Bulge { x: side * (front.w / 2.0 - 1.7), half: 0.72, out: 0.56 }, levels: upper_levels(highest, 0.72, 1.6), cap: if highest == b.floors - 1 { .Hip } else { .Balcony } })
+}
+
+fn Bay.top(bay: Bay) -> f64 {
+    let last = bay.levels[bay.levels.len() - 1]
+    last.y + last.h
+}
+
+fn Mason.dress_terrace(mut m: Mason, house: House, front: Front) {
+    let (b, trim, character) = (house.b, m.trim, house.character)
+    let is_stucco = b.wall == STUCCO
+    let bay = house.terrace_bay(front)
+    let width = (front.bay() * if is_stucco { 0.5 } else { 1.0 } - if is_stucco { 0.0 } else { 0.4 }).min(1.0)
+    let is_round = !is_stucco && character > 0.5
+    let has_blinds = !is_stucco && !is_round && character > 0.25
+    for floor in 1..b.floors {
+        let y = floor_at(floor)
+        let alcove: Option<Opening> = if bay is .Some(own) && y + STOREY < own.top() + 0.1 { .Some(alcove_behind(own.bulge, y)) } else { .None }
+        let shape = Hole { w: width, h: 1.74, sill: 0.6, arch: if is_round && floor == b.floors - 1 { width / 2.0 } else { 0.0 } }
+        let panes = m.raises_storey(house, front, floor, trim, { _, column => if bay is .Some(own) && y < own.top() - 0.1 && (front.at(column) - own.bulge.x).abs() < own.bulge.half + own.bulge.out + width / 2.0 + 0.06 { .None } else { .Some(shape) } }, alcove)
+        for pane in panes {
+            m.glazes_pane(house, pane)
+            if pane.hole.arch > 0.0 { m.archway(pane.hole, 0.17, 0.06, trim) } else { m.keystone(pane.hole) }
+            m.sill(pane.hole, trim)
+            if is_stucco {
+                let ajar = if m.roll() < 0.35 { 0.4 + m.roll() * 0.9 } else { 0.0 }
+                m.shutters(pane.hole, house.shutter, ajar)
+            }
+            if m.roll() < 0.34 {
+                let bloom = m.roll()
+                m.planted(pane.hole, 0.14, bloom)
+            }
+            if has_blinds && m.roll() < 0.7 {
+                let drop = m.roll()
+                m.sunblind(pane.hole, house.cloth, drop)
+            }
+        }
+    }
+    if bay is .Some(own) { m.raises_bay(house, own) }
+    for floor in 1..b.floors {
+        m.relief(0.0, floor_at(floor) - 0.05, front.w + 0.02, 0.13, 0.08, trim)
+        if !is_stucco && !is_round { for level in [0.36f64, 2.34] { m.relief(0.0, floor_at(floor) + level, front.w, 0.1, 0.012, carving.blend(b.color, 0xf0dcb8, 0.62), 0.0, BRICK) } }
+    }
+    if !is_stucco || !front.is_street || character < 0.4 { return }
+    for floor in 1..b.floors {
+        if floor % 2 == 0 { continue }
+        m.balcony(0.0, floor_at(floor) + 0.42, front.w * 0.5, 0.66)
+        m.furnishes(0.0, floor_at(floor) + 0.42, front.w * 0.5, 0.66)
+    }
+}
+
+fn Mason.pilaster(mut m: Mason, x: f64, from: f64, to: f64) {
+    for (y, w, h, out) in [(from, 0.42f64, 0.26f64, 0.17f64),(from + 0.26, 0.32, to - from - 0.62, 0.11), (to - 0.36, 0.4, 0.14, 0.16), (to - 0.22, 0.48, 0.12, 0.2)] { m.relief(x, y, w, h, out, m.trim) }
+}
+
+fn Mason.open_leaves(mut m: Mason, hole: Opening, color: u32, turn: f64) {
+    for side in SIDES {
+        m.within(hole.x + side * (hole.w / 2.0 - 0.02), 0.0, -0.04, side * (PI - turn)) { mut m =>
+            let reach = side * hole.w / 2.0 - 0.02
+            m.spreads(
+                [point(0.0, hole.y + 0.03, 0.0), point(reach, hole.y + 0.03, 0.0), point(reach, hole.y + hole.h - 0.03, 0.0), point(0.0, hole.y + hole.h - 0.03, 0.0)],
+                [(-hole.w / 4.0, -hole.h / 2.0), (hole.w / 4.0, -hole.h / 2.0), (hole.w / 4.0, hole.h / 2.0), (-hole.w / 4.0, hole.h / 2.0)],
+                (0.0, 0.05 * BED), Coat { color, code: FRENCH }, ALWAYS,
+            )
+        }
+    }
+}
+
+fn Mason.dress_boulevard(mut m: Mason, house: House, front: Front) {
+    let (b, trim, character, bay, w) = (house.b, m.trim, house.character, front.bay(), front.w)
+    let last = b.floors - 1
+    let has_bows = front.is_street && character < 0.45 && front.columns > 3 && last > 1
+    let has_portal = front.is_street && !has_bows && front.columns > 3
+    let bow = w / 2.0 - bay * 0.92
+    m.raises_storeys(house, front, trim, { floor, column =>
+        if has_bows && floor < last && (front.at(column).abs() - bow).abs() < 1.77 { .None }
+        else if floor == last && last > 2 { .Some(Hole { w: (bay - 0.46).min(1.04), h: 1.5, sill: 0.62 }) }
+        else { .Some(Hole { w: (bay - 0.46).min(1.04), h: 2.16, sill: 0.2 }) }
+    }) { mut m, pane =>
+        let (hole, is_attic) = (pane.hole, pane.floor == last && last > 2)
+        m.glazes_pane(house, pane)
+        m.surround(hole, 0.13, 0.07, trim)
+        if pane.floor == 1 { m.hood(hole, pane.column % 2 == 0) } else if !is_attic { m.keystone(hole) }
+        if !is_attic && pane.floor != 1 && !(has_bows && pane.floor == last) { m.balcony(hole.x, hole.y, hole.w + 0.36, 0.24) }
+        if is_attic { m.relief(hole.x, hole.y - 0.1, hole.w + 0.3, 0.1, 0.13, trim) }
+        if !is_attic && m.roll() < 0.2 {
+            let turn = 0.5 + m.roll() * 0.5
+            m.open_leaves(hole, house.sash, turn)
+        } else if pane.floor > 1 && m.roll() < 0.24 {
+            let bloom = m.roll()
+            m.planted(hole, if is_attic { 0.1 } else { 0.2 }, bloom)
+        }
+        if character > 0.68 && !is_attic && pane.floor > 1 && m.roll() < 0.75 {
+            let drop = m.roll()
+            m.sunblind(hole, house.cloth, drop)
+        }
+    }
+    if has_bows { for side in SIDES { m.raises_bay(house, Bay { bulge: Bulge { x: side * bow, half: 0.7, out: 0.55 }, levels: upper_levels(last - 1, 0.5, 1.86), cap: .Balcony }) } }
+    for floor in 1..=last { m.relief(0.0, floor_at(floor) - 0.05, w + 0.04, 0.14, 0.12, trim) }
+    if !has_bows {
+        for (floor, out) in [(1u64, 0.72f64), (last, 0.58)] {
+            if floor == last && last <= 2 { continue }
+            m.balcony(0.0, floor_at(floor) + 0.2, w - 0.3, out)
+            m.furnishes(0.0, floor_at(floor) + 0.2, w - 0.3, out)
+        }
+    }
+    if has_portal {
+        let inner = bay * if front.columns % 2 == 1 { 0.5 } else { 1.0 }
+        for x in [-inner, inner, 0.24 - w / 2.0, w / 2.0 - 0.24] { m.pilaster(x, DOOR_ZONE + 0.09, house.top - 0.3) }
+        m.pediment(0.0, house.top + 0.06, inner + 0.4, 0.95, 0.34)
+    }
+}
+
+fn Mason.hoist(mut m: Mason, y: f64) {
+    m.box(0.0, y, 0.42, 0.15, 0.17, 1.1, 0x4a3426)
+    m.box(0.0, y - 0.13, 0.82, 0.09, 0.16, 0.09, IRON)
+    m.tube(0.0, y - 0.62, 0.82, 0.5, 0.012, 0.012, 4, IRON, false)
+    m.box(0.0, y - 0.68, 0.82, 0.05, 0.08, 0.12, IRON)
+}
+
+fn Mason.warehouse_hatch(mut m: Mason, hole: Opening, color: u32) {
+    m.keeps_clear(hole, 0.0)
+    m.sheet(hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y, hole.y + hole.h, -0.12, Coat { color, code: PLANKS })
+    for level in [0.24f64, 0.5, 0.76] { m.relief(hole.x, hole.y + hole.h * level, hole.w - 0.08, 0.07, 0.03, IRON, -0.12) }
+    m.relief(hole.x, hole.y, 0.05, hole.h, 0.03, IRON, -0.12)
+    m.relief(hole.x, hole.y - 0.12, hole.w + 0.3, 0.12, 0.26, m.trim)
+}
+
+fn Mason.dress_canal(mut m: Mason, house: House, front: Front) {
+    let (b, trim, character, bay, w) = (house.b, m.trim, house.character, front.bay(), front.w)
+    let is_warehouse = front.is_street && character < 0.4 && front.columns % 2 == 1
+    let middle = (front.columns - 1) / 2
+    let has_shutters = !is_warehouse && character > 0.62
+    let color = m.any(HATCHES)
+    m.raises_storeys(house, front, trim, { floor, column =>
+        if is_warehouse && column == middle { .Some(Hole { w: 1.24, h: 2.1, sill: 0.3, arch: 0.2 }) }
+        else { .Some(Hole { w: if has_shutters { bay * 0.52 } else { (bay - 0.4).min(1.2) }, h: HEIGHTS[std.num.min(3, floor - 1)], sill: 0.42, arch: if is_warehouse { 0.16 } else { 0.0 } }) }
+    }) { mut m, pane =>
+        let hole = pane.hole
+        if is_warehouse && pane.column == middle {
+            m.warehouse_hatch(hole, color)
+        } else {
+            m.glazes_pane(house, pane)
+            m.surround(hole, 0.075, 0.05, WHITE)
+            m.sill(hole, trim)
+            if hole.arch == 0.0 {
+                m.relief(hole.x, hole.y + hole.h + 0.075, hole.w + 0.42, 0.16, 0.035, trim)
+                m.relief(hole.x, hole.y + hole.h + 0.04, 0.2, 0.26, 0.07, trim)
+            }
+            if has_shutters {
+                let ajar = if m.roll() < 0.3 { 0.5 + m.roll() * 0.7 } else { 0.0 }
+                m.shutters(hole, house.shutter, ajar)
+            }
+            if m.roll() < 0.26 {
+                let bloom = m.roll()
+                m.planted(hole, 0.14, bloom)
+            }
+        }
+    }
+    for floor in 1..b.floors {
+        if character < 0.7 { m.relief(0.0, floor_at(floor) + 0.2, w, 0.09, 0.035, trim) }
+        if floor > 1 { for i in 0..=front.columns { m.wall_anchor((i.to_f64() * bay - w / 2.0).min(w / 2.0 - 0.24).max(0.24 - w / 2.0), floor_at(floor) - 0.02) } }
+    }
+    if !front.is_street || character < 0.8 { return }
+    m.balcony(0.0, DOOR_ZONE + 0.42, bay, 0.6)
+    m.furnishes(0.0, DOOR_ZONE + 0.42, bay, 0.6)
+}
+
+fn Mason.dress_painted(mut m: Mason, house: House, front: Front) {
+    let (b, trim, cell) = (house.b, m.trim, front.bay())
+    let side: f64 = if house.character < 0.5 { -1.0 } else { 1.0 }
+    let bulge = Bulge { x: side * (front.w / 2.0 - 1.62), half: 0.72, out: 0.62 }
+    let has_bay = front.is_street && b.floors > 1
+    m.raises_storeys(house, front, trim, { _, column =>
+        if has_bay && (front.at(column) - bulge.x).abs() < 1.92 { .None } else { .Some(Hole { w: (cell - 0.34).min(0.92), h: 1.78, sill: 0.56, arch: 0.2 }) }
+    }) { mut m, pane =>
+        m.glazes_pane(house, pane)
+        m.surround(pane.hole, 0.12, 0.07, trim)
+        m.hood(pane.hole, pane.floor == b.floors - 1)
+        m.sill(pane.hole, trim)
+    }
+    for floor in 1..b.floors { m.relief(0.0, floor_at(floor) - 0.05, front.w + 0.04, 0.12, 0.08, trim) }
+    if has_bay { m.raises_bay(house, Bay { bulge, levels: upper_levels(b.floors - 1, 0.72, 1.6), cap: .Slab }) }
+}
+
+fn Mason.timber_frame(mut m: Mason, w: f64, y: f64, height: f64, panes: [Opening], floor: u64) {
+    let (low, high, bay) = (y + 0.1, y + height - 0.1, w / panes.len().to_f64())
+    for level in [y, y + height - 0.17] { m.relief(0.0, level, w, 0.17, 0.05, TIMBER) }
+    for i in 0..=panes.len() { m.relief((i.to_f64() * bay - w / 2.0).min(w / 2.0 - 0.08).max(0.08 - w / 2.0), low, 0.16, high - low, 0.045, TIMBER) }
+    for i in 0..panes.len() {
+        let hole = panes[i]
+        for side in SIDES { m.relief(hole.x + side * (hole.w / 2.0 + 0.05), low, 0.1, high - low, 0.04, TIMBER) }
+        for level in [hole.y - 0.1, hole.y + hole.h] { m.relief(hole.x, level, bay - 0.1, 0.1, 0.055, TIMBER) }
+        let (a, b, top) = (hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y - 0.1)
+        let is_crossed = (i + floor) % 2 == 1
+        m.beam((a, low + 0.05), (if is_crossed { b } else { hole.x }, top), 0.09, 0.035, TIMBER)
+        m.beam((b, low + 0.05), (if is_crossed { a } else { hole.x }, top), 0.09, 0.035, TIMBER)
+    }
+}
+
+fn Mason.dress_timber(mut m: Mason, house: House, front: Front) {
+    let (b, trim, bay, half) = (house.b, m.trim, front.bay(), front.w / 2.0)
+    let lead = if front.is_street { TIMBER_LEAD } else { 0.0 }
+    for floor in 1..b.floors {
+        let y = floor_at(floor)
+        m.within(0.0, 0.0, lead * floor.to_f64(), 0.0) { mut m =>
+            let panes = m.raises_storey(house, front, floor, trim, { _, _ => .Some(Hole { w: (bay - 0.34).min(0.98), h: 1.3, sill: 0.86 }) }, .None)
+            m.timber_frame(front.w, y, STOREY, [pane.hole for pane in panes], floor)
+            for pane in panes {
+                m.glazes_pane(house, pane)
+                if m.roll() < 0.55 {
+                    let bloom = m.roll()
+                    m.planted(pane.hole, 0.1, bloom)
+                }
+            }
+            if front.is_street {
+                m.level(-half, half, y, -TIMBER_LEAD, 0.0, Coat { color: TIMBER })
+                let deep = -TIMBER_LEAD * floor.to_f64()
+                for x in [-half, half] { m.quad(point(x, y, 0.0), point(x, y, deep), point(x, y + STOREY, deep), point(x, y + STOREY, 0.0), Coat { color: b.color }) }
+                for i in 0..=front.columns * 2 { m.relief(0.1 - half + i.to_f64() * (front.w - 0.2) / (front.columns * 2).to_f64(), y - 0.12, 0.12, 0.12, 0.05, TIMBER) }
+            }
+        }
+    }
+}
+
+fn Mason.dress_deco(mut m: Mason, house: House, front: Front) {
+    let (b, trim, w, bay) = (house.b, m.trim, front.w, front.bay())
+    let has_stair = front.is_street && front.columns % 2 == 1
+    let middle = (front.columns - 1) / 2
+    let odd = house.character.round().to_u64()
+    m.raises_storeys(house, front, trim, { floor, column =>
+        if has_stair && column == middle { .None }
+        else if front.is_street && (floor + odd) % 2 == 1 { .Some(Hole { w: (bay - 0.4).min(1.9), h: 2.06, sill: 0.16 }) }
+        else { .Some(Hole { w: (bay - 0.4).min(1.9), h: 1.5, sill: 0.72 }) }
+    }) { mut m, pane =>
+        let (hole, y) = (pane.hole, floor_at(pane.floor))
+        m.glazes_pane(house, pane)
+        if pane.column == 0 { m.relief(0.0, hole.y + hole.h, w, 0.12, 0.1, trim) }
+        if front.is_street && (pane.floor + odd) % 2 == 1 {
+            let bulge = Bulge { x: hole.x, half: bay / 2.0 - 0.72, out: 0.6 }
+            m.slab(bulge, y, 0.16, 0.14)
+            m.railing(bulge, y + 0.16)
+            m.furnishes(hole.x, y + 0.16, bulge.half * 2.0, bulge.out)
+        } else {
+            m.relief(hole.x, y + 0.2, hole.w, 0.3, 0.05, house.joinery)
+            m.relief(hole.x, hole.y - 0.1, hole.w + 0.24, 0.1, 0.16, trim)
+        }
+    }
+    if has_stair {
+        let (wide, seed) = (bay * 0.42, m.roll())
+        for floor in 1..b.floors {
+            m.glazes(Opening { x: 0.0, y: floor_at(floor) + 0.1, w: wide, h: STOREY - 0.1 }, 0.03, seed, GRID, house.sash)
+            m.relief(0.0, floor_at(floor), wide, 0.12, 0.09, house.joinery)
+        }
+        for side in SIDES {
+            for (at, broad, out, over) in [(0.13f64, 0.26f64, 0.34f64, 1.9f64), (0.36, 0.2, 0.2, 1.45)] { m.relief(side * (wide / 2.0 + at), DOOR_ZONE, broad, house.top - DOOR_ZONE + over, out, trim) }
+        }
+    }
+    for side in SIDES { m.relief(side * (w / 2.0 - 0.14), DOOR_ZONE, 0.28, house.top - DOOR_ZONE + 0.5, 0.12, trim) }
+}
+
+fn Mason.dress_loft(mut m: Mason, house: House, front: Front) {
+    let (b, w, bay) = (house.b, front.w, front.bay())
+    m.raises_storeys(house, front, b.color, { _, _ =>.Some(Hole { w: (bay - 0.34).min(1.95), h: 2.02, sill: 0.42, arch: 0.24 }) }) { mut m, pane =>
+        m.glazes_pane(house, pane)
+        m.archway(pane.hole, 0.16, 0.05, 0xbfa58c)
+        m.sill(pane.hole, LOFT_STONE)
+    }
+    for floor in 1..b.floors { m.relief(0.0, floor_at(floor) - 0.06, w, 0.1, 0.06, LOFT_STONE) }
+    for i in 0..=front.columns { m.relief((i.to_f64() * bay - w / 2.0).min(w / 2.0 - 0.14).max(0.14 - w / 2.0), DOOR_ZONE, 0.28, house.top - DOOR_ZONE, 0.12, b.color, 0.0, BRICK) }
+    if front.is_street && b.floors > 2 { m.fire_escape(front.at((house.character * front.columns.to_f64()).to_u64()), b.floors) }
+}
+
+fn Mason.fire_escape(mut m: Mason, x: f64, floors: u64) {
+    let (half, out) = (1.25f64, 0.85f64)
+    let rail = Coat { color: IRON, code: RAIL }
+    for floor in 1..floors {
+        let y = floor_at(floor) + 0.24
+        m.box(x, y - 0.06, out / 2.0 + 0.04, half * 2.0, 0.06, out, IRON)
+        m.sheet(x - half, x + half, y, y + 0.9, out, rail)
+        for at in [x - half, x + half] {
+            m.quad(point(at, y, out), point(at, y, 0.0), point(at, y + 0.9, 0.0), point(at, y + 0.9, out), rail)
+            m.box(at, y, out, 0.05, 0.92, 0.05, IRON)
+        }
+        if floor == floors - 1 { continue }
+        let lean: f64 = if floor % 2 == 1 { 1.0 } else { -1.0 }
+        let (from, to) = ((x - lean * 0.85, y), (x + lean * 0.75, y + STOREY))
+        for z in [out - 0.42, out - 0.08] { m.beam(from, to, 0.07, 0.03, IRON, z) }
+        for step in 1..11u64 { m.box(from.0 + (to.0 - from.0) * step.to_f64() / 11.0, y + STOREY * step.to_f64() / 11.0, out - 0.24, 0.2, 0.03, 0.34, IRON) }
+    }
+}

@@ -1,0 +1,266 @@
+namespace things
+
+const STEEL: u32 = 0xb9bfc6
+const RUBBER: u32 = 0x2c2d33
+const TAPE: u32 = 0x33343b
+const CREAM: u32 = 0xf1e6d0
+
+fn rolled(side: f64, height: f64, forward: f64, travel: f64, radius: f64) -> people.Frame { moved(v(side, height, forward)).times(spun(people.RIGHT, travel / radius)) }
+
+fn steered(low: (f64, f64), high: (f64, f64), steer: f64) -> people.Frame {
+    let hinge = v(0.0, low.1, low.0)
+    moved(hinge).times(spun(v(0.0, high.1, high.0).minus(hinge).unit(), steer)).times(moved(hinge.times(-1.0)))
+}
+
+const BIKE_FEET: f64 = 0.137
+const METRES_PER_PEDAL_TURN: f64 = 5.4
+const BIKE_HIP: (f64, f64) = (-0.27, 0.995)
+const BIKE_GRIP: people.V3 = people.V3 { x: 0.27, y: 1.042, z: 0.21 }
+pub const HEADLAMP: people.V3 = people.V3 { x: 0.0, y: 0.7, z: 0.6 }
+
+fn bicycle() -> Kind {
+    let edges: Vec<people.V3> = []
+    for (forward, height) in [carving.REAR, carving.AHEAD] {
+        for turn in people.turns(6) { edges.push(v(0.0, height + (turn - UP).sin() * height, forward + (turn - UP).cos() * height)) }
+    }
+    for side in SIDES {
+        for (aside, up, ahead) in [(0.28f64, 1.02f64, 0.17f64), (0.18, 0.95, 0.7), (0.06, 0.9, -0.3), (0.17, 0.28, -0.08), (0.06, 0.75, -0.82)] { edges.push(v(side * aside, up, ahead)) }
+    }
+    Kind {
+        is_solid: true, paints: [0x2f6f73, 0xc8553d, 0x3d5a80, 0xe0a63a, 0x6b8f5e, 0xb8443f], shape: .Moves(bike_pieces), put: Rest { roll: -0.12, motion: Motion { stands: true } },
+        fallen: [Rest { roll: side * 1.21, lift: 0.03, motion: Motion { steer: -side * 0.3, pedalling: if side > 0.0 { PI } else { 0.0 } } } for side in SIDES],
+        leaning: [Leaning { toward: side * UP, rest: Rest { roll: -side * 0.2 }, hold: (0.0, -0.38) } for side in SIDES],
+        spins: .Some(Spin { far: 26.0, fades: 1.7, seconds: 5.0 }),
+        ..Kind.carried("bicycle", "Bicycle", "Ride", 0.9, 0.0,
+            .Rigid(Rigid { centre: v(0.0, 0.52, 0.0), size: v(0.36, 1.0, 1.7), corners: edges, bounce: 0.28, friction: 0.42, sparks: true }),
+            .Beside { side: 0.46, ahead: 0.1, grip: clasp_along(v(-0.27, 1.024, 0.21), 0.0175, people.UP, people.AHEAD) }, .Ride(.Bicycle))
+    }
+}
+
+fn bike_pieces(motion: Motion) -> Vec<Piece> {
+    let (rear, front, crank) = (carving.REAR, carving.AHEAD, carving.CRANK)
+    let fork = steered(carving.HEAD_LOW, carving.HEAD_HIGH, motion.steer)
+    let pieces = [
+        Piece { model: "bicycle#frame", frame: moved(HERE) }, Piece { model: "bicycle#fork", frame: fork },
+        Piece { model: "bicycle#wheel", frame: fork.times(rolled(0.0, front.1, front.0, motion.travel, front.1)) },
+        Piece { model: "bicycle#wheel", frame: rolled(0.0, rear.1, rear.0, motion.travel, rear.1) },
+        Piece { model: "bicycle#crank", frame: rolled(0.0, crank.1, crank.0, motion.pedalling, 1.0) },
+        Piece { model: if motion.stands { "bicycle#stand" } else { "bicycle#folded_stand" }, frame: moved(HERE) },
+    ]
+    for side in SIDES { pieces.push(Piece { model: "bicycle#pedal", frame: moved(pedal_at(side, carving.PEDAL_SPREAD, motion.pedalling)) }) }
+    pieces
+}
+
+fn pedal_at(side: f64, spread: f64, pedalling: f64) -> people.V3 {
+    v(side * spread, carving.CRANK.1 + side * pedalling.cos() * carving.CRANK_LENGTH, carving.CRANK.0 + side * pedalling.sin() * carving.CRANK_LENGTH)
+}
+
+fn draw_bicycle(mut a: carving.Carver, part: u64) {
+    match part {
+        0 => a.bike_frame(),
+        1 => a.bike_fork(),
+        2 => a.bike_wheel(),
+        3 => a.bike_crank(),
+        4 => a.bike_pedal(),
+        5 => a.bike_stand(),
+        _ => {
+            let foot = carving.ridden(-0.42, 0.235, 0.085)
+            a.tube([carving.ridden(-0.14, 0.27, 0.045), foot], 0.0085, STEEL, 6)
+            a.ball(0.014, foot, RUBBER, 1)
+        },
+    }
+}
+
+const SCOOTER_WHEEL: f64 = 0.1
+const SCOOTER_REAR: f64 = -0.35
+const SCOOTER_FRONT: f64 = 0.39
+const SCOOTER_DECK: f64 = 0.092
+const STEM_LOW: (f64, f64) = (0.335, 0.2)
+const STEM_HIGH: (f64, f64) = (0.305, 0.31)
+const HANDLEBAR: (f64, f64) = (0.215, 0.96)
+const BAR_HALF: f64 = 0.25
+const SCOOTER_GRIP: f64 = 0.19
+
+fn scooter() -> Kind {
+    Kind {
+        paints: [0x2f8f8a, 0xe0733a, 0x4a6fb0, 0xc9475a], shape: .Moves(scooter_pieces), put: Rest { roll: -0.14 }, fallen: [Rest { roll: side * 1.36, lift: 0.062 } for side in SIDES],
+        spins: .Some(Spin { far: 9.0, fades: 1.4, seconds: 4.0 }),
+        ..Kind.carried("scooter", "Scooter", "Ride", 0.5, 0.0,
+            .Rigid(Rigid { centre: v(0.0, 0.4, 0.0), size: v(0.3, 0.8, 0.9), corners: box_corners(v(0.0, 0.4, 0.0), v(0.3, 0.8, 0.9)), bounce: 0.2, friction: 0.42, sparks: true }),
+            .Beside { side: 0.36, ahead: 0.1, grip: clasp_along(v(-SCOOTER_GRIP, HANDLEBAR.1, HANDLEBAR.0), 0.0185, people.UP, people.AHEAD) }, .Ride(.Scooter))
+    }
+}
+
+fn scooter_pieces(motion: Motion) -> Vec<Piece> {
+    let fork = steered(STEM_LOW, STEM_HIGH, motion.steer)
+    [
+        Piece { model: "scooter#deck", frame: moved(HERE) }, Piece { model: "scooter#fork", frame: fork },
+        Piece { model: "scooter#wheel", frame: fork.times(rolled(0.0, SCOOTER_WHEEL, SCOOTER_FRONT, motion.travel, SCOOTER_WHEEL)) },
+        Piece { model: "scooter#wheel", frame: rolled(0.0, SCOOTER_WHEEL, SCOOTER_REAR, motion.travel, SCOOTER_WHEEL) },
+    ]
+}
+
+fn draw_scooter(mut a: carving.Carver, part: u64) {
+    let painted = carving.Finish { look: .Paint, smooth: .Some(70.0) }
+    match part {
+        0 => {
+            let shape = [(0.062f64, -0.18f64), (0.066, -0.05), (0.066, 0.24), (0.05, 0.31), (-0.05, 0.31), (-0.066, 0.24), (-0.066, -0.05), (-0.062, -0.18)]
+            a.plate(shape, 0.026, (0.0, 0.0, SCOOTER_DECK - 0.03), 0xffffff, bevel: 0.006, look: .Paint)
+            a.plate([(side * 0.86, back * 0.94) for (side, back) in shape], 0.004, (0.0, 0.0, SCOOTER_DECK - 0.004), TAPE)
+            a.tube(carving.curved([carving.ridden(0.15, 0.076), carving.ridden(0.23, 0.092), carving.ridden(0.29, 0.16), carving.ridden(0.322, 0.246)], 3), 0.021, 0xffffff, 10, painted)
+            a.tube([carving.ridden(0.2, 0.082), carving.ridden(0.27, 0.14)], 0.026, 0xffffff, 8, painted)
+            a.tube([carving.ridden(STEM_LOW.0, STEM_LOW.1), carving.ridden(STEM_HIGH.0, STEM_HIGH.1)], 0.027, 0xffffff, 10, painted)
+            for side in SIDES { a.box((0.012, 0.13, 0.024), carving.ridden(-0.32, SCOOTER_DECK - 0.012, side * 0.036), STEEL, bevel: 0.004) }
+            for lining in [0.0f64,0.004] {
+                let rows = [[carving.ridden(SCOOTER_REAR + turn.cos() * (0.118 - lining), SCOOTER_WHEEL + turn.sin() * (0.118 - lining), side * 0.026) for turn in people.steps(1.05, 2.6, 10)] for side in SIDES]
+                a.sheet(rows, if lining == 0.0 { carving.ridden(SCOOTER_REAR, SCOOTER_WHEEL) } else { carving.ridden(SCOOTER_REAR - 0.3, 0.6) }, 60.0) { _, _ => carving.Skin { color: CREAM } }
+            }
+        },
+        1 => {
+            a.tube([carving.ridden(0.342, 0.176), carving.ridden(STEM_LOW.0, STEM_LOW.1)], 0.03, STEEL, 10)
+            for side in SIDES { a.tube(carving.curved([carving.ridden(0.342, 0.18, side * 0.03), carving.ridden(0.372, 0.142, side * 0.033), carving.ridden(SCOOTER_FRONT, SCOOTER_WHEEL, side * 0.033)], 3), 0.0105, 0xffffff, 8, painted) }
+            a.tube([carving.ridden(STEM_HIGH.0, STEM_HIGH.1), carving.ridden(0.268, 0.55)], 0.021, STEEL, 10)
+            a.tube([carving.ridden(0.272, 0.52), carving.ridden(0.264, 0.585)], 0.027, RUBBER, 10)
+            a.tube([carving.ridden(0.268, 0.55), carving.ridden(HANDLEBAR.0, HANDLEBAR.1)], 0.0165, STEEL, 10)
+            a.tube([carving.ridden(HANDLEBAR.0, HANDLEBAR.1, side * BAR_HALF) for side in SIDES], 0.0125, STEEL, 8)
+            a.tube([carving.ridden(HANDLEBAR.0, HANDLEBAR.1, side * 0.03) for side in SIDES], 0.022, 0xffffff, 10, painted)
+            for side in SIDES {
+                a.tube([carving.ridden(HANDLEBAR.0, HANDLEBAR.1, side * 0.13), carving.ridden(HANDLEBAR.0, HANDLEBAR.1, side * BAR_HALF)], 0.0185, RUBBER, 10)
+                a.ball(0.021, carving.ridden(HANDLEBAR.0, HANDLEBAR.1, side * (BAR_HALF + 0.004)), RUBBER, 1)
+            }
+        },
+        _ => {
+            let across = (0.0f64, UP, 0.0f64)
+            a.ring(SCOOTER_WHEEL - 0.015, 0.015, carving.FLAT, CREAM, 28, 8, across)
+            a.ring(SCOOTER_WHEEL - 0.032, 0.007, carving.FLAT, STEEL, 22, 5, across)
+            a.cylinder(0.018, 0.05, (0.025, 0.0, 0.0), STEEL, 10, bevel: 0.004, turn: (0.0, -UP, 0.0))
+            for turn in people.turns(6) { a.tube([carving.FLAT, (0.0, turn.cos() * 0.066, turn.sin() * 0.066)], 0.0065, STEEL, 5) }
+        },
+    }
+}
+
+const BOARD_TOP: f64 = 0.104
+const BOARD_HALF: (f64, f64) = (0.44, 0.112)
+const BOARD_THICK: f64 = 0.016
+const FLAT_PART: f64 = 0.28
+const BOARD_WHEEL: f64 = 0.034
+const AXLES: f64 = 0.235
+const AXLE_HALF: f64 = 0.095
+
+fn board_rise(forward: f64) -> f64 { people.most(0.0, forward.abs() - FLAT_PART) * 0.36 }
+
+fn skateboard() -> Kind {
+    let (half, wide) = BOARD_HALF
+    let (height, under) = (BOARD_TOP + board_rise(half), BOARD_TOP - BOARD_THICK)
+    let (middle, size) = (v(0.0, height / 2.0, 0.0), v(wide * 2.0, height, half * 1.9))
+    Kind {
+        paints: [0xe0733a, 0x2f8f8a, 0xc9475a, 0x4a6fb0, 0xe0a63a], shape: .Moves(board_pieces), fallen: [Rest {}, Rest { roll: PI, lift: height }], spins: .Some(Spin { far: 6.0, fades: 1.4, seconds: 4.0 }),
+        ..Kind.new("skateboard", "Skateboard", "Ride", half, 0.0, .Rigid(Rigid { centre: middle, size, corners: box_corners(middle, size), bounce: 0.22, friction: 0.34, sparks: true }),
+            Hold {
+                pose: gripped(v(-0.27, 0.88, 0.06), v(0.12, 0.0, 0.12 - UP), v(0.0, under, 0.0)), right: .Some(Grip { at: v(0.0, under - 0.01, 0.02), palm: people.UP, fingers: .Some(people.RIGHT), fold: 0.5 }),
+                view: Pose { at: v(-0.42, -0.42, 0.34), turn: v(0.1, 0.15, 0.2 - UP) },
+            },
+            .Ride(.Board))
+    }
+}
+
+fn board_pieces(motion: Motion) -> Vec<Piece> {
+    let pieces = [Piece { model: "skateboard#deck", frame: moved(HERE) }]
+    for end in SIDES {
+        let truck = moved(v(0.0, BOARD_WHEEL, end * AXLES)).times(spun(people.UP, end * motion.steer * 0.35))
+        pieces.push(Piece { model: "skateboard#truck", frame: truck })
+        pieces.push(Piece { model: "skateboard#wheels", frame: truck.times(spun(people.RIGHT, motion.travel / BOARD_WHEEL)) })
+    }
+    pieces
+}
+
+fn board_section(forward: f64) -> Vec<(f64, f64, f64)> {
+    let (half, wide) = BOARD_HALF
+    let edge = wide * people.most(0.02, 1.0 - (people.most(0.0, forward.abs() - half + 0.13) / 0.13).pow(2.0)).sqrt()
+    let top = [(share * edge, -forward, BOARD_TOP + board_rise(forward) - 0.007 * (1.0 - share * share)) for share in [-1.0f64, -0.5, 0.0, 0.5, 1.0]]
+    let ring = top.clone()
+    for i in 0..5u64 { ring.push((top[4 - i].0, -forward, top[4 - i].2 - BOARD_THICK)) }
+    ring.push(top[0])
+    ring
+}
+
+fn draw_skateboard(mut a: carving.Carver, part: u64) {
+    match part {
+        0 => {
+            let half = BOARD_HALF.0
+            for (from, to, steps) in [(-half, -FLAT_PART, 8u64), (-FLAT_PART, FLAT_PART, 1), (FLAT_PART, half, 8)] {
+                let middle = (from + to) / 2.0
+                a.sheet([board_section(forward) for forward in people.steps(from, to, steps)], (0.0, -middle, BOARD_TOP + board_rise(middle) - BOARD_THICK / 2.0), carving.CREASE) { _, column =>
+                    if column < 4 { carving.Skin { color: TAPE } } else { carving.Skin { color: 0xffffff, look: .Paint } }
+                }
+            }
+            let below = BOARD_TOP - BOARD_THICK
+            for end in SIDES {
+                a.box((0.07, 0.09, 0.014), (0.0, end * AXLES, below - 0.01), 0x4a4b52, bevel: 0.004)
+                for (x, y) in [(-0.022f64, -0.026f64), (0.022, -0.026), (-0.022, 0.026), (0.022, 0.026)] { a.cylinder(0.0045, 0.002, (x, end * AXLES + y, BOARD_TOP - 0.0072), STEEL, 7) }
+            }
+            a.lathe([(0.052, 0.0), (0.0, -0.0006)], (0.0, 0.0, below - 0.0074), 0xfff6e2, 24, open: true)
+            a.plate(star(5, 0.04, 0.017), 0.0008, (0.0, 0.0, below - 0.0086), 0x33343b)
+        },
+        1 => {
+            a.box((0.1, 0.034, 0.03), (0.0, 0.0, 0.004), STEEL, bevel: 0.008)
+            a.lathe([(0.02, 0.0), (0.024, 0.01), (0.014, 0.026), (0.012, 0.034)], (0.0, 0.0, 0.008), 0xe0733a, 10, smooth: .Some(60.0))
+            a.tube([(side * (AXLE_HALF + 0.02), 0.0, 0.0) for side in SIDES], 0.0055, STEEL, 6)
+        },
+        _ => for side in SIDES {
+            a.cylinder(BOARD_WHEEL, 0.032, (side * AXLE_HALF + 0.016, 0.0, 0.0), CREAM, 18, bevel: 0.008, turn: (0.0, -UP, 0.0), smooth: .Some(60.0))
+            a.cylinder(0.013, 0.036, (side * AXLE_HALF + 0.018, 0.0, 0.0), STEEL, 6, bevel: 0.002, turn: (0.0, -UP, 0.0))
+        },
+    }
+}
+
+const SOLE_TOP: f64 = 0.088
+const BOOTS: [(f64, f64, f64, f64); 7] = [
+    (0.0, -0.118, 0.142, 0.043), (0.03, -0.124, 0.15, 0.048), (0.062, -0.122, 0.128, 0.047), (0.092, -0.116, 0.068, 0.045), (0.13, -0.11, 0.03, 0.045), (0.2, -0.116, 0.018, 0.051), (0.235, -0.12, 0.018, 0.054),
+]
+
+fn rollerblades() -> Kind {
+    Kind {
+        paints: [0xe0a63a, 0x4a6fb0, 0xc9475a, 0x2f8f8a], shape: .Moves(blade_pieces),
+        ..Kind.new("rollerblades", "Rollerblades", "Put on", 0.16, 0.0, boxed(v(0.0, 0.17, 0.0), v(0.27, 0.33, 0.28), 0.2, 0.5),
+            Hold {
+                pose: Pose { at: v(-0.4, 0.48, 0.06) }, right: .Some(Grip { at: v(0.031, SOLE_TOP + 0.19, -0.05), palm: people.RIGHT, fingers: .Some(v(0.0, -1.0, 0.0)), fold: 0.05 }),
+                view: Pose { at: v(-0.3, -0.62, 0.55), turn: v(0.0, 0.2, 0.0) },
+            },
+            .Ride(.Blades))
+    }
+}
+
+fn blade_pieces(motion: Motion) -> Vec<Piece> {
+    let (first, second) = match motion.feet { .Some(feet) => feet, .None => (moved(v(-0.085, 0.0, 0.0)), moved(v(0.085, 0.0, 0.0))) }
+    [Piece { model: "rollerblades#boot", frame: first }, Piece { model: "rollerblades#boot", frame: second }]
+}
+
+fn boot_ring(height: f64, back: f64, front: f64, half: f64, swell: f64) -> Vec<(f64, f64, f64)> {
+    [(people.signed(turn.sin(), 0.8) * (half + swell), -((back + front) / 2.0 + people.signed(turn.cos(), 0.8) * ((front - back) / 2.0 + swell)), height) for turn in people.steps(0.0, TAU, 20)]
+}
+
+fn draw_rollerblade(mut a: carving.Carver, _: u64) {
+    a.sheet([boot_ring(SOLE_TOP + up, back, front, half, 0.0) for (up, back, front, half) in BOOTS], (0.0, 0.03, SOLE_TOP + 0.1), 60.0) { row, column =>
+        if row < 1 || row > 3 && column.to_i64() > 5 && column.to_i64() < 14 { carving.Skin { color: TAPE } } else { carving.Skin { color: 0xffffff, look: .Paint } }
+    }
+    let lining = boot_ring(0.0, -0.112, 0.012, 0.047, 0.0)
+    a.plate([(lining[i].0, lining[i].1) for i in 0..20u64], 0.012, (0.0, 0.0, SOLE_TOP + 0.222), TAPE)
+    a.sheet([boot_ring(SOLE_TOP + up, -0.12, 0.018, 0.054, swell) for (up, swell) in [(0.225f64, 0.0f64), (0.23, 0.006), (0.242, 0.006), (0.246, -0.004)]], (0.0, 0.05, SOLE_TOP + 0.235), 80.0) { _, _ => carving.Skin { color: CREAM } }
+    for (up, forward, tilt) in [(0.082f64, 0.082f64, 0.5f64), (0.17, 0.022, 0.05)] {
+        a.at((0.0, -forward, SOLE_TOP + up), (tilt, 0.0, 0.0)) { mut a =>
+            a.box((0.098, 0.016, 0.026), (0.0, -0.006, 0.0), CREAM, bevel: 0.005)
+            a.box((0.012, 0.03, 0.02), (0.05, 0.012, 0.0), STEEL, bevel: 0.004)
+        }
+    }
+    for side in SIDES {
+        a.box((0.006, 0.236, 0.03), (side * 0.017, 0.0, SOLE_TOP - 0.03), STEEL, bevel: 0.002)
+        for along in SIDES { a.box((0.012, 0.06, 0.016), (side * 0.014, along * 0.075, SOLE_TOP - 0.008), STEEL, bevel: 0.002) }
+    }
+    a.box((0.04, 0.25, 0.012), (0.0, 0.0, SOLE_TOP - 0.004), TAPE, bevel: 0.003)
+    for forward in [-0.1f64, -0.033, 0.033, 0.1] {
+        a.cylinder(BOARD_WHEEL, 0.022, (0.011, -forward, BOARD_WHEEL), CREAM, 18, bevel: 0.008, turn: (0.0, -UP, 0.0), smooth: .Some(60.0))
+        a.cylinder(0.011, 0.044, (0.022, -forward, BOARD_WHEEL), STEEL, 7, bevel: 0.002, turn: (0.0, -UP, 0.0))
+    }
+    a.box((0.03, 0.022, 0.03), (0.0, 0.146, BOARD_WHEEL + 0.008), TAPE, bevel: 0.006)
+}

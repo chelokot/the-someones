@@ -1,0 +1,356 @@
+namespace food
+
+const MOST_TRIANGLES: u64 = 45000
+const CELL: f64 = 0.05
+const BODY_CELLS: u64 = 4
+const SHARED_CELLS: u64 = 4
+const TOUCHING: f64 = 0.04
+
+fn by_others() -> Vec<str> { ["fountain", "topiary", "food_truck", "balloon_stand", "poster_column", "cafe_set", "parasol"] }
+
+struct Carved { name: str, model: carving.Model }
+
+struct Grid { room: Room, columns: u64, rows: u64 }
+
+fn Room.grid(room: Room) -> Grid { Grid { room, columns: (room.half_width * 2.0 / CELL).ceil().to_u64() + 1, rows: ((room.front - room.back) / CELL).ceil().to_u64() + 1 } }
+
+fn Grid.cell(grid: Grid, x: f64, z: f64) -> Option<u64> {
+    let (across, along) = ((x + grid.room.half_width) / CELL, (z - grid.room.back) / CELL)
+    if across < 0.0 || along < 0.0 { return .None }
+    let (column, row) = (across.to_u64(), along.to_u64())
+    if column < grid.columns && row < grid.rows { .Some(row * grid.columns + column) } else { .None }
+}
+
+fn carved_for(layout: Layout, model: fn(str) -> Option<carving.Model>) -> Vec<Carved> {
+    let known: Vec<Carved> = []
+    for piece in layout.pieces {
+        if known.any({ one => one.name == piece.model }) { continue }
+        if model(piece.model) is .Some(m) { known.push(Carved { name: piece.model.clone(), model: m }) }
+    }
+    known
+}
+
+fn drawn_in(at: f64, inset: f64) -> f64 { at - std.num.clamp(at, -inset, inset) }
+
+fn Piece.footprint(piece: Piece, known: [Carved], grid: Grid, from: f64, to: f64, inset: f64 = 0.0) -> Vec<Option<u64>> {
+    let cells: Vec<Option<u64>> = []
+    let (c, s, drawn) = (piece.turn.cos(), piece.turn.sin(), scale_of(piece.model))
+    let (wide, tall, deep) = (piece.size.0 * drawn, piece.size.1 * drawn, piece.size.2 * drawn)
+    for one in known {
+        if one.name != piece.model { continue }
+        let m = one.model
+        for i in 0..m.index.len() / 3 {
+            let (a, b, d) = (m.spot(m.index[i * 3].to_u64()), m.spot(m.index[i * 3 + 1].to_u64()), m.spot(m.index[i * 3 + 2].to_u64()))
+            let (ab, ad) = ((b.0 - a.0, b.1 - a.1, b.2 - a.2), (d.0 - a.0, d.1 - a.1, d.2 - a.2))
+            let steps = ((ab.0.abs() + ab.2.abs()).max(ad.0.abs() + ad.2.abs()) * wide.max(deep) / CELL * 1.5).ceil().to_u64() + 1
+            for j in 0..steps + 1 {
+                for k in 0..steps + 1 - j {
+                    let (u, v) = (share(j, steps), share(k, steps))
+                    let up = piece.at.1 + (a.1 + ab.1 * u + ad.1 * v) * tall
+                    if up < from || up > to { continue }
+                    let (x, z) = (drawn_in((a.0 + ab.0 * u + ad.0 * v) * wide, inset), drawn_in((a.2 + ab.2 * u + ad.2 * v) * deep, inset))
+                    cells.push(grid.cell(piece.at.0 + x * c + z * s, piece.at.2 - x * s + z * c))
+                }
+            }
+        }
+    }
+    cells
+}
+
+fn Piece.is_upright(piece: Piece) -> bool { piece.pitch == 0.0 && piece.roll == 0.0 }
+
+fn Grid.reached(grid: Grid, openings: [Opening], blocked: [bool]) -> Vec<bool> {
+    let (columns, rows, reach) = (grid.columns, grid.rows, BODY_CELLS)
+    let seen = [false for _ in 0..columns * rows]
+    let next: Vec<u64> = []
+    for door in openings { if door.is_door { if grid.cell(door.at.0 - door.turn.sin() * 0.4, door.at.2 - door.turn.cos() * 0.4) is .Some(start) { next.push(start) } } }
+    while !next.is_empty() {
+        let cell = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        let (column, row) = (cell % columns, cell / columns)
+        if seen[cell] || column < reach || row < reach || column + reach >= columns || row + reach >= rows { continue }
+        let is_free = true
+        for i in 0..(reach * 2 + 1) * (reach * 2 + 1) {
+            let (x, z) = (i % (reach * 2 + 1), i / (reach * 2 + 1))
+            let (away, off) = (x.to_i64() - reach.to_i64(), z.to_i64() - reach.to_i64())
+            if away * away + off * off <= (reach * reach).to_i64() && blocked[(row + z - reach) * columns + column + x - reach] { is_free = false }
+        }
+        if !is_free { continue }
+        seen[cell] = true
+        next.append_copy([cell - 1, cell + 1, cell - columns, cell + columns])
+    }
+    seen
+}
+
+fn said(complaints: Vec<str>) -> str { std.text.join(complaints, "\n") }
+
+fn every_layout() -> Vec<Layout> {
+    let all: Vec<Layout> = []
+    for name in layout_names() { if layout(name) is .Some(one) { all.push(one) } }
+    all
+}
+
+fn faults_of_models(names: [str], model: fn(str) -> Option<carving.Model>) -> str {
+    let (seen, wrong): (Vec<str>, Vec<str>) = ([], [])
+    for name in names {
+        if seen.contains(name) { wrong.push("$name is carved twice") }
+        seen.push(name.clone())
+        if model(name) is .Some(m) {
+            if !m.is_sound() { wrong.push("$name is broken") }
+            if m.index.len() / 3 > MOST_TRIANGLES { wrong.push("$name has ${m.index.len() / 3} triangles") }
+        } else {
+            wrong.push("$name is missing")
+        }
+    }
+    said(wrong)
+}
+
+fn Layout.unmade(layout: Layout, known: [Carved]) -> Vec<str> {
+    let plain = [one.name.clone() for one in known if !carving.numbered(one.model.tone).any({ part => part.0 % 4 == 3 && part.1 == carving.PAINT_CODE })]
+    let wrong: Vec<str> = []
+    for piece in layout.pieces {
+        if !by_others().contains(piece.model) && !known.any({ one => one.name == piece.model }) { wrong.push("${piece.model} is not carved") }
+        if piece.tint.is_some() && plain.contains(piece.model) { wrong.push("${piece.model} has nothing to paint") }
+    }
+    wrong
+}
+
+fn Layout.collisions(layout: Layout, known: [Carved]) -> Vec<str> {
+    let (wrong, grid): (Vec<str>, Grid) = ([], layout.room.grid())
+    let owner = [0u64 for _ in 0..grid.columns * grid.rows]
+    for i in 0..layout.pieces.len() {
+        let piece = layout.pieces[i]
+        if piece.at.1 > 0.05 || !piece.is_upright() { continue }
+        let (outside, shared, with): (u64, u64, u64) = (0, 0, 0)
+        for place in piece.footprint(known, grid, 0.12, 1.9, TOUCHING) {
+            let .Some(cell) = place else {
+                outside += 1
+                continue
+            }
+            if owner[cell] != 0 && owner[cell] != i + 1 {
+                shared += 1
+                with = owner[cell] - 1
+            }
+            owner[cell] = i + 1
+        }
+        if outside > 0 { wrong.push("${piece.model} leaves the room") }
+        if shared > SHARED_CELLS { wrong.push("${piece.model} shares $shared cells with ${layout.pieces[with].model}") }
+    }
+    wrong
+}
+
+fn Layout.unreachable(layout: Layout, known: [Carved]) -> Vec<str> {
+    let (wrong, grid): (Vec<str>, Grid) = ([], layout.room.grid())
+    let blocked = [false for _ in 0..grid.columns * grid.rows]
+    for piece in layout.pieces {
+        if !piece.is_upright() { continue }
+        for place in piece.footprint(known, grid, 0.25, 1.7) { if place is .Some(cell) { blocked[cell] = true } }
+    }
+    let seen = grid.reached(layout.openings, blocked)
+    for spot in layout.spots {
+        let nearest: f64 = 99.0
+        for cell in 0..seen.len() {
+            if seen[cell] {
+                let (x, z) = ((cell % grid.columns).to_f64() * CELL - grid.room.half_width, (cell / grid.columns).to_f64() * CELL + grid.room.back)
+                nearest = nearest.min((x - spot.at.0).hypot(z - spot.at.2))
+            }
+        }
+        if nearest > if spot.posture == .Standing { 0.15 } else { 0.8 } { wrong.push("${spot.name} is ${(nearest * 100.0).to_u64()} cm from where one can walk") }
+    }
+    wrong
+}
+
+fn faults_of_layout(layout: Layout, model: fn(str) -> Option<carving.Model>) -> str {
+    let known = carved_for(layout, model)
+    let wrong = layout.unmade(known)
+    wrong.append_move(layout.collisions(known))
+    wrong.append_move(layout.unreachable(known))
+    said(wrong)
+}
+
+fn Act.sounds_the_same(act: Act) -> bool {
+    let (lasts, parts, at): (u64, Vec<Cue>, u64) = (act.lasts(), [], 0)
+    while at < lasts {
+        let next = std.num.min(at + 1 + at * 7 % 90, lasts)
+        parts.append_move(act.cues(at, next))
+        at = next
+    }
+    act.cues(0, lasts) == parts && act.at(lasts).is_over && !act.at(lasts - 1).is_over
+}
+
+fn faults_of_acts(acts: [Act], things: [str], layouts: [Layout]) -> str {
+    let (known, spots, wrong): (Vec<str>, Vec<str>, Vec<str>) = ([thing.clone() for thing in things], [], [])
+    for act in acts { for thing in act.gives { known.push(thing.clone()) } }
+    for layout in layouts { for spot in layout.spots { spots.push(spot.name.clone()) } }
+    for act in acts {
+        if !act.sounds_the_same() { wrong.push("${act.name} depends on how time is cut") }
+        if !spots.contains(act.spot) { wrong.push("${act.name} has nowhere to happen: ${act.spot}") }
+        for thing in act.needs { if !known.contains(thing) { wrong.push("${act.name} needs $thing") } }
+        for i in 0..act.lasts() / 50 {
+            let hands = act.hands(i * 50)
+            for hand in [hands.right, hands.left] {
+                if hand is .Some(pose) {
+                    let (far, up) = (pose.at.x.hypot(pose.at.z), if pose.is_by_head { 1.4 } else { pose.at.y })
+                    if far > 0.7 || up < 0.9 || up > 1.75 { wrong.push("${act.name} reaches too far at ${i * 50}") }
+                }
+            }
+        }
+    }
+    said(wrong)
+}
+
+test "every model is named once, is sound and stays within its budget" { assert faults_of_models(names(), model) == "" }
+
+test "every place is made of known things, nothing stands in anything else, and one can walk from the door to every spot" {
+    let layouts = every_layout()
+    assert layouts.len() == layout_names().len()
+    for layout in layouts { assert faults_of_layout(layout, model) == "" }
+}
+
+test "every act ends, sounds the same however time is cut, and has a spot, things and hands within reach" { assert faults_of_acts(acts(), names(), every_layout()) == "" }
+
+test "a feast lands, bakes, is shared by many and leaves after the last bite" {
+    let eaten = Shared.of(SLICES)
+    assert !feast_at(0, eaten, 0).is_ready && feast_at(FEAST_BAKED + 1, eaten, 0).is_ready && feast_at(FEAST_BAKED, eaten, 0).heat == 1.0
+    while eaten.takes(eaten.eaters.len().to_u32()) {}
+    assert feast_at(60000, eaten, 100).is_there && !feast_at(60000, eaten, 100).is_ready && !feast_at(60000, eaten, FEAST_LEAVES).is_there
+    assert !feast_at(FEAST_LASTS, Shared.of(SLICES), 0).is_there
+}
+
+fn topped(now: u64) -> Pie {
+    let pie = Pie.ball(now)
+    for i in 0..3u64 {
+        assert pie.makes(.Throw, now + i * 2000)
+        assert pie.makes(.Catch, now + i * 2000 + FLIGHT + 150)
+    }
+    assert pie.makes(.Top(.Sauce), now + 6000)
+    assert pie.makes(.Top(.Cheese), now + 6000)
+    pie
+}
+
+test "a pie baked as the act shows it is perfect, and one left on its side is not" {
+    let lasts = [[step.lasts for step in act.steps] for act in acts() if act.name == "bake_pie"][0]
+    let (baked, at, first, turn, second) = (topped(0), 10000u64, lasts[1], lasts[2], lasts[3])
+    assert baked.makes(.Bake, at) && baked.makes(.Turn, at + first + turn / 2) && baked.makes(.TakeOut, at + first + turn + second)
+    assert baked.is_perfect()
+    let lazy = topped(0)
+    assert lazy.makes(.Bake, at) && lazy.makes(.TakeOut, at + first + turn + second)
+    assert !lazy.is_perfect()
+}
+
+test "a pie comes out the same however often it is looked at" {
+    let (watched, left) = (topped(0), topped(0))
+    assert watched.makes(.Bake, 9000) && left.makes(.Bake, 9000)
+    for i in 1..400u64 { watched.reaches(9000 + i * 37) }
+    left.reaches(9000 + 399 * 37)
+    assert watched == left
+}
+
+test "dough that nobody catches comes down smaller" {
+    let pie = Pie.ball(0)
+    assert pie.makes(.Throw, 0) && !pie.makes(.Catch, 300) && pie.makes(.Catch, FLIGHT)
+    assert pie.size == 1
+    assert pie.makes(.Throw, 5000)
+    pie.reaches(9000)
+    assert pie.phase == .Dough && pie.size == 0
+}
+
+test "a whole pie is shared slice by slice and leaves an empty board" {
+    let pie = topped(0)
+    assert pie.makes(.Bake, 9000) && pie.makes(.TakeOut, 25000)
+    for i in 0..SLICES {
+        assert pie.slices().len() == (SLICES - i) * 3
+        assert pie.makes(.Eat, 26000 + i)
+    }
+    assert pie.slices().is_empty() && !pie.makes(.Eat, 30000) && pie.makes(.StartAgain, 30000)
+}
+
+test "the wire can weigh out every order, and weights add up to it" {
+    let order = FIRST_ORDER
+    for _ in 0..50u64 {
+        let weighed: u64 = 0
+        for weight in weights_for(order.wanted) { weighed += weight }
+        assert weighed == order.wanted
+        let now: u64 = 0
+        while wire_at(now) != order.wanted { now += 10 }
+        assert now < SWEEP && order.cuts(now) && order.is_exact() && !order.cuts(now)
+        assert order.heavier_by() == 0 && order.tilt(LANDS + 8000).abs() < 0.001
+        order = order.next()
+    }
+}
+
+test "a bowl takes one broth, empties in six mouthfuls and hides a moon" {
+    let bowl = Meal.empty(0)
+    assert !bowl.can_slurp()
+    for item in [Item.Miso, .Noodles, .Seaweed, .Egg] { assert bowl.adds(item) }
+    assert bowl.is_moon_bowl() && !bowl.adds(.Shoyu) && !bowl.adds(.Egg)
+    let shown = bowl.dish(NIGHT_LASTS).len()
+    for _ in 0..MOUTHFULS {
+        assert bowl.slurps() && !bowl.adds(.Corn)
+        assert bowl.dish(NIGHT_LASTS).len() <= shown
+        shown = bowl.dish(NIGHT_LASTS).len()
+    }
+    assert bowl.is_eaten() && !bowl.slurps() && shown == 1
+}
+
+test "the night of the moon bowl rises, holds and falls" {
+    assert night_at(0) == 0.0 && night_at(NIGHT_LASTS / 2) == 1.0 && night_at(NIGHT_LASTS) == 0.0
+}
+
+test "tea is weak early, fine in time and bitter late or scalded" {
+    let pot = Pot.new()
+    assert pot.takes_leaves(.Green) && !pot.takes_leaves(.Black) && pot.fills(750, 1000)
+    assert pot.taste(2000) == .Weak && pot.taste(61000) == .Fine && pot.taste(200000) == .Bitter
+    for _ in 0..CUPS { assert pot.pours(61000) == .Some(.Fine) }
+    assert pot.pours(61000) == .None && pot.takes_leaves(.Green) && pot.fills(BOILING, 0)
+    assert pot.taste(61000) == .Bitter
+    for tea in [Tea.Green, .Roasted, .Black] {
+        let ((coolest, hottest), _) = tea.best()
+        let lit: u64 = 0
+        while kettle_heat(lit) < coolest { lit += 100 }
+        assert kettle_heat(lit) <= hottest
+    }
+}
+
+test "the bamboo fountain never jumps" {
+    for now in 0..FOUNTAIN_ROUND { assert (fountain_tilt(now + 1) - fountain_tilt(now)).abs() < 0.01 }
+}
+
+test "bread wants eight kneads, a rest and an oven watched" {
+    let dough = Dough.mixed(0)
+    assert !dough.shape(0)
+    for i in 0..KNEADS { assert dough.knead(i * 1000) }
+    assert !dough.knead(9000) && dough.shape(100000) && dough.bake(101000) && dough.take_out(155000)
+    assert dough.crumb == .Good && dough.crust == .Golden
+}
+
+test "a wheel that is turned in time ripens to the best, a forgotten one does not" {
+    for cheese in [Cheese.Alpine, .Waxed, .Ash, .Blue, .Cloth] {
+        let (kept, forgotten, ripens) = (Ageing.begin(cheese, 0), Ageing.begin(cheese, 0), cheese.affinage().ripens)
+        for day in 1..ripens + 1 { if day % cheese.affinage().turn_every == 0 { kept.turns(day * DAY) } }
+        assert kept.ripeness(ripens * DAY) == .Ripe && kept.quality(ripens * DAY) == 1000
+        assert forgotten.quality(ripens * DAY) < 1000 && forgotten.wants_turning(ripens * DAY)
+        forgotten.turns(ripens * DAY)
+        assert forgotten.quality(ripens * DAY) < 1000
+        assert kept.ripeness((ripens + cheese.affinage().keeps) * DAY) == .Overripe
+        assert names().contains(cheese.model())
+    }
+}
+
+test "no dish is lost between the table and the shelf" {
+    let sink = Sink.new()
+    sink.dirty = BASIN_HOLDS + 5
+    while sink.wash() {}
+    assert sink.is_murky() && sink.dirty == 5
+    sink.refill()
+    while sink.wash() {}
+    while sink.dry() {}
+    assert sink.clean == BASIN_HOLDS + 5 && sink.racked == 0
+}
+
+test "a shared dish has exactly as many bites as portions" {
+    let dish = Shared.of(SLICES)
+    for i in 0..SLICES { assert dish.takes((i % 3).to_u32()) }
+    assert dish.is_finished() && !dish.takes(1)
+    assert dish.eaten_by(0) + dish.eaten_by(1) + dish.eaten_by(2) == SLICES
+}

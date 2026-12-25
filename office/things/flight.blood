@@ -1,0 +1,367 @@
+namespace things
+
+pub const FLIGHT_STEP_MS: i64 = 50
+const STEP: f64 = 0.05
+const SUBSTEPS: u64 = 5
+const DT: f64 = STEP / 5.0
+const LONGEST: u64 = 150
+const FURTHEST: f64 = 40.0
+
+@derive(Copy) pub struct Launch { pub at: people.V3, pub turn: people.Turn, pub velocity: people.V3, pub spin: people.V3 = HERE }
+
+pub struct Flight { pub path: Vec<Spot>, pub is_swallowed: bool = false }
+
+pub fn Flight.lasts(flight: Flight) -> i64 { (flight.path.len().to_i64() - 1) * FLIGHT_STEP_MS }
+
+pub fn Flight.end(flight: Flight) -> Spot { flight.path[flight.path.len() - 1] }
+
+pub fn Flight.at(flight: Flight, ms: i64) -> Spot {
+    if ms <= 0 { return flight.path[0] }
+    if ms >= flight.lasts() { return flight.end() }
+    let before = (ms / FLIGHT_STEP_MS).to_u64()
+    flight.path[before].toward(flight.path[before + 1], (ms % FLIGHT_STEP_MS).to_f64() / FLIGHT_STEP_MS.to_f64())
+}
+
+pub fn Flight.speed_at(flight: Flight, ms: i64) -> f64 {
+    flight.at(ms).at.minus(flight.at(ms - FLIGHT_STEP_MS).at).size() / STEP
+}
+
+pub fn Kind.fly(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, launch: Launch) -> Flight {
+    let near = room.near(launch.at.x, launch.at.z, FURTHEST)
+    let path = match kind.body {
+        .Round { radius, bounce, drag } => roll(land, near, launch, radius, bounce, drag),
+        .Disc { radius } => glide(land, near, launch, radius),
+        .Plane { radius } => soar(land, near, launch, radius),
+        .Fragile { radius } => plunge(land, near, launch, radius),
+        .Light => rise(launch),
+        .Rigid(body) => kind.lies_still(land, near, tumble(land, near, launch, body)),
+    }
+    Flight { path }
+}
+
+fn turning(turn: people.Turn, spin: people.V3, seconds: f64) -> people.Turn {
+    let speed = spin.size()
+    if speed < 0.0001 { turn } else { people.Turn.about(spin.times(1.0 / speed), speed * seconds).times(turn).unit() }
+}
+
+fn floor_under(land: (f64, f64, f64) -> f64, room: Room, at: people.V3, over: f64) -> f64 { people.most(land(at.x, at.z, at.y), room.shelf(at.x, at.z, at.y + over)) }
+
+const SETTLES_BELOW: f64 = 0.9
+const STANDS_BELOW: f64 = 0.12
+const GRIPS: f64 = 0.82
+const OFF_THE_HOOP: f64 = 0.7
+const TIRED_AFTER: u64 = 90
+const TIRED: f64 = 4.0
+const SLOPE_REACH: f64 = 0.12
+const LOW_REACH: f64 = 0.3
+const CLOSE: f64 = 2.0
+const CLOSE_UNTIL: f64 = 1.5
+
+fn off(velocity: people.V3, normal: people.V3, bounce: f64) -> people.V3 {
+    let into = velocity.dot(normal)
+    if into < 0.0 { velocity.along(normal, -(1.0 + bounce) * into) } else { velocity }
+}
+
+fn slope(land: (f64, f64, f64) -> f64, at: people.V3, ground: f64) -> people.V3 {
+    let (east, south) = (land(at.x + SLOPE_REACH, at.z, at.y) - ground, land(at.x, at.z + SLOPE_REACH, at.y) - ground)
+    if people.most(east.abs(), south.abs()) < SLOPE_REACH * 1.5 { v(-east / SLOPE_REACH, 1.0, -south / SLOPE_REACH).unit() } else { people.UP }
+}
+
+fn roll(land: (f64, f64, f64) -> f64, room: Room, launch: Launch, radius: f64, bounce: f64, drag: f64) -> Vec<Spot> {
+    let (at, turn, velocity, spin) = (launch.at, launch.turn, launch.velocity, launch.spin)
+    let path: Vec<Spot> = [Spot.of(at, turn)]
+    let seen_from = at
+    let close = room.near(at.x, at.z, CLOSE)
+    let is_rolling = false
+    while path.len() < LONGEST {
+        let slowing = drag * if path.len() > TIRED_AFTER { TIRED } else { 1.0 } * DT
+        for _ in 0..SUBSTEPS {
+            velocity.y -= GRAVITY * DT
+            at = at.along(velocity, DT)
+            if at.minus(seen_from).size() > CLOSE_UNTIL {
+                seen_from = at
+                close = room.near(at.x, at.z, CLOSE)
+            }
+            let low = at.along(people.UP, -radius * LOW_REACH)
+            if close.touched(low, radius) is .Some(wall) {
+                let normal = wall.away(at.x, at.z)
+                at = at.along(normal, radius - wall.gap(at.x, at.z))
+                velocity = off(velocity, normal, bounce)
+            }
+            for hoop in room.hoops {
+                let (inside, normal) = hoop.touch(at, radius)
+                if inside > 0.0 {
+                    at = at.along(normal, inside)
+                    velocity = off(velocity, normal, bounce * OFF_THE_HOOP)
+                }
+                velocity = hoop.holds_back(at, velocity)
+            }
+            let ground = land(at.x, at.z, at.y)
+            let shelf = close.shelf(at.x, at.z, low.y)
+            let floor = people.most(ground, shelf)
+            is_rolling = false
+            if at.y - radius <= floor {
+                let normal = if ground >= shelf { slope(land, at, ground) } else { people.UP }
+                at.y = floor + radius
+                let into = velocity.dot(normal)
+                velocity = off(velocity, normal, if into < -SETTLES_BELOW { bounce } else { 0.0 })
+                is_rolling = into > -SETTLES_BELOW
+                if is_rolling {
+                    let speed = velocity.size()
+                    velocity = velocity.times(if speed > slowing { 1.0 - slowing / speed } else { 0.0 })
+                } else { velocity = v(velocity.x * GRIPS, velocity.y, velocity.z * GRIPS) }
+                spin = people.UP.cross(velocity).times(1.0 / radius)
+            }
+            turn = turning(turn, spin, DT)
+        }
+        path.push(Spot.of(at, turn))
+        if is_rolling && velocity.size() < STANDS_BELOW { break }
+    }
+    path
+}
+
+fn plunge(land: (f64, f64, f64) -> f64, room: Room, launch: Launch, radius: f64) -> Vec<Spot> {
+    let (at, turn, velocity) = (launch.at, launch.turn, launch.velocity)
+    let path: Vec<Spot> = [Spot.of(at, turn)]
+    let is_whole = true
+    while is_whole && path.len() < LONGEST {
+        for _ in 0..SUBSTEPS {
+            if !is_whole { break }
+            velocity.y -= GRAVITY * DT
+            at = at.along(velocity, DT)
+            is_whole = at.y - radius > floor_under(land, room, at, radius) && room.touched(at, radius).is_none()
+        }
+        turn = turning(turn, launch.spin, STEP)
+        path.push(Spot.of(at, turn))
+    }
+    path
+}
+
+const FLOATS_AT: f64 = 8.6
+const DISC_DRAG: f64 = 0.042
+const DISC_CURVE: f64 = 0.35
+const HIGHEST_BANK: f64 = 0.42
+const DISC_OFF_WALL: f64 = 0.35
+const DISC_SKID: f64 = 7.0
+const TURNS_PER_METRE: f64 = 1.9
+
+fn glide(land: (f64, f64, f64) -> f64, room: Room, launch: Launch, radius: f64) -> Vec<Spot> {
+    let (at, velocity) = (launch.at, launch.velocity)
+    let path: Vec<Spot> = [Spot.of(at, launch.turn)]
+    let (is_moving, is_stalled, spin) = (true, false, 0.0f64)
+    while is_moving && path.len() < LONGEST {
+        for _ in 0..SUBSTEPS {
+            if !is_moving { break }
+            let pace = velocity.x.hypot(velocity.z)
+            let lift = if is_stalled { 0.0 } else { people.least(1.04, pace * pace / (FLOATS_AT * FLOATS_AT)) }
+            velocity.y -= GRAVITY * (1.0 - lift) * DT
+            velocity = velocity.times(1.0 - DISC_DRAG * velocity.size() * DT)
+            if !is_stalled { velocity = people.Turn.about(people.UP, DISC_CURVE * (1.0 - lift) * DT * FLOATS_AT / people.most(pace, 2.0)).apply(velocity) }
+            at = at.along(velocity, DT)
+            spin += pace * TURNS_PER_METRE * DT
+            if room.touched(at, radius) is .Some(wall) {
+                let normal = wall.away(at.x, at.z)
+                at = at.along(normal, radius - wall.gap(at.x, at.z))
+                if velocity.dot(normal) < 0.0 { velocity = off(velocity, normal, DISC_OFF_WALL).times(DISC_OFF_WALL) }
+                is_stalled = true
+            }
+            let floor = floor_under(land, room, at, radius)
+            if at.y <= floor {
+                at.y = floor
+                is_stalled = true
+                let speed = velocity.x.hypot(velocity.z)
+                velocity = level(velocity).times(if speed > DISC_SKID * DT { 1.0 - DISC_SKID * DT / speed } else { 0.0 })
+                is_moving = velocity.size() > STANDS_BELOW
+            }
+        }
+        let lean = people.least(HIGHEST_BANK, people.most(0.0, -velocity.y) * 0.12)
+        let way = if velocity.size() > 0.0 { velocity.unit() } else { people.AHEAD }
+        path.push(Spot.of(at, people.Turn.about(way, -lean).times(people.Turn.about(people.UP, spin))))
+    }
+    path
+}
+
+const RISES_FOR: u64 = 150
+
+fn rise(launch: Launch) -> Vec<Spot> {
+    let at = launch.at
+    let path: Vec<Spot> = []
+    for i in 0..RISES_FOR {
+        let seconds = i.to_f64() * STEP
+        let awake = 1.0 - (-seconds / 1.2).exp()
+        let (east, south) = ((seconds * 1.9).sin(), (seconds * 1.4).cos())
+        if i > 0 { at = at.along(v(-0.55 + east * 0.24, 2.3, 0.22 + south * 0.24), awake * STEP) }
+        path.push(Spot.of(at, people.Turn.xyz(south * 0.16 * awake, 0.0, -east * 0.16 * awake).times(launch.turn)))
+    }
+    path
+}
+
+const PLANE_LONGEST: u64 = 158
+const PLANE_TIRES: f64 = 85.0
+const PLANE_TIRES_FOR: f64 = 35.0
+const PLANE_GRAVITY: f64 = 7.0
+const PLANE_LIFT: f64 = PLANE_GRAVITY / (4.2 * 4.2)
+const PLANE_DRAG: f64 = PLANE_LIFT / 9.0
+const PLANE_SLOWEST: f64 = 0.5
+const PLANE_BANK: f64 = 1.1
+const PLANE_OFF_WALL: f64 = 0.12
+const PLANE_SKID: f64 = 5.0
+const NOSE_DROPS: f64 = 0.9
+
+fn soar(land: (f64, f64, f64) -> f64, room: Room, launch: Launch, radius: f64) -> Vec<Spot> {
+    let at = launch.at
+    let curve = (at.x * 5.1 + at.z * 3.7).sin() * 0.3
+    let speed = launch.velocity.size()
+    let yaw = heading(launch.velocity)
+    let climb = (launch.velocity.y / speed).asin()
+    let has_landed = false
+    let path: Vec<Spot> = [Spot.of(at, people.Turn.yxz(-climb, yaw, 0.0))]
+    while path.len() < PLANE_LONGEST && !(has_landed && speed < 0.15) {
+        let lift = PLANE_LIFT * people.held(1.0 - (path.len().to_f64() - PLANE_TIRES) / PLANE_TIRES_FOR, 0.0, 1.0)
+        for _ in 0..SUBSTEPS {
+            if has_landed {
+                climb *= NOSE_DROPS
+                speed = people.most(0.0, speed - PLANE_SKID * DT)
+            } else {
+                climb += (lift * speed * speed - PLANE_GRAVITY * climb.cos()) / speed * DT
+                speed = people.most(PLANE_SLOWEST, speed - (PLANE_GRAVITY * climb.sin() + PLANE_DRAG * speed * speed) * DT)
+                yaw += curve * DT
+            }
+            at = at.along(facing(yaw), if has_landed { speed } else { climb.cos() * speed } * DT)
+            if !has_landed { at.y += climb.sin() * speed * DT }
+            if room.touched(at.along(people.UP, radius), radius) is .Some(wall) {
+                let away = wall.away(at.x, at.z)
+                at = at.along(away, radius)
+                yaw = heading(away)
+                speed *= PLANE_OFF_WALL
+                if !has_landed {
+                    climb = -UP
+                    speed = people.most(PLANE_SLOWEST, speed)
+                }
+            }
+            let floor = floor_under(land, room, at, radius)
+            if has_landed || at.y <= floor {
+                if !has_landed {
+                    speed *= climb.cos().abs()
+                    climb = climb.sin().atan2(climb.cos())
+                }
+                has_landed = true
+                at.y = floor
+            }
+        }
+        path.push(Spot.of(at, people.Turn.yxz(-climb, yaw, if has_landed { 0.0 } else { -curve * PLANE_BANK })))
+    }
+    path.push(Spot.of(at, people.Turn.yxz(0.0, yaw, 0.0)))
+    path
+}
+
+const TUMBLE_SUBSTEPS: u64 = 6
+const TUMBLE_DT: f64 = STEP / 6.0
+const TUMBLE_LONGEST: u64 = 120
+const TUMBLE_SETTLES: f64 = 0.7
+const PUSH_OUT: f64 = 0.4
+const DEEPEST: f64 = 0.25
+const TIRING: f64 = 1.4
+const TOUCH: f64 = 0.03
+const CELL: f64 = 0.08
+
+@derive(Copy) struct Tumbling { at: people.V3, turn: people.Turn, velocity: people.V3, spin: people.V3 }
+
+fn Tumbling.turned_by(now: Tumbling, lightness: people.V3, arm: people.V3, push: people.V3) -> people.V3 {
+    let own = now.turn.back().apply(arm.cross(push))
+    now.turn.apply(v(own.x * lightness.x, own.y * lightness.y, own.z * lightness.z))
+}
+
+fn Tumbling.gives(now: Tumbling, lightness: people.V3, arm: people.V3, way: people.V3) -> f64 { 1.0 + now.turned_by(lightness, arm, way).cross(arm).dot(way) }
+
+fn Tumbling.hit(mut now: Tumbling, lightness: people.V3, arm: people.V3, push: people.V3) {
+    now.spin = now.spin.plus(now.turned_by(lightness, arm, push))
+    now.velocity = now.velocity.plus(push)
+}
+
+fn Tumbling.strike(mut now: Tumbling, lightness: people.V3, arm: people.V3, normal: people.V3, bounce: f64, friction: f64) {
+    let speed = now.spin.cross(arm).plus(now.velocity)
+    let into = speed.dot(normal)
+    if into >= 0.0 { return }
+    let aside = speed.along(normal, -into)
+    let slide = aside.size()
+    let force = -into * if into < -TUMBLE_SETTLES { 1.0 + bounce } else { 1.0 } / now.gives(lightness, arm, normal)
+    now.hit(lightness, arm, normal.times(force))
+    if slide > 0.001 {
+        let back = aside.times(-1.0 / slide)
+        now.hit(lightness, arm, back.times(people.least(friction * force, slide / now.gives(lightness, arm, back))))
+    }
+}
+
+fn tumble(land: (f64, f64, f64) -> f64, room: Room, launch: Launch, body: Rigid) -> Vec<Spot> {
+    let (w, h, d) = (body.size.x * body.size.x, body.size.y * body.size.y, body.size.z * body.size.z)
+    let lightness = v(12.0 / (h + d), 12.0 / (w + d), 12.0 / (w + h))
+    let points = [corner.minus(body.centre) for corner in body.corners]
+    let now = Tumbling { at: launch.at.plus(launch.turn.apply(body.centre)), turn: launch.turn, velocity: launch.velocity, spin: launch.spin }
+    let reach = body.size.size() + CLOSE_UNTIL
+    let path: Vec<Spot> = [Spot.of(launch.at, launch.turn)]
+    while path.len() < TUMBLE_LONGEST {
+        let close = room.near(now.at.x, now.at.z, reach)
+        let has_touched = false
+        for _ in 0..TUMBLE_SUBSTEPS {
+            now.velocity.y -= GRAVITY * TUMBLE_DT
+            now.at = now.at.along(now.velocity, TUMBLE_DT)
+            now.turn = turning(now.turn, now.spin, TUMBLE_DT)
+            let (deepest, is_touching) = (0.0f64, false)
+            for point in points {
+                let arm = now.turn.apply(point)
+                let corner = now.at.plus(arm)
+                let ground = land((corner.x / CELL + 0.5).floor() * CELL, (corner.z / CELL + 0.5).floor() * CELL, corner.y)
+                let depth = people.most(ground, close.shelf(corner.x, corner.z, corner.y + DEEPEST)) - corner.y
+                if depth > -TOUCH / 10.0 {
+                    is_touching = true
+                    deepest = people.most(deepest, people.least(DEEPEST, depth))
+                    now.strike(lightness, arm, people.UP, body.bounce, body.friction)
+                } else if close.touched(corner, TOUCH) is .Some(wall) {
+                    let normal = wall.away(corner.x, corner.z)
+                    now.strike(lightness, arm, normal, body.bounce, body.friction)
+                    now.at = now.at.along(normal, (TOUCH - wall.gap(corner.x, corner.z)) * PUSH_OUT)
+                }
+            }
+            now.at.y += deepest * PUSH_OUT
+            if is_touching {
+                now.spin = now.spin.times(1.0 - TIRING * TUMBLE_DT)
+                has_touched = true
+            }
+        }
+        path.push(Spot.of(now.at.minus(now.turn.apply(body.centre)), now.turn))
+        if has_touched && now.velocity.size() < 0.25 && now.spin.size() < 0.7 { break }
+    }
+    path
+}
+
+const SETTLING_STEPS: u64 = 7
+
+fn angle_between(a: people.Turn, b: people.Turn) -> f64 { 2.0 * people.least(1.0, (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs()).acos() }
+
+pub fn Kind.nearest_rest(kind: Kind, turn: people.Turn) -> Rest {
+    let yaw = heading(turn.apply(people.AHEAD))
+    let best = kind.fallen[0]
+    let least = TAU
+    for rest in kind.fallen {
+        let off = angle_between(turn, people.Turn.yxz(0.0, yaw, rest.roll))
+        if off < least {
+            least = off
+            best = rest.clone()
+        }
+    }
+    best
+}
+
+fn Kind.lies_still(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, move path: Vec<Spot>) -> Vec<Spot> {
+    let last = path[path.len() - 1]
+    let rest = kind.nearest_rest(last.turn)
+    let wish = Stand { x: last.at.x, y: last.at.y + DEEPEST, z: last.at.z, yaw: last.yaw() }
+    let end = kind.finds_spot(land, room, rest, wish) ?? rest.on(Stand { y: land(wish.x, wish.z, wish.y), ..wish })
+    for i in 1..=SETTLING_STEPS {
+        let share = i.to_f64() / SETTLING_STEPS.to_f64()
+        let spot = last.toward(end, share * share)
+        path.push(Spot.of(spot.at, spot.turn))
+    }
+    path
+}

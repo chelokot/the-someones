@@ -1,0 +1,287 @@
+namespace cellar
+
+const CARTON: u32 = 0xc49a68
+const KRAFT: u32 = 0xb78a5a
+const PARCEL_TAPE: u32 = 0xdcc08e
+const INK: u32 = 0x3a3430
+const PLASTIC: u32 = 0x2e3238
+const KEYCAP: u32 = 0xe4e0d4
+const TERRACOTTA: u32 = 0xc8794f
+const TIN_BLUE: u32 = 0x35507a
+const POT_LEAVES: [u32; 3] = carving.LEAVES
+const CRATE: (f64, f64, f64) = (0.42, 0.32, 0.27)
+const CRATE_WALL: f64 = 0.014
+const CRATE_CELLS: (u64, u64) = (4, 3)
+
+struct Story { word: str, was: str = "", crushed: f64 = 0.0, is_gnawed: bool = false, is_sealed: bool = false }
+
+fn crushed_corner(wide: f64, x0: f64, y0: f64, y1: f64, crushed: f64) -> Vec<(f64, f64)> {
+    let x1 = wide / 2.0
+    let outline: Vec<(f64, f64)> = [(x0, y0)]
+    if crushed > 0.0 { outline.append_copy([(x1 - crushed, y0), (x1 - crushed * 0.72, y0 + crushed * 0.5), (x1 - crushed * 0.3, y0 + crushed * 0.45), (x1, y0 + crushed * 0.95)]) } else { outline.push((x1, y0)) }
+    outline.append_copy([(x1, y1), (x0, y1)])
+    outline
+}
+
+fn hand_hole(i: u64) -> (f64, f64) {
+    let (x, y) = ((share(i, 14) * TAU).cos(), (share(i, 14) * TAU).sin())
+    (x * 0.013, y * 0.017 + if y > 0.0 { 0.024 } else if y < 0.0 { -0.024 } else { 0.0 })
+}
+
+fn mouse_hole(mut a: carving.Carver, w: f64, front: f64, edge: u32) {
+    let hole = [((share(i, 14) * PI).cos() * (0.031 + (i % 2).to_f64() * 0.0035), (share(i, 14) * PI).sin() * (0.043 + (i % 2).to_f64() * 0.004)) for i in 0..15u64]
+    a.plate([(x * 1.14, y * 1.1) for (x, y) in hole], 0.001, (-w * 0.34, front + 0.0004, 0.002), edge, turn: FACING)
+    a.plate(hole, 0.0018, (-w * 0.34, front + 0.0002, 0.002), 0x1d1512, turn: FACING)
+    for side in SIDES { a.ball(0.0032, (-w * 0.34 + side * 0.0075, front - 0.0022, 0.023), 0xf6e9b8, 1) }
+    for _ in 0..6u64 { a.box((0.007, 0.005, 0.002), (-w * 0.34 + (a.random() - 0.4) * 0.09, front - 0.012 - a.random() * 0.02, 0.0015), edge, turn: (0.0, 0.0, a.random() * 3.0)) }
+}
+
+fn carton_marks(mut a: carving.Carver, size: (f64, f64, f64), story: Story, edge: u32, dark: u32) {
+    let (w, d, h) = size
+    let (front, marker) = (-d / 2.0, 0.0021f64)
+    for side in SIDES { a.at((side * (w / 2.0 + 0.0006), 0.01, h * 0.74), (0.0, side * UP, 0.0)) { mut a => a.plate([hand_hole(i) for i in 0..14u64], 0.001, FLAT, dark) } }
+    if story.is_sealed { a.box((0.05, d + 0.002, 0.0014), (0.002, 0.0, h + 0.002), PARCEL_TAPE) }
+    let end = h * 0.24
+    a.at((0.002, front - 0.0012, h + 0.002), (0.0, if story.is_sealed { 0.0 } else { 0.1 }, 0.0)) { mut a =>
+        a.box((0.05, 0.0014, end), (0.0, 0.0, -end / 2.0), PARCEL_TAPE)
+        for i in 0..8u64 {
+            let long = (i % 2).to_f64()
+            a.box((0.0063, 0.0014, 0.004 + long * 0.005), (-0.0219 + i.to_f64() * 0.00625, 0.0, -end - 0.002 - long * 0.0025), PARCEL_TAPE)
+        }
+        for x in SIDES { a.box((0.0014, 0.002, end), (x * 0.0243, -0.0004, -end / 2.0), darker(PARCEL_TAPE, 0.16)) }
+    }
+    let tall = 0.052f64.min(w * 0.62 / (story.word.len().to_f64() * 0.78))
+    a.write(story.word, tall, (-w * 0.06, front - 0.001, h * if story.was == "" { 0.46f64 } else { 0.32 }), INK, (0.0, -0.05, 0.0), marker)
+    if story.was != "" {
+        a.write(story.was, tall * 0.8, (-w * 0.05, front - 0.001, h * 0.59), INK, (0.0, 0.03, 0.0), marker)
+        for lean in [0.04f64, -0.07] { a.box((story.was.len().to_f64() * tall * 0.7, 0.002, 0.005), (-w * 0.05, front - 0.0024, h * 0.59), 0xa8433a, turn: (0.0, lean, 0.0)) }
+    }
+    for x in [0.33f64, 0.41] {
+        let across = w * x - story.crushed * 1.4
+        a.box((0.006, 0.0012, 0.034), (across, front - 0.0008, h * 0.2), INK)
+        for side in SIDES { a.box((0.005, 0.0012, 0.018), (across + side * 0.0055, front - 0.0008, h * 0.2 + 0.013), INK, turn: (0.0, side * -0.75, 0.0)) }
+    }
+    if story.is_gnawed { mouse_hole(mut a, w, front, edge) }
+}
+
+fn carton(mut a: carving.Carver, size: (f64, f64, f64), at: (f64, f64, f64), turn: f64, story: Story, color: u32 = CARTON) {
+    let (w, d, h) = size
+    let (front, edge, open) = (-d / 2.0, paler(color, 0.2), if story.is_sealed { 0.0f64 } else { 1.0 })
+    standing(mut a, at, turn) { mut a =>
+        a.plate(crushed_corner(w, -w / 2.0, front, d / 2.0, story.crushed), h - 0.005, FLAT, color, bevel: 0.004, foot: .Some(darker(color, 0.16)))
+        a.plate(crushed_corner(w - 0.004, 0.002, front + 0.002, d / 2.0 - 0.002, story.crushed), 0.005, (0.0, 0.0, h - 0.005), edge, bevel: 0.001, turn: (0.0, -0.03 * open, 0.0))
+        a.box((w / 2.0 - 0.004, d - 0.004, 0.005), (-w / 4.0, 0.0, h - 0.0025 + 0.004 * open), edge, bevel: 0.001, turn: (0.0, 0.045 * open, 0.0))
+        a.close_up { mut a => carton_marks(mut a, size, story, edge, darker(color, 0.5)) }
+    }
+}
+
+fn sewing_tin(mut a: carving.Carver, at: (f64, f64, f64)) {
+    standing(mut a, at, 0.25) { mut a =>
+        a.turned([(0.104, 0.0), (0.108, 0.003), (0.108, 0.062)], FLAT, TIN_BLUE, 28)
+        a.turned([(0.1095, 0.012), (0.1095, 0.05)], FLAT, 0xe9e2d0, 28)
+        a.turned([(0.1085, 0.058), (0.1125, 0.059), (0.1125, 0.081), (0.108, 0.0855), (0.1, 0.0865), (0.097, 0.0845), (0.086, 0.0845), (0.082, 0.0865), (0.0, 0.088)], FLAT, TIN_BLUE, 28, smooth: .Some(40.0))
+        a.close_up { mut a =>
+            for i in 0..18u64 { a.at((0.0, 0.0, 0.031), (0.0, 0.0, share(i, 18) * TAU)) { mut a => a.box((0.013, 0.001, 0.013), (0.0, -0.1098, 0.0), if i % 2 == 1 { TIN_BLUE } else { 0xb8443f }, turn: (0.0, UP / 2.0, 0.0)) } }
+            a.turned([(0.074, 0.0868), (0.072, 0.0882), (0.068, 0.0882), (0.066, 0.0874)], FLAT, BRASS, 24)
+            a.at((0.0, 0.0, 0.034), (0.0, 0.0, 0.1)) { mut a =>
+                a.box((0.09, 0.002, 0.036), (0.0, -0.1115, 0.0), PARCEL_TAPE, turn: (0.0, 0.05, 0.0))
+                a.write("BUTTONS", 0.014, (0.0, -0.1132, 0.0), INK, (0.0, 0.05, 0.0), 0.0011)
+            }
+            wire(mut a, [(0.06, -0.09, 0.0855), (0.075, -0.108, 0.082), (0.07, -0.116, 0.05), (0.086, -0.118, 0.018), (0.075, -0.135, 0.002), (0.05, -0.15, 0.002)], 0.0013, 0xc8463c)
+        }
+    }
+}
+
+fn paint_tin(mut a: carving.Carver, at: (f64, f64, f64), size: f64, paint: u32, turn: f64) {
+    let (r, h) = (0.1 * size, 0.2 * size)
+    standing(mut a, at, turn) { mut a =>
+        a.turned([(r * 0.96, 0.0), (r * 1.03, 0.002), (r * 1.03, 0.007), (r, 0.01), (r, h - 0.011), (r * 1.035, h - 0.008), (r * 1.035, h - 0.001), (r * 0.93, h), (r * 0.92, h - 0.008), (r * 0.8, h - 0.008), (r * 0.79, h - 0.003), (0.0, h - 0.003)], FLAT, STEEL, 18, smooth: .Some(50.0))
+        a.turned([(r * 1.012, h * 0.17), (r * 1.012, h * 0.78)], FLAT, CREAM, 18)
+        a.turned([(r * 1.02, h * 0.3), (r * 1.02, h * 0.56)], FLAT, paint, 18)
+        a.close_up { mut a =>
+            for (angle, wide, long) in [(-1.75f64, 0.011f64, 0.3f64), (-1.6, 0.008, 0.52), (-1.42, 0.012, 0.2)] {
+                let foot = h - h * long
+                a.tube([on_circle(angle, r * 0.9, h + 0.001), on_circle(angle, r * 1.04, h - 0.004), on_circle(angle, r * 1.03, foot)], wide * size * 0.5, paint, 5)
+                a.ball(wide * size * 0.68, on_circle(angle, r * 1.03, foot), paint, 1)
+            }
+            for side in SIDES { a.turned([(0.011, 0.0), (0.011, 0.004), (0.004, 0.007), (0.0, 0.007)], (side * r, 0.0, h * 0.84), STEEL, 10, turn: (0.0, side * UP, 0.0)) }
+            a.tube([((share(i, 10) * PI).cos() * (r + 0.006), -(share(i, 10) * PI).sin() * (r + 0.007), h * 0.84 - (share(i, 10) * PI).sin() * h * 0.52) for i in 0..11u64], 0.0022, STEEL, 4)
+        }
+    }
+}
+
+fn monitor(mut a: carving.Carver, at: (f64, f64, f64), turn: f64, note: [str]) {
+    standing(mut a, at, turn) { mut a =>
+        a.box((0.21, 0.16, 0.012), (0.0, 0.012, 0.006), PLASTIC, bevel: 0.005)
+        a.box((0.05, 0.03, 0.17), (0.0, 0.034, 0.09), PLASTIC, bevel: 0.01)
+        a.at((0.0, 0.0, 0.255), (0.06, 0.0, 0.0)) { mut a =>
+            a.box((0.47, 0.022, 0.295), FLAT, PLASTIC, bevel: 0.008)
+            a.box((0.34, 0.03, 0.2), (0.0, 0.022, -0.005), paler(PLASTIC, 0.08), bevel: 0.014)
+            a.box((0.436, 0.002, 0.25), (0.0, -0.0112, 0.011), 0x141a22)
+            a.close_up { mut a =>
+                a.box((0.436, 0.001, 0.05), (0.0, -0.0124, 0.09), 0x39495a, turn: (0.0, 0.32, 0.0))
+                for i in 0..4u64 { a.box((0.012, 0.004, 0.005), (0.14 + i.to_f64() * 0.018, -0.0118, -0.133), 0x596069, bevel: 0.001) }
+                a.box((0.09, 0.0012, 0.07), (-0.135, -0.0136, 0.064), 0xf2d765, turn: (0.0, -0.09, 0.0))
+                for i in 0..note.len() { a.write(note[i], 0.018, (-0.135, -0.0148, 0.074 - i.to_f64() * 0.024), INK, (0.0, -0.09, 0.0), 0.0012) }
+            }
+        }
+    }
+}
+
+fn binder(mut a: carving.Carver, at: (f64, f64, f64), color: u32, lean: f64, print: str) {
+    a.at(at, (0.0, lean, 0.0)) { mut a =>
+        a.box((0.066, 0.004, 0.31), (0.0, -0.139, 0.155), color, bevel: 0.0015)
+        for side in SIDES { a.box((0.004, 0.28, 0.31), (side * 0.031, 0.0, 0.155), color, bevel: 0.0015) }
+        a.box((0.05, 0.262, 0.29), (0.0, 0.004, 0.152), 0xf1ecdd)
+        a.close_up { mut a =>
+            for x in [-0.014f64, 0.004, 0.017] { a.box((0.001, 0.263, 0.291), (x, 0.004, 0.1525), 0xcfc8b6) }
+            a.box((0.042, 0.0015, 0.12), (0.0, -0.1415, 0.2), CREAM)
+            a.write(print, 0.02, (0.0, -0.1425, 0.2), INK, (0.0, UP, 0.0), 0.0011)
+            a.ring(0.011, 0.0028, (0.0, -0.141, 0.062), STEEL, 14, 5, FACING)
+            a.turned([(0.0085, 0.0), (0.0085, 0.001), (0.0, 0.001)], (0.0, -0.141, 0.062), darker(color, 0.7), 12, turn: FACING)
+        }
+    }
+}
+
+fn keyboard(mut a: carving.Carver, at: (f64, f64, f64), turn: f64, is_buried: bool) {
+    standing(mut a, at, turn) { mut a =>
+        a.box((0.43, 0.145, 0.02), (0.0, 0.0, 0.012), darker(KEYCAP, 0.12), bevel: 0.006)
+        a.box((0.405, 0.122, 0.002), (0.0, 0.0, 0.0225), PLASTIC)
+        if !is_buried { a.close_up { mut a =>
+            for row in 0..5u64 {
+                let keys: Vec<f64> = if row == 4 { [0.03, 0.03, 0.16, 0.03, 0.03] } else { [0.0195 for _ in 0..13u64] }
+                let room: f64 = 0.386
+                for key in keys { room -= key }
+                let from: f64 = -0.193
+                for key in keys {
+                    a.box((key, 0.019, 0.009), (from + key / 2.0, 0.047 - row.to_f64() * 0.0235, 0.027), if row == 0 && from < -0.19 { 0xc8463c } else { KEYCAP }, taper: 0.82)
+                    from += key + room / (keys.len() - 1).to_f64()
+                }
+            }
+            wire(mut a, [(0.12, 0.07, 0.012), (0.13, 0.1, 0.012), (0.02, 0.112, 0.01), (-0.1, 0.1, 0.012), (-0.03, 0.09, 0.014)], 0.0032, PLASTIC)
+        } }
+    }
+}
+
+fn potted_plant(mut a: carving.Carver, at: (f64, f64, f64)) {
+    standing(mut a, at, 0.0) { mut a =>
+        a.turned([(0.068, 0.0), (0.098, 0.14), (0.112, 0.142), (0.117, 0.186), (0.113, 0.19), (0.103, 0.188), (0.099, 0.165), (0.0, 0.17)], FLAT, TERRACOTTA, 24, smooth: .Some(40.0), foot: .Some(darker(TERRACOTTA, 0.2)))
+        a.turned([(0.101, 0.166), (0.06, 0.176), (0.0, 0.178)], FLAT, 0x4a3528, 16)
+        for i in 0..13u64 {
+            let turn = i.to_f64() * 2.4
+            a.leaf(0.2 + (i % 3).to_f64() * 0.04, 0.06, on_circle(turn, 0.02, 0.17), (0.28 + share(i, 13) * 0.95, 0.0, turn), a.any(POT_LEAVES), paler(POT_LEAVES[1], 0.12), 0.0)
+        }
+        a.close_up { mut a => a.box((0.034, 0.002, 0.07), (0.05, -0.05, 0.2), CREAM, turn: (0.15, 0.1, 0.0)) }
+    }
+}
+
+fn toolbox(mut a: carving.Carver, at: (f64, f64, f64), turn: f64, color: u32) {
+    let dark = darker(color, 0.3)
+    standing(mut a, at, turn) { mut a =>
+        a.box((0.46, 0.22, 0.135), (0.0, 0.0, 0.0675), color, bevel: 0.008, foot: .Some(dark))
+        a.box((0.452, 0.212, 0.006), (0.0, 0.0, 0.137), dark)
+        a.box((0.468, 0.228, 0.05), (0.0, 0.0, 0.165), paler(color, 0.12), bevel: 0.012)
+        a.box((0.3, 0.1, 0.012), (0.0, 0.0, 0.194), color, bevel: 0.005)
+        for side in SIDES {
+            a.box((0.036, 0.005, 0.05), (side * 0.14, -0.1145, 0.142), STEEL, bevel: 0.002)
+            a.ring(0.011, 0.0025, (side * 0.14, -0.118, 0.128), STEEL, 10, 5, FACING)
+            a.box((0.018, 0.026, 0.05), (side * 0.105, 0.0, 0.215), STEEL, bevel: 0.004)
+            for y in SIDES { a.turned([(0.016, 0.0), (0.016, 0.004), (0.0, 0.007)], (side * 0.19, y * 0.075, 0.189), STEEL, 10) }
+        }
+        a.at((-0.13, 0.0, 0.243), (0.0, UP, 0.0)) { mut a => a.turned([(0.0, 0.0), (0.012, 0.0), (0.012, 0.02), (0.016, 0.04), (0.0165, 0.13), (0.0165, 0.22), (0.012, 0.24), (0.012, 0.26), (0.0, 0.26)], FLAT, PLASTIC, 14) }
+        a.close_up { mut a =>
+            a.box((0.09, 0.0015, 0.04), (0.0, -0.1108, 0.075), CREAM)
+            a.write("MOLE", 0.018, (0.0, -0.1122, 0.075), INK, FLAT, 0.0011)
+        }
+    }
+}
+
+fn bucket(mut a: carving.Carver, at: (f64, f64, f64)) {
+    let color: u32 = 0x4a78a0
+    standing(mut a, at, 0.3) { mut a =>
+        a.turned([(0.105, 0.0), (0.112, 0.004), (0.146, 0.238), (0.156, 0.24), (0.158, 0.254), (0.152, 0.258), (0.142, 0.254), (0.118, 0.06), (0.0, 0.058)], FLAT, color, 28, smooth: .Some(40.0), foot: .Some(darker(color, 0.2)))
+        a.tube([((share(i, 12) * PI).cos() * 0.158, -(share(i, 12) * PI).sin() * 0.156, 0.236 - (share(i, 12) * PI).sin() * 0.07) for i in 0..13u64], 0.003, STEEL, 5)
+        a.turned([(0.0, 0.0), (0.01, 0.0), (0.012, 0.012), (0.012, 0.078), (0.01, 0.09), (0.0, 0.09)], (-0.045, -0.156, 0.166), CREAM, 10, turn: (0.0, UP, 0.0))
+        a.at((0.03, 0.02, 0.2), (0.34, 0.5, 0.0)) { mut a =>
+            a.box((0.02, 0.012, 0.17), (0.0, 0.0, 0.075), 0xc99a5a, bevel: 0.005)
+            a.box((0.056, 0.016, 0.034), (0.0, 0.0, -0.02), STEEL, bevel: 0.003)
+            a.box((0.054, 0.013, 0.05), (0.0, 0.0, -0.058), 0x3d3128, bevel: 0.002)
+        }
+        a.ball(0.075, (-0.05, 0.03, 0.238), 0xe5dccb, 2, rough: .Some(0.3), stretch: (1.1, 0.8, 0.5))
+    }
+}
+
+fn cable_coil(mut a: carving.Carver, at: (f64, f64, f64), color: u32) {
+    standing(mut a, at, 0.5) { mut a =>
+        let path = [((share(i, 20) * TAU).cos() * (0.118 + (i % 5).to_f64() * 0.0022), (share(i, 20) * TAU).sin() * (0.118 + (i % 7).to_f64() * 0.0015), 0.011 + i.to_f64() * 0.0011) for i in 0..64u64]
+        path.append_copy([(0.15, 0.05, 0.075), (0.165, 0.1, 0.03)])
+        a.tube(path, 0.0105, color, 6)
+        for turn in [0.4f64, 2.6] { a.at(on_circle(turn, 0.12, 0.05), (UP, 0.0, turn)) { mut a => a.ring(0.047, 0.004, FLAT, CREAM, 14, 5) } }
+        a.at((0.165, 0.1, 0.03), (0.0, 0.0, 0.35)) { mut a =>
+            a.box((0.036, 0.05, 0.03), (0.0, 0.022, -0.008), PLASTIC, bevel: 0.008)
+            for side in SIDES { a.cylinder(0.003, 0.022, (side * 0.01, 0.045, -0.008), BRASS, 6, turn: (-UP, 0.0, 0.0)) }
+        }
+    }
+}
+
+fn wallpaper(mut a: carving.Carver, at: (f64, f64, f64), long: f64, color: u32) {
+    let radius: f64 = 0.036
+    a.at(at, (0.0, UP, 0.0)) { mut a =>
+        a.turned([(radius * 0.3, 0.02), (radius * 0.32, 0.0), (radius, 0.0), (radius, long), (radius * 0.32, long), (radius * 0.3, long - 0.02)], FLAT, color, 18, smooth: .Some(35.0))
+        for part in [0.55f64, 0.8] { a.ring(radius * part, 0.0009, (0.0, 0.0, long + 0.0006), darker(color, 0.4), 14, 3) }
+        a.turned([(radius * 1.03, long * 0.46), (radius * 1.03, long * 0.54)], FLAT, 0xc8463c, 18)
+        a.box((radius * 1.1, 0.003, long), (radius * 0.5, -radius * 0.99, long / 2.0), paler(color, 0.15))
+    }
+}
+
+fn bottle_crate(mut a: carving.Carver, at: (f64, f64, f64), turn: f64, color: u32, is_buried: bool) {
+    let ((w, d, h), wall) = (CRATE, CRATE_WALL)
+    let (dark, rim) = (darker(color, 0.28), paler(color, 0.12))
+    standing(mut a, at, turn) { mut a =>
+        a.box((w, d, 0.014), (0.0, 0.0, 0.008), dark, bevel: 0.003)
+        for side in SIDES {
+            let (y, x) = (side * (d / 2.0 - wall / 2.0), side * (w / 2.0 - wall / 2.0))
+            a.box((w, wall, 0.15), (0.0, y, 0.085), color, bevel: 0.003)
+            a.box((w + 0.012, wall + 0.008, 0.032), (0.0, y, h - 0.016), rim, bevel: 0.005)
+            for post in [-0.5f64, -0.17, 0.17, 0.5] { a.box((0.03, wall, 0.08), (post * (w - 0.03), y, 0.2), color, bevel: 0.002) }
+            for z in [0.03f64, 0.142] { a.box((w - 0.05, 0.005, 0.008), (0.0, y + side * (wall / 2.0 + 0.001), z), rim, bevel: 0.002) }
+            a.box((wall, d - wall * 2.0, 0.17), (x, 0.0, 0.095), color, bevel: 0.003)
+            a.box((wall + 0.008, d - 0.01, 0.034), (x, 0.0, h - 0.017), rim, bevel: 0.005)
+            for post in SIDES { a.box((wall, 0.085, 0.07), (x, post * (d / 2.0 - 0.055), 0.21), color, bevel: 0.002) }
+        }
+        a.close_up { mut a => a.write("MOLE BREW", 0.034, (0.0, -d / 2.0 - 0.0015, 0.086), CREAM, FLAT, 0.0022) }
+        if !is_buried {
+            for i in 1..CRATE_CELLS.0 { a.box((0.004, d - wall * 2.0, 0.13), ((share(i, CRATE_CELLS.0) - 0.5) * (w - wall * 2.0), 0.0, 0.08), dark) }
+            for i in 1..CRATE_CELLS.1 { a.box((w - wall * 2.0, 0.004, 0.13), (0.0, (share(i, CRATE_CELLS.1) - 0.5) * (d - wall * 2.0), 0.08), dark) }
+        }
+    }
+}
+
+fn cell_of(crate: (f64, f64, f64), turn: f64, i: u64) -> (f64, f64, f64) {
+    let (x, y) = (((i % CRATE_CELLS.0).to_f64() - 1.5) * (CRATE.0 - CRATE_WALL * 2.0) / CRATE_CELLS.0.to_f64(), ((i / CRATE_CELLS.0).to_f64() - 1.0) * (CRATE.1 - CRATE_WALL * 2.0) / CRATE_CELLS.1.to_f64())
+    (crate.0 + x * turn.cos() - y * turn.sin(), crate.1 + x * turn.sin() + y * turn.cos(), crate.2 + 0.016)
+}
+
+fn stacking_chair(mut a: carving.Carver, at: (f64, f64, f64), turn: f64, cloth: u32) {
+    let seam = darker(cloth, 0.3)
+    standing(mut a, at, turn) { mut a =>
+        for side in SIDES {
+            wire(mut a, [(side * 0.235, -0.235, 0.012), (side * 0.222, -0.222, 0.26), (side * 0.212, -0.205, 0.41), (side * 0.208, -0.12, 0.436), (side * 0.206, 0.06, 0.434), (side * 0.205, 0.17, 0.45), (side * 0.2, 0.218, 0.56), (side * 0.196, 0.262, 0.86)], 0.011, STEEL)
+            wire(mut a, [(side * 0.206, 0.09, 0.432), (side * 0.216, 0.16, 0.33), (side * 0.236, 0.262, 0.012)], 0.011, STEEL)
+            for y in [-0.235f64, 0.262] { a.turned([(0.0165, 0.0), (0.0175, 0.004), (0.0165, 0.034), (0.012, 0.036)], (side * 0.236, y, 0.0), IRON, 12) }
+            a.turned([(0.013, 0.0), (0.013, 0.012), (0.0, 0.016)], (side * 0.196, 0.261, 0.855), IRON, 12, turn: (-0.13, 0.0, 0.0))
+            for z in [0.66f64, 0.78] { a.turned([(0.009, 0.0), (0.008, 0.004), (0.0, 0.005)], (side * 0.165, 0.206 + (z - 0.6) * 0.14, z), STEEL, 10, turn: FACING) }
+        }
+        a.box((0.4, 0.018, 0.018), (0.0, -0.13, 0.428), STEEL, bevel: 0.004)
+        a.box((0.42, 0.41, 0.012), (0.0, -0.012, 0.45), WALNUT, bevel: 0.005)
+        a.box((0.418, 0.408, 0.042), (0.0, -0.012, 0.472), cloth, bevel: 0.019)
+        for y in [-0.19f64, 0.166] { a.box((0.36, 0.004, 0.002), (0.0, y, 0.4935), seam) }
+        for x in SIDES { a.box((0.004, 0.36, 0.002), (x * 0.18, -0.012, 0.4935), seam) }
+        a.at((0.0, 0.236, 0.72), (-0.13, 0.0, 0.0)) { mut a =>
+            a.box((0.41, 0.012, 0.26), (0.0, 0.008, 0.0), WALNUT, bevel: 0.005)
+            a.box((0.406, 0.036, 0.25), (0.0, -0.014, 0.0), cloth, bevel: 0.016)
+            for z in [-0.1f64, 0.1] { a.box((0.36, 0.002, 0.004), (0.0, -0.0325, z), seam) }
+            for x in SIDES { a.box((0.004, 0.002, 0.2), (x * 0.18, -0.0325, 0.0), seam) }
+        }
+    }
+}

@@ -81,14 +81,20 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, image.
         glass.resizes(shelves, frame, w.width, w.height)
         let letters = std.sys.Fs.read(w.letters)?
         let started = std.sys.Clock.now()
+        let settled = started
         let post = glass.letterbox()
         defer std.sync.Shared.release_mutex(move post)
         provide { glass.Letterbox(post), glass.Glass(shelves) } {
             let game = client.Client.open(letters, "Eye")
+            game.hears(.Steady)
             let now = 0.0
             game.hears(.Size { width: w.width.to_f64(), height: w.height.to_f64(), sharpness: 1.0 })
             game.hears(.Past { text: "${w.seed} 0 ${w.clock}\n${w.clock} 0 come Eye" })
             for i in 0..w.events.len() + 1 {
+                if i == w.events.len() {
+                    glass.times(shelves)
+                    settled = std.sys.Clock.now()
+                }
                 for _ in 0..if i == 0 || i == w.events.len() { WARM_UP } else { 2 } {
                     now = now + FRAME_MS
                     game.hears(.Clock { at_ms: w.clock.to_f64() + now })
@@ -98,9 +104,12 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, image.
                 if i < w.events.len() { game.hears(event_of(w.events[i])?) }
             }
         }
+        let thought_us = (std.sys.Clock.now() - settled) / 1000 / WARM_UP
+        let parts = std.text.join(["${lap.part} ${lap.spent / 1000 / WARM_UP} us, ${lap.corners / 3000 / WARM_UP}k triangles" for lap in glass.timings(shelves)], "\n")
+        let frame_us = (std.sys.Clock.now() - settled) / 1000 / WARM_UP
         let pixels = glass.photographs(w.width, w.height)
         std.sys.Fs.write(w.out, image.png_encode(image.Image { w: w.width, h: w.height, pixels })?)?
-        std.sys.Stdio.eprintln("${w.out} in ${(std.sys.Clock.now() - started) / 1000000} ms")
+        std.sys.Stdio.eprintln("${w.out} in ${(std.sys.Clock.now() - started) / 1000000} ms, $frame_us us a frame, $thought_us before the card\non the card:\n$parts")
         0
     }
 }

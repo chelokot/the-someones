@@ -1,0 +1,144 @@
+namespace food
+
+pub const FULL_PIE: u64 = 4
+pub const HUGE_PIE: u64 = 9
+pub const FLIGHT: u64 = 1150
+const EARLY: u64 = 240
+const LATE: u64 = 200
+const CLEAN: i64 = 85
+const HOLDS_TOPPINGS: u64 = 2
+const CHARCOAL: u64 = 900000
+const MILLION: i64 = 1000000
+const BAKES_FOR: i64 = 12000
+const EDGE_HEAT: [i64; 8] = [0, 707107, MILLION, 707107, 0, -707107, -MILLION, -707107]
+
+@derive(Copy, Eq, Show) pub enum Topping { Sauce, Cheese, Salami, Mushrooms, Olives, Basil }
+
+@derive(Copy, Eq, Show) pub enum Phase { Dough, Air, Oven, Board }
+
+@derive(Copy, Eq, Show) pub enum Move { Throw, Catch, Top(Topping), Bake, Turn, TakeOut, Eat, StartAgain }
+
+@derive(Eq, Show) pub struct Pie {
+    pub phase: Phase
+    pub size: u64
+    pub toppings: Vec<Topping>
+    pub baked: u64
+    pub uneven: i64
+    pub is_turned: bool
+    pub eaten: u64
+    pub since: u64
+}
+
+pub fn Pie.ball(now: u64) -> Pie { Pie { phase: .Dough, size: 0, toppings: [], baked: 0, uneven: 0, is_turned: false, eaten: 0, since: now } }
+
+pub fn Pie.reaches(mut pie: Pie, now: u64) {
+    let passed = now - pie.since
+    match pie.phase {
+        .Air => if passed > FLIGHT + LATE {
+            pie.phase = .Dough
+            pie.size = if pie.size > FULL_PIE || pie.size == 0 { 0 } else { pie.size - 1 }
+            pie.since += FLIGHT + LATE
+        },
+        .Oven => {
+            let inside = std.num.min(passed, CHARCOAL - pie.baked)
+            pie.baked += inside
+            pie.uneven += if pie.is_turned { -inside.to_i64() } else { inside.to_i64() }
+            pie.since = now
+        },
+        _ => {},
+    }
+}
+
+pub fn Pie.can(pie: Pie, move_: Move, now: u64) -> bool {
+    let passed = now - pie.since
+    match move_ {
+        .Throw => pie.phase == .Dough && pie.toppings.is_empty() && pie.size < HUGE_PIE,
+        .Catch => pie.phase == .Air && passed >= FLIGHT - EARLY,
+        .Top(topping) => pie.phase == .Dough && pie.size >= HOLDS_TOPPINGS && pie.size <= FULL_PIE && !pie.toppings.contains(topping),
+        .Bake => pie.phase == .Dough && !pie.toppings.is_empty(),
+        .Turn | .TakeOut => pie.phase == .Oven,
+        .Eat => pie.phase == .Board && pie.eaten < SLICES,
+        .StartAgain => pie.phase == .Board,
+    }
+}
+
+pub fn Pie.makes(mut pie: Pie, move_: Move, now: u64) -> bool {
+    pie.reaches(now)
+    if !pie.can(move_, now) { return false }
+    match move_ {
+        .Throw => pie.phase = .Air,
+        .Catch => {
+            let is_clean = ((now - pie.since).to_i64() - FLIGHT.to_i64()).abs() < CLEAN
+            pie.size = if pie.size >= FULL_PIE && !is_clean { 0 } else { pie.size + 1 }
+            pie.phase = .Dough
+        },
+        .Top(topping) => pie.toppings.push(topping),
+        .Bake => pie.phase = .Oven,
+        .Turn => pie.is_turned = !pie.is_turned,
+        .TakeOut => pie.phase = .Board,
+        .Eat => pie.eaten += 1,
+        .StartAgain => pie = Pie.ball(now),
+    }
+    pie.since = now
+    true
+}
+
+pub fn Pie.heat(pie: Pie, slice: u64) -> i64 { (pie.baked.to_i64() * 720000 + EDGE_HEAT[slice] / 1000 * 280 * pie.uneven) / BAKES_FOR }
+
+pub fn Pie.is_perfect(pie: Pie) -> bool {
+    for slice in 0..SLICES {
+        let heat = pie.heat(slice)
+        if heat <= 800000 || heat >= 1300000 { return false }
+    }
+    true
+}
+
+pub fn Pie.diameter(pie: Pie) -> f64 { 0.42 + 0.145 * std.num.min(pie.size, FULL_PIE).to_f64() }
+
+pub fn dough_height(since_thrown: u64) -> f64 {
+    let t = share(std.num.min(since_thrown, FLIGHT), FLIGHT)
+    1.32 + 4.0 * 0.62 * t * (1.0 - t)
+}
+
+pub fn dough_color(heat: i64) -> u32 { ramp(heat, [(0, 0xf6e7c8), (550000, 0xf0cf92), (1000000, 0xd9994a), (1450000, 0x7d4522), (2100000, 0x2a1c18)]) }
+
+pub fn cheese_color(heat: i64) -> u32 { ramp(heat, [(0, 0xfdf6e3), (600000, 0xfbe6a8), (1000000, 0xf4c866), (1450000, 0xb06a28), (2100000, 0x33211a)]) }
+
+fn ramp(at: i64, stops: [(i64, u32)]) -> u32 {
+    for i in 1..stops.len() {
+        let ((from, low), (to, high)) = (stops[i - 1], stops[i])
+        if at <= to { return carving.blend(low, high, (at - from).to_f64() / (to - from).to_f64()) }
+    }
+    stops[stops.len() - 1].1
+}
+
+const FEAST_LASTS: u64 = 150000
+const FEAST_LEAVES: u64 = 1200
+const FEAST_BAKED: u64 = 10000
+
+@derive(Copy) pub struct Feast { pub is_there: bool, pub is_ready: bool, pub landed: f64, pub cleared: f64, pub sauce: f64, pub cheese: f64, pub basil: f64, pub heat: f64, pub roar: f64 }
+
+fn during(since: u64, from: u64, to: u64) -> f64 { if since < from { 0.0 } else { eased(share(since - from, to - from)) } }
+
+pub fn feast_at(since: u64, eaten: Shared, since_bite: u64) -> Feast {
+    let is_there = since < FEAST_LASTS && (!eaten.is_finished() || since_bite < FEAST_LEAVES)
+    let there: f64 = if is_there { 1.0 } else { 0.0 }
+    Feast {
+        is_there, is_ready: is_there && since > FEAST_BAKED && !eaten.is_finished(), landed: during(since, 0, 1300), cleared: there * during(since, 200, 1000),
+        sauce: during(since, 1400, 2700), cheese: during(since, 2500, 3900), basil: during(since, 3700, 4800), heat: during(since, 5400, FEAST_BAKED), roar: there * during(since, 4900, 6000) * (1.0 - during(since, FEAST_BAKED, 12500)),
+    }
+}
+
+pub fn Pie.slices(pie: Pie) -> Vec<Lump> {
+    if pie.size < HOLDS_TOPPINGS { return [Lump { model: "dough_ball", at: FLAT, tint: .Some(dough_color(0)), size: 1.0 + pie.size.to_f64() * 0.5 }] }
+    let lumps: Vec<Lump> = []
+    for slice in pie.eaten..SLICES {
+        let (heat, turn) = (pie.heat(slice), (0.0f64, 0.0f64, share(slice, SLICES) * TAU))
+        lumps.push(Lump { model: "crust_slice", at: FLAT, turn, tint: .Some(dough_color(heat)), size: pie.diameter() })
+        for topping in pie.toppings {
+            let model = match topping { .Sauce => "sauce_slice", .Cheese => "cheese_slice", .Salami => "salami_slice", .Mushrooms => "mushroom_slice", .Olives => "olive_slice", .Basil => "basil_slice" }
+            lumps.push(Lump { model, at: FLAT, turn, tint: if topping == .Cheese { .Some(cheese_color(heat)) } else { .None }, size: pie.diameter() })
+        }
+    }
+    lumps
+}

@@ -1,0 +1,128 @@
+namespace food
+
+pub const MOUTHFULS: u64 = 6
+pub const NIGHT_LASTS: u64 = 72000
+const NIGHT_RISES: u64 = 5000
+const NIGHT_FALLS: u64 = 4000
+const POURS_FOR: u64 = 900
+const DREGS: f64 = 0.12
+
+@derive(Copy, Eq, Show) pub enum Item { Shoyu, Miso, Tonkotsu, Noodles, Pork, Egg, Seaweed, FishCake, Bamboo, Scallions, Corn, Butter, Chili }
+
+@derive(Eq, Show) pub struct Meal { pub bowl: u64, pub items: Vec<Item>, pub mouthfuls: u64 }
+
+pub const ITEMS: [Item; 13] = [.Shoyu, .Miso, .Tonkotsu, .Noodles, .Pork, .Egg, .Seaweed, .FishCake, .Bamboo, .Scallions, .Corn, .Butter, .Chili]
+
+pub fn Item.is_broth(item: Item) -> bool { item == .Shoyu || item == .Miso || item == .Tonkotsu }
+
+pub fn Item.tray(item: Item) -> Option<u64> {
+    match item { .Scallions => .Some(0), .Egg => .Some(1), .Pork => .Some(2), .FishCake => .Some(3), .Corn => .Some(4), .Bamboo => .Some(5), .Seaweed => .Some(6), _ => .None }
+}
+
+pub fn Meal.empty(bowl: u64) -> Meal { Meal { bowl, items: [], mouthfuls: 0 } }
+
+pub fn house_meal(nth: u64) -> Meal {
+    let items: Vec<Item> = match nth % 3 {
+        0 => [.Shoyu, .Noodles, .Pork, .Egg, .Seaweed, .FishCake, .Bamboo, .Scallions],
+        1 => [.Miso, .Noodles, .Pork, .Corn, .Butter, .Seaweed, .Scallions],
+        _ => [.Tonkotsu, .Noodles, .Egg, .Pork, .Seaweed, .Chili],
+    }
+    Meal { bowl: nth % 3, items, mouthfuls: 0 }
+}
+
+pub fn Meal.takes(meal: Meal, item: Item) -> bool {
+    meal.mouthfuls == 0 && !meal.items.any { one => one == item || one.is_broth() && item.is_broth() }
+}
+
+pub fn Meal.adds(mut meal: Meal, item: Item) -> bool {
+    if !meal.takes(item) { return false }
+    meal.items.push(item)
+    true
+}
+
+pub fn Meal.is_eaten(meal: Meal) -> bool { meal.mouthfuls == MOUTHFULS }
+
+pub fn Meal.can_slurp(meal: Meal) -> bool { !meal.is_eaten() && meal.items.any { item => item == .Noodles || item.is_broth() } }
+
+pub fn Meal.slurps(mut meal: Meal) -> bool {
+    if !meal.can_slurp() { return false }
+    meal.mouthfuls += 1
+    true
+}
+
+pub fn Meal.left(meal: Meal) -> Vec<Item> {
+    if meal.is_eaten() { return [] }
+    let toppings: u64 = 0
+    for item in meal.items { if !item.is_broth() && item != .Noodles { toppings += 1 } }
+    let kept = (toppings * (MOUTHFULS - meal.mouthfuls) + MOUTHFULS - 1) / MOUTHFULS
+    let left: Vec<Item> = []
+    for item in meal.items {
+        if item.is_broth() || item == .Noodles {
+            left.push(item)
+        } else if kept > 0 {
+            kept -= 1
+            left.push(item)
+        }
+    }
+    left
+}
+
+pub fn Meal.moon_signs(meal: Meal) -> u64 {
+    if meal.items.len() > 4 { return 0 }
+    for i in 0..meal.items.len() {
+        let item = meal.items[i]
+        let is_right = match i { 0 => item.is_broth(), 1 => item == .Noodles, 2 => item == .Seaweed, _ => item == .Egg }
+        if !is_right { return 0 }
+    }
+    meal.items.len()
+}
+
+pub fn Meal.is_moon_bowl(meal: Meal) -> bool { meal.moon_signs() == 4 }
+
+pub fn night_at(since: u64) -> f64 {
+    if since >= NIGHT_LASTS { return 0.0 }
+    share(since, NIGHT_RISES).min(share(NIGHT_LASTS - since, NIGHT_FALLS)).min(1.0)
+}
+
+fn inside_at(height: f64) -> f64 {
+    let above: u64 = 1
+    while BOWL_INSIDE[above].1 < height { above += 1 }
+    let ((low_radius, low), (high_radius, high)) = (BOWL_INSIDE[above - 1], BOWL_INSIDE[above])
+    low_radius + (high_radius - low_radius) * (height - low) / (high - low)
+}
+
+fn up(rise: f64) -> f64 { SURFACE + rise }
+
+fn broth_lump(tint: u32) -> Vec<Lump> { [Lump { model: "broth", at: FLAT, tint: .Some(tint) }] }
+
+fn contents(item: Item) -> Vec<Lump> {
+    match item {
+        .Shoyu => broth_lump(0xa84f1a),
+        .Miso => broth_lump(0xdb7f26),
+        .Tonkotsu => broth_lump(0xf2dcb4),
+        .Noodles => [lump("noodles", 0.0, 0.0, 0.0)],
+        .Pork => [lump("pork_slice", -0.24, 0.08, up(0.045), (0.2, -0.34, 0.5)), lump("pork_slice", -0.13, 0.19, up(0.062), (0.34, -0.2, 1.9)), lump("pork_slice", 0.03, 0.235, up(0.07), (0.42, -0.02, 3.1))],
+        .Egg => [lump("egg_half", -0.23, -0.17, up(0.075), (0.18, -0.2, 0.7)), lump("egg_half", -0.07, -0.265, up(0.07), (0.3, 0.02, -0.25))],
+        .Seaweed => [lump("seaweed_sheet", 0.17, 0.31, up(-0.06), (-0.3, 0.06, -0.42)), lump("seaweed_sheet", 0.27, 0.23, up(-0.06), (-0.36, 0.14, -0.72)), lump("seaweed_sheet", 0.345, 0.13, up(-0.06), (-0.42, 0.18, -1.02))],
+        .FishCake => [lump("fish_cake", 0.27, -0.03, up(0.045), (0.12, 0.42, 0.3)), lump("fish_cake", 0.24, -0.16, up(0.05), (0.42, 0.3, 1.1))],
+        .Bamboo => [lump("bamboo_shoot", 0.12 + i.to_f64() * 0.012, 0.03 + i.to_f64() * 0.022, up(0.046 + i.to_f64() * 0.013), (0.1 * (i % 2).to_f64(), 0.1 - i.to_f64() * 0.03, 0.75 + ((i * 3 % 5).to_f64() - 2.0) * 0.1)) for i in 0..6u64],
+        .Scallions => [lump("scallion_pinch", -0.02, -0.01, up(0.085)), lump("scallion_pinch", 0.05, 0.05, up(0.075), (0.0, 0.0, 2.0))],
+        .Corn => [lump("corn_pinch", 0.03, -0.25, up(0.04)), lump("corn_pinch", 0.16, -0.23, up(0.04), (0.0, 0.0, 1.4)), lump("corn_pinch", 0.1, -0.3, up(0.05), (0.0, 0.0, 3.0))],
+        .Butter => [lump("butter", -0.2, -0.17, up(0.03), (0.1, -0.06, 0.3))],
+        .Chili => [lump("chili_threads", 0.0, 0.0, up(0.11))],
+    }
+}
+
+pub fn Meal.dish(meal: Meal, since_added: u64) -> Vec<Lump> {
+    let lumps: Vec<Lump> = [Lump { model: "bowl", at: FLAT, tint: .Some(POTTERY[meal.bowl]) }]
+    let left = share(MOUTHFULS - meal.mouthfuls, MOUTHFULS)
+    let items = meal.left()
+    for i in 0..items.len() {
+        let is_pouring = items[i].is_broth() && i + 1 == items.len()
+        let level = DREGS + (SURFACE - DREGS) * if is_pouring { left.min(eased(share(since_added, POURS_FOR))) } else { left }
+        let size = inside_at(level) / inside_at(SURFACE)
+        for one in contents(items[i]) { lumps.push(Lump { at: (one.at.0 * size, one.at.1 * size, one.at.2 + level - SURFACE), size, model: one.model.clone(), turn: one.turn, tint: one.tint }) }
+    }
+    if meal.is_moon_bowl() && left > 0.0 { lumps.push(lump("moon", 0.05, 0.0, up(0.32 + 0.02 * (since_added.to_f64() / 900.0).sin()))) }
+    lumps
+}

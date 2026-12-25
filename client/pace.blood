@@ -1,0 +1,56 @@
+namespace client
+
+const SLOW_MS: f64 = 22.0
+const QUICK_MS: f64 = 17.6
+const WATCHES_FOR: f64 = 1500.0
+const TRIES_AGAIN_AFTER: f64 = 15000.0
+const STEP: f64 = 0.84
+const BLURRIEST: f64 = 0.5
+
+struct Pace { share: f64, frame_ms: f64, since: f64, patience: f64, has_risen: bool, is_steady: bool }
+
+fn Pace.new() -> Pace { Pace { share: 1.0, frame_ms: QUICK_MS, since: 0.0, patience: TRIES_AGAIN_AFTER, has_risen: false, is_steady: false } }
+
+fn Pace.counts(mut pace: Pace, dt_ms: f64, now: f64) -> bool {
+    if pace.is_steady || dt_ms > 200.0 { return false }
+    pace.frame_ms = mix(pace.frame_ms, dt_ms, 0.04)
+    let waited = now - pace.since
+    if pace.frame_ms > SLOW_MS && waited > WATCHES_FOR && pace.share > BLURRIEST {
+        if pace.has_risen { pace.patience = pace.patience * 2.0 }
+        pace.has_risen = false
+        return pace.turns(pace.share * STEP, now)
+    }
+    if pace.frame_ms > QUICK_MS || waited < pace.patience || pace.share >= 1.0 { return false }
+    pace.has_risen = true
+    pace.turns((pace.share / STEP).min(1.0), now)
+}
+
+fn Pace.turns(mut pace: Pace, share: f64, now: f64) -> bool {
+    pace.share = share
+    pace.since = now
+    pace.frame_ms = (SLOW_MS + QUICK_MS) / 2.0
+    true
+}
+
+test "a slow card gets a smaller picture, a quick one gets it back later" {
+    let pace = Pace.new()
+    let now: f64 = 0.0
+    for _ in 0..200 {
+        now += 40.0
+        let _ = pace.counts(40.0, now)
+    }
+    assert pace.share < 0.8
+    assert pace.share >= BLURRIEST * STEP
+    let blurry = pace.share
+    for _ in 0..12000u64 {
+        now += 16.7
+        let _ = pace.counts(16.7, now)
+    }
+    assert pace.share > blurry
+}
+
+test "a steady pace never blurs the picture" {
+    let pace = Pace { is_steady: true, ..Pace.new() }
+    for i in 0..400u64 { assert !pace.counts(80.0, i.to_f64() * 80.0) }
+    assert pace.share == 1.0
+}

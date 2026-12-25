@@ -1,0 +1,188 @@
+namespace things
+
+@derive(Copy, Eq, Show) pub enum Material { Paper, Crust, Glass, China, Wood, Metal, Cloth, Plastic, Flesh, Leaf, Stone }
+
+@derive(Copy, Eq, Show) pub enum Verb { Throw, Eat, Drink, Taste, Read, Wear }
+
+@derive(Copy, Eq, Show) pub enum Handling { RoundTheBody, AtTheSide, LikeAStaff, ByTheShaft, OnThePalm, ByTheEdge, WithBothHands }
+
+@derive(Copy) pub struct Girth { pub at: people.V3, pub half: people.V3, pub outside: people.V3, pub under: people.V3, pub ends: (people.V3, people.V3) }
+
+@derive(Copy) pub struct Measure { pub foot: people.V3, pub size: people.V3, pub girth: Girth }
+
+const CLOSES_AROUND: f64 = 0.075
+const STAFF_FROM: f64 = 0.6
+const UNIT: f64 = 32.0 / 32767.0
+
+fn Material.weight(material: Material) -> (f64, f64) {
+    match material {
+        .Paper => (700.0, 0.12),
+        .Crust => (250.0, 0.18),
+        .Glass | .China => (900.0, 0.2),
+        .Wood => (450.0, 0.28),
+        .Metal => (900.0, 0.3),
+        .Cloth => (150.0, 0.05),
+        .Plastic => (150.0, 0.45),
+        .Flesh => (900.0, 0.12),
+        .Leaf => (150.0, 0.08),
+        .Stone => (1900.0, 0.12),
+    }
+}
+
+fn corner_of(model: carving.Model, corner: u64) -> people.V3 {
+    let i = model.index[corner].to_u64() * 4
+    v(model.position[i].to_f64(), model.position[i + 1].to_f64(), model.position[i + 2].to_f64()).times(UNIT)
+}
+
+fn slice_of(model: carving.Model, height: f64) -> Vec<people.V3> {
+    let points: Vec<people.V3> = []
+    for triangle in 0..model.index.len() / 3 {
+        for side in 0..3u64 {
+            let (a, b) = (corner_of(model, triangle * 3 + side), corner_of(model, triangle * 3 + (side + 1) % 3))
+            if (a.y > height) != (b.y > height) { points.push(a.toward(b, (height - a.y) / (b.y - a.y))) }
+        }
+    }
+    points
+}
+
+fn bounds(points: Vec<people.V3>) -> (people.V3, people.V3) {
+    let (low, high) = (points[0], points[0])
+    for p in points {
+        low = v(people.least(low.x, p.x), people.least(low.y, p.y), people.least(low.z, p.z))
+        high = v(people.most(high.x, p.x), people.most(high.y, p.y), people.most(high.z, p.z))
+    }
+    (low, high)
+}
+
+pub fn measured(model: carving.Model) -> Measure {
+    let (low, high) = bounds([corner_of(model, i) for i in 0..model.index.len()])
+    let size = high.minus(low)
+    let foot = v((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0)
+    let shares: Vec<f64> = if size.y > STAFF_FROM { [people.least(0.9 / size.y, 0.6)] } else { [0.45f64, 0.3, 0.6, 0.15] }
+    let girth = Girth { at: HERE, half: v(9.0, 9.0, 9.0), outside: HERE, under: HERE, ends: (HERE, HERE) }
+    for share in shares {
+        let points = slice_of(model, low.y + size.y * share)
+        if points.len() == 0 { continue }
+        let (near, far) = bounds(points)
+        let half = far.minus(near).times(0.5)
+        if half.x < girth.half.x - 0.004 {
+            let at = near.along(half, 1.0).minus(foot)
+            girth = Girth { at, half: v(half.x, size.y / 2.0, half.z), outside: v(at.x - half.x, at.y, at.z), under: v(at.x, 0.0, at.z), ends: (v(at.x, at.y, at.z - half.z), v(at.x, at.y, at.z + half.z)) }
+        }
+    }
+    Measure { foot, size, girth }
+}
+
+pub fn Measure.handling(measure: Measure) -> Handling {
+    let Measure { size, girth, .. } = measure
+    let half = girth.half
+    let (w, h, d) = (size.x, size.y, size.z)
+    if h > STAFF_FROM && people.most(half.x, half.z) < CLOSES_AROUND { return .LikeAStaff }
+    if d > 3.0 * people.most(w, h) && people.most(half.x, h / 2.0) < CLOSES_AROUND && d > 0.12 { return .ByTheShaft }
+    if h < 0.06 && d < 0.45 { return .OnThePalm }
+    if w < 0.1 && h > 0.15 && half.z > CLOSES_AROUND && h < 0.45 && d < 0.45 { return .ByTheEdge }
+    if half.x < CLOSES_AROUND && w < 0.3 && h < STAFF_FROM && d < 0.45 { return if half.z < CLOSES_AROUND && d < 0.3 { .RoundTheBody } else { .AtTheSide } }
+    .WithBothHands
+}
+
+const ELBOW_HEIGHT: f64 = 1.06
+const LOOSELY: f64 = 0.007
+const ARM_DOWN: people.V3 = people.V3 { x: -0.36, y: 0.9, z: 0.12 }
+
+fn Measure.carried(measure: Measure, handling: Handling) -> Hold {
+    let Measure { size, girth, .. } = measure
+    let Girth { at, half, outside, under, ends } = girth
+    let (w, h, d) = (size.x, size.y, size.z)
+    let level = v(0.0, 0.0, 0.0)
+    let across = v(-1.0, 0.0, 0.0)
+    match handling {
+        .RoundTheBody => Hold {
+            pose: Pose { at: v(-0.2, ELBOW_HEIGHT - at.y, 0.34) }, right: .Some(clasp_along(at, half.x + LOOSELY, across, people.AHEAD)), view: Pose { at: v(-0.18, -0.17 - h * 0.6, 0.46) },
+        },
+        .AtTheSide => Hold {
+            pose: Pose { at: v(-0.2, ELBOW_HEIGHT - at.y, 0.3 + d * 0.2) }, right: .Some(Grip { at: outside.along(people.RIGHT, -LOOSELY), palm: people.RIGHT, fingers: .Some(people.AHEAD), fold: 0.1 }),
+            view: Pose { at: v(-0.18, -0.17 - h * 0.6, 0.44 + d * 0.3), turn: v(0.0, 0.2, 0.0) },
+        },
+        .LikeAStaff => Hold { pose: gripped(v(-0.34, 0.98, 0.2), level, at), right: .Some(clasp_along(at, half.x, across, people.AHEAD)), view: gripped(v(-0.3, -0.36, 0.5), level, at) },
+        .ByTheShaft => Hold { pose: gripped(ARM_DOWN, v(0.1, 0.0, 0.0), at), right: .Some(clasp_along(at, half.x, across, PALM_DOWN)), view: gripped(v(-0.2, -0.28, 0.5), v(-0.25, 0.35, 0.0), at) },
+        .OnThePalm => Hold {
+            pose: Pose { at: v(-0.17, if d > 0.2 { 1.26 } else { ELBOW_HEIGHT }, 0.25 + people.most(0.1, d / 2.0)) }, right: .Some(Grip { at: under, palm: people.UP }), view: Pose { at: v(-0.12, -0.24, 0.42 + d * 0.4), turn: v(0.1, 0.0, 0.0) },
+        },
+        .ByTheEdge => Hold {
+            pose: gripped(ARM_DOWN, level, v(-w / 2.0, h - 0.035, 0.0)), right: .Some(Grip { at: v(-w / 2.0 - LOOSELY, h - 0.035, 0.0), palm: people.RIGHT, fingers: .Some(PALM_DOWN), fold: 0.1 }),
+            view: Pose { at: v(-0.14, -0.2 - h * 0.5, 0.5), turn: v(-0.1, 1.2, 0.0) },
+        },
+        .WithBothHands => {
+            let is_long = d > 3.0 * people.most(w, h)
+            let (first, second) = if is_long {
+                let end = Grip { at: v(w / 2.0 - 0.05, 0.0, -0.28), palm: people.UP, fingers: .Some(across) }
+                (end, Grip { at: v(end.at.x, 0.0, 0.28), ..end })
+            } else { (Grip { at: ends.0, palm: people.AHEAD, fingers: .Some(across), fold: 0.1 }, Grip { at: ends.1, palm: v(0.0, 0.0, -1.0), fingers: .Some(across), fold: 0.1 }) }
+            Hold {
+                pose: Pose { at: v(0.0, people.most(0.92, ELBOW_HEIGHT - at.y), 0.25 + people.least(0.3, w / 2.0)), turn: v(0.0, UP, 0.0) }, right: .Some(first), left: .Some(second),
+                view: Pose { at: v(0.0, -0.18 - people.most(h, 0.2), 0.42 + w / 2.0), turn: v(0.0, UP, 0.0) },
+            }
+        },
+    }
+}
+
+const MOUTH: people.V3 = people.V3 { x: 0.0, y: 1.52, z: 0.2 }
+const LIPS: people.V3 = people.V3 { x: 0.0, y: 1.54, z: 0.19 }
+const SEEN_AT_MOUTH: people.V3 = people.V3 { x: 0.0, y: -0.12, z: 0.2 }
+const LEFT_AFTER_BITES: [f64; 4] = [1.0, 0.8, 0.62, 0.45]
+
+fn brought_to(point: people.V3, turn: people.V3, end: people.V3, grip: Grip, gaze: f64) -> Hold { Hold { pose: gripped(point, turn, end), right: .Some(grip), gaze, view: gripped(SEEN_AT_MOUTH, turn, end) } }
+
+fn Measure.bitten(measure: Measure, handling: Handling, carry: Hold) -> Hold {
+    let Measure { size, girth, .. } = measure
+    if handling == .ByTheShaft { return brought_to(MOUTH, v(0.25, 0.0, 0.0), v(girth.at.x, girth.at.y, -size.z / 2.0), clasp_along(girth.at, girth.half.x, v(-1.0, 0.0, 0.0), people.UP), 0.12) }
+    Hold { right: carry.right, ..brought_to(MOUTH, HERE, v(0.0, size.y * 0.8, -size.z / 2.0), clasp(girth.at, girth.half.x, v(-1.0, 0.0, 0.0)), 0.12) }
+}
+
+fn Measure.sipped(measure: Measure) -> Hold {
+    let Girth { at, half, .. } = measure.girth
+    brought_to(LIPS, v(-0.8, 0.0, 0.0), v(at.x, measure.size.y, at.z - people.least(half.z, 0.04) * 0.8), clasp_along(at, half.x, v(-0.8, 0.0, -0.6), v(-0.6, 0.0, 0.8)), -0.14)
+}
+
+pub fn small_thing(name: str, title: str, measure: Measure, material: Material, verb: Verb, is_round: bool) -> Kind {
+    let Measure { foot, size, girth } = measure
+    let handling = measure.handling()
+    let (density, bounce) = material.weight()
+    let radius = size.y / 2.0
+    let carry = measure.carried(handling)
+    let is_one_handed = carry.right.is_some() && carry.left.is_none()
+    let speed = people.most(3.2, 9.5 / (1.0 + size.x * size.y * size.z * 0.5 * density * 0.12))
+    let throws: Use = .Throw { push: Throw { speed, loft: 0.7, aims: .People }, wind_up: .None }
+    let (start, usage) = match verb {
+        .Wear => ("Put on", Use.Wear { on: Pose { at: v(0.0, HAT_HEIGHT, 0.0), turn: v(-0.08, 0.0, 0.0) }, covers_hair: true }),
+        .Read => ("Read", book().usage.clone()),
+        .Eat if is_one_handed => ("Bite", Use.Consume { portions: 4, seconds: 0.75, hold: measure.bitten(handling, carry), is_meal: true, leftover: false }),
+        .Drink if is_one_handed => ("Sip", Use.Consume { portions: 4, seconds: 1.3, hold: measure.sipped(), is_meal: true, leftover: true }),
+        .Taste if is_one_handed => ("Taste", Use.Consume { portions: 4, seconds: 1.3, hold: measure.sipped(), is_meal: true, leftover: true }),
+        _ => ("Throw", throws),
+    }
+    let body: Body = if is_round { .Round { radius, bounce, drag: 2.0 } } else { boxed(v(0.0, radius, 0.0), size, bounce, 0.6) }
+    let upright = Rest {}
+    let sides = on_its_side(size.x / 2.0, size.x / 2.0)
+    let (put, fallen): (Rest, Vec<Rest>) = if is_round { (Rest { lift: radius }, [Rest { lift: radius }]) } else if handling == .ByTheEdge || handling == .LikeAStaff { (sides[1].clone(), sides.clone()) } else { (upright, [upright, sides[0].clone(), sides[1].clone()]) }
+    let origin = if is_round { radius } else { 0.0 }
+    let around = if carry.right is .Some(grip) { grip.at.along(people.UP, -origin) } else { HERE }
+    let shape: Shape = match verb {
+        .Eat if is_one_handed => .Shrinks { left: [share for share in LEFT_AFTER_BITES], around },
+        .Read => .Opens(book_pieces),
+        _ => .Whole,
+    }
+    Kind {
+        foot: foot.along(people.UP, origin), is_solid: people.least(size.x, people.least(size.y, size.z)) > 0.3, shape, put, fallen,
+        ..Kind.new(name, title, start, people.most(size.z, 0.05) / 2.0, 0.0, body, carry.lowered(origin), if usage is .Consume { portions, seconds, hold, is_meal, leftover } { .Consume { portions, seconds, hold: hold.lowered(origin), is_meal, leftover } } else { usage.clone() })
+    }
+}
+
+fn Hold.lowered(hold: Hold, by: f64) -> Hold {
+    let raised = v(0.0, by, 0.0)
+    Hold { pose: hold.pose.raised(raised), right: lowered(hold.right, raised), left: lowered(hold.left, raised), view: hold.view.raised(raised), ..hold }
+}
+
+fn Pose.raised(pose: Pose, by: people.V3) -> Pose { Pose { at: pose.at.plus(turned(pose.turn).apply(by)), turn: pose.turn } }
+
+fn lowered(grip: Option<Grip>, by: people.V3) -> Option<Grip> { match grip { .Some(own) => .Some(Grip { at: own.at.minus(by), ..own }), .None => .None } }

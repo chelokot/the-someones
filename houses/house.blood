@@ -1,0 +1,278 @@
+namespace houses
+
+const DOOR_ZONE: f64 = 3.1
+const STOREY: f64 = 2.75
+const REVEAL: f64 = 0.2
+const TOWER_REACH: f64 = 1.95
+const TOUCHING: f64 = 0.3
+const PASSAGE: f64 = 4.6
+const HOUSE_DEPTH: f64 = 6.6
+
+@derive(Copy, Eq) pub enum Style { Terrace, Boulevard, Canal, Painted, Deco, Loft, Timber }
+
+@derive(Copy, Eq) enum Roof { Flat, Gable, Mansard, Step, Bell, Crown }
+
+@derive(Copy) struct Building { style: Style, seed: u64, w: f64, d: f64, floors: u64, wall: u8, roof: Roof, color: u32, sign: Option<u64> }
+
+@derive(Copy) struct Flank { gap: f64, height: f64 }
+
+@derive(Copy) struct Lot { left: Flank, right: Flank }
+
+@derive(Copy) struct House {
+    b: Building
+    lot: Lot
+    turret: f64
+    joinery: u32
+    shutter: u32
+    cloth: u32
+    sash: u32
+    glazing: u8
+    character: f64
+    wall: Coat
+    top: f64
+}
+
+@derive(Copy) struct Front { w: f64, columns: u64, is_street: bool }
+
+@derive(Copy) struct Hole { w: f64, h: f64, sill: f64, arch: f64 = 0.0 }
+
+@derive(Copy) struct Pane { hole: Opening, column: u64, floor: u64 }
+
+struct Look { bay: f64, glazing: u8, sashes: Vec<u32>, trims: Vec<u32> }
+
+fn Style.look(style: Style) -> Look {
+    match style {
+        .Terrace => Look { bay: 1.9, glazing: SASH, sashes: [WHITE], trims: [TRIM, 0xd2c0a0, 0xf0e8d8] },
+        .Boulevard => Look { bay: 1.75, glazing: FRENCH, sashes: [WHITE, 0x6f7f86, 0x4c5f58], trims: [TRIM, 0xefe6d6, 0xc9bda8] },
+        .Canal => Look { bay: 1.68, glazing: CROSS, sashes: [WHITE], trims: [0xe9e0cd, 0xd9cdb4] },
+        .Painted => Look { bay: 2.0, glazing: SINGLE, sashes: [WHITE], trims: [TRIM, 0xf3ede0] },
+        .Deco => Look { bay: 2.5, glazing: GRID, sashes: [0x2f5a5e, 0x3a3d45], trims: [TRIM, 0xf3ede0] },
+        .Loft => Look { bay: 2.5, glazing: GRID, sashes: [0x23272e, 0x2f4a44], trims: [TRIM] },
+        .Timber => Look { bay: 1.7, glazing: GRID, sashes: [WHITE, 0x5b2f28], trims: [TRIM] },
+    }
+}
+
+fn washes_of(wall: u8) -> Vec<u32> {
+    match wall {
+        BRICK => [0x9c4f3c, 0xc79a72, 0x6e4a44, 0xb5714f],
+        STUCCO => [0xe9bf85, 0xdb9f86, 0xb9c9b4, 0xaec3d0, 0xf0e2c4],
+        STONE => [0xdcc7a4, 0xd6b8a6, 0xbcc4b4, 0xe2dccf],
+        _ => [0x7fa8b8, 0xd98f86, 0x9db27a, 0xe6c46a, 0x8f84b4],
+    }
+}
+
+fn floor_at(floor: u64) -> f64 { DOOR_ZONE + (floor.to_f64() - 1.0) * STOREY }
+
+fn Flank.touches(flank: Flank) -> bool { flank.gap < TOUCHING }
+
+fn Flank.is_open(flank: Flank) -> bool { flank.gap > PASSAGE }
+
+fn Building.eaves(b: Building) -> f64 { floor_at(b.floors) }
+
+fn Building.base(b: Building) -> Coat {
+    if b.style == .Canal { return Coat { color: b.color, code: BRICK } }
+    if b.wall == BRICK || b.wall == STONE { Coat { color: carving.blend(0xc9bfac, b.color, 0.24), code: STONE } } else { Coat { color: b.color, code: b.wall } }
+}
+
+fn Building.joinery(b: Building) -> u32 {
+    let dice = carving.Dice.new(b.seed)
+    JOINERY[(dice.roll() * 8.0).to_u64()]
+}
+
+fn turret_side(b: Building, lot: Lot) -> f64 {
+    let is_turreted = b.style == .Boulevard || b.style == .Painted || b.style == .Terrace && !b.sign.is_none()
+    if !is_turreted || b.floors < 3 || b.w < 4.9 || lot.left.is_open() == lot.right.is_open() { return 0.0 }
+    if lot.left.is_open() { -1.0 } else { 1.0 }
+}
+
+fn Mason.raises(mut m: Mason, move b: Building, lot: Lot) {
+    m.dice = carving.Dice.new(b.seed)
+    m.openings.clear()
+    let look = b.style.look()
+    let wash = m.any(washes_of(b.wall))
+    b.color = carving.blend(b.color, wash, 0.6 * m.roll())
+    let turret = turret_side(b, lot)
+    let (shutter, cloth, sash) = (m.any(JOINERY), m.any(CLOTHS), m.any(look.sashes))
+    let (joinery, top) = (b.joinery(), b.eaves())
+    let wall = Coat { color: b.color, code: if b.style == .Terrace && b.wall == BRICK { QUOINED } else { b.wall } }
+    let house = House { b, lot, turret, joinery, shutter, cloth, sash, glazing: look.glazing, character: m.roll(), wall, top }
+    m.trim = m.any(look.trims)
+    let w = house.b.w
+    let wide = if turret == 0.0 { w } else { w - TOWER_REACH }
+    let front = Front { w: wide, columns: std.num.max((wide / look.bay).round().to_u64(), 2), is_street: true }
+    m.raises_front(house, front)
+    m.raises_back(house)
+    m.raises_flank(house, -1.0, lot.left, look.bay)
+    m.raises_flank(house, 1.0, lot.right, look.bay)
+    if turret != 0.0 { m.turret(house, turret) }
+    m.raises_roof(house, look.bay, front)
+    m.drainpipe(house)
+}
+
+fn Mason.dresses(mut m: Mason, house: House, front: Front) {
+    match house.b.style {
+        .Terrace => m.dress_terrace(house, front),
+        .Boulevard => m.dress_boulevard(house, front),
+        .Canal => m.dress_canal(house, front),
+        .Painted => m.dress_painted(house, front),
+        .Deco => m.dress_deco(house, front),
+        .Loft => m.dress_loft(house, front),
+        .Timber => m.dress_timber(house, front),
+    }
+}
+
+fn Mason.raises_front(mut m: Mason, house: House, front: Front) {
+    let b = house.b
+    let is_leafy = b.style is .Terrace | .Canal | .Painted | .Loft
+    if b.sign is .Some(sign) { m.shopfront(b, SIGNS[sign]) } else { m.ground_floor(house) }
+    let lean = if b.style == .Canal { CANAL_LEAN } else { 0.0 }
+    m.leaning(house.turret * (front.w - b.w) / 2.0, 0.0, -DOOR_ZONE * lean, 0.0, lean) { mut m =>
+        m.dresses(house, front)
+        if b.sign.is_none() && is_leafy && m.roll() < 0.45 { m.climbs_front(house, front) }
+    }
+    if lean == 0.0 { return }
+    for side in SIDES {
+        let (x, foot) = (side * b.w / 2.0, point(side * b.w / 2.0, DOOR_ZONE, 0.0))
+        m.quad(foot, point(x, house.top, 0.0), point(x, house.top, (house.top - DOOR_ZONE) * lean), foot, Coat { color: b.color })
+    }
+}
+
+fn Mason.climbs_front(mut m: Mason, house: House, front: Front) {
+    let bay = front.w / front.columns.to_f64()
+    let seed = m.roll()
+    let side: f64 = if seed < 0.5 { -1.0 } else { 1.0 }
+    let reach = DOOR_ZONE + (house.b.floors - 1).to_f64() * STOREY * (0.5 + 0.45 * m.roll())
+    let edge = front.w / 2.0
+    m.climbs(side * (edge - bay * 0.3) - bay * 0.3, side * (edge - bay * 0.3) + bay * 0.3, 0.0, reach, seed)
+    for column in 1..std.num.min(front.columns, 3) {
+        let (at, top) = (side * (edge - column.to_f64() * bay), reach - column.to_f64() * 1.1)
+        if top > DOOR_ZONE + 1.2 { m.climbs(at - bay / 2.0, at + bay / 2.0, DOOR_ZONE, top, seed) }
+    }
+}
+
+fn Mason.raises_back(mut m: Mason, house: House) {
+    let b = house.b
+    m.within(0.0, 0.0, -b.d, PI) { mut m =>
+        m.sheet(-b.w / 2.0, b.w / 2.0, 0.0, DOOR_ZONE, 0.0, Coat { color: b.color, code: STUCCO })
+        m.sheet(-b.w / 2.0, b.w / 2.0, DOOR_ZONE, house.top, 0.0, Coat { color: b.color, code: b.wall + WINDOWED })
+    }
+}
+
+fn Mason.raises_flank(mut m: Mason, house: House, side: f64, flank: Flank, bay: f64) {
+    let (d, b) = (house.b.d, house.b)
+    m.within(side * b.w / 2.0, 0.0, -d / 2.0, side * PI / 2.0) { mut m =>
+        if !flank.is_open() {
+            m.closed_wall(house, flank)
+        } else if house.turret != side && b.wall == BRICK && b.style != .Canal && m.roll() < 0.5 {
+            m.sheet(-d / 2.0, d / 2.0, 0.0, house.top, 0.0, Coat { color: b.color, code: BRICK })
+            let seed = m.roll()
+            m.painted_wall(d, 0.5, house.top - 0.4, seed)
+        } else {
+            m.side_street(house)
+            let wide = if house.turret == side { d - TOWER_REACH } else { d }
+            let front = Front { w: wide, columns: std.num.max((wide / bay).round().to_u64(), 1), is_street: false }
+            m.within(side * (d - wide) / 2.0, 0.0, 0.0, 0.0) { mut m => m.dresses(house, front) }
+        }
+    }
+}
+
+fn Mason.side_street(mut m: Mason, house: House) {
+    let (w, b) = (house.b.d, house.b)
+    let count = std.num.max((w / 2.1).floor().to_u64(), 1)
+    let holes = [Opening { x: (i.to_f64() + 0.5) * w / count.to_f64() - w / 2.0, y: 0.9, w: 1.16, h: 1.62, arch: if b.style == .Loft { 0.2 } else { 0.0 } } for i in 0..count]
+    m.pierced(Span { x0: -w / 2.0, x1: w / 2.0, y0: 0.0, y1: DOOR_ZONE }, holes, b.base(), .Some(Reveal { depth: 0.14, color: m.trim }))
+    for hole in holes {
+        let seed = m.roll()
+        m.glazes(hole, -0.14, seed, house.glazing, house.sash)
+        m.surround(hole, 0.12, 0.05, m.trim)
+        m.sill(hole, m.trim, 0.06)
+    }
+    m.relief(0.0, 0.0, w, 0.42, 0.06, PLINTH)
+    m.relief(0.0, DOOR_ZONE - 0.1, w, 0.16, 0.14, m.trim)
+}
+
+fn Mason.closed_wall(mut m: Mason, house: House, flank: Flank) {
+    let (w, b, top) = (house.b.d, house.b, house.top)
+    let wall = if b.wall == BRICK { Coat { color: b.color, code: BRICK } } else { Coat { color: FIREWALLS[0], code: BRICK } }
+    if flank.touches() {
+        if flank.height >= top { return }
+        m.sheet(-w / 2.0, w / 2.0, flank.height, top, 0.0, wall)
+        if top - flank.height > 2.6 {
+            let seed = m.roll()
+            m.advert(w, flank.height, top, seed)
+        }
+        return
+    }
+    let pick = m.roll()
+    m.sheet(-w / 2.0, w / 2.0, 0.0, DOOR_ZONE, 0.0, Coat { color: 0xb9ae9c, code: STONE })
+    if pick < 0.4 {
+        m.sheet(-w / 2.0, w / 2.0, DOOR_ZONE, top, 0.0, wall)
+        let seed = m.roll()
+        m.painted_wall(w, DOOR_ZONE, top, seed)
+    } else {
+        let is_ivied = pick < 0.7
+        m.sheet(-w / 2.0, w / 2.0, DOOR_ZONE, top, 0.0, Coat { color: b.color, code: if is_ivied { b.wall } else { b.wall + WINDOWED } })
+        let seed = m.roll()
+        if is_ivied { m.climbs(-w * 0.5, w * 0.1, 0.0, top * 0.72, seed) }
+    }
+}
+
+fn Mason.painted_wall(mut m: Mason, w: f64, y0: f64, y1: f64, seed: f64) {
+    if y1 - y0 < 5.0 || seed < 0.45 { m.advert(w, y0, y1, (seed * 7.3).fract()) } else { m.sheet(-w / 2.0, w / 2.0, y0, y1, 0.012, Coat { color: 0xffffff, code: MURAL }) }
+}
+
+const SIGNS: [str; 16] = ["BAKERY", "BOOKS", "RAMEN", "CAFE", "RECORDS", "FLOWERS", "PIZZA", "HOTEL", "DELI", "BARBER", "TEA HOUSE", "TOYS", "PHARMACY", "GELATO", "ANTIQUES", "LAUNDRY"]
+const ADVERT_PAINTS: [u32; 4] = [0x2f4c5c, 0x7c3b32, 0x3f5d4c, 0xb98a3e]
+
+fn Mason.advert(mut m: Mason, w: f64, y0: f64, y1: f64, seed: f64) {
+    let (wide, high) = (w - 0.9, (y1 - y0 - 0.5).min(3.4))
+    let y = y1 - 0.35 - high
+    m.sheet(-wide / 2.0, wide / 2.0, y, y + high, 0.012, Coat { color: ADVERT_PAINTS[(seed * 4.0).to_u64()], code: BRICK })
+    m.writes(SIGNS[(seed * 97.0).to_u64() % 16], 0.0, y + high / 2.0, 0.03, wide * 0.86, high * 0.42, 0xe0d2b0)
+}
+
+fn Mason.writes(mut m: Mason, words: str, x: f64, y: f64, z: f64, most_wide: f64, most_high: f64, color: u32) {
+    let size = most_high.min(most_wide / (words.len().to_f64() * 0.84))
+    let carver = carving.Carver.new(1, 0.0)
+    carver.print(words, size, (0.0, 0.0, 0.0), color, (0.0, 0.0, 0.0), size * 0.075)
+    let at = m.place.puts(point(x, y, z))
+    m.mesh.takes(carver.build(), Place { at, ..m.place }, m.side)
+}
+
+fn Mason.raises_storey(mut m: Mason, house: House, front: Front, floor: u64, reveal: u32, shape: (u64, u64) -> Option<Hole>, alcove: Option<Opening>) -> Vec<Pane> {
+    let (bay, y) = (front.w / front.columns.to_f64(), floor_at(floor))
+    let panes: Vec<Pane> = []
+    for column in 0..front.columns {
+        if shape(floor, column) is .Some(hole) {
+            panes.push(Pane { hole: Opening { x: (column.to_f64() + 0.5) * bay - front.w / 2.0, y: y + hole.sill, w: hole.w, h: hole.h, arch: hole.arch }, floor, column })
+        }
+    }
+    let holes = [pane.hole for pane in panes]
+    if alcove is .Some(hole) { holes.push(hole) }
+    m.pierced(Span { x0: -front.w / 2.0, x1: front.w / 2.0, y0: y, y1: y + STOREY }, holes, house.wall, .Some(Reveal { depth: REVEAL, color: reveal }))
+    panes
+}
+
+fn Mason.raises_storeys(mut m: Mason, house: House, front: Front, reveal: u32, shape: (u64, u64) -> Option<Hole>, dress: (mut Mason, Pane) -> ()) {
+    for floor in 1..house.b.floors {
+        for pane in m.raises_storey(house, front, floor, reveal, shape, .None) { dress(mut m, pane) }
+    }
+}
+
+fn Mason.glazes_pane(mut m: Mason, house: House, pane: Pane) {
+    let seed = m.roll()
+    m.glazes(pane.hole, -REVEAL, seed, house.glazing, house.sash)
+}
+
+fn Mason.drainpipe(mut m: Mason, house: House) {
+    let side: f64 = if house.character < 0.5 { 1.0 } else { -1.0 }
+    if side == house.turret { return }
+    let x = side * (house.b.w / 2.0 - 0.1)
+    let out = match house.b.style {
+        .Timber => TIMBER_LEAD * (house.b.floors - 1).to_f64(),
+        .Canal => (house.top - DOOR_ZONE) * CANAL_LEAN,
+        _ => 0.0,
+    }
+    m.tube(x, DOOR_ZONE, 0.08 + out, house.top - DOOR_ZONE, 0.05, 0.05, 6, 0x5b626b, false)
+    if house.b.sign.is_none() { m.tube(x, 0.0, 0.08, DOOR_ZONE, 0.055, 0.055, 6, 0x4a4d55, false) }
+}

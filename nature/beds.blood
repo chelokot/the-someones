@@ -1,0 +1,71 @@
+namespace nature
+
+const BETWEEN_FLOWERS: f64 = 0.46
+const DRIFT_LONG: f64 = 1.1
+const STONE: [u32; 2] = [0x8d877c, 0xb8b1a3]
+const BORDERS: [[str; 4]; 3] = [
+    ["feather_reed", "allium", "echinacea", "moor_grass"],
+    ["salvia", "astilbe", "yarrow", "echinacea"],
+    ["sedum", "tulips_a", "salvia", "tulips_b"],
+]
+
+fn Sculptor.sets(mut m: Sculptor, part: Sculptor, at: (f64, f64, f64), turn: f64, scale: f64) {
+    let first = m.count()
+    let (cos, sin) = (turn.cos(), turn.sin())
+    for i in 0..part.position.len() / 4 {
+        let (x, y, z) = part.spot(i)
+        m.position.append_copy([steps(at.0 + (x * cos + z * sin) * scale).to_i16(), steps(at.1 + y * scale).to_i16(), steps(at.2 + (z * cos - x * sin) * scale).to_i16(), 0])
+        let (east, south) = (part.normal[i * 4].to_f64() / 127.0, part.normal[i * 4 + 2].to_f64() / 127.0)
+        m.normal.append_copy([facing(east * cos + south * sin), part.normal[i * 4 + 1], facing(south * cos - east * sin), part.normal[i * 4 + 3]])
+    }
+    m.tone.append_copy(part.tone)
+    for corner in part.index { m.index.push(first + corner) }
+}
+
+fn around(half: (f64, f64), t: f64) -> (f64, f64, f64) {
+    let way = unit(((t * TAU).cos() / half.0, 0.0, (t * TAU).sin() / half.1))
+    let reach = to_edge(way)
+    (way.0 * reach * half.0, 0.0, way.2 * reach * half.1)
+}
+
+fn scattered(i: u64, count: u64, roll: f64) -> f64 { (i.to_f64() + 0.3 + roll * 0.4) / count.to_f64() * 2.0 - 1.0 }
+
+pub fn flower_bed(half: (f64, f64), seed: u64) -> Plant {
+    let dice = carving.Dice.new(seed)
+    let (near, middle, far) = (Sculptor.new(), Sculptor.new(), Sculptor.new())
+    far.dome((0.0, -0.02, 0.0), (half.0, 0.09, half.1), 5, 24, 0.0, 0.0, { up => blend(blend(SOIL, 0, 0.25), SOIL, up) }, { way => to_edge(way) })
+    let stones = (4.0 * (half.0 + half.1) / 0.24).ceil().to_u64()
+    for i in 0..stones {
+        let size = mix(0.07, 0.11, dice.roll())
+        far.dome(along(around(half, (i.to_f64() + dice.roll() * 0.4) / stones.to_f64()), UPWARD, 0.02), (size * 1.25, size * 0.75, size), 3, 6, -0.3, 0.0, { up => blend(STONE[0], STONE[1], up) }, { way => 0.92 + 0.14 * (way.0 * 5.0 + size * 90.0).sin() })
+    }
+    let grown = Map.new<str, Sculptor>()
+    let rows = ((half.1 * 2.0 - 0.3) / BETWEEN_FLOWERS).max(1.0).to_u64()
+    let columns = ((half.0 * 2.0 - 0.3) / BETWEEN_FLOWERS).max(1.0).to_u64()
+    for row in 0..rows {
+        let border = BORDERS[(row.to_f64() / rows.to_f64() * 3.0).to_u64()]
+        let shift = dice.roll() * 4.0
+        for column in 0..columns {
+            let east = scattered(column, columns, dice.roll()) * (half.0 - 0.15)
+            let spot = (east, 0.05f64, scattered(row, rows, dice.roll()) * (half.1 - 0.15))
+            let name = border[(shift + (east + half.0) / DRIFT_LONG).to_u64() % 4]
+            if !grown.contains(name) {
+                if flower(name) is .Some(made) { grown.insert(name.clone(), move made) }
+            }
+            let .Some(clump) = grown.get_view(name) else { continue }
+            let turn = dice.roll() * TURN
+            let scale = mix(0.85, 1.12, dice.roll())
+            match (row * 2 + column) % 4 {
+                0 => far.sets(clump, spot, turn, scale),
+                2 => middle.sets(clump, spot, turn, scale),
+                _ => near.sets(clump, spot, turn, scale),
+            }
+        }
+    }
+    let core = far.index.len()
+    far.gives(middle)
+    let most = far.index.len()
+    far.gives(near)
+    far.deepens([])
+    Plant { corners: [far.index.len(), most, core], model: far.model() }
+}

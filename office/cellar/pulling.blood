@@ -1,0 +1,102 @@
+namespace cellar
+
+const SETTLES: u64 = 350
+const SWINGS_FOR: u64 = 260
+const HAND_FOR: u64 = 620
+const ARM_LONG: f64 = 0.6
+const BALL_HIDDEN: f64 = CEILING + 0.3
+const BALL_LOW: f64 = CEILING - 0.78
+const TUBES_WAKE: u64 = 300
+const TUBES_APART: u64 = 130
+const FLICKER: u64 = 160
+const PUFFS: u64 = 64
+const HISSES: u64 = 1300
+const HANGS: u64 = 1500
+
+@derive(Copy, Eq, Show) pub enum Handle { Light, Music, Ball, Fog, Laundry, Wash, Steam }
+
+pub const HANDLES: [Handle; 7] = [.Light, .Music, .Ball, .Fog, .Laundry, .Wash, .Steam]
+
+@derive(Copy, Eq, Show) pub struct Switch { pub is_on: bool = false, pub at: u64 = 0, pub pulls: u64 = 0 }
+
+pub fn Switch.pull(mut switch: Switch, now: u64) -> bool {
+    if switch.pulls > 0 && now - switch.at < SETTLES { return false }
+    switch = Switch { is_on: !switch.is_on, at: now, pulls: switch.pulls + 1 }
+    true
+}
+
+fn Switch.since(switch: Switch, now: u64) -> u64 { if switch.pulls == 0 { now } else { now - switch.at } }
+
+pub fn Handle.takes(handle: Handle) -> u64 { match handle { .Light => 900, .Music => 300, .Ball => 1700, .Fog => 5000, .Laundry => 600, .Wash => 1400, .Steam => HISSES + HANGS } }
+
+pub fn Handle.cue(handle: Handle) -> str { match handle { .Wash => "button", .Steam => "steam", _ => "knife_switch" } }
+
+pub fn Switch.share(switch: Switch, handle: Handle, now: u64) -> f64 {
+    let done = share(switch.since(now), handle.takes()).min(1.0)
+    if switch.is_on { done } else { 1.0 - done }
+}
+
+pub fn Switch.lever_angle(switch: Switch, now: u64) -> f64 {
+    let swung = food.eased(share(switch.since(now), SWINGS_FOR))
+    LEVER_UP + (LEVER_DOWN - LEVER_UP) * if switch.is_on { swung } else { 1.0 - swung }
+}
+
+pub fn Switch.grip(switch: Switch, handle: Handle, now: u64) -> (f64, f64, f64) {
+    let turn = switch.lever_angle(now)
+    let lever = match handle {
+        .Wash => return (WASHERS.0 + 0.33, 0.82, WASHERS.1 + 0.14),
+        .Steam => return (BOILER.0 - 0.62, 1.02, BOILER.1 - 0.47),
+        .Light => 0u64, .Music => 1, .Ball => 2, .Fog => 3, .Laundry => LAUNDRY_LEVER,
+    }
+    (LEVER_ACROSS[lever], PIVOT + LEVER_LONG * turn.cos(), BACK + LEVER_OUT + LEVER_LONG * turn.sin())
+}
+
+pub fn hand_on(since: u64) -> f64 { if since < HAND_FOR { (share(since, HAND_FOR) * PI).sin().sqrt() } else { 0.0 } }
+
+pub fn Switch.tube_is_lit(lights_out: Switch, tube: u64, now: u64) -> bool {
+    let (since, wakes) = (lights_out.since(now), TUBES_WAKE + tube * TUBES_APART)
+    !lights_out.is_on && since > wakes && (since - wakes > FLICKER * 3 || (since - wakes) / FLICKER % 2 == 0)
+}
+
+pub fn Switch.ball_height(ball: Switch, now: u64) -> f64 { BALL_HIDDEN + (BALL_LOW - BALL_HIDDEN) * food.eased(ball.share(.Ball, now)) }
+
+pub fn washers_shake(laundry: Switch, wash: Switch, now: u64) -> (f64, f64) {
+    let (wild, swing) = (laundry.share(.Laundry, now).max(0.25 * wash.share(.Wash, now)), (food.seconds(now) * 2.4 * PI).sin())
+    (swing.abs() * 0.045 * wild, swing * 0.035 * wild)
+}
+
+@derive(Copy) pub struct Glow { pub at: (f64, f64, f64), pub radius: f64, pub color: u32, pub strength: f64 }
+
+pub fn party_pools(beat: f64, dark: f64) -> Vec<Glow> {
+    let strength = dark * (0.72 + 0.28 * (-(beat - beat.floor()) * 3.5).exp())
+    [Glow { at: ((beat * 0.61 + i.to_f64() * 1.7).sin() * (HALF - 1.2), 0.012 + i.to_f64() * 0.002, MIDDLE + (beat * 0.43 + i.to_f64() * 2.3).cos() * ((FRONT - BACK) / 2.0 - 1.2)), radius: 1.5, color: PARTY[i], strength } for i in 0..4u64]
+}
+
+pub fn steam_puffs(since: u64) -> Vec<Glow> {
+    let (dice, puffs): (carving.Dice, Vec<Glow>) = (carving.Dice.new(417), [])
+    let strength = 0.42 * if since > HISSES { 1.0 - food.eased(share(since - HISSES, HANGS)) } else { 1.0 }
+    let (x, y, z) = (BOILER.0 - 0.62, 1.02f64, BOILER.1 - 0.47)
+    for i in 0..PUFFS {
+        let stray = [(dice.roll() - 0.5) * 0.4 for _ in 0..3u64]
+        let born = i * HISSES / PUFFS
+        if since <= born || since - born >= HANGS { continue }
+        let age = share(since - born, HANGS)
+        let flown = 1.0 - (-3.4 * age).exp()
+        puffs.push(Glow { at: (x + stray[0] * flown, y + stray[1] * flown + age * age * 0.42, z + stray[2] * flown - flown * 1.15), radius: (0.035 + 0.325 * flown) * (1.0 - age.pow(3.0)), color: 0xf6f8f8, strength })
+    }
+    puffs
+}
+
+fn pulling(now: f64) -> food.Hands {
+    let turn = LEVER_UP + (LEVER_DOWN - LEVER_UP) * food.eased(now * 2.2 - 0.3)
+    food.Hands { right: food.arm(0.02, PIVOT + LEVER_LONG * turn.cos(), ARM_LONG - LEVER_LONG * turn.sin(), (0.0, -1.0, 0.3), 0.95) }
+}
+
+pub fn acts() -> Vec<food.Act> {
+    [
+        food.Act { name: "pull_lever", spot: "lever", steps: [food.step("pull", HAND_FOR, pulling, "knife_switch")] },
+        food.Act { name: "start_wash", spot: "wash", steps: [food.step("load", 1800, food.scrubbing, "rustle"), food.step("press", 500, food.reaching, "button")] },
+        food.Act { name: "let_off_steam", spot: "steam", steps: [food.step("grip", 500, food.reaching), food.step("turn", 800, food.turning, "steam")] },
+        food.Act { name: "mend", spot: "workbench", steps: [food.step("clamp", 900, food.turning, "vice"), food.step("file", 2600, food.scrubbing, "file"), food.step("admire", 700, food.carrying)] },
+    ]
+}

@@ -13,12 +13,15 @@ enum Thing {
     Nothing,
     Mesh { array: u32, buffers: Vec<u32>, corners: u32 },
     Picture { id: u32, kind: u32 },
+    Album { id: u32, kind: u32, frame: u32, size: i32 },
     Target { frame: u32, print: u32, width: i32, height: i32, picture: u32, layers: Vec<u32>, textures: Vec<u32>, is_shade: bool },
 }
 
-pub struct Shelf { things: Vec<Thing>, program: u32 }
+pub struct Lap { pub part: str, query: u32, pub spent: u64, pub corners: u64 }
 
-pub fn shelves() -> std.sync.Shared<std.sync.Mutex<Shelf>> { std.sync.Shared.new_mutex<Shelf>(Shelf { things: [.Nothing], program: 0 }) }
+pub struct Shelf { things: Vec<Thing>, program: u32, laps: Vec<Lap>, is_timed: bool }
+
+pub fn shelves() -> std.sync.Shared<std.sync.Mutex<Shelf>> { std.sync.Shared.new_mutex<Shelf>(Shelf { things: [.Nothing], program: 0, laps: [], is_timed: false }) }
 
 pub fn resizes(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, frame: u32, width: u32, height: u32) {
     std.sync.Shared.with_mutex(shelves, { mut shelf =>
@@ -144,7 +147,7 @@ pub layer Glass(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>): stage.Stage ne
 
     fn sees(name: str, picture: u32, unit: u32) {
         let (program, kind, id) = std.sync.Shared.with_mutex(shelves, { mut shelf => match shelf.things[picture] {
-            .Picture { id, kind } => (shelf.program, kind, id),
+            .Picture { id, kind } | .Album { id, kind, .. } => (shelf.program, kind, id),
             .Target { picture: id, .. } => (shelf.program, FLAT, id),
             .Mesh { .. } | .Nothing => (shelf.program, FLAT, 0u32),
         } })
@@ -192,12 +195,20 @@ pub layer Glass(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>): stage.Stage ne
         Gl.store_corners(CORNER_BUFFER, data.len().to_i64() * 4, data, STATIC_DRAW)
     }
 
-    fn draws(mesh: u32, start: u32, count: u32, blend: stage.Blend) {
+    fn copies(mesh: u32, place: u32, data: [f32], size: u32) {
+        points_at(shelves, mesh, place)
+        Gl.store_floats(ARRAY_BUFFER, data.len().to_i64() * 4, data, STREAM_DRAW)
+        Gl.attribute(place, size.to_i32(), FLOAT, 0, 0, 0)
+        Gl.attribute_steps(place, 1)
+    }
+
+    fn draws(mesh: u32, start: u32, count: u32, times: u32, blend: stage.Blend) {
         if blend == .Solid { Gl.disable(BLENDING) } else { Gl.enable(BLENDING) }
         Gl.blend(SRC_ALPHA, if blend == .Add { ONE } else { ONE_MINUS_SRC_ALPHA })
         Gl.depth_mask(if blend == .Solid { 1 } else { 0 })
         Gl.bind_array(parts_of(shelves, mesh, 0).0)
-        Gl.draw(TRIANGLES, count.to_i32(), UNSIGNED_INT, start.to_u64() * 4)
+        Gl.draw(TRIANGLES, count.to_i32(), UNSIGNED_INT, start.to_u64() * 4, times.to_i32())
+        std.sync.Shared.with_mutex(shelves, { mut shelf => if !shelf.laps.is_empty() { shelf.laps[shelf.laps.len() - 1].corners += count.to_u64() * times.to_u64() } })
     }
 
     fn picture(width: u32, height: u32, layers: u32, data: [u8]) -> u32 {
@@ -250,6 +261,46 @@ pub layer Glass(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>): stage.Stage ne
         std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Target { frame, print: 0, width: width.to_i32(), height: height.to_i32(), picture, layers: [], textures: [picture], is_shade: false }) })
     }
 
+    fn panorama(width: u32, height: u32) -> u32 {
+        let (frame, picture) = new_sheet(RGBA8, width.to_i32(), height.to_i32())
+        Gl.texture_setting(FLAT, WRAP_S, REPEAT)
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Target { frame, print: 0, width: width.to_i32(), height: height.to_i32(), picture, layers: [], textures: [picture], is_shade: false }) })
+    }
+
+    fn album(size: u32, pages: u32, kind: stage.Album) -> u32 {
+        let id = new_texture()
+        let (shape, wrap, small, levels) = match kind { .Pages => (LAYERED, CLAMP, MIPMAPPED, size.trailing_zeros().to_i32() + 1), .Block => (BLOCK, REPEAT, LINEAR, 1i32) }
+        Gl.bind_texture(shape, id)
+        Gl.texture_block(shape, levels, RGBA8, size.to_i32(), size.to_i32(), pages.to_i32())
+        for setting in [(MIN_FILTER, small), (MAG_FILTER, LINEAR), (WRAP_S, wrap), (WRAP_T, wrap), (WRAP_R, wrap)] { Gl.texture_setting(shape, setting.0, setting.1) }
+        let frame = new_frame()
+        std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.keeps(.Album { id, kind: shape, frame, size: size.to_i32() }) })
+    }
+
+    fn turns_to(album: u32, page: u32) {
+        let (id, _, frame, size) = album_of(shelves, album)
+        Gl.bind_frame(FRAMEBUFFER, frame)
+        Gl.frame_page(FRAMEBUFFER, COLOR_POINT, id, 0, page.to_i32())
+        Gl.disable(SCISSOR_TEST)
+        Gl.disable(DEPTH_TEST)
+        Gl.viewport(0, 0, size, size)
+    }
+
+    fn shrinks(album: u32) {
+        let (id, kind, _, _) = album_of(shelves, album)
+        Gl.bind_texture(kind, id)
+        Gl.mipmaps(kind)
+    }
+
+    fn patches(target: u32, x: u32, y: u32, width: u32, height: u32) {
+        let (frame, _, wide, tall) = size_of(shelves, target)
+        Gl.bind_frame(FRAMEBUFFER, frame)
+        Gl.disable(DEPTH_TEST)
+        Gl.viewport(0, 0, wide, tall)
+        Gl.enable(SCISSOR_TEST)
+        Gl.scissor(x.to_i32(), y.to_i32(), width.to_i32(), height.to_i32())
+    }
+
     fn develops(film: u32) {
         let (frame, print, width, height) = size_of(shelves, film)
         Gl.disable(SCISSOR_TEST)
@@ -290,6 +341,18 @@ pub layer Glass(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>): stage.Stage ne
         Gl.clear(DEPTH_BIT)
     }
 
+    fn begins(part: str) {
+        let (is_timed, laps) = std.sync.Shared.with_mutex(shelves, { mut shelf => (shelf.is_timed, shelf.laps.len()) })
+        if !is_timed { return }
+        if laps > 0 { Gl.end_query(TIME_ELAPSED) }
+        let ids: [u32; 1] = [0]
+        Gl.gen_queries(1, mut ids)
+        Gl.begin_query(TIME_ELAPSED, ids[0])
+        std.sync.Shared.with_mutex(shelves, { mut shelf =>
+            shelf.laps.push(Lap { part: part.clone(), query: ids[0], spent: 0, corners: 0 })
+        })
+    }
+
     fn enters(name: str) { Door.enters(name) }
     fn says(words: str) { Door.says(words) }
     fn holds(hand: stage.Hand) { Door.holds(hand) }
@@ -297,6 +360,10 @@ pub layer Glass(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>): stage.Stage ne
 
 fn size_of(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, target: u32) -> (u32, u32, i32, i32) {
     std.sync.Shared.with_mutex(shelves, { mut shelf => if shelf.things[target] is .Target { frame, print, width, height, .. } { (frame, print, width, height) } else { (0, 0, 0, 0) } })
+}
+
+fn album_of(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, album: u32) -> (u32, u32, u32, i32) {
+    std.sync.Shared.with_mutex(shelves, { mut shelf => if shelf.things[album] is .Album { id, kind, frame, size } { (id, kind, frame, size) } else { (0, 0, 0, 0) } })
 }
 
 fn parts_of(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, mesh: u32, place: u32) -> (u32, u32, u32) {
@@ -308,6 +375,31 @@ fn points_at(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>, mesh: u32, place: 
     Gl.bind_array(array)
     Gl.bind_buffer(ARRAY_BUFFER, buffer)
     Gl.enable_attribute(place)
+}
+
+pub fn times(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>) needs { Gl } {
+    Gl.finish()
+    std.sync.Shared.with_mutex(shelves, { mut shelf => shelf.is_timed = true })
+}
+
+pub fn timings(shelves: std.sync.Shared<std.sync.Mutex<Shelf>>) -> Vec<Lap> needs { Gl } {
+    let laps = std.sync.Shared.with_mutex(shelves, { mut shelf => std.mem.replace(mut shelf.laps, []) })
+    if !laps.is_empty() { Gl.end_query(TIME_ELAPSED) }
+    let sums: Vec<Lap> = []
+    for lap in laps {
+        let spent: [u32; 1] = [0]
+        Gl.query_result(lap.query, QUERY_RESULT, mut spent)
+        let known = false
+        for sum in mut sums {
+            if sum.part == lap.part {
+                sum.spent += spent[0].to_u64()
+                sum.corners += lap.corners
+                known = true
+            }
+        }
+        if !known { sums.push(Lap { spent: spent[0].to_u64(), ..lap }) }
+    }
+    sums
 }
 
 pub fn photographs(width: u32, height: u32) -> Vec<u8> needs { Gl } {

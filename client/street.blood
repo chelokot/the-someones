@@ -1,0 +1,114 @@
+namespace client
+
+const PARTS: u64 = 4
+const CASTING_ROWS: u64 = 4
+
+struct Built { mesh: Mesh, parts: [houses.Part; 4], unit: f64 }
+
+struct Street { homes: Vec<u32>, rows: Vec<u32>, pane: u32, walls: Built, roofs: Built, glass: Built, ground: Built, blocks: Vec<Built>, town: houses.Street }
+
+fn lands_house(mesh: houses.Mesh) -> Built needs { stage.Stage } {
+    let id = stage.Stage.mesh()
+    stage.Stage.shorts(id, stage.POSITION, mesh.position, 4)
+    stage.Stage.signs(id, stage.NORMAL, mesh.normal, 4)
+    stage.Stage.bytes(id, stage.TONE, mesh.tone, 4, true)
+    stage.Stage.shorts(id, stage.BED, mesh.bed, 4)
+    stage.Stage.corners(id, mesh.corners)
+    Built { mesh: Mesh { id, corners: mesh.corners.len().to_u32() }, parts: mesh.parts, unit: mesh.unit }
+}
+
+fn Built.whole(built: Built) needs { stage.Stage } {
+    places(point(0.0, 0.0, 0.0), built.unit)
+    built.mesh.draws()
+}
+
+fn Built.part(built: Built, part: u64, reach: u64) needs { stage.Stage } {
+    let shown = built.parts[part].shown[reach]
+    if shown == 0 { return }
+    places(point(0.0, 0.0, 0.0), built.unit)
+    stage.Stage.draws(built.mesh.id, built.parts[part].from, shown, 1, .Solid)
+}
+
+fn Street.new(w: town.World) -> Street needs { stage.Stage } {
+    let made = houses.homes(w)
+    let street = houses.street()
+    let vertex = thing_vertex()
+    Street {
+        homes: [stage.Stage.program(vertex, house_fragment(name, LIGHT, "")) for name in ["houseTrim", "houseHome", "houseGlazed", "houseCut"]],
+        rows: [stage.Stage.program(vertex, house_fragment(name, "#define FAR_AWAY\n$LIGHT", "house.glow += houseStreetlight(vSpot, vNormal, house.color, uNight);")) for name in ["houseTrim", "houseFabric", "houseGlazed", "houseCut"]],
+        pane: stage.Stage.program(vertex, pane_fragment()),
+        walls: lands_house(made.walls), roofs: lands_house(made.roofs), glass: lands_house(made.glass), ground: lands_house(street.ground),
+        blocks: [lands_house(row.mesh) for row in street.rows], town: street,
+    }
+}
+
+fn Street.casts(street: Street, has_blocks: bool) needs { stage.Stage } {
+    street.walls.whole()
+    street.roofs.whole()
+    if !has_blocks { return }
+    for block in 0..CASTING_ROWS {
+        for part in 0..PARTS - 1 { street.blocks[block].part(part, 0) }
+    }
+}
+
+fn Street.draws(street: Street, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
+    stage.Stage.begins("homes")
+    for part in 0..PARTS {
+        stage.Stage.uses(street.homes[part])
+        art.lights(scene, shot)
+        street.walls.part(part, 2)
+        if shot.is_inside { street.roofs.part(part, 2) }
+    }
+    let eye = shot.lens.eye
+    let seen = street.town.seen_from((eye.x, eye.y, eye.z))
+    stage.Stage.begins("street")
+    for part in 0..PARTS {
+        stage.Stage.uses(street.rows[part])
+        art.lights(scene, shot)
+        for sight in seen {
+            let row = street.town.rows[sight.row]
+            let (low, high) = (point(row.low.0, row.low.1, row.low.2), point(row.high.0, row.high.1, row.high.2))
+            if shot.lens.catches(low.toward(high, 0.5), high.minus(low).size() / 2.0) { street.blocks[sight.row].part(part, sight.reach) }
+        }
+        street.ground.part(part, 1)
+    }
+}
+
+fn Street.glazes(street: Street, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
+    stage.Stage.uses(street.pane)
+    art.lights(scene, shot)
+    places(point(0.0, 0.0, 0.0), street.glass.unit)
+    stage.Stage.draws(street.glass.mesh.id, 0, street.glass.mesh.corners, 1, .Over)
+}
+
+const HOUSE_SPOT: str = "in vec3 vTone;
+in vec3 vBed;
+flat in float vCode;
+flat in float vSeed;
+flat in vec2 vReach;
+in float vHigh;
+uniform float uHour;
+"
+
+fn house_fragment(paints: str, light: str, more: str) -> str {
+    "$VERSION
+$light
+$HOUSE_SPOT
+struct Surface { vec3 color; float roughness; vec3 glow; };
+${houses.surface_glsl()}
+void main() {
+  Surface house = $paints(HouseSpot(vTone, int(vCode + 0.5), vSpot, vec4(vBed, vHigh), vReach, vNormal, uEye, uSkyTone, uNight, uHour));
+  $more
+  shine(house.color, house.roughness, house.glow * 2.6);
+}
+"
+}
+
+fn pane_fragment() -> str {
+    "$VERSION
+$LIGHT
+$HOUSE_SPOT
+${houses.glass_glsl()}
+void main() { color = houseGlassAt(vTone, vSpot, vBed.xy, vNormal, uEye, uSun, uSunTone, uSkyTone, uNight, 1.0); }
+"
+}

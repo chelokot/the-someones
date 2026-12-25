@@ -1,0 +1,165 @@
+namespace nature
+
+const TAU: f64 = carving.TAU
+const MATTE: u8 = 240
+const MOST_SWAY: f64 = 15.0
+const CORNERS: [(i64, i64); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+
+struct Sculptor {
+    position: Vec<i16>
+    normal: Vec<i8>
+    tone: Vec<u8>
+    index: Vec<u32>
+    skin: u8
+}
+
+@derive(Copy) struct Card { at: (i64, i64, i64), half: i64, facing: (f64, f64, f64), color: u32, skin: u8, code: u8 }
+
+@derive(Copy) struct Petal { long: f64, wide: f64, low: u32, high: u32, sway: f64 }
+
+fn Sculptor.new() -> Sculptor { Sculptor { position: [], normal: [], tone: [], index: [], skin: 0 } }
+
+fn mix(from: f64, to: f64, share: f64) -> f64 { from + (to - from) * share }
+
+fn blend(from: u32, to: u32, share: f64) -> u32 { carving.blend(from, to, share) }
+
+fn along(from: (f64, f64, f64), way: (f64, f64, f64), by: f64) -> (f64, f64, f64) { (from.0 + way.0 * by, from.1 + way.1 * by, from.2 + way.2 * by) }
+
+fn round(turn: f64, reach: f64) -> (f64, f64, f64) { (turn.cos() * reach, 0.0, turn.sin() * reach) }
+
+fn between(from: (f64, f64, f64), to: (f64, f64, f64), share: (f64, f64, f64)) -> (f64, f64, f64) { (mix(from.0, to.0, share.0), mix(from.1, to.1, share.1), mix(from.2, to.2, share.2)) }
+
+fn toward(from: (f64, f64, f64), to: (f64, f64, f64), share: f64) -> (f64, f64, f64) { between(from, to, (share, share, share)) }
+
+fn cross(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) { (a.1 * b.2 - a.2 * b.1, a.2 * b.0 - a.0 * b.2, a.0 * b.1 - a.1 * b.0) }
+
+fn unit(way: (f64, f64, f64)) -> (f64, f64, f64) {
+    let long = (way.0 * way.0 + way.1 * way.1 + way.2 * way.2).sqrt()
+    let by = if long == 0.0 { 1.0 } else { long }
+    (way.0 / by, way.1 / by, way.2 / by)
+}
+
+fn steps(metres: f64) -> i64 { (metres * carving.TO_UNIT + 0.5).floor().to_i64() }
+
+fn facing(share: f64) -> i8 { (share * 127.0 + 0.5).floor().to_i8() }
+
+fn Sculptor.count(m: Sculptor) -> u32 { (m.position.len() / 4).to_u32() }
+
+fn Sculptor.paint(mut m: Sculptor, color: u32, code: u8) { m.tone.append_copy([(color >> 16).to_u8(), (color >> 8).to_u8(), color.to_u8(), code]) }
+
+fn Sculptor.vertex(mut m: Sculptor, at: (f64, f64, f64), normal: (f64, f64, f64), color: u32, sway: f64) -> u32 {
+    m.position.append_copy([steps(at.0).to_i16(), steps(at.1).to_i16(), steps(at.2).to_i16(), 0])
+    m.normal.append_copy([facing(normal.0), facing(normal.1), facing(normal.2), signed(m.skin)])
+    m.paint(color, if sway > 0.0 { MATTE + (sway.min(1.0) * MOST_SWAY + 0.5).floor().to_u8() } else { MATTE })
+    m.count() - 1
+}
+
+fn signed(skin: u8) -> i8 { (if skin > 127 { skin.to_i64() - 255 } else { skin.to_i64() }).to_i8() }
+
+fn unsigned(skin: i8) -> u8 { (if skin < 0 { skin.to_i64() + 255 } else { skin.to_i64() }).to_u8() }
+
+fn Sculptor.spot(m: Sculptor, vertex: u64) -> (f64, f64, f64) {
+    (m.position[vertex * 4].to_f64() / carving.TO_UNIT, m.position[vertex * 4 + 1].to_f64() / carving.TO_UNIT, m.position[vertex * 4 + 2].to_f64() / carving.TO_UNIT)
+}
+
+fn Sculptor.triangle(mut m: Sculptor, a: u32, b: u32, c: u32) {
+    if a != b && b != c && c != a { m.index.append_copy([a, b, c]) }
+}
+
+fn Sculptor.square(mut m: Sculptor, a: u32, b: u32, c: u32, d: u32) {
+    m.triangle(a, b, c)
+    m.triangle(a, c, d)
+}
+
+fn Sculptor.card(mut m: Sculptor, card: Card) {
+    let first = m.count()
+    let (x, y, z) = card.at
+    for corner in 0..4u8 {
+        let (across, up) = CORNERS[corner.to_u64()]
+        let aside = across * card.half / 2
+        m.position.append_copy([(x + aside).to_i16(), (y + up * card.half).to_i16(), (z + aside).to_i16(), 0])
+        m.normal.append_copy([card.facing.0.to_i8(), card.facing.1.to_i8(), card.facing.2.to_i8(), signed(card.skin + corner)])
+        m.paint(card.color, card.code)
+    }
+    m.square(first, first + 1, first + 2, first + 3)
+}
+
+fn Sculptor.face(mut m: Sculptor, points: [(f64, f64, f64); 4], low: u32, high: u32) {
+    let normal = unit(cross(along(points[1], points[0], -1.0), along(points[2], points[0], -1.0)))
+    let first = m.count()
+    for i in 0..4 { let _ = m.vertex(points[i], normal, if i < 2 { low } else { high }, 0.0) }
+    m.square(first, first + 1, first + 2, first + 3)
+}
+
+fn Sculptor.box(mut m: Sculptor, at: (f64, f64, f64), size: (f64, f64, f64), color: u32) {
+    let (x0, y0, z0) = (at.0 - size.0 / 2.0, at.1, at.2 - size.2 / 2.0)
+    let (x1, y1, z1) = (at.0 + size.0 / 2.0, at.1 + size.1, at.2 + size.2 / 2.0)
+    let low = blend(color, 0, 0.12)
+    m.face([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], low, color)
+    m.face([(x1, y0, z0), (x0, y0, z0), (x0, y1, z0), (x1, y1, z0)], low, color)
+    m.face([(x1, y0, z1), (x1, y0, z0), (x1, y1, z0), (x1, y1, z1)], low, color)
+    m.face([(x0, y0, z0), (x0, y0, z1), (x0, y1, z1), (x0, y1, z0)], low, color)
+    m.face([(x0, y1, z1), (x1, y1, z1), (x1, y1, z0), (x0, y1, z0)], color, color)
+    m.face([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], low, low)
+}
+
+fn Sculptor.belt(mut m: Sculptor, low: [u32], high: [u32]) {
+    for i in 0..low.len() {
+        let next = (i + 1) % low.len()
+        m.square(low[i], low[next], high[next], high[i])
+    }
+}
+
+fn Sculptor.tube(mut m: Sculptor, path: [(f64, f64, f64)], radii: [f64], sides: u64, color: (u64, u64) -> u32, sway: u64 -> f64) {
+    let below: Vec<u32> = []
+    for ring in 0..path.len() {
+        let ahead = unit(along(path[std.num.min(path.len() - 1, ring + 1)], path[if ring == 0 { 0 } else { ring - 1 }], -1.0))
+        let right = unit(cross(if ahead.1.abs() > 0.95 { (1.0, 0.0, 0.0) } else { (0.0, 1.0, 0.0) }, ahead))
+        let front = cross(ahead, right)
+        let row: Vec<u32> = []
+        for side in 0..sides {
+            let turn = side.to_f64() / sides.to_f64() * TAU
+            let normal = (right.0 * turn.cos() + front.0 * turn.sin(), right.1 * turn.cos() + front.1 * turn.sin(), right.2 * turn.cos() + front.2 * turn.sin())
+            row.push(m.vertex(along(path[ring], normal, radii[ring]), normal, color(ring, side), sway(ring)))
+        }
+        m.belt(below, row)
+        below = row
+    }
+}
+
+fn Sculptor.dome(mut m: Sculptor, middle: (f64, f64, f64), radius: (f64, f64, f64), rings: u64, sides: u64, from: f64, sway: f64, color: f64 -> u32, wobble: ((f64, f64, f64)) -> f64) {
+    let below: Vec<u32> = []
+    for ring in 0..=rings {
+        let up = mix(from, 1.0, ring.to_f64() / rings.to_f64())
+        let flat = (1.0 - up * up).max(0.0).sqrt()
+        let row: Vec<u32> = []
+        for side in 0..if flat == 0.0 { 1 } else { sides } {
+            let turn = side.to_f64() / sides.to_f64() * TAU
+            let way = (turn.cos() * flat, up, -turn.sin() * flat)
+            let reach = wobble(way)
+            let at = (middle.0 + way.0 * radius.0 * reach, middle.1 + up * radius.1 * reach, middle.2 + way.2 * radius.2 * reach)
+            row.push(m.vertex(at, unit((way.0 / radius.0, way.1 / radius.1, way.2 / radius.2)), color(up * 0.5 + 0.5), sway))
+        }
+        while row.len() < sides { row.push(row[0]) }
+        m.belt(below, row)
+        below = row
+    }
+}
+
+fn Sculptor.leaf(mut m: Sculptor, root: (f64, f64, f64), way: (f64, f64, f64), lying: (f64, f64, f64), normal: (f64, f64, f64), petal: Petal) {
+    let side = unit(cross(way, lying))
+    let lift = along(along(root, way, petal.long * 0.45), lying, petal.long * 0.1)
+    let a = m.vertex(root, normal, petal.low, petal.sway)
+    let b = m.vertex(along(lift, side, petal.wide / 2.0), normal, blend(petal.low, petal.high, 0.55), petal.sway)
+    let c = m.vertex(along(root, way, petal.long), normal, petal.high, petal.sway)
+    let d = m.vertex(along(lift, side, -petal.wide / 2.0), normal, blend(petal.low, petal.high, 0.75), petal.sway)
+    m.square(a, b, c, d)
+}
+
+fn Sculptor.gives(mut m: Sculptor, part: Sculptor) {
+    let first = m.count()
+    m.position.append_copy(part.position)
+    m.normal.append_copy(part.normal)
+    m.tone.append_copy(part.tone)
+    for corner in part.index { m.index.push(first + corner) }
+}

@@ -1,0 +1,97 @@
+namespace nature
+
+const FURROWED: u8 = 1
+const BIRCH: u8 = 2
+const PLANE: u8 = 3
+const PINE: u8 = 4
+const BANDED: u8 = 5
+const SMOOTH: u8 = 6
+const LEAFY: u8 = 7
+const BRANCH: u8 = 8
+const DRIFT: u8 = 16
+const LEAF: u8 = 24
+
+const OVAL: u8 = 0
+const LOBED: u8 = 1
+const STAR: u8 = 2
+const SPRIG: u8 = 3
+const NEEDLE: u8 = 4
+const PETAL: u8 = 5
+const FEATHER: u8 = 6
+const KINDS: u8 = 7
+
+const LEAF_SIZES: [i64; 8] = [102, 144, 194, 266, 348, 450, 594, 778]
+const FLEX: f64 = 4.0
+
+const CORE: u8 = 0
+const TWIGS: u8 = 1
+const TRIM: u8 = 2
+
+pub const NEAR: f64 = 22.0
+pub const MIDDLE: f64 = 42.0
+
+pub struct Plant { pub model: carving.Model, pub corners: [u64; 3] }
+
+struct Seedling { core: Sculptor, twigs: Sculptor, trim: Sculptor, masses: Vec<Mass> }
+
+@derive(Copy) struct Leaf { layer: u8, kind: u8, size: i64, at: (f64, f64, f64), facing: (f64, f64, f64), color: u32, flex: f64 }
+
+fn Seedling.new() -> Seedling { Seedling { core: Sculptor.new(), twigs: Sculptor.new(), trim: Sculptor.new(), masses: [] } }
+
+fn Seedling.wears(mut s: Seedling, bark: u8) {
+    s.core.skin = bark
+    s.twigs.skin = bark
+    s.trim.skin = bark
+}
+
+fn size_step(metres: f64) -> i64 {
+    let wanted = metres * carving.TO_UNIT
+    for i in 0..LEAF_SIZES.len() {
+        let known = LEAF_SIZES[i].to_f64()
+        if known < wanted { continue }
+        if i == 0 || wanted / LEAF_SIZES[i - 1].to_f64() >= known / wanted { return i.to_i64() }
+        return i.to_i64() - 1
+    }
+    LEAF_SIZES.len().to_i64() - 1
+}
+
+fn Seedling.hangs(mut s: Seedling, layer: u8, card: Card) {
+    if layer == CORE { s.core.card(card) } else if layer == TWIGS { s.twigs.card(card) } else { s.trim.card(card) }
+}
+
+fn grid(at: (f64, f64, f64)) -> (i64, i64, i64) { (steps(at.0), steps(at.1), steps(at.2)) }
+
+fn Seedling.leaf(mut s: Seedling, leaf: Leaf) {
+    let size = std.num.clamp(leaf.size, 0, 7).to_u8()
+    s.hangs(leaf.layer, Card {
+        at: grid(leaf.at), half: LEAF_SIZES[size.to_u64()], facing: leaf.facing, color: leaf.color,
+        skin: LEAF + (leaf.kind * 8 + size) * 4, code: MATTE + 1 + leaf.layer * 5 + (leaf.flex * FLEX + 0.5).floor().to_u8(),
+    })
+}
+
+fn Seedling.grown(move s: Seedling) -> Plant {
+    let mesh = move s.core
+    let core = mesh.index.len()
+    mesh.gives(s.twigs)
+    let twigs = mesh.index.len()
+    mesh.gives(s.trim)
+    mesh.deepens(s.masses)
+    Plant { corners: [mesh.index.len(), twigs, core], model: mesh.model() }
+}
+
+fn Sculptor.model(move m: Sculptor) -> carving.Model {
+    let model = carving.Model { position: move m.position, normal: move m.normal, tone: move m.tone, index: move m.index, low: carving.FLAT, high: carving.FLAT }
+    model.measure()
+    model
+}
+
+fn Sculptor.grown(move m: Sculptor) -> Plant {
+    let corners = m.index.len()
+    m.deepens([])
+    Plant { model: m.model(), corners: [corners, corners, corners] }
+}
+
+pub fn Plant.corners_at(plant: Plant, away: f64) -> u64 {
+    let level: u64 = if away < NEAR { 0 } else if away < MIDDLE { 1 } else { 2 }
+    plant.corners[level]
+}

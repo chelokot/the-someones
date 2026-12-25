@@ -1,5 +1,5 @@
 const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost"]
-const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed"]
+const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed", "place", "self", "cell"]
 const SAMPLES = 4
 
 const canvas = document.querySelector("canvas")
@@ -29,11 +29,11 @@ function shader(kind, source) {
   return made
 }
 
-function attribute(mesh, place, data, size, kind, isShare) {
+function attribute(mesh, place, data, size, kind, isShare, use = gl.STATIC_DRAW) {
   gl.bindVertexArray(things[mesh].array)
   things[mesh].buffers[place] ??= gl.createBuffer()
   gl.bindBuffer(gl.ARRAY_BUFFER, things[mesh].buffers[place])
-  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+  gl.bufferData(gl.ARRAY_BUFFER, data, use)
   gl.enableVertexAttribArray(place)
   gl.vertexAttribPointer(place, size, kind, isShare, 0, 0)
 }
@@ -102,12 +102,16 @@ const page = {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, things[mesh].corners)
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, view(Uint32Array, at, count), gl.STATIC_DRAW)
   },
-  page_draws(mesh, start, count, blend) {
+  page_copies(mesh, place, at, count, size) {
+    attribute(mesh, place, view(Float32Array, at, count), size, gl.FLOAT, false, gl.STREAM_DRAW)
+    gl.vertexAttribDivisor(place, 1)
+  },
+  page_draws(mesh, start, count, times, blend) {
     gl[blend ? "enable" : "disable"](gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, blend === 2 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA)
     gl.depthMask(!blend)
     gl.bindVertexArray(things[mesh].array)
-    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4)
+    gl.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4, times)
   },
   page_picture(width, height, layers, at, count) {
     const made = gl.createTexture()
@@ -147,6 +151,41 @@ const page = {
   page_sheet(width, height) {
     const color = texture(gl.RGBA16F, width, height, gl.LINEAR)
     return keep({ ...color, frame: framebuffer([[gl.COLOR_ATTACHMENT0, color]]), width, height, parts: [color] })
+  },
+  page_panorama(width, height) {
+    const color = texture(gl.RGBA8, width, height, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
+    return keep({ ...color, frame: framebuffer([[gl.COLOR_ATTACHMENT0, color]]), width, height, parts: [color] })
+  },
+  page_album(size, pages, isBlock) {
+    const made = gl.createTexture()
+    const kind = isBlock ? gl.TEXTURE_3D : gl.TEXTURE_2D_ARRAY
+    const wrap = isBlock ? gl.REPEAT : gl.CLAMP_TO_EDGE
+    gl.bindTexture(kind, made)
+    gl.texStorage3D(kind, isBlock ? 1 : Math.log2(size) + 1, gl.RGBA8, size, size, pages)
+    for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, isBlock ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, wrap], [gl.TEXTURE_WRAP_T, wrap], [gl.TEXTURE_WRAP_R, wrap]]) gl.texParameteri(kind, name, value)
+    return keep({ made, kind, frame: gl.createFramebuffer(), size })
+  },
+  page_turns_to(id, leaf) {
+    const { made, frame, size } = things[id]
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, made, 0, leaf)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.disable(gl.DEPTH_TEST)
+    gl.viewport(0, 0, size, size)
+  },
+  page_shrinks(id) {
+    const { made, kind } = things[id]
+    gl.bindTexture(kind, made)
+    gl.generateMipmap(kind)
+  },
+  page_patches(id, x, y, width, height) {
+    const target = things[id]
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.frame)
+    gl.disable(gl.DEPTH_TEST)
+    gl.viewport(0, 0, target.width, target.height)
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(x, y, width, height)
   },
   page_develops(id) {
     const { frame, print, width, height } = things[id]

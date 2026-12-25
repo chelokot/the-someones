@@ -1,0 +1,63 @@
+namespace houses
+
+const BACKDROP_DEPTH: f64 = 9.0
+const EAVE: f64 = 0.3
+const GABLE_STEPS: u64 = 5
+
+@derive(Copy) struct Tier { half: f64, deep: f64, y: f64 }
+
+fn Mason.lofts(mut m: Mason, z: f64, tiers: [Tier], along: Coat, across: Coat) {
+    for i in 1..tiers.len() {
+        let (a, b) = (tiers[i - 1], tiers[i])
+        for s in SIDES {
+            m.quad(point(-s * a.half, a.y, z + s * a.deep), point(s * a.half, a.y, z + s * a.deep), point(s * b.half, b.y, z + s * b.deep), point(-s * b.half, b.y, z + s * b.deep), along)
+            m.quad(point(s * a.half, a.y, z + s * a.deep), point(s * a.half, a.y, z - s * a.deep), point(s * b.half, b.y, z - s * b.deep), point(s * b.half, b.y, z + s * b.deep), across)
+        }
+    }
+}
+
+fn Mason.small_dormers(mut m: Mason, w: f64, y: f64, roof: Coat) {
+    let count = (w / 2.6).floor()
+    let trim = Coat { color: TRIM }
+    for i in 0..count.to_u64() {
+        m.within(((i.to_f64() + 0.5) / count - 0.5) * w, y, -1.5, 0.0) { mut m =>
+            m.walls(-0.6, 0.6, -0.6, 0.9, 0.0, 1.4, .None, trim, .None)
+            m.glazes(Opening { x: 0.0, y: 0.0, w: 1.2, h: 1.4 }, 0.9, i.to_f64() / count, SASH, TRIM)
+            m.lofts(0.1, [Tier { half: 0.75, deep: 0.95, y: 1.4 }, Tier { half: 0.0, deep: 0.95, y: 2.0 }], trim, roof)
+        }
+    }
+}
+
+fn Mason.raises_backdrop(mut m: Mason, b: Building) {
+    let dice = carving.Dice.new(b.seed)
+    let (w, d, eaves) = (b.w, b.d, b.floors.to_f64() * STOREY)
+    let (half, deep) = (w / 2.0, d / 2.0)
+    let (front, blank) = (Coat { color: b.color, code: b.wall + WINDOWED }, Coat { color: b.color, code: b.wall })
+    let roof = Coat { color: if b.roof == .Mansard || dice.roll() < 0.3 { SLATES[pick(mut dice, 3)] } else { ROOF_TILES[pick(mut dice, 3)] }, code: SLATE }
+    let shape = dice.roll()
+    let ridge = eaves + d * 0.52
+    m.walls(-half, half, -d, 0.0, 0.0, eaves, .Some(front), blank, .Some(front))
+    m.box(0.0, eaves - 0.2, -deep, w, 0.3, d + 0.5, TRIM)
+    if b.roof == .Mansard {
+        ridge = eaves + 3.6
+        m.lofts(-deep, [Tier { half, deep, y: eaves }, Tier { half: half - 0.8, deep: deep - 0.9, y: eaves + 2.5 }, Tier { half: half - 2.2, deep: 0.0, y: ridge }], roof, roof)
+        m.small_dormers(w, eaves + 0.3, roof)
+    } else if b.roof == .Step || shape < 0.3 {
+        ridge = eaves + w * 0.56
+        m.lofts(-deep, [Tier { half: half + EAVE, deep, y: eaves }, Tier { half: 0.0, deep, y: ridge }], blank, roof)
+        if b.roof == .Step {
+            let rise = (ridge - eaves) / GABLE_STEPS.to_f64()
+            for i in 0..GABLE_STEPS { m.box(0.0, eaves + i.to_f64() * rise, -0.2, w * (1.0 - i.to_f64() / 5.4), rise + 0.35, 0.44, b.color, b.wall, .Some(PLAIN)) }
+        }
+        m.glazes(Opening { x: 0.0, y: eaves + 1.0, w: 0.9, h: 1.4 }, 0.04, dice.roll(), SASH, TRIM)
+    } else {
+        let is_hipped = shape > 0.72
+        m.lofts(-deep, [Tier { half, deep: deep + EAVE, y: eaves }, Tier { half: if is_hipped { half - deep * 0.7 } else { half }, deep: 0.0, y: ridge }], roof, if is_hipped { roof } else { blank })
+        if dice.roll() < 0.6 { m.small_dormers(w, eaves + 0.5, roof) }
+    }
+    let has_two = dice.roll() < 0.5
+    for side in SIDES {
+        if side < 0.0 && !has_two { continue }
+        m.box(side * (half - 0.7), eaves, -d * 0.62, 0.7, ridge - eaves + 0.6 + dice.roll(), 1.1 + dice.roll() * 0.8, FIREWALLS[0], BRICK)
+    }
+}

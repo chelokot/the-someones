@@ -1,0 +1,239 @@
+namespace things
+
+const OVER_STREET: f64 = 1.75
+const ROUNDS_TO: f64 = 10000.0
+
+@derive(Copy) pub struct Solid {
+    pub x: f64
+    pub z: f64
+    pub yaw: f64 = 0.0
+    pub half: (f64, f64)
+    pub round: f64 = 0.0
+    pub bottom: f64 = 0.0
+    pub top: f64
+}
+
+@derive(Copy) pub struct Hoop { pub ring: people.V3, pub yaw: f64 }
+
+pub struct Room { pub solids: Vec<Solid>, pub hoops: Vec<Hoop>, pub floor: f64 = 0.0 }
+
+pub fn Room.empty() -> Room { Room { solids: [], hoops: [] } }
+
+@derive(Copy) pub struct Spot { pub at: people.V3, pub turn: people.Turn }
+
+fn snapped(value: f64) -> f64 { (value * ROUNDS_TO + 0.5).floor() / ROUNDS_TO }
+
+fn Spot.of(at: people.V3, turn: people.Turn) -> Spot {
+    Spot { at: v(snapped(at.x), snapped(at.y), snapped(at.z)), turn: people.Turn { x: snapped(turn.x), y: snapped(turn.y), z: snapped(turn.z), w: snapped(turn.w) } }
+}
+
+pub fn Spot.frame(spot: Spot) -> people.Frame { placed(spot.at, spot.turn) }
+
+pub fn Spot.toward(from: Spot, to: Spot, share: f64) -> Spot { Spot { at: from.at.toward(to.at, share), turn: from.turn.toward(to.turn, share) } }
+
+pub fn Spot.yaw(spot: Spot) -> f64 { heading(spot.turn.apply(people.AHEAD)) }
+
+fn heading(way: people.V3) -> f64 { way.x.atan2(way.z) }
+
+fn facing(yaw: f64) -> people.V3 { v(yaw.sin(), 0.0, yaw.cos()) }
+
+fn level(way: people.V3) -> people.V3 { v(way.x, 0.0, way.z) }
+
+fn Solid.local(solid: Solid, x: f64, z: f64) -> (f64, f64) {
+    let (dx, dz, sin, cos) = (x - solid.x, z - solid.z, solid.yaw.sin(), solid.yaw.cos())
+    (dx * cos - dz * sin, dx * sin + dz * cos)
+}
+
+pub fn Solid.gap(solid: Solid, x: f64, z: f64) -> f64 {
+    let (across, along) = solid.local(x, z)
+    let (over_x, over_z) = (across.abs() - solid.half.0, along.abs() - solid.half.1)
+    people.most(0.0, over_x).hypot(people.most(0.0, over_z)) + people.least(0.0, people.most(over_x, over_z)) - solid.round
+}
+
+fn Solid.away(solid: Solid, x: f64, z: f64) -> people.V3 {
+    let (across, along) = solid.local(x, z)
+    let (over_x, over_z) = (across.abs() - solid.half.0, along.abs() - solid.half.1)
+    let (out_x, out_z) = if over_x > 0.0 && over_z > 0.0 { (over_x, over_z) } else if over_x > over_z { (1.0f64, 0.0f64) } else { (0.0f64, 1.0f64) }
+    let way = v(if across < 0.0 { -out_x } else { out_x }, 0.0, if along < 0.0 { -out_z } else { out_z }).unit()
+    people.Turn.about(people.UP, solid.yaw).apply(way)
+}
+
+fn Solid.reach(solid: Solid, way: people.V3) -> f64 {
+    let (sin, cos) = (solid.yaw.sin(), solid.yaw.cos())
+    solid.half.0 * (way.x * cos - way.z * sin).abs() + solid.half.1 * (way.x * sin + way.z * cos).abs() + solid.round
+}
+
+pub fn Solid.overlaps(a: Solid, b: Solid) -> bool {
+    let apart = v(b.x - a.x, 0.0, b.z - a.z)
+    if apart.size() < 0.000001 { return true }
+    for way in [apart.unit(), facing(a.yaw), facing(a.yaw + UP), facing(b.yaw), facing(b.yaw + UP)] {
+        if apart.dot(way).abs() >= a.reach(way) + b.reach(way) { return false }
+    }
+    true
+}
+
+pub fn Room.near(room: Room, x: f64, z: f64, reach: f64) -> Room {
+    let within = reach * 1.4143
+    Room { solids: [solid.clone() for solid in room.solids if (solid.x - x).hypot(solid.z - z) < solid.half.0 + solid.half.1 + solid.round + within], hoops: room.hoops.clone(), floor: room.floor }
+}
+
+fn Room.shelf(room: Room, x: f64, z: f64, height: f64) -> f64 {
+    let best = -1000.0f64
+    for solid in room.solids {
+        if solid.top > best && solid.top <= height && solid.gap(x, z) <= 0.0 { best = solid.top }
+    }
+    best
+}
+
+fn Room.touched(room: Room, at: people.V3, reach: f64) -> Option<Solid> {
+    let nearest: Option<Solid> = .None
+    let least = reach
+    for solid in room.solids {
+        if at.y >= solid.top || at.y < solid.bottom { continue }
+        let gap = solid.gap(at.x, at.z)
+        if gap < least {
+            least = gap
+            nearest = .Some(solid.clone())
+        }
+    }
+    nearest
+}
+
+@derive(Copy) pub struct Stand { pub x: f64, pub y: f64, pub z: f64, pub yaw: f64, pub pitch: f64 = 0.0 }
+
+pub fn Rest.on(rest: Rest, stand: Stand) -> Spot { Spot.of(v(stand.x, stand.y + rest.lift, stand.z), people.Turn.yxz(stand.pitch, stand.yaw, rest.roll)) }
+
+const PUTS_WITHIN: f64 = 2.2
+const PUTS_EVERY: f64 = 0.2
+const DIRECTIONS: u64 = 12
+const STEEPEST: f64 = 0.22
+const EVEN: f64 = 0.03
+const HIGHEST_SHELF: f64 = 1.35
+const ON_THE_EDGE: f64 = 0.5
+
+fn Kind.stands(kind: Kind, land: (f64, f64, f64) -> f64, x: f64, z: f64, yaw: f64, below: f64) -> Option<Stand> {
+    let reach = kind.half_length * 0.6
+    let ahead = facing(yaw).times(reach)
+    let (front, rear, middle) = (land(x + ahead.x, z + ahead.z, below), land(x - ahead.x, z - ahead.z, below), land(x, z, below))
+    if (front - rear).abs() > STEEPEST || middle - (front + rear) / 2.0 > EVEN { return .None }
+    .Some(Stand { x, y: (front + rear) / 2.0, z, yaw, pitch: (rear - front).atan2(reach * 2.0) })
+}
+
+pub fn Kind.solid_at(kind: Kind, spot: Spot, low: people.V3, high: people.V3) -> Solid {
+    let yaw = spot.yaw()
+    let (across, along) = (facing(yaw + UP), facing(yaw))
+    let corners = [spot.frame().point(corner) for corner in box_corners(low.plus(high).times(0.5), high.minus(low))]
+    let (left, right) = reaches([across.dot(corner) for corner in corners])
+    let (rear, front) = reaches([along.dot(corner) for corner in corners])
+    let (bottom, top) = reaches([corner.y for corner in corners])
+    let middle = across.times((left + right) / 2.0).along(along, (rear + front) / 2.0)
+    Solid { x: middle.x, z: middle.z, yaw, half: ((right - left) / 2.0, (front - rear) / 2.0), bottom, top }
+}
+
+fn reaches(values: Vec<f64>) -> (f64, f64) {
+    let (low, high) = (values[0], values[0])
+    for value in values {
+        low = people.least(low, value)
+        high = people.most(high, value)
+    }
+    (low, high)
+}
+
+fn Kind.stands_clear(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, rest: Rest, wish: Stand) -> Option<Spot> {
+    for turn in [0.0f64, 0.5, -0.5, UP] {
+        if kind.stands(land, wish.x, wish.z, wish.yaw + turn, wish.y) is .Some(stand) {
+            let spot = rest.on(stand)
+            let own = kind.solid_at(spot, v(-kind.half_width(), 0.0, -kind.half_length), v(kind.half_width(), 1.0, kind.half_length))
+            let blocked = false
+            for other in room.solids {
+                if other.top > people.most(room.floor, stand.y) + EVEN && other.bottom < stand.y + OVER_STREET && other.overlaps(own) { blocked = true }
+            }
+            if !blocked { return .Some(spot) }
+        }
+    }
+    .None
+}
+
+fn Kind.half_width(kind: Kind) -> f64 { if kind.body is .Rigid(body) { body.size.x / 2.0 } else { kind.half_length } }
+
+fn Kind.lies_clear(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, rest: Rest, wish: Stand) -> Option<Spot> {
+    let stand = kind.stands(land, wish.x, wish.z, wish.yaw, wish.y)?
+    let y = stand.y
+    for solid in room.solids {
+        if solid.bottom < stand.y + OVER_STREET && solid.top > y && solid.top <= room.floor + HIGHEST_SHELF && solid.gap(wish.x, wish.z) <= -kind.half_length * ON_THE_EDGE { y = solid.top }
+    }
+    for solid in room.solids {
+        if solid.bottom < stand.y + OVER_STREET && solid.top > y + EVEN && solid.gap(wish.x, wish.z) < kind.half_length { return .None }
+    }
+    .Some(rest.on(if y == stand.y { stand } else { Stand { y, pitch: 0.0, ..stand } }))
+}
+
+pub fn Kind.finds_spot(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, rest: Rest, wish: Stand) -> Option<Spot> {
+    let near = room.near(wish.x, wish.z, PUTS_WITHIN + kind.half_length * 1.5)
+    for ring in 0..=(PUTS_WITHIN / PUTS_EVERY + 0.5).floor().to_u64() {
+        for k in 0..(if ring == 0 { 1u64 } else { DIRECTIONS }) {
+            let way = facing(wish.yaw + k.to_f64() / DIRECTIONS.to_f64() * TAU).times(ring.to_f64() * PUTS_EVERY)
+            let place = Stand { x: wish.x + way.x, z: wish.z + way.z, ..wish }
+            let found = if kind.is_solid { kind.stands_clear(land, near, rest, place) } else { kind.lies_clear(land, near, rest, place) }
+            if found.is_some() { return found }
+        }
+    }
+    .None
+}
+
+const LEANS_WITHIN: f64 = 1.5
+const LEANS_FROM: f64 = 0.7
+const LEANS_UP_TO: f64 = 1.4
+
+pub fn Kind.finds_lean(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, supports: Vec<Solid>, wish: Stand) -> Option<Spot> {
+    let high = land(wish.x, wish.z, wish.y) + LEANS_FROM
+    let best: Option<Spot> = .None
+    let nearest = LEANS_WITHIN
+    for support in supports {
+        let gap = support.gap(wish.x, wish.z)
+        if gap >= nearest || support.top <= high || support.bottom >= high { continue }
+        if kind.leans_on(land, room, support, wish) is .Some(spot) {
+            best = .Some(spot)
+            nearest = gap
+        }
+    }
+    best
+}
+
+fn Kind.leans_on(kind: Kind, land: (f64, f64, f64) -> f64, room: Room, support: Solid, wish: Stand) -> Option<Spot> {
+    let toward = support.away(wish.x, wish.z).times(-1.0)
+    let wall = heading(toward)
+    let way: Option<Leaning> = .None
+    let most = -2.0f64
+    for leaning in kind.leaning {
+        let agrees = (wall - leaning.toward - wish.yaw).cos()
+        if agrees > most {
+            most = agrees
+            way = .Some(leaning.clone())
+        }
+    }
+    let leaning = way?
+    let yaw = wall - leaning.toward
+    let level = kind.leans_out(leaning, yaw, toward, 0.0)
+    let along = support.gap(wish.x, wish.z) - level
+    let (x, z) = (wish.x + toward.x * along, wish.z + toward.z * along)
+    let stand = kind.stands(land, x, z, yaw, wish.y)?
+    let shift = level - kind.leans_out(leaning, yaw, toward, stand.pitch)
+    let settled = Stand { x: x + toward.x * shift, z: z + toward.z * shift, ..stand }
+    let spot = leaning.rest.on(settled)
+    let own = kind.solid_at(spot, v(-kind.half_width(), 0.0, -kind.half_length), v(kind.half_width(), 1.0, kind.half_length))
+    for other in room.solids {
+        let is_support = other.x == support.x && other.z == support.z && other.top == support.top
+        if !is_support && other.top > stand.y + EVEN && other.bottom < stand.y + LEANS_UP_TO && other.overlaps(own) { return .None }
+    }
+    .Some(spot)
+}
+
+fn Kind.leans_out(kind: Kind, leaning: Leaning, yaw: f64, toward: people.V3, pitch: f64) -> f64 {
+    let turn = people.Turn.yxz(pitch, yaw, leaning.rest.roll)
+    let furthest = 0.0f64
+    if kind.body is .Rigid(body) {
+        for corner in body.corners { furthest = people.most(furthest, turn.apply(corner).dot(toward)) }
+    }
+    furthest
+}

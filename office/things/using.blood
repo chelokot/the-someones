@@ -1,0 +1,319 @@
+namespace things
+
+const LAST_STEP: u64 = 999
+const NO_USE_MS: i64 = 300
+const READS_MS: i64 = 650
+const WINDS_UP_MS: i64 = 260
+const BETWEEN_USES_MS: i64 = 450
+const RAISES: f64 = 9.0
+const AT_THE_MOUTH: f64 = 0.6
+const GRASPS_MS: f64 = 180.0
+const GLIDES: f64 = 22.0
+const CAUGHT_MS: i64 = 420
+
+@derive(Copy) pub struct InHand {
+    pub taken: i64
+    pub step: u64 = 0
+    pub stepped: i64
+    pub is_used: bool = false
+    pub turned: i64
+    pub raised: i64 = 0
+    pub signal: Option<u64> = .None
+    pub before: u64 = 0
+    pub signalled: i64
+    pub caught: Option<Spot> = .None
+}
+
+pub enum Deed {
+    Nothing,
+    Raised,
+    Lowered,
+    Throws(Throw),
+    Bites { left: u64 },
+    TurnsPage(u64),
+    Snaps,
+    Tunes(Option<u64>),
+    PutsOn(Pose),
+    GetsOn(Ride),
+    GetsOff(Ride),
+    Heaves,
+    Releases,
+    Sprays,
+    Wipes,
+    PutsDown,
+    UsedUp,
+}
+
+pub fn InHand.new(now: i64) -> InHand { InHand { taken: now, stepped: now - NO_USE_MS, turned: now, signalled: now } }
+
+pub fn InHand.caught(now: i64, spot: Spot) -> InHand { InHand { caught: .Some(spot), ..InHand.new(now) } }
+
+fn seconds_between(from: i64, to: i64) -> f64 { (to - from).to_f64() / 1000.0 }
+
+pub fn Kind.use_ms(kind: Kind) -> i64 {
+    match kind.usage {
+        .Consume { seconds, .. } | .Raise { seconds, .. } | .Snap { seconds, .. } | .Pour { seconds, .. } | .Tug { seconds } => (seconds * 1000.0 + 0.5).to_i64(),
+        .Play { .. } => (BAR * 1000.0).to_i64(),
+        .Read { .. } => READS_MS,
+        _ => NO_USE_MS,
+    }
+}
+
+pub fn Kind.beat(kind: Kind, hand: InHand, now: i64) -> f64 {
+    let lasts = kind.use_ms()
+    let since = match kind.usage {
+        .Pour { .. } => now % lasts,
+        .Play { .. } | .Tug { .. } => if hand.signal.is_some() { now - hand.signalled } else { lasts },
+        _ => now - hand.stepped,
+    }
+    people.held(since.to_f64() / lasts.to_f64(), 0.0, 1.0)
+}
+
+fn eased_up(from: f64, to: f64, seconds: f64) -> f64 { to + (from - to) * (-RAISES * seconds).exp() }
+
+pub fn Kind.raised(kind: Kind, hand: InHand, now: i64) -> f64 {
+    let from = hand.raised.to_f64() / 1000.0
+    let since = seconds_between(hand.turned, now)
+    match kind.usage {
+        .Consume { seconds, .. } => {
+            let at_mouth = if hand.step == 0 { 0.0 } else { seconds * AT_THE_MOUTH }
+            if since < at_mouth { eased_up(from, 1.0, since) } else { eased_up(eased_up(from, 1.0, at_mouth), 0.0, since - at_mouth) }
+        },
+        .Tune { .. } => eased_up(from, if hand.step > 0 { 1.0 } else { 0.0 }, since),
+        _ => eased_up(from, if hand.is_used { 1.0 } else { 0.0 }, since),
+    }
+}
+
+fn Kind.turns(kind: Kind, hand: InHand, now: i64, is_used: bool) -> InHand { InHand { is_used, raised: (kind.raised(hand, now) * 1000.0 + 0.5).to_i64(), turned: now, ..hand } }
+
+fn Kind.steps(kind: Kind, hand: InHand, now: i64, step: u64, is_used: bool) -> InHand { InHand { step, stepped: now, ..kind.turns(hand, now, is_used) } }
+
+pub fn Kind.press(kind: Kind, hand: InHand, now: i64) -> (InHand, Deed) {
+    let next = hand.step % LAST_STEP + 1
+    let since = now - hand.stepped
+    match kind.usage {
+        .Throw { wind_up: .Some(_), .. } => if hand.is_used { (hand, .Nothing) } else { (kind.steps(hand, now, next, true), .Raised) },
+        .Throw { push, .. } => if since < BETWEEN_USES_MS { (hand, .Nothing) } else { (hand, .Throws(push)) },
+        .Consume { portions, .. } => if hand.step < portions {
+            (kind.steps(hand, now, hand.step + 1, false), .Bites { left: portions - hand.step - 1 })
+        } else if since < BETWEEN_USES_MS { (hand, .Nothing) } else if kind.leftover(hand.step) is .Some(push) { (hand, .Throws(push)) } else { (hand, .Nothing) },
+        .Read { pages, .. } => {
+            let page = if hand.is_used { (hand.step + 1) % pages } else { hand.step }
+            (kind.steps(hand, now, page, true), if hand.is_used { .TurnsPage(page) } else { .Raised })
+        },
+        .Raise { repeats, .. } => if hand.is_used && !repeats { (kind.turns(hand, now, false), .Lowered) } else { (kind.steps(hand, now, next, true), .Raised) },
+        .Snap { .. } => if since > kind.use_ms() { (kind.steps(hand, now, next, hand.is_used), .Snaps) } else { (hand, .Nothing) },
+        .Tune { tunes, .. } => {
+            let tune = (hand.step + 1) % (tunes + 1)
+            (kind.steps(hand, now, tune, false), .Tunes(if tune == 0 { .None } else { .Some(tune - 1) }))
+        },
+        .Play { .. } | .Pour { .. } => (kind.turns(hand, now, !hand.is_used), if hand.is_used { .Lowered } else { .Raised }),
+        .Wear { on, .. } => (hand, .PutsOn(on)),
+        .Ride(ride) => (kind.turns(hand, now, !hand.is_used), if hand.is_used { .GetsOff(ride) } else { .GetsOn(ride) }),
+        .Tug { .. } => (hand.signs(0, now), .Heaves),
+        .Release => (hand, .Releases),
+        .Spray => (hand, .Sprays),
+        .Wipe => (hand, .Wipes),
+        .Fixed => (hand, .Nothing),
+    }
+}
+
+pub fn Kind.lower(kind: Kind, hand: InHand, now: i64) -> (InHand, Deed) {
+    if !hand.is_used || kind.usage is .Ride(_) { return (hand, .PutsDown) }
+    (kind.turns(hand, now, false), if kind.usage is .Raise { burns_out, .. } && burns_out { .UsedUp } else { .Lowered })
+}
+
+pub fn InHand.signs(hand: InHand, signal: u64, now: i64) -> InHand { InHand { signal: .Some(signal), before: hand.signal ?? signal, signalled: now, ..hand } }
+
+pub fn Kind.due(kind: Kind, hand: InHand) -> Option<(i64, Deed)> {
+    let ends = hand.stepped + kind.use_ms()
+    match kind.usage {
+        .Throw { push, wind_up: .Some(_) } if hand.is_used => .Some((hand.stepped + WINDS_UP_MS, .Throws(push))),
+        .Consume { portions, leftover, .. } if !leftover && hand.step >= portions => .Some((ends, .UsedUp)),
+        .Raise { burns_out, .. } if burns_out && hand.is_used => .Some((ends, .UsedUp)),
+        _ => .None,
+    }
+}
+
+pub fn Kind.motion(kind: Kind, hand: InHand, now: i64) -> Motion { Motion { step: hand.step, beat: kind.beat(hand, now), used: kind.raised(hand, now) } }
+
+fn Kind.used_hold(kind: Kind, carry: Hold, hand: InHand, now: i64) -> Hold {
+    match kind.usage {
+        .Consume { hold, .. } | .Read { hold, .. } | .Pour { hold, .. } | .Tune { hold, .. } | .Snap { hold, .. } => hold.clone(),
+        .Raise { hold, burns_out, .. } => if burns_out && hand.signal is .Some(figure) && seconds_between(hand.signalled, now) < FIGURE_SECONDS {
+            draws_with_light(figure, seconds_between(hand.signalled, now) / FIGURE_SECONDS)
+        } else { hold(kind.beat(hand, now)).clone() },
+        .Throw { wind_up, .. } => wind_up ?? carry,
+        .Play { guitar } => {
+            let played = guitar.played(hand.signal ?? 0, kind.beat(hand, now))
+            match (played.left, guitar.played(hand.before, 0.0).left) {
+                (.Some(fretting), .Some(was)) => Hold { left: .Some(Grip { at: fretting.at.toward(was.at, (-GLIDES * seconds_between(hand.signalled, now)).exp()), ..fretting }), ..played },
+                _ => played,
+            }
+        },
+        _ => carry,
+    }
+}
+
+@derive(Copy) pub struct Posture { pub from: Hold, pub to: Hold, pub share: f64, pub grasp: f64 = 1.0 }
+
+pub fn Kind.posture(kind: Kind, hand: InHand, now: i64) -> Option<Posture> {
+    match kind.carry {
+        .Held(carry) => {
+            let grasp = if hand.caught.is_some() { 1.0 } else { people.held((now - hand.taken).to_f64() / GRASPS_MS, 0.0, 1.0) }
+            .Some(Posture { from: carry, to: kind.used_hold(carry, hand, now), share: kind.raised(hand, now), grasp })
+        },
+        .Beside { .. } => .None,
+    }
+}
+
+const HOLDS_MEASURED_AT: f64 = 1.12
+const ELBOWS_OUT: f64 = 0.35
+const PALM_DEPTH: f64 = 0.0085
+const ELBOW_FOLLOWS: f64 = 1.2
+const WIDEST_SWIVEL: f64 = 1.3
+const FURTHEST_BEND: f64 = 1.15
+const THUMB_FOLDS: f64 = 0.7
+const HAND_GIVES: f64 = 0.03
+const WIDEST_REACH: f64 = 0.85
+
+fn arm_index(side: f64) -> u64 { if side < 0.0 { 0 } else { 1 } }
+
+fn turn_of(right: people.V3, up: people.V3, ahead: people.V3) -> people.Turn {
+    let first = people.Turn.between(people.RIGHT, right)
+    first_then(right, first.apply(people.UP), up).times(first)
+}
+
+fn first_then(axis: people.V3, from: people.V3, to: people.V3) -> people.Turn { people.Turn.about(axis, people.turn_along(from, to, axis)) }
+
+fn spine_frame(skeleton: people.Skeleton, feet: people.V3) -> people.Frame { skeleton.body_frame(feet).times(skeleton.joints[people.Bone.Spine.slot()].frame()) }
+
+fn spine_turn(skeleton: people.Skeleton) -> people.Turn { skeleton.joints[people.Bone.Body.slot()].turn.times(skeleton.joints[people.Bone.Spine.slot()].turn) }
+
+pub fn rest_wrists(mut skeleton: people.Skeleton) {
+    for side in SIDES { skeleton.joints[people.wrist_of(side).slot()].turn = people.UNTURNED }
+}
+
+fn grasp(mut skeleton: people.Skeleton, side: f64, grip: Grip, share: f64) {
+    let (shoulder, elbow, wrist) = (people.arm_of(side).slot(), people.elbow_of(side).slot(), people.wrist_of(side).slot())
+    let was = (skeleton.joints[shoulder].turn, skeleton.joints[elbow].turn, skeleton.joints[wrist].turn)
+    let hand = skeleton.grips[arm_index(side)]
+    let at = grip.at.minus(skeleton.joints[shoulder].at)
+    skeleton.reach(side, at, side * ELBOWS_OUT, .Loose)
+    skeleton.grips[arm_index(side)] = HERE
+    let laid = people.UNTURNED
+    for _ in 0..2u64 {
+        let upper = skeleton.joints[shoulder].turn.apply(skeleton.joints[elbow].at)
+        let pointing = (grip.fingers ?? at.minus(upper)).flattened(grip.palm).unit()
+        laid = turn_of(grip.palm.times(-side), pointing.times(-1.0), grip.palm.cross(pointing).times(side))
+        let spot = at.along(grip.palm, -PALM_DEPTH).minus(laid.apply(hand))
+        skeleton.reach(side, spot, side * ELBOWS_OUT, .Loose)
+        let way = spot.unit()
+        let along = skeleton.joints[shoulder].turn.apply(skeleton.joints[elbow].at)
+        let wished = along.flattened(way).unit().along(pointing, -ELBOW_FOLLOWS)
+        skeleton.joints[shoulder].turn = people.Turn.about(way, people.held(people.turn_along(along, wished, way), -WIDEST_SWIVEL, WIDEST_SWIVEL)).times(skeleton.joints[shoulder].turn)
+    }
+    skeleton.grips[arm_index(side)] = hand
+    let forearm = skeleton.joints[wrist].at.unit()
+    let turned = skeleton.joints[shoulder].turn.times(skeleton.joints[elbow].turn)
+    let roll = people.turn_along(turned.apply(v(-side, 0.0, 0.0)), grip.palm, turned.apply(forearm))
+    skeleton.joints[elbow].turn = skeleton.joints[elbow].turn.times(people.Turn.about(forearm, roll))
+    let bend = skeleton.joints[shoulder].turn.times(skeleton.joints[elbow].turn).back().times(laid)
+    let bent = angle_between(bend, people.UNTURNED)
+    let kept = if bent > FURTHEST_BEND { bend.toward(people.UNTURNED, 1.0 - FURTHEST_BEND / bent) } else { bend }
+    skeleton.joints[shoulder].turn = was.0.toward(skeleton.joints[shoulder].turn, share)
+    skeleton.joints[elbow].turn = was.1.toward(skeleton.joints[elbow].turn, share)
+    skeleton.joints[wrist].turn = was.2.toward(kept, share)
+    skeleton.joints[people.fingers_of(side).slot()].turn = people.Turn.about(people.AHEAD, -side * grip.fold * share * FULL_TURN)
+    skeleton.joints[people.thumb_of(side).slot()].turn = people.Turn.about(people.AHEAD, -side * grip.fold * share * THUMB_FOLDS)
+}
+
+fn Grip.on(grip: Grip, spot: Spot, scale: f64) -> Grip {
+    let fingers: Option<people.V3> = match grip.fingers { .Some(way) => .Some(spot.turn.apply(way)), .None => .None }
+    Grip { at: spot.at.along(spot.turn.apply(grip.at), 1.0 / scale), palm: spot.turn.apply(grip.palm).unit(), fingers, fold: grip.fold }
+}
+
+fn within_reach(skeleton: people.Skeleton, side: f64, grip: Option<Grip>, spot: Spot) -> people.V3 {
+    let own = match grip { .Some(own) => own.on(spot, skeleton.scale), .None => return HERE }
+    let from = own.at.minus(skeleton.joints[people.arm_of(side).slot()].at)
+    let longest = (skeleton.joints[people.elbow_of(side).slot()].at.size() + skeleton.joints[people.wrist_of(side).slot()].at.size()) * people.LONGEST_REACH + HAND_GIVES
+    let out = from.x.hypot(from.z)
+    let aside = if out > 0.0 { people.least(1.0, longest * WIDEST_REACH / out) } else { 1.0 }
+    let down = (longest * longest - out * out * aside * aside).sqrt()
+    v(from.x * aside, people.held(from.y, -down, down), from.z * aside).minus(from)
+}
+
+fn caught_share(since: i64) -> f64 {
+    let beat = since.to_f64() / CAUGHT_MS.to_f64()
+    people.most(0.0, beat - 0.34 * (people.least(1.0, beat * 1.6) * PI).sin() * (1.0 - beat))
+}
+
+fn weighed(own: Option<Grip>, other: Option<Grip>, share: f64) -> Option<(Grip, f64)> {
+    match (own, other) {
+        (.Some(a), .Some(b)) => .Some((a.toward(b, share), 1.0)),
+        (.Some(a), .None) => .Some((a, 1.0 - share)),
+        (.None, .Some(b)) => .Some((b, share)),
+        (.None, .None) => .None,
+    }
+}
+
+pub fn Posture.pose(posture: Posture, hand: InHand, now: i64, mut skeleton: people.Skeleton, feet: people.V3) -> Spot {
+    rest_wrists(mut skeleton)
+    let Posture { from, to, share, grasp: held } = posture
+    let gaze = mix(from.gaze, to.gaze, share) * held
+    if gaze != 0.0 { skeleton.neck.turn_about(skeleton.joints[people.Bone.Head.slot()].at.y, gaze, 0.0, 0.0) }
+    let spot = Spot { at: skeleton.girth.make_room(from.pose.at.toward(to.pose.at, share)).times(1.0 / HOLDS_MEASURED_AT), turn: turned(from.pose.turn).toward(turned(to.pose.turn), share) }
+    for (hold, weight) in [(from, 1.0 - share), (to, share)] {
+        for (side, grip) in [(-1.0f64, hold.right), (1.0, hold.left)] { spot.at = spot.at.along(within_reach(skeleton, side, grip, spot), weight) }
+    }
+    let spine = spine_frame(skeleton, feet)
+    let upright = spine_turn(skeleton)
+    let world = Spot { at: spine.point(spot.at), turn: upright.times(spot.turn) }
+    if hand.caught is .Some(start) && now - hand.taken < CAUGHT_MS {
+        let settled = caught_share(now - hand.taken)
+        world = Spot { at: start.at.toward(world.at, settled), turn: start.turn.toward(world.turn, people.least(1.0, settled)) }
+        spot = Spot { at: spine.inside(world.at), turn: upright.back().times(world.turn) }
+    }
+    for (side, own, other) in [(-1.0f64, from.right, to.right), (1.0, from.left, to.left)] {
+        if weighed(own, other, share) is .Some((grip, weight)) && weight * held > 0.0 { grasp(mut skeleton, side, grip.on(spot, skeleton.scale), weight * held) }
+    }
+    world
+}
+
+pub fn Kind.walks_beside(kind: Kind, mut skeleton: people.Skeleton, feet: people.Place) -> Spot {
+    let spot = Spot { at: feet.at, turn: people.Turn.about(people.UP, feet.yaw) }
+    if kind.carry is .Beside { side, ahead, grip } {
+        spot.at = spot.at.plus(spot.turn.apply(v(side, 0.0, ahead)))
+        holds_on(mut skeleton, feet.at, 1.0, grip, spot, 1.0)
+    }
+    spot
+}
+
+fn holds_on(mut skeleton: people.Skeleton, feet: people.V3, side: f64, grip: Grip, spot: Spot, share: f64) {
+    rest_wrists(mut skeleton)
+    let spine = spine_frame(skeleton, feet)
+    grasp(mut skeleton, side, grip.on(Spot { at: spine.inside(spot.at), turn: spine_turn(skeleton).back().times(spot.turn) }, skeleton.scale), share)
+}
+
+pub fn worn(on: Pose, skeleton: people.Skeleton, feet: people.V3) -> people.Frame {
+    spine_frame(skeleton, feet).times(skeleton.neck.frame()).times(skeleton.joints[people.Bone.Head.slot()].frame()).times(on.frame())
+}
+
+const SWINGS_EVERY_MS: i64 = 8
+
+@derive(Copy) pub struct Swing { pub at: people.V3 = HERE, pub speed: people.V3 = HERE, pub ms: i64 }
+
+pub fn Swing.step(swing: Swing, running: people.V3, now: i64) -> Swing {
+    let next = swing
+    let pull = level(running).times(-0.13 * people.least(1.0, 8.0 / people.most(0.001, level(running).size())))
+    let dt = SWINGS_EVERY_MS.to_f64() / 1000.0
+    while next.ms + SWINGS_EVERY_MS <= now {
+        next.ms += SWINGS_EVERY_MS
+        next.speed = next.speed.along(pull.minus(next.at), 42.0 * dt).times((-4.6 * dt).exp())
+        next.at = next.at.along(next.speed, dt)
+        if next.at.size() > 0.8 { next.at = next.at.unit().times(0.8) }
+    }
+    next
+}
+
+pub fn Swing.seen(swing: Swing, yaw: f64) -> (f64, f64) { (swing.at.dot(facing(yaw + UP)), swing.at.dot(facing(yaw))) }

@@ -1,0 +1,217 @@
+namespace things
+
+const PI: f64 = std.f64.PI
+const UP: f64 = PI / 2.0
+const TAU: f64 = PI * 2.0
+const SIDES: [f64; 2] = [-1.0, 1.0]
+const LEVEL: (f64, f64) = (0.0, 0.0)
+pub const GRAVITY: f64 = 12.0
+pub const HERE:people.V3 = people.V3 { x: 0.0, y: 0.0, z: 0.0 }
+
+fn v(x: f64, y: f64, z: f64) -> people.V3 { people.v3(x, y, z) }
+
+fn mix(from: f64, to: f64, share: f64) -> f64 { from + (to - from) * share }
+
+fn ease(share: f64) -> f64 { people.smooth(0.0, 1.0, share) }
+
+@derive(Copy) pub struct Pose { pub at: people.V3, pub turn: people.V3 = HERE }
+
+@derive(Copy) pub struct Grip { pub at: people.V3, pub palm: people.V3, pub fingers: Option<people.V3> = .None, pub fold: f64 = 0.0 }
+
+@derive(Copy) pub struct Hold {
+    pub pose: Pose
+    pub right: Option<Grip> = .None
+    pub left: Option<Grip> = .None
+    pub gaze: f64 = 0.0
+    pub view: Pose
+}
+
+@derive(Copy) pub struct Motion {
+    pub travel: f64 = 0.0
+    pub pedalling: f64 = 0.0
+    pub steer: f64 = 0.0
+    pub stands: bool = false
+    pub step: u64 = 0
+    pub beat: f64 = 1.0
+    pub used: f64 = 0.0
+    pub swing: (f64, f64) = LEVEL
+    pub feet: Option<(people.Frame, people.Frame)> = .None
+}
+
+const AT_REST: Motion = Motion {}
+
+@derive(Copy) pub struct Rest { pub roll: f64 = 0.0, pub lift: f64 = 0.0, pub motion: Motion = AT_REST }
+
+@derive(Copy) pub struct Leaning { pub toward: f64, pub rest: Rest, pub hold: (f64, f64) = LEVEL }
+
+@derive(Copy) pub struct Spin { pub far: f64, pub fades: f64, pub seconds: f64 }
+
+pub struct Piece { pub model: str, pub frame: people.Frame }
+
+pub struct Rigid { pub centre: people.V3, pub size: people.V3, pub corners: Vec<people.V3>, pub bounce: f64, pub friction: f64, pub sparks: bool = false }
+
+pub enum Body {
+    Round { radius: f64, bounce: f64, drag: f64 },
+    Disc { radius: f64 },
+    Light,
+    Plane { radius: f64 },
+    Fragile { radius: f64 },
+    Rigid(Rigid),
+}
+
+@derive(Copy, Eq, Show) pub enum Aim { Nothing, People, Hoop, Bin, Pool }
+
+@derive(Copy) pub struct Throw { pub speed: f64, pub loft: f64, pub aims: Aim }
+
+const THROWN_AWAY: Throw = Throw { speed: 6.0, loft: 0.5, aims: .Bin }
+
+@derive(Copy, Eq, Show) pub enum Ride { Bicycle, Board, Scooter, Blades }
+
+pub enum Use {
+    Throw { push: Throw, wind_up: Option<Hold> },
+    Consume { portions: u64, seconds: f64, hold: Hold, is_meal: bool, leftover: bool },
+    Read { pages: u64, hold: Hold },
+    Raise { seconds: f64, hold: fn(f64) -> Hold, repeats: bool, burns_out: bool },
+    Play { guitar: Guitar },
+    Snap { seconds: f64, hold: Hold },
+    Pour { seconds: f64, hold: Hold },
+    Tune { tunes: u64, hold: Hold },
+    Wear { on: Pose, covers_hair: bool },
+    Ride(Ride),
+    Tug { seconds: f64 },
+    Release,
+    Spray,
+    Wipe,
+    Fixed,
+}
+
+pub enum Carry {
+    Held(Hold),
+    Beside { side: f64, ahead: f64, grip: Grip },
+}
+
+pub enum Shape {
+    Whole,
+    Stages { after: u64, taken_at: f64 },
+    Shrinks { left: Vec<f64>, around: people.V3 },
+    Wobbles(f64),
+    Opens(fn(Motion) -> Vec<Piece>),
+    Moves(fn(Motion) -> Vec<Piece>),
+}
+
+pub struct Kind {
+    pub name: str
+    pub title: str
+    pub model: str
+    pub start: str
+    pub paints: Vec<u32>
+    pub half_length: f64
+    pub foot: people.V3 = HERE
+    pub is_solid: bool = false
+    pub is_paper: bool = false
+    pub is_shelter: bool = false
+    pub is_pinned: bool = false
+    pub shape: Shape
+    pub put: Rest
+    pub fallen: Vec<Rest>
+    pub hung: Option<Rest> = .None
+    pub spins: Option<Spin> = .None
+    pub leaning: Vec<Leaning>
+    pub body: Body
+    pub carry: Carry
+    pub usage: Use
+}
+
+fn Kind.new(name: str, title: str, start: str, half_length: f64, lift: f64, body: Body, carry: Hold, usage: Use) -> Kind {
+    Kind.carried(name, title, start, half_length, lift, body, .Held(carry), usage)
+}
+
+fn Kind.carried(name: str, title: str, start: str, half_length: f64, lift: f64, body: Body, carry: Carry, usage: Use) -> Kind {
+    let rest = Rest { lift }
+    Kind {
+        name: name.clone(), title: title.clone(), model: name.clone(), start: start.clone(), paints: [0xffffff], half_length, shape: .Whole,
+        put: rest, fallen: [rest], leaning: [], body: body.clone(), carry: carry.clone(), usage: usage.clone(),
+    }
+}
+
+fn box_corners(centre: people.V3, size: people.V3) -> Vec<people.V3> {
+    [v(centre.x + SIDES[i / 4] * size.x / 2.0, centre.y + SIDES[i / 2 % 2] * size.y / 2.0, centre.z + SIDES[i % 2] * size.z / 2.0) for i in 0..8u64]
+}
+
+fn boxed(centre: people.V3, size: people.V3, bounce: f64, friction: f64) -> Body {
+    .Rigid(Rigid { centre, size, corners: box_corners(centre, size), bounce, friction })
+}
+
+fn on_its_side(right: f64, left: f64) -> Vec<Rest> { [Rest { roll: UP, lift: right }, Rest { roll: -UP, lift: left }] }
+
+fn upright_or_on_its_side(right: f64) -> Vec<Rest> { [Rest {}, Rest { roll: UP, lift: right }, Rest { roll: -UP, lift: right }] }
+
+const FINGER: f64 = 0.05
+const FINGERTIP: f64 = 0.008
+const FULL_TURN: f64 = 1.9
+
+fn curl_around(radius: f64) -> f64 { people.held((FINGER * FINGER - 2.0 * FINGERTIP * radius) / (2.0 * radius * FINGER), 0.0, 1.0).asin() / FULL_TURN }
+
+fn clasp(axis: people.V3, radius: f64, from: people.V3) -> Grip {
+    let out = from.unit()
+    Grip { at: axis.along(out, radius), palm: out.times(-1.0), fold: curl_around(radius) }
+}
+
+fn clasp_along(axis: people.V3, radius: f64, from: people.V3, fingers: people.V3) -> Grip { Grip { fingers: .Some(fingers), ..clasp(axis, radius, from) } }
+
+fn gripped(hand: people.V3, turn: people.V3, grip: people.V3) -> Pose { Pose { at: hand.minus(turned(turn).apply(grip)), turn } }
+
+fn turned(angles: people.V3) -> people.Turn { people.Turn.yxz(angles.x, angles.y, angles.z) }
+
+fn placed(at: people.V3, turn: people.Turn) -> people.Frame { people.Frame.of(at, turn, people.ONE) }
+
+fn moved(at: people.V3) -> people.Frame { placed(at, people.UNTURNED) }
+
+fn spun(axis: people.V3, angle: f64) -> people.Frame { placed(HERE, people.Turn.about(axis, angle)) }
+
+fn stretched(at: people.V3, scale: people.V3) -> people.Frame { people.Frame.of(at, people.UNTURNED, scale) }
+
+pub fn Pose.frame(pose: Pose) -> people.Frame { placed(pose.at, turned(pose.turn)) }
+
+pub fn Pose.toward(from: Pose, to: Pose, share: f64) -> people.Frame {
+    placed(from.at.toward(to.at, share), turned(from.turn).toward(turned(to.turn), share))
+}
+
+fn Grip.toward(from: Grip, to: Grip, share: f64) -> Grip {
+    let fingers: Option<people.V3> = match (from.fingers, to.fingers) {
+        (.Some(a), .Some(b)) => .Some(a.toward(b, share)),
+        (own, other) => if share < 0.5 { own } else { other },
+    }
+    Grip { at: from.at.toward(to.at, share), palm: from.palm.toward(to.palm, share), fingers, fold: mix(from.fold, to.fold, share) }
+}
+
+pub fn Kind.pieces(kind: Kind, motion: Motion) -> Vec<Piece> {
+    let shown = if motion.beat < 0.4 && motion.step > 0 { motion.step - 1 } else { motion.step }
+    let home = moved(kind.foot.times(-1.0))
+    match kind.shape {
+        .Whole => [Piece { model: kind.model.clone(), frame: home }],
+        .Opens(show) => if motion.used > 0.05 { show(motion).clone() } else { [Piece { model: kind.model.clone(), frame: home }] },
+        .Stages { after, taken_at } => {
+            let done = if motion.beat < taken_at && motion.step > 0 { motion.step - 1 } else { motion.step }
+            [Piece { model: stage(kind.model, std.num.min(done, after)), frame: moved(HERE) }]
+        },
+        .Shrinks { left, around } => if shown < left.len() {
+            let share = left[shown]
+            [Piece { model: kind.model.clone(), frame: stretched(around.times(1.0 - share), v(share, share, share)).times(home) }]
+        } else { [] },
+        .Wobbles(give) => [Piece { model: kind.model.clone(), frame: spun(people.RIGHT, motion.swing.1 * give).times(spun(people.AHEAD, motion.swing.0 * give)) }],
+        .Moves(show) => show(motion).clone(),
+    }
+}
+
+fn stage(model: str, done: u64) -> str { if done == 0 { model.clone() } else { "$model#$done" } }
+
+pub fn Kind.leftover(kind: Kind, step: u64) -> Option<Throw> {
+    match kind.usage {
+        .Throw { push, .. } => .Some(push),
+        .Consume { portions, leftover, .. } if leftover && step >= portions => .Some(THROWN_AWAY),
+        _ => .None,
+    }
+}
+
+pub fn Kind.held(kind: Kind) -> Option<Hold> { match kind.carry { .Held(hold) => .Some(hold), .Beside { .. } => .None } }

@@ -1,0 +1,154 @@
+namespace nature
+
+const YARD_EYE: (f64, f64, f64) = (0.0, 2.0, 0.0)
+
+fn Plant.flaw(plant: Plant) -> str {
+    let m = plant.model
+    let count = m.position.len() / 4
+    if m.normal.len() != count * 4 || m.tone.len() != count * 4 { return "uneven" }
+    if plant.corners[0] != m.index.len() || plant.corners[1] > plant.corners[0] || plant.corners[2] > plant.corners[1] { return "levels" }
+    for level in 0..3u64 {
+        if plant.corners[level] == 0 || plant.corners[level] % 3 != 0 { return "level $level" }
+    }
+    for i in 0..m.index.len() {
+        let vertex = m.index[i].to_u64()
+        if vertex >= count { return "corner $i" }
+        if unsigned(m.normal[vertex * 4 + 3]) < LEAF { continue }
+        let layer = (m.tone[vertex * 4 + 3] - MATTE - 1) / 5
+        let drawn: u8 = if i < plant.corners[2] { CORE } else if i < plant.corners[1] { TWIGS } else { TRIM }
+        if layer != drawn { return "leaf $i of layer $layer drawn in $drawn" }
+    }
+    ""
+}
+
+fn Plant.height(plant: Plant) -> f64 { plant.model.high.1 }
+
+fn tree_at(name: str, seed: u64, age: f64) -> Plant { aged_tree(name, seed, age) ?? Sculptor.new().grown() }
+
+fn everywhere(_: (f64, f64, f64), _: (f64, f64, f64)) -> bool { true }
+
+fn blades(swaths: [Swath]) -> u64 {
+    let sum: u64 = 0
+    for swath in swaths { sum += swath.corners / (swath.steps * 2 - 1) / 3 * (swath.cells.len() / 2) }
+    sum
+}
+
+test "every plant is a sound mesh whose far levels hold only their own leaves" {
+    let flaws: Vec<str> = []
+    for name in names() {
+        if plant(name) is .Some(grown) {
+            if grown.flaw() != "" { flaws.push("$name ${grown.flaw()}") }
+        } else { flaws.push("$name is missing") }
+    }
+    assert std.text.join(flaws, ", ") == ""
+    assert plant("nothing") is .None
+}
+
+test "a far tree costs less than three quarters of a near one" {
+    for name in names() {
+        if tree(name) is .None { continue }
+        if plant(name) is .Some(grown) { assert grown.corners_at(MIDDLE + 1.0) * 4 < grown.corners_at(1.0) * 3 }
+    }
+}
+
+test "a tree grows with age and never repeats itself" {
+    for name in names() {
+        if tree(name) is .None { continue }
+        let (young, grown, old) = (tree_at(name, 1, 0.4), tree_at(name, 1, 1.0), tree_at(name, 1, 1.7))
+        assert young.flaw() == "" && old.flaw() == ""
+        assert young.height() < grown.height() * 0.75 && old.height() > grown.height() * 1.15
+        assert young.corners[0] < grown.corners[0]
+        assert tree_at(name, 2, 1.0).model.position != grown.model.position
+        if plant(name) is .Some(first) { assert tree_at(name, 0, 1.0).model.position == first.model.position }
+    }
+}
+
+test "light fades towards the heart of a crown" {
+    let masses = [Mass { middle: (0.0, 3.0, 0.0), radius: (1.0, 1.0, 1.0) }]
+    let top = openness(masses, THICKNESS, (0.0, 4.0, 0.0), UPWARD)
+    let heart = openness(masses, THICKNESS, (0.0, 3.0, 0.0), UPWARD)
+    let below = openness(masses, THICKNESS, (0.0, 2.0, 0.0), (0.0, -1.0, 0.0))
+    assert top > 0.95 && heart < top * 0.75 && below < top
+}
+
+test "a climber stays on its side of the wall" {
+    for name in ["wild_grape", "ivy", "climbing_rose"] {
+        if plant(name) is .Some(climber) {
+            for i in 0..climber.model.position.len() / 4 {
+                let skin = unsigned(climber.model.normal[i * 4 + 3])
+                if skin >= LEAF && skin % 4 == 0 { assert between(climber.model.spot(i), climber.model.spot(i + 2), (0.5, 0.5, 0.5)).2 > 0.0 }
+            }
+        }
+    }
+}
+
+test "a flower bed fills the size it is given" {
+    for half in [(1.8f64, 0.8f64), (0.6, 0.6), (3.0, 0.5)] {
+        let bed = flower_bed(half, 5)
+        assert bed.flaw() == ""
+        assert bed.model.low.0 < -half.0 && bed.model.low.0 > -half.0 - 0.7
+        assert bed.model.high.2 > half.1 && bed.model.high.2 < half.1 + 0.7
+    }
+}
+
+test "no grass grows on a path and a bare patch is not drawn" {
+    let lawn = Lawn.new((-8.0, -8.0), 16.0, Turf { tall: 0.6 })
+    let whole = blades(lawn.swaths(YARD_EYE, everywhere))
+    lawn.path((-8.0, 0.5), (8.0, 0.5), 1.0)
+    let across = (8.5 * FINE).to_u64() * lawn.texels()
+    assert lawn.mask[across + 10] == 0 && lawn.mask[10] > STILL_GRASS
+    assert blades(lawn.swaths(YARD_EYE, everywhere)) == whole
+    lawn.field((-6.0, -6.0), (2.0, 2.0), Turf { tall: 0.0 })
+    assert blades(lawn.swaths(YARD_EYE, everywhere)) < whole
+    assert blades(lawn.swaths(YARD_EYE) { _, _ => false }) == 0
+}
+
+test "grass gets thinner with distance and ends" {
+    let mown = Lawn.new((0.0, 0.0), 4.0, Turf { tall: 0.6 })
+    assert blades(mown.swaths((1.0 - MOWN_WITHIN, 0.0, 2.0), everywhere)) > 0
+    assert blades(mown.swaths((-MOWN_WITHIN - 1.0, 0.0, 2.0), everywhere)) == 0
+    let lawn = Lawn.new((0.0, 0.0), 4.0, Turf { tall: 0.6, shag: 0.6 })
+    let last = BLADES + 1
+    for away in [5.0f64, 15.0, 30.0, 50.0, 70.0] {
+        let now = blades(lawn.swaths((-away, 0.0, 2.0), everywhere))
+        assert now > 0 && now < last
+        last = now
+    }
+    assert blades(lawn.swaths((-FURTHEST - 1.0, 0.0, 2.0), everywhere)) == 0
+}
+
+test "every tuft holds whole blades for each reach" {
+    for (_, steps) in REACHES {
+        let grass = tuft(steps)
+        assert grass.blade.len() == BLADES * (steps * 2 + 1) * 4 && grass.root.len() == grass.blade.len()
+        assert grass.index.len() == BLADES * (steps * 2 - 1) * 3
+        for corner in grass.index { assert corner.to_u64() * 4 < grass.blade.len() }
+    }
+}
+
+test "a tree is seen through only when it stands before what is watched" {
+    let oak = tree_at("oak_a", 0, 1.0)
+    let (eye, focus) = ((0.0f64, 6.0f64, 12.0f64), (0.0f64, 1.0f64, 0.0f64))
+    let before = Cover.of(oak.model, (0.0, 0.0, 4.0), 0.0, 1.0)
+    let beside = Cover.of(oak.model, (9.0, 0.0, 4.0), 0.0, 1.0)
+    let behind = Cover.of(oak.model, (0.0, 0.0, -6.0), 0.0, 1.0)
+    assert before.fades(eye, focus).0 > 0.9 && before.fades(eye, focus).1 > 0.9
+    assert beside.fades(eye, focus) == (0.0, 0.0)
+    assert behind.fades(eye, focus).1 == 0.0
+}
+
+test "clouds bake every slice and tile once before they are shown" {
+    let clouds = Clouds.new()
+    let (slices, area) = (0u32, 0u32)
+    while !clouds.is_ready() {
+        match clouds.next(UPWARD, 0.5, 0.0) {
+            .Slice { count, .. } => slices += count,
+            .Tile { wide, tall, .. } => area += wide * tall,
+        }
+    }
+    let (from, to, _) = clouds.shown()
+    assert slices == NOISE_SIZE && from != to
+    assert area == DOME.0 * DOME.1 * 2 + DOME.0 * DOME.1 / (TILES.0 * TILES.1)
+}
+
+test "leaf cards have a layer for every kind" { assert LEAF_CARD_LAYERS == (KINDS.to_u64() + 1) * VARIANTS }

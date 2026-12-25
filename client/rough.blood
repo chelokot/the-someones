@@ -1,0 +1,93 @@
+namespace client
+
+const ROUGH_CELL: i64 = 44
+const FOLK_CELL: i64 = 500
+const FOLK_FINE_WITHIN: f64 = 16.0
+const FINE_WITHIN: f64 = 11.0
+
+@derive(Copy) struct Span { from: u32, count: u32 }
+
+@derive(Copy) struct Cluster { middle: Point, reach: f64, fine: Span, rough: Span }
+
+struct Furnished { mesh: Mesh, clusters: Vec<Cluster> }
+
+fn side_of(x: i8, y: i8, z: i8) -> u64 {
+    let (a, b, c) = (x.to_i64().abs(), y.to_i64().abs(), z.to_i64().abs())
+    if a > b && a > c { if x > 0 { 0 } else { 1 } } else if b >= c { if y > 0 { 2 } else { 3 } } else if z > 0 { 4 } else { 5 }
+}
+
+fn seams_of(tone: Vec<u8>) -> Vec<u32> { [(tone[i * 4 + 3].to_u32() << 6) + (tone[i * 4] / 86).to_u32() * 16 + (tone[i * 4 + 1] / 86).to_u32() * 4 + (tone[i * 4 + 2] / 86).to_u32() for i in 0..tone.len() / 4] }
+
+fn roughened(position: [i16], normal: [i8], seams: [u32],corners: [u32], cell: i64) -> Vec<u32> {
+    let known = Map.new<u64, u32>()
+    let moved = Map.new<u32, u32>()
+    let rough: Vec<u32> = []
+    for i in 0..corners.len() / 3 {
+        let kept: [u32; 3] = [0; 3]
+        for k in 0..3 {
+            let corner = corners[i * 3 + k]
+            if moved.get_view(corner) is .Some(same) {
+                kept[k] = same.to_owned()
+                continue
+            }
+            let n = corner.to_u64() * 4
+            let key: u64 = 0
+            for axis in 0..3 { key = key * 3000 + ((position[n + axis].to_i64() + 32768) / cell).to_u64() }
+            key = key * 6 + side_of(normal[n], normal[n + 1], normal[n + 2])
+            key = (key << 24) + seams[corner.to_u64()].to_u64()
+            let same = if known.get_view(key) is .Some(first) { first.to_owned() } else { corner }
+            if same == corner { known.insert(key, corner) }
+            moved.insert(corner, same)
+            kept[k] = same
+        }
+        if kept[0] != kept[1] && kept[1] != kept[2] && kept[2] != kept[0] { rough.append_copy([kept[0], kept[1], kept[2]]) }
+    }
+    rough
+}
+
+fn Heap.cluster(heap: Heap, from: u64) -> Cluster {
+    let low = point(1000.0, 1000.0, 1000.0)
+    let high = low.times(-1.0)
+    for corner in heap.corners[from..heap.corners.len()] {
+        let n = corner.to_u64() * 4
+        let spot = point(heap.position[n].to_f64(), heap.position[n + 1].to_f64(), heap.position[n + 2].to_f64()).times(heap.unit / SHARP)
+        low = point(low.x.min(spot.x), low.y.min(spot.y), low.z.min(spot.z))
+        high = point(high.x.max(spot.x), high.y.max(spot.y), high.z.max(spot.z))
+    }
+    let span = Span { from: from.to_u32(), count: (heap.corners.len() - from).to_u32() }
+    Cluster { middle: low.toward(high, 0.5), reach: high.minus(low).size() / 2.0, fine: span, rough: span }
+}
+
+fn Heap.furnishes(mut heap: Heap, clusters: Vec<Cluster>) -> Furnished needs { stage.Stage } {
+    let ready: Vec<Cluster> = []
+    let seams = seams_of(heap.tone)
+    for cluster in clusters {
+        let from = cluster.fine.from.to_u64()
+        let rough = roughened(heap.position, heap.normal, seams,heap.corners[from..from + cluster.fine.count.to_u64()], ROUGH_CELL)
+        ready.push(Cluster { rough: Span { from: heap.corners.len().to_u32(), count: rough.len().to_u32() }, ..cluster })
+        heap.corners.append_copy(rough)
+    }
+    Furnished { mesh: heap.lands(), clusters: ready }
+}
+
+fn Furnished.draws(f: Furnished, lens: Lens) needs { stage.Stage } {
+    let seen: Vec<(f64, u64)> = []
+    for i in 0..f.clusters.len() {
+        let cluster = f.clusters[i]
+        if lens.catches(cluster.middle, cluster.reach) { seen.push((cluster.middle.minus(lens.eye).size() - cluster.reach, i)) }
+    }
+    seen.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => nearer(a.0, b.0) }
+    for is_rough in [false, true] {
+        numbers("uRough", [if is_rough { 1.0 } else { 0.0 }], 1)
+        for (away, i) in seen {
+            if (away > FINE_WITHIN) != is_rough { continue }
+            let span = if is_rough { f.clusters[i].rough } else { f.clusters[i].fine }
+            stage.Stage.draws(f.mesh.id, span.from, span.count, 1, .Solid)
+        }
+    }
+    numbers("uRough", [0.0], 1)
+}
+
+fn Furnished.casts(f: Furnished) needs { stage.Stage } {
+    for cluster in f.clusters { stage.Stage.draws(f.mesh.id, cluster.rough.from, cluster.rough.count, 1, .Solid) }
+}

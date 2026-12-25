@@ -1,0 +1,52 @@
+namespace nature
+
+const WAYS: [(f64, f64, f64); 9] = [
+    (0.0, 1.0, 0.0), (0.7071, 0.7071, 0.0), (0.0, 0.7071, 0.7071), (-0.7071, 0.7071, 0.0), (0.0, 0.7071, -0.7071),
+    (0.7, 0.14, 0.7), (-0.7, 0.14, 0.7), (-0.7, 0.14, -0.7), (0.7, 0.14, -0.7),
+]
+const THICKNESS: f64 = 0.62
+const NEAR_GROUND: f64 = 0.35
+const FULLY_OPEN: f64 = 32767.0
+
+fn Mass.chord(mass: Mass, from: (f64, f64, f64), way: (f64, f64, f64)) -> f64 {
+    let (rx, ry, rz) = mass.radius
+    let (ox, oy, oz) = ((from.0 - mass.middle.0) / rx, (from.1 - mass.middle.1) / ry, (from.2 - mass.middle.2) / rz)
+    let (dx, dy, dz) = (way.0 / rx, way.1 / ry, way.2 / rz)
+    let (a, b) = (dx * dx + dy * dy + dz * dz, ox * dx + oy * dy + oz * dz)
+    let bend = b * b - a * (ox * ox + oy * oy + oz * oz - 1.0)
+    if bend <= 0.0 { return 0.0 }
+    let root = bend.sqrt()
+    ((root - b) / a).max(0.0) - ((-root - b) / a).max(0.0)
+}
+
+fn openness(masses: [Mass], thickness: f64, at: (f64, f64, f64), facing: (f64, f64, f64)) -> f64 {
+    let grounded = std.f64.smoothstep(-0.05, NEAR_GROUND, at.1) * 0.55 + 0.45
+    if masses.is_empty() { return grounded }
+    let (seen, all) = (0.0f64, 0.0f64)
+    for way in WAYS {
+        let share = (facing.0 * way.0 + facing.1 * way.1 + facing.2 * way.2) * 0.6 + 0.6
+        if share <= 0.0 { continue }
+        let leaves: f64 = 0.0
+        for mass in masses { leaves += mass.chord(at, way) }
+        seen += share * (-leaves * thickness).exp()
+        all += share
+    }
+    grounded * seen / all
+}
+
+fn Sculptor.deepens(mut m: Sculptor, masses: [Mass]) {
+    let sizes: f64 = 0.0
+    for mass in masses { sizes += mass.radius.0 }
+    let thickness = THICKNESS * masses.len().to_f64() / sizes.max(0.001)
+    let open: i16 = 0
+    for i in 0..m.position.len() / 4 {
+        let at = i * 4
+        let skin = unsigned(m.normal[at + 3])
+        if skin < DRIFT || skin % 4 == 0 {
+            let spot = between(m.spot(i), m.spot(if skin < DRIFT { i } else { i + 2 }), (0.5, 0.5, 0.5))
+            let facing = (m.normal[at].to_f64() / 127.0, m.normal[at + 1].to_f64() / 127.0, m.normal[at + 2].to_f64() / 127.0)
+            open = (openness(masses, thickness, spot, facing) * FULLY_OPEN).to_i16()
+        }
+        m.position[at + 3] = open
+    }
+}

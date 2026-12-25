@@ -1,0 +1,156 @@
+namespace food
+
+const MARBLE_ACROSS: f64 = 0.35
+const MARBLE_DEEP: f64 = 3.0
+const KITCHEN_DEEP: f64 = 6.44
+const PIZZA_SEATS: [f64; 5] = [-2.1, -1.05, 0.0, 1.05, 2.1]
+const BAKING: [(f64, f64); 5] = [(-0.1, -0.24), (0.26, -0.24), (0.6, -0.2), (0.08, 0.13), (0.44, 0.15)]
+const SODAS: [u32; 4] = [0xd9472f, 0xf0a030, 0x4d8f6a, 0x8a4a2a]
+const LABELS: [u32; 3] = [RED, FERN, 0xe0a83e]
+const BARK: [u32; 3] = [0x8a6446, 0x77553c, 0x9a7250]
+const RIPE: [u32; 3] = [0xd63a22, 0xea5a30, 0xc8301e]
+const DOUGH_TINT: u32 = 0xf6e7c8
+const SHELVED_AT: f64 = 3.45
+const TABLE_PITCH: f64 = 2.15
+
+fn around_the_marble(turn: f64, away: f64, up: f64) -> (f64, f64, f64) { (MARBLE_ACROSS + turn.sin() * away, up, turn.cos() * away - MARBLE_DEEP) }
+
+fn by_the_marble(model: str, turn: f64, away: f64) -> Piece { Piece { model: model.clone(), at: around_the_marble(turn, away, MARBLE_TOP + 0.001), turn } }
+
+pub fn board_at(seat: u64) -> ((f64, f64, f64), f64) { (around_the_marble(PIZZA_SEATS[seat], 0.71, MARBLE_TOP), PIZZA_SEATS[seat]) }
+
+pub fn baking_at(pie: u64) -> (f64, f64, f64) { (MARBLE_ACROSS + BAKING[pie].0, OVEN_FLOOR + 0.012, OVEN_DEPTH / 2.0 - KITCHEN_DEEP - BAKING[pie].1) }
+
+fn tub_of(tub: Piece, heaped: Option<(str, u64)>) -> Vec<Piece> {
+    let .Some((model, count)) = heaped else { return [.{ model: "tub_sauce", ..tub }] }
+    let pieces: Vec<Piece> = []
+    for i in 0..count {
+        let away = ((i.to_f64() + 0.4) / count.to_f64()).sqrt() * 0.3
+        let (x, deep, rise) = on_circle(i.to_f64() * 2.4, away, 0.36 - away * 0.35 + (i * 5 % 7).to_f64() * 0.007)
+        pieces.push(tub.under(model, x * DISH_SCALE, deep * DISH_SCALE, rise * DISH_SCALE, i.to_f64() * 1.9).tipped(((i * 3 % 7).to_f64() - 3.0) * 0.13, ((i * 5 % 7).to_f64() - 3.0) * 0.13))
+    }
+    pieces
+}
+
+fn marble_things() -> Vec<Piece> {
+    let table = MARBLE_TOP + 0.056
+    let pieces: Vec<Piece> = [
+        stand("marble_table", MARBLE_ACROSS, MARBLE_DEEP), stand("turntable", MARBLE_ACROSS, MARBLE_DEEP, MARBLE_TOP), stand("basil_pot", MARBLE_ACROSS, MARBLE_DEEP, table),
+        by_the_marble("hand_print", 0.5, 0.79), by_the_marble("spilled_flour", -0.52, 0.76), by_the_marble("dough_scraper", -0.6, 0.73),
+    ]
+    let heaps: [Option<(str, u64)>; 5] = [.None, .Some(("mozzarella_ball", 14)), .Some(("salami_round", 16)), .Some(("mushroom_cut", 16)), .Some(("olive_ring", 32))]
+    for i in 0..5u64 {
+        let turn = share(i, 5) * TAU
+        let tub = stand("tub", MARBLE_ACROSS + turn.sin() * 0.275, MARBLE_DEEP + turn.cos() * 0.275, table, i.to_f64())
+        pieces.append_move(tub_of(tub, heaps[i].clone()))
+        pieces.push(tub)
+    }
+    for turn in PIZZA_SEATS { pieces.push(Piece { model: "floor_mat", at: around_the_marble(turn, MARBLE_RADIUS + 0.3, 0.0), turn }) }
+    pieces
+}
+
+fn log_pile(across: f64, deep: f64, up: f64, lines: u64, step: f64, rise: f64, long: f64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    for line in 0..lines {
+        for i in 0..6 - line % 2 {
+            let which = line * 6 + i
+            let thick = step / 2.0 / LOG_RADIUS * (0.92 + (which * 3 % 5).to_f64() * 0.02)
+            pieces.push(.{ size: (thick, thick, long / LOG_LENGTH), ..stand("log", across + (i.to_f64() - 2.5 + (line % 2).to_f64() / 2.0) * step, deep + (which * 5 % 7).to_f64() * 0.007, up + line.to_f64() * rise).painted(BARK[(which * 2 + line) % 3]).tipped(0.0, which.to_f64() * 2.3) })
+        }
+    }
+    pieces
+}
+
+fn oven_corner(wall: f64) -> Vec<Piece> {
+    let deep = wall - OVEN_DEPTH / 2.0
+    let front = deep - OVEN_DEPTH / 2.0
+    let pieces: Vec<Piece> = [
+        stand("pizza_oven", MARBLE_ACROSS, deep), stand("floor_mat", MARBLE_ACROSS + 0.1, front - 0.36), stand("oven_gauge", MARBLE_ACROSS, front - 0.012, 1.82),
+        stand("oven_door", -1.2, wall - 0.1, 1.518).tipped(-0.16), stand("wood_rack", -1.2, wall - 0.24),
+        stand("peel_rack", 1.86, wall - 0.02, 1.8), stand("peel", 1.62, wall - 0.075, 0.53).tipped(-UP), stand("peel", 2.1, wall - 0.075, 0.53).tipped(-UP),
+    ]
+    pieces.append_move(log_pile(MARBLE_ACROSS, deep - 0.5, 0.11, 4, 0.165, 0.145, 0.5))
+    pieces.append_move(log_pile(-1.2, wall - 0.42, 0.137, 9, 0.148, 0.132, 0.36))
+    for i in 0..4u64 { pieces.push(.{ size: (0.5, 0.5, 0.62), ..stand("log", MARBLE_ACROSS - 0.54 + (i % 2).to_f64() * 0.03, deep - 0.42 + i.to_f64() * 0.18, OVEN_FLOOR + 0.045 + (i % 2).to_f64() * 0.04, (i.to_f64() - 1.5) * 0.35).painted(0x5a4038).tipped(0.0, i.to_f64() * 2.0) }) }
+    pieces
+}
+
+fn pizza_pantry(across: f64, wall: f64) -> Vec<Piece> {
+    let bench = stand("prep_bench", across, wall - 0.32)
+    let pieces: Vec<Piece> = [
+        bench.under("spilled_flour", -0.06, -0.06, 0.92, 0.4), bench.under("dough_scraper", 0.05, -0.12, 0.922, 0.6), bench.under("kitchen_cloth", 0.2, 0.17, 0.92, 0.3),
+        bench.under("cheese_grater", 0.36, -0.06, 0.92, -0.25), bench.under("oil_can", 0.41, 0.17, 0.92, -0.7), bench.under("yellow_wheel", 0.64, 0.04, 0.92, 0.6),
+        .{ size: (0.86, 0.9, 0.86), ..bench.under("yellow_wheel", 0.64, 0.04, 1.042, 2.4) }, stand("wall_shelf", across, wall - 0.13, 1.8),
+    ]
+    for i in 0..3u64 { pieces.push(bench.under("dough_tray", -0.55, 0.0, 0.92 + i.to_f64() * 0.086, (i.to_f64() - 1.0) * 0.03)) }
+    for (x, deep, size) in [(-0.14f64, 0.03f64, 1.0f64), (-0.02, 0.05, 0.92), (-0.1, -0.1, 0.8)] { pieces.push(bench.under("dough_ball", x, deep, 0.921, x * 40.0).painted(DOUGH_TINT).sized(size)) }
+    for i in 0..13u64 {
+        let row = i / 7
+        pieces.push(stand("tomato_can", across - 0.62 + (i % 7).to_f64() * 0.17 + row.to_f64() * 0.085, wall - 0.13, 1.818 + row.to_f64() * 0.172, (i % 5).to_f64() * 0.12 - 0.2).painted(LABELS[(i + row) % 3]))
+    }
+    for (i, aside) in carving.numbered([-0.66f64, -0.44, -0.2, 0.3, 0.52]) { pieces.push(.{ size: (1.0, 0.86 + (i % 3).to_f64() * 0.12, 1.0), ..stand("salami_string", across + aside, wall - 0.13, 1.784, i.to_f64() * 1.3) }) }
+    pieces.push(bench)
+    pieces
+}
+
+fn tomatoes(crate: Piece) -> Vec<Piece> {
+    [crate.under("tomato", -0.215 + (i % 7).to_f64() * 0.072, -0.12 + (i / 7).to_f64() * 0.079, 0.112 + (i * 3 % 4).to_f64() * 0.007, i.to_f64() * 1.7).painted(RIPE[i * 4 % 3]).sized(0.92 + (i * 5 % 7).to_f64() * 0.024) for i in 0..28u64]
+}
+
+fn pizza_stores(half_width: f64, wall: f64) -> Vec<Piece> {
+    let (fridge, chill) = (half_width - 0.4, wall - 0.31)
+    let lower = stand("tomato_crate", 0.2 - half_width, SHELVED_AT + 0.62, 0.0, UP)
+    let upper = stand("tomato_crate", 0.2 - half_width, SHELVED_AT + 0.05, 0.182, UP + 0.04)
+    let pieces: Vec<Piece> = [stand("tomato_crate", 0.2 - half_width, SHELVED_AT, 0.0, UP - 0.04), stand("flour_sack", 0.22 - half_width, 4.82, 0.0, UP), stand("soda_fridge", fridge, chill)]
+    pieces.append_move(tomatoes(lower))
+    pieces.append_move(tomatoes(upper))
+    pieces.append_move([lower, upper])
+    for i in 0..24u64 { pieces.push(stand("soda_bottle", fridge - 0.255 + (i % 6).to_f64() * 0.102, chill - 0.14 + (i * 3 % 4).to_f64() * 0.012, 0.294 + (i / 6).to_f64() * 0.315, i.to_f64() * 1.9).painted(SODAS[(i / 6 + i % 6 / 2) % 4])) }
+    for i in 0..2u64 { pieces.push(stand("flour_sack", half_width - 0.2, 5.05 - i.to_f64() * 0.44, 0.0, i.to_f64() * 0.12 - UP)) }
+    pieces
+}
+
+fn takeaway(half_width: f64) -> Vec<Piece> {
+    let bench = stand("prep_bench", half_width - 0.32, SHELVED_AT, 0.0, -UP)
+    let pieces: Vec<Piece> = [
+        bench.under("open_box", 0.13, -0.02, 0.92, 0.06 - UP), bench.under("order_pad", -0.24, -0.1, 0.92, 0.22 - UP), bench.under("basil_pot", -0.62, 0.02, 0.92, 1.0 - UP).sized(1.6),
+        stand("pizza_menu", half_width - 0.03, SHELVED_AT, 1.95, -UP),
+    ]
+    for i in 0..12u64 { pieces.push(bench.under("pizza_box", 0.61, 0.02 + (i % 3).to_f64() * 0.006, 0.92 + i.to_f64() * 0.0372, ((i * 5 % 7).to_f64() - 3.0) * 0.018 - UP)) }
+    pieces.push(bench)
+    pieces
+}
+
+fn dining_rows(room: Room, spare: f64) -> Vec<Place> {
+    let columns: Vec<f64> = [-room.half_width + 1.3, room.half_width - 1.3]
+    if room.half_width > 5.5 { columns.append_copy([3.9 - room.half_width, room.half_width - 3.9]) }
+    let rows = ((spare + 0.6) / TABLE_PITCH).floor().to_u64()
+    [Place { across: columns[i % columns.len()], deep: 2.2 + (i / columns.len()).to_f64() * TABLE_PITCH, turn: 0.0 } for i in 0..rows * columns.len()]
+}
+
+fn pizzeria() -> Layout {
+    let room = shop(3.6, -10.8, 0.0)
+    let (spare, wall) = (-room.back - KITCHEN_DEEP, KITCHEN_DEEP)
+    let kitchen = marble_things()
+    kitchen.append_move(oven_corner(wall))
+    kitchen.append_move(pizza_pantry(0.93 - room.half_width, wall))
+    kitchen.append_move(pizza_stores(room.half_width, wall))
+    kitchen.append_move(takeaway(room.half_width))
+    kitchen.append_move([.{ size: (1.35, 1.0, 1.35), ..stand("pizza_lamp", MARBLE_ACROSS, MARBLE_DEEP, room.height) }, stand("pizza_lamp", 0.93 - room.half_width, wall - 0.82, room.height)])
+    let pieces: Vec<Piece> = [Piece { at: (piece.at.0, piece.at.1, piece.at.2 - spare), ..piece } for piece in kitchen]
+    let spots: Vec<Spot> = [Spot { name: "keeper", at: (-1.05, 0.0, -4.68 - spare) }, Spot { name: "oven", at: (MARBLE_ACROSS + 0.1, 0.0, OVEN_DEPTH + 0.36 - wall - spare), turn: PI }]
+    for turn in PIZZA_SEATS {
+        let (across, up, out) = around_the_marble(turn, MARBLE_RADIUS + 0.3, 0.0)
+        spots.push(Spot { name: "marble", at: (across, up, out - spare), turn: turn + PI })
+    }
+    for table in dining_rows(room, spare) {
+        let one = stand("dining_table", table.across, table.deep)
+        pieces.append_move([one.under("candle_bottle", 0.04, 0.03, 0.756, table.deep), one.under("chili_shaker", -0.12, -0.06, 0.756, 0.5), stand("pizza_lamp", table.across, table.deep, room.height)])
+        for side in SIDES {
+            pieces.push(stand("dining_bench", table.across, table.deep + side * 0.58))
+            for aside in [-0.32f64, 0.32] { spots.push(Spot { name: "seat", at: (table.across + aside, 0.46, -(table.deep + side * 0.58)), turn: if side > 0.0 { 0.0 } else { PI }, posture: .AtTable }) }
+        }
+        pieces.push(one)
+    }
+    room.furnished("pizza", pieces, spots, [light((MARBLE_ACROSS, 2.05, -MARBLE_DEEP - spare), 0xffd9a6, 3.4, 9.0), light((MARBLE_ACROSS - 0.2, OVEN_FLOOR + 0.3, OVEN_DEPTH + 0.15 - wall - spare), 0xffa050, 2.0, 5.0), light((room.half_width - 1.3, 2.05, -2.2), 0xffd9a6, 2.0, 9.0)])
+}
