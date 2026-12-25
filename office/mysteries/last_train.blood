@@ -1,0 +1,113 @@
+namespace mysteries
+
+pub const PUT_BACK_AFTER: u64 = 20000
+const COACH: i64 = 13000
+const ENDLESS_COACH: i64 = 65000
+const GANGWAY: i64 = 1400
+
+@derive(Copy, Eq, Show) pub enum Coach { Model, Kitchen, Long, Rain, Ceiling, Field, Bench }
+
+@derive(Copy, Eq, Show) pub enum Belonging { Cap, Key, Coffee }
+
+@derive(Copy, Eq, Show) pub enum Ride { Find(Belonging), Lift(Coach), SetDown(u64), Brake, LiftEngine }
+
+@derive(Copy, Eq, Show) pub struct Weather { pub is_wet: bool = false, pub is_upside_down: bool = false, pub is_endless: bool = false, pub is_asleep: bool = false }
+
+@derive(Copy, Eq, Show) pub struct Berth { pub coach: Coach, pub from: i64, pub to: i64, pub weather: Weather }
+
+@derive(Copy, Eq, Show) pub struct Lifted { pub coach: Coach, pub by: u32, pub since: u64 }
+
+pub struct Journey {
+    pub train: Vec<Coach>
+    pub found: Vec<Belonging>
+    pub has_braked: bool
+    pub lifted: Option<Lifted>
+    pub wanted: Option<Vec<Coach>>
+    pub arrived_since: Option<u64>
+}
+
+pub const TRAIN: [Coach; 7] = [.Model, .Kitchen, .Long, .Rain, .Ceiling, .Field, .Bench]
+pub const BELONGINGS: [Belonging; 3] = [.Cap, .Key, .Coffee]
+
+fn place_of(train: [Coach], coach: Coach) -> u64 {
+    let at: u64 = 0
+    while train[at] != coach { at += 1 }
+    at
+}
+
+pub fn weather_in(train: [Coach], coach: Coach) -> Weather {
+    let at = place_of(train, coach)
+    let weather = Weather {}
+    for wind in train[if at == 0 { 0 } else { at - 1 }..at + 1] {
+        match wind {
+            .Rain => weather.is_wet = true,
+            .Ceiling => weather.is_upside_down = true,
+            .Long => weather.is_endless = true,
+            .Kitchen => weather.is_asleep = true,
+            .Model => {}, .Field => {}, .Bench => {},
+        }
+    }
+    weather
+}
+
+pub fn coupled(train: [Coach], coach: Coach, place: u64) -> Vec<Coach> {
+    let rest = [other for other in train if other != coach]
+    let row = [other for other in rest[0..place]]
+    row.push(coach)
+    for other in rest[place..rest.len()] { row.push(other) }
+    row
+}
+
+pub fn berths(train: [Coach]) -> Vec<Berth> {
+    let (row, front): (Vec<Berth>, i64) = ([], 0)
+    for coach in train {
+        let weather = weather_in(train, coach)
+        let to = front - GANGWAY
+        front = to - if weather.is_endless { ENDLESS_COACH } else { COACH }
+        row.push(Berth { coach, from: front, to, weather })
+    }
+    row
+}
+
+pub fn berth_at(row: [Berth], across: i64) -> Option<Berth> {
+    for berth in row { if across >= berth.from - GANGWAY / 2 && across < berth.to + GANGWAY / 2 { return .Some(berth) } }
+    .None
+}
+
+pub fn carried_over(before: [Berth], after: [Berth], across: i64) -> i64 {
+    let .Some(old) = berth_at(before, across) else { return 0 }
+    for berth in after {
+        if berth.coach != old.coach { continue }
+        let (from_front, from_rear) = (old.to - across, across - old.from)
+        let long = berth.to - berth.from
+        return if from_front < from_rear { berth.to - std.num.min(from_front, long) } else { berth.from + std.num.min(from_rear, long) } - across
+    }
+    0
+}
+
+pub fn is_within_reach(thing: Belonging, train: [Coach]) -> bool {
+    match thing {
+        .Cap => weather_in(train, .Field).is_wet,
+        .Key => weather_in(train, .Bench).is_asleep,
+        .Coffee => weather_in(train, .Kitchen).is_upside_down,
+    }
+}
+
+pub fn read_journey(train: [Coach], found: [Belonging], deeds: [Told<Ride>], now: u64) -> Journey {
+    let journey = Journey { train: [coach for coach in train], found: [thing for thing in found], has_braked: false, lifted: .None, wanted: .None, arrived_since: .None }
+    for deed in deeds {
+        let held: Option<Lifted> = if journey.lifted is .Some(toy) && deed.at - toy.since < PUT_BACK_AFTER { .Some(toy) } else { .None }
+        match deed.what {
+            .Find(thing) => if is_within_reach(thing, train) && !journey.found.contains(thing) { journey.found.push(thing) },
+            .Brake => if journey.found.len() == BELONGINGS.len() { journey.has_braked = true },
+            .LiftEngine => if journey.has_braked && journey.arrived_since.is_none() { journey.arrived_since = .Some(deed.at) },
+            .Lift(coach) => if held.is_none() && journey.wanted.is_none() { journey.lifted = .Some(Lifted { coach, by: deed.who, since: deed.at }) },
+            .SetDown(place) => if held is .Some(toy) && toy.by == deed.who && journey.wanted.is_none() {
+                journey.lifted = .None
+                journey.wanted = .Some(coupled(train, toy.coach, place))
+            },
+        }
+    }
+    if journey.lifted is .Some(toy) && now - toy.since >= PUT_BACK_AFTER { journey.lifted = .None }
+    journey
+}

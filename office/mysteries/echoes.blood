@@ -1,0 +1,157 @@
+namespace mysteries
+
+pub const ECHO: u64 = 10000
+const FOREVER: u64 = 1u64 << 52
+const GUESTS: u64 = 3
+const BREWS: u64 = 50000
+const DRINKS: u64 = 45000
+const FLOATS_OUT: u64 = 3
+const FLOATS_BACK: u64 = 6
+const DOWN_WAITS: u64 = 1500
+const DOWN_TAKES: u64 = 13000
+const DOWN_STAYS: u64 = 4000
+const DOWN_RETURNS: u64 = 8000
+const ROUND_TRIP: u64 = DOWN_WAITS + DOWN_TAKES + DOWN_STAYS + DOWN_RETURNS
+pub const FLOOR_GOES_DOWN: f64 = 16.0
+
+@derive(Copy, Eq, Show) pub enum Stand { Prints, LeftPrints, RightPrints, Crank, Chair(u64), CupHeldOut }
+
+@derive(Copy, Eq, Show) pub enum Move { On(Stand), Off, FirstGate, SecondGate, Across, Pour, Take, Spill, Give(u64), Ticket, Down }
+
+@derive(Copy, Eq, Show) pub struct Span { pub from: u64, pub to: u64 }
+
+@derive(Copy, Eq, Show) pub struct Hold { pub who: u32, pub stand: Stand, pub span: Span }
+
+pub struct Evening {
+    pub selves: u64
+    pub first_gate: bool
+    pub second_gate: bool
+    pub third_gate_since: Option<u64>
+    pub is_across: bool
+    pub deck: u64
+    pub pot_ready_at: u64
+    pub cups: Vec<u32>
+    pub guests_drink_until: Vec<u64>
+    pub seated: Vec<bool>
+    pub complete_since: Option<u64>
+    pub ticket_since: Option<u64>
+    pub down_since: Option<u64>
+}
+
+pub const NOTES: [str; 5] = [
+    "YOU LAID THIS TABLE TEN SECONDS AGO.",
+    "SOMEBODY SITS IN MY CHAIR. IT IS ME.",
+    "THERE IS NO WAY OUT. THERE IS A TRAIN.",
+    "DO NOT WAKE THE GUEST BEFORE WE ARE FOUR.",
+    "GOOD. YOU CAME BACK. I KEPT YOUR TICKET.",
+]
+
+pub fn holds(deeds: [Told<Move>], present: [u32]) -> Vec<Hold> {
+    let (done, open): (Vec<Hold>, Vec<Hold>) = ([], [])
+    for deed in deeds {
+        let stand: Option<Stand> = match deed.what { .On(stand) => .Some(stand), .Off => .None, _ => continue }
+        for hold in open { if hold.who == deed.who { done.push(.{ span: Span { from: hold.span.from, to: deed.at }, ..hold }) } }
+        open.retain({ hold => hold.who != deed.who })
+        if stand is .Some(taken) { open.push(Hold { who: deed.who, stand: taken, span: Span { from: deed.at, to: FOREVER } }) }
+    }
+    for hold in open { if present.any({ who => who == hold.who }) { done.push(hold) } }
+    done
+}
+
+pub fn united(move spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_by_key({ span => span.from })
+    let whole: Vec<Span> = []
+    for span in spans {
+        let last = whole.len()
+        if last > 0 && span.from <= whole[last - 1].to { whole[last - 1].to = std.num.max(whole[last - 1].to, span.to) } else { whole.push(span) }
+    }
+    whole
+}
+
+pub fn met(ours: [Span], theirs: [Span]) -> Vec<Span> {
+    let both: Vec<Span> = []
+    for one in ours {
+        for other in theirs {
+            let span = Span { from: std.num.max(one.from, other.from), to: std.num.min(one.to, other.to) }
+            if span.from < span.to { both.push(span) }
+        }
+    }
+    both
+}
+
+pub fn is_within(spans: [Span], now: u64) -> bool { spans.any({ span => span.from <= now && now < span.to }) }
+
+pub fn echoed(holds: [Hold], stand: Stand, selves: u64, first: u64 = 0) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    for hold in holds {
+        if hold.stand != stand { continue }
+        for late in first..selves + 1 { spans.push(Span { from: hold.span.from + late * ECHO, to: hold.span.to + late * ECHO }) }
+    }
+    united(spans)
+}
+
+pub fn floated(cranked: [Span], travel: u64, now: u64) -> u64 {
+    let (at, since): (u64, u64) = (0, 0)
+    for span in cranked {
+        if span.from >= now { break }
+        at -= std.num.min(at, (span.from - since) * FLOATS_BACK)
+        since = std.num.min(span.to, now)
+        at = std.num.min(travel * 2, at + (since - span.from) * FLOATS_OUT)
+    }
+    (at - std.num.min(at, (now - since) * FLOATS_BACK)) / 2
+}
+
+fn first_told(deeds: [Told<Move>], what: Move) -> Option<u64> {
+    for deed in deeds { if deed.what == what { return .Some(deed.at) } }
+    .None
+}
+
+fn Evening.serve(mut evening: Evening, deeds: [Told<Move>], held_out: [Span]) {
+    for deed in deeds {
+        let (at, who) = (deed.at, deed.who)
+        let has_cup = evening.cups.contains(who)
+        match deed.what {
+            .Pour => if !has_cup && at >= evening.pot_ready_at {
+                evening.cups.push(who)
+                evening.pot_ready_at = at + BREWS
+            },
+            .Take => if !has_cup && is_within(held_out, at) { evening.cups.push(who) },
+            .Spill => evening.cups.retain({ cup => cup != who }),
+            .Give(guest) => if has_cup && evening.guests_drink_until[guest] <= at {
+                evening.cups.retain({ cup => cup != who })
+                evening.guests_drink_until[guest] = at + DRINKS
+                if evening.third_gate_since.is_none() && !evening.guests_drink_until.any({ until => until <= at }) { evening.third_gate_since = .Some(at) }
+            },
+            _ => {},
+        }
+    }
+}
+
+pub fn read_evening(deeds: [Told<Move>], present: [u32], travel: u64, now: u64) -> Evening {
+    let (first, second, across) = (first_told(deeds, .FirstGate), first_told(deeds, .SecondGate), first_told(deeds, .Across))
+    let held = holds(deeds, present)
+    let selves = 1u64 + if first.is_some() { 1 } else { 0 } + if across.is_some() { 1 } else { 0 }
+    let chairs = [echoed(held, .Chair(chair), selves) for chair in 0..4u64]
+    let together = met(met(chairs[0], chairs[1]), met(chairs[2], chairs[3]))
+    let complete_since: Option<u64> = .None
+    if across.is_some() { for span in together { if span.from <= now && span.from < (complete_since ?? FOREVER) { complete_since = .Some(span.from) } } }
+    let down_since: Option<u64> = .None
+    for deed in deeds { if deed.what == .Down && (down_since.is_none() || deed.at - (down_since ?? 0) >= ROUND_TRIP) { down_since = .Some(deed.at) } }
+    let evening = Evening {
+        selves,
+        first_gate: first.is_some() || is_within(echoed(held, .Prints, selves), now),
+        second_gate: second.is_some() || is_within(met(echoed(held, .LeftPrints, selves), echoed(held, .RightPrints, selves)), now),
+        third_gate_since: .None,
+        is_across: across.is_some(),
+        deck: floated(echoed(held, .Crank, selves), travel, now),
+        pot_ready_at: 0,
+        cups: [],
+        guests_drink_until: [0 for _ in 0..GUESTS],
+        seated: [is_within(spans, now) for spans in chairs],
+        complete_since,
+        ticket_since: first_told(deeds, .Ticket),
+        down_since,
+    }
+    evening.serve(deeds, echoed(held, .CupHeldOut, selves, 1))
+    evening
+}

@@ -1,0 +1,172 @@
+namespace mysteries
+
+pub const RIGHT_ANSWERS: u64 = 7
+const AS_USUAL: f64 = 0.36
+const LONGEST_USUAL: u64 = 2
+const LONGEST_ODD: u64 = 3
+const MIXED_BY: u64 = 3
+const OBVIOUS: [str; 3] = ["chairs_above", "tiny_table", "flame_below"]
+
+const LANDING: (f64, f64, f64) = (3.1, 2.6, 2.6)
+const RASPBERRY: u32 = 0xa8283a
+const GREEN_JAM: u32 = 0x4f9a3c
+
+@derive(Copy, Eq, Show) pub enum Way { Down, Up }
+
+@derive(Copy) pub enum Choice { Push, Go(Way, u64) }
+
+pub enum Change {
+    Gone(str)
+    Becomes(str, str)
+    Tinted(str, u32)
+    Moves(str, (f64, f64, f64))
+    Flips(str)
+    Shrinks(str, f64)
+    Comes(str, (f64, f64, f64), f64)
+    Watches(str)
+    RunsBack(str)
+}
+
+pub struct Oddity { pub name: str, pub changes: Vec<Change> }
+
+pub struct Descent {
+    pub turn: u64
+    pub streak: u64
+    pub is_cupboard_aside: bool
+    pub oddity: Option<str>
+    pub was_right: bool
+    pub changed_at: u64
+}
+
+fn stands(thing: str, model: str, at: (f64, f64, f64), turn: f64 = 0.0) -> (str, food.Piece) { (thing.clone(), food.Piece { model: model.clone(), at, turn }) }
+
+fn usual() -> Vec<(str, food.Piece)> {
+    let (wide, deep, _) = LANDING
+    let things = [
+        stands("table", "crate_table", (-0.5, 0.0, 0.1), 0.08),
+        stands("chair left", "cellar_chair", (-1.35, 0.0, 0.2), UP + 0.1), stands("chair right", "cellar_chair", (0.32, 0.0, 0.35), -UP - 0.2), stands("chair near", "cellar_chair", (-0.4, 0.0, 1.08), PI - 0.1),
+        stands("candle", "candlestick", (-0.5, 0.74, 0.1)), stands("flame", "candle_flame", (-0.5, 0.955, 0.1)),
+        stands("boiler", "old_boiler", (0.5 - wide, 0.0, -1.35), UP), stands("boiler eye", "embers", (0.93 - wide, 0.52, -1.35), UP), stands("pipe", "stove_pipe", (0.5 - wide, 1.62, -1.35)),
+        stands("shelf", "jam_shelf", (wide - 0.2, 0.0, 0.75), -UP),
+        stands("calendar", "calendar", (1.55, 1.55, 0.03 - deep)), stands("clock", "wall_clock", (-1.75, 1.82, deep - 0.04), PI), stands("hand", "clock_hand", (-1.75, 1.82, deep - 0.075), PI),
+        stands("mop", "mop_and_pail", (wide - 0.28, 0.0, -1.8), -0.5), stands("sign", "landing_sign", (-1.62, 1.62, 0.03 - deep)), stands("photo", "group_photo", (0.03 - wide, 1.5, 0.85), UP),
+    ]
+    for i in 0..6u64 {
+        let up: f64 = if i < 3 { 0.98 } else { 1.4 }
+        things.push(("jar ${i + 1}", food.Piece { model: "jam_jar", at: (wide - 0.22, up, 0.33 + (i % 3).to_f64() * 0.42), turn: -UP, tint: .Some(RASPBERRY) }))
+    }
+    things
+}
+
+fn oddity(name: str, move changes: Vec<Change>) -> Oddity { Oddity { name: name.clone(), changes } }
+
+pub fn oddities() -> Vec<Oddity> {
+    let (wide, _, high) = LANDING
+    [
+        oddity("chairs_above", [.Flips("chair left"), .Flips("chair right"), .Flips("chair near")]),
+        oddity("no_boiler", [.Gone("boiler"), .Gone("boiler eye")]),
+        oddity("boiler_looks", [.Becomes("boiler eye", "boiler_eye"), .Watches("boiler eye")]),
+        oddity("one_jar_glows", [.Becomes("jar 5", "jam_jar_lit")]),
+        oddity("jam_is_gone", [.Gone("jar 1"), .Gone("jar 2"), .Gone("jar 3"), .Gone("jar 4"), .Gone("jar 5"), .Gone("jar 6")]),
+        oddity("green_jam", [.Tinted("jar 2", GREEN_JAM)]),
+        oddity("two_mops", [.Comes("mop_and_pail", (wide - 0.72, 0.0, -1.92), 0.3)]),
+        oddity("no_mop", [.Gone("mop")]),
+        oddity("calendar_turned", [.Flips("calendar")]),
+        oddity("sign_lies", [.Becomes("sign", "landing_sign_wrong")]),
+        oddity("clock_runs_back", [.RunsBack("hand")]),
+        oddity("chairs_watch", [.Watches("chair left"), .Watches("chair right"), .Watches("chair near")]),
+        oddity("one_chair_less", [.Gone("chair near")]),
+        oddity("tiny_table", [.Shrinks("table", 0.4), .Moves("candle", (-0.5, 0.296, 0.1)), .Moves("flame", (-0.5, 0.511, 0.1))]),
+        oddity("flame_below", [.Moves("candle", (-0.5, high, 0.1)), .Flips("candle"), .Moves("flame", (-0.5, high - 0.215, 0.1)), .Flips("flame")]),
+        oddity("photo_empty", [.Becomes("photo", "group_photo_empty")]),
+        oddity("somebody_typed", [.Comes("typewriter", (-0.18, 0.74, 0.12), 0.2)]),
+    ]
+}
+
+fn facing(from: (f64, f64, f64), to: (f64, f64, f64)) -> f64 { (to.0 - from.0).atan2(to.2 - from.2) }
+
+fn change(mut things: Vec<(str, food.Piece)>, name: str, make: (mut food.Piece) -> ()) {
+    for i in 0..things.len() { if things[i].0 == name { make(mut things[i].1) } }
+}
+
+pub fn furnish(name: Option<str>, you: (f64, f64, f64), now: u64) -> Vec<food.Piece> {
+    let (things, ticks) = (usual(), food.seconds(now))
+    change(mut things, "hand") { mut hand => hand.roll = -ticks.floor() * PI / 30.0 }
+    for one in oddities() {
+        if name is .Some(wanted) && one.name == wanted {
+            for each in one.changes {
+                match each {
+                    .Gone(thing) => things.retain({ piece => piece.0 != thing }),
+                    .Becomes(thing, model) => change(mut things, thing) { mut piece => piece.model = model.clone() },
+                    .Tinted(thing, color) => change(mut things, thing) { mut piece => piece.tint = .Some(color) },
+                    .Moves(thing, at) => change(mut things, thing) { mut piece => piece.at = at },
+                    .Flips(thing) => change(mut things, thing) { mut piece =>
+                        piece.roll = PI
+                        if piece.at.1 == 0.0 { piece.at = (piece.at.0, LANDING.2, piece.at.2) }
+                    },
+                    .Shrinks(thing, size) => change(mut things, thing) { mut piece => piece.size = (size, size, size) },
+                    .Comes(model, at, turn) => things.push(("visitor", food.Piece { model: model.clone(), at, turn })),
+                    .Watches(thing) => change(mut things, thing) { mut piece => piece.turn = facing(piece.at, you) },
+                    .RunsBack(thing) => change(mut things, thing) { mut piece => piece.roll = ticks * 1.4 },
+                }
+            }
+        }
+    }
+    let pieces: Vec<food.Piece> = []
+    for (_, piece) in move things { pieces.push(move piece) }
+    pieces
+}
+
+@overflow(wrap)
+fn shuffled(copy: str, turn: u64) -> carving.Dice {
+    let sum: u32 = 7
+    for letter in std.bytes.of_str("$copy:$turn") { sum = sum * 31 + letter.to_u32() }
+    let dice = carving.Dice.new(sum.to_u64() % 2147483646 + 1)
+    for _ in 0..MIXED_BY { dice.roll() }
+    dice
+}
+
+pub fn oddity_of(copy: str, turn: u64) -> Option<str> {
+    let all = [one.name.clone() for one in oddities()]
+    let (hidden, usual_run, odd_run): (Vec<str>, u64, u64) = ([], 0, 0)
+    let shown: Option<str> = .None
+    for at in 1..turn + 1 {
+        let dice = shuffled(copy, at)
+        let is_usual = if at > 2 { odd_run == LONGEST_ODD || (dice.roll() < AS_USUAL && usual_run < LONGEST_USUAL) } else { at == 2 }
+        if is_usual {
+            usual_run += 1
+            odd_run = 0
+            shown = .None
+            continue
+        }
+        odd_run += 1
+        usual_run = 0
+        let fresh = [name.clone() for name in all if !hidden.contains(name) && (at > 1 || OBVIOUS.any({ one => one == name }))]
+        let next = fresh[(dice.roll() * fresh.len().to_f64()).to_u64()].clone()
+        let forgotten = (hidden.len() * 2 + 1) / all.len()
+        hidden = [name.clone() for name in hidden[forgotten..hidden.len()]]
+        hidden.push(next.clone())
+        shown = .Some(next)
+    }
+    shown
+}
+
+pub fn right_way(oddity: Option<str>) -> Way { if oddity.is_some() { .Down } else { .Up } }
+
+pub fn descend(copy: str, deeds: [Told<Choice>]) -> Descent {
+    let descent = Descent { turn: 0, streak: 0, is_cupboard_aside: false, oddity: .None, was_right: true, changed_at: 0 }
+    for deed in deeds {
+        match deed.what {
+            .Push => descent.is_cupboard_aside = true,
+            .Go(way, turn) => {
+                if turn != descent.turn || descent.streak == RIGHT_ANSWERS { continue }
+                descent.was_right = turn == 0 || way == right_way(descent.oddity)
+                descent.streak = if turn == 0 || !descent.was_right { 0 } else { descent.streak + 1 }
+                descent.turn = turn + 1
+                descent.oddity = if descent.streak == RIGHT_ANSWERS { .None } else { oddity_of(copy, turn + 1) }
+                descent.changed_at = deed.at
+            },
+        }
+    }
+    descent
+}

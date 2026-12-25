@@ -1,0 +1,257 @@
+namespace mysteries
+
+const STONES: [u32; 4] = [0x868d85, 0x7a817a, 0x90968c, 0x7e8374]
+const MOSS: u32 = 0x4f6638
+const LICHEN: u32 = 0x8c8f62
+const EARTH: u32 = 0x5a4a38
+const CRACK: u32 = 0x232826
+const SUNK: (f64, f64, f64) = (0.028, 0.05, 0.0)
+const TOMB: (f64, f64, f64, f64) = (0.98, 1.9, 0.52, 0.11)
+const LID: (f64, f64, f64) = (1.08, 2.0, 0.12)
+pub const LID_SLIDES: f64 = 0.94
+pub const HOLLOW: (f64, f64, f64) = (0.0, 0.34, 0.12)
+const CRACKED: [(f64, f64); 6] = [(-0.54, 0.02), (-0.3, 0.14), (-0.08, -0.04), (0.2, 0.09), (0.33, -0.03), (0.54, 0.07)]
+
+const FLAG: u32 = 0x5c554b
+const FLAG_DARK: u32 = 0x474139
+const FLAG_WORN: u32 = 0xa19b8b
+const HALL_WALL: u32 = 0x3d362f
+const SHELF: u32 = 0x54483b
+const NICHE: u32 = 0x0c0907
+const OLD_LETTER: u32 = 0xb9a87f
+const SOOT: u32 = 0x050403
+
+const NAVE_HALF: f64 = 30.0
+const GALLERY: (f64, f64) = (7.0, 6.0)
+const GREAT_STAIR: (f64, f64, u64) = (2.0, 24.0, 70)
+const RAIL: f64 = 1.05
+const DAIS: (f64, f64, f64, u64) = (8.0, 7.0, 1.2, 6)
+
+fn mossy(mut a: carving.Carver, count: u64, size: f64, spot: (mut carving.Carver) -> (f64, f64, f64)) {
+    for _ in 0..count {
+        let r = size + a.random() * size
+        let at = spot(mut a)
+        a.ball(r, at, if a.random() < 0.3 { LICHEN } else { MOSS }, 1, stretch: (1.4, 1.1, 0.3))
+    }
+}
+
+fn tomb_side(mut a: carving.Carver, length: f64, blocks: u64) {
+    let (_, _, high, wall) = TOMB
+    for course in 0..2u64 { for i in 0..blocks {
+        let (long, tall) = (length / blocks.to_f64(), high / 2.0)
+        let (out, bevel) = ((a.random() - 0.5) * 0.018, 0.018 + a.random() * 0.012)
+        let color = a.any(STONES)
+        a.box((long - 0.012, wall, tall - 0.01), ((i.to_f64() + 0.5) * long - length / 2.0, out, (course.to_f64() + 0.5) * tall), color, bevel: bevel)
+    } }
+}
+
+fn tomb(mut a: carving.Carver) {
+    let (wide, long, high, wall) = TOMB
+    moved(mut a, SUNK) { mut a =>
+        for side in SIDES {
+            a.at((side * (wide - wall) / 2.0, 0.0, 0.0), (0.0, 0.0, UP)) { mut a => tomb_side(mut a, long, 4) }
+            moved(mut a, (0.0, side * (long - wall) / 2.0, 0.0)) { mut a => tomb_side(mut a, wide - wall * 2.0, 2) }
+        }
+        a.box((wide + 0.14, long + 0.14, 0.09), (0.0, 0.0, 0.02), STONES[1], bevel: 0.03)
+        a.box((wide - wall * 2.0, long - wall * 2.0, 0.012), (0.0, 0.0, 0.09), SOOT)
+        for i in 0..4u64 {
+            let down = i.to_f64()
+            a.box((wide - wall * 2.0, 0.2, 0.09 - down * 0.012), (0.0, wall - long / 2.0 + 0.1 + down * 0.2, high - 0.14 - down * 0.085), if i < 2 { STONES[0] } else { 0x3a3f40 }, bevel: 0.01)
+        }
+        a.ball(0.02, (0.0, long / 2.0 - wall - 0.2, 0.12), 0xff9a40, 1, look: .Glow)
+        for side in SIDES { mossy(mut a, 9, 0.05) { mut a => (side * (wide / 2.0 + 0.02), (a.random() - 0.5) * long, a.random().pow(2.0) * high * 0.8) } }
+        mossy(mut a, 6, 0.05) { mut a => ((a.random() - 0.5) * wide, -long / 2.0 - 0.02, a.random() * 0.2) }
+    }
+    for i in 0..9u64 {
+        let r = 0.1 + a.random() * 0.07
+        a.ball(r, (wide / 2.0 + 0.03 - a.random() * 0.1, long / 2.0 - i.to_f64() * 0.12, -0.02), EARTH, 1, stretch: (1.2, 1.4, 0.7), rough: .Some(0.12))
+    }
+}
+
+fn tomb_lid(mut a: carving.Carver) {
+    let (x, y, thick) = (LID.0 / 2.0, LID.1 / 2.0, LID.2)
+    let head = [(across, along + 0.014) for (across, along) in CRACKED]
+    head.append_copy([(x, y - 0.2), (x - 0.07, y - 0.13), (x - 0.12, y - 0.02), (x - 0.26, y), (0.03 - x, y), (-x, y - 0.04)])
+    let foot: Vec<(f64, f64)> = [(-x, 0.1 - y), (0.06 - x, -y), (x - 0.02, -y), (x, 0.03 - y)]
+    for i in 0..CRACKED.len() { foot.push((CRACKED[5 - i].0, CRACKED[5 - i].1 - 0.014)) }
+    moved(mut a, SUNK) { mut a =>
+        a.plate(head, thick, FLAT, STONES[2], bevel: 0.018)
+        a.plate(foot, thick, (0.0, 0.0, -0.012), STONES[0], bevel: 0.018, turn: (0.012, -0.008, 0.0))
+        a.box((LID.0 - 0.1, 0.12, thick * 0.5), (0.0, 0.04, thick * 0.3), CRACK)
+        moved(mut a, HOLLOW) { mut a =>
+            a.lathe([(0.235, -0.004), (0.215, 0.012), (0.185, 0.015), (0.14, 0.008), (0.07, 0.003), (0.0, 0.002)], FLAT, 0x9a9c8e, 28, smooth: .Some(80.0), open: true, stretch: (1.15, 0.9, 1.0))
+            a.ring(0.2, 0.007, (0.0, 0.0, 0.012), 0x7a8078, 28, 5)
+            for knock in KNOCKS { a.ball(0.026, ((share(knock, BEAT) - 0.75) * 0.13, 0.0, 0.005), CRACK, 1, stretch: (1.0, 1.2, 0.22)) }
+        }
+        mossy(mut a, 12, 0.03) { mut a =>
+            let (across, along) = a.any(CRACKED)
+            (across * 0.92, along + (a.random() - 0.5) * 0.1, thick * 0.96)
+        }
+        mossy(mut a, 14, 0.05) { mut a => ((a.random() - 0.5) * LID.0 * 0.94, 0.06 - y + a.random().pow(2.0) * 0.6, thick * 0.96) }
+    }
+}
+
+pub fn inscription(name: str, date: str) -> carving.Model {
+    let a = carving.Carver.new(9001, 0.0)
+    for (text, up) in [(engraved(name), 0.43f64), (date.clone(), 0.31)] {
+        let size = (0.44 / carving.width_of(text)).min(0.085)
+        a.print(text, size, (0.0, -0.063, up), 0x24272b, FLAT, size * 0.09)
+    }
+    a.build()
+}
+
+fn flagstone(mut a: carving.Carver, size: (f64, f64, f64), at: (f64, f64, f64), worn: f64) {
+    let tone = carving.blend(FLAG_DARK, FLAG, a.random())
+    a.box(size, (at.0, at.1, at.2 - worn * 0.022), carving.blend(tone, FLAG_WORN, worn * 0.7), bevel: 0.014 + worn * 0.012)
+}
+
+fn paving(mut a: carving.Carver, wide: f64, deep: f64, columns: u64, rows: u64, wear: f64) {
+    a.box((wide, deep, 0.02), (0.0, deep / 2.0, -0.13), SOOT)
+    let (stone, tall) = (wide / columns.to_f64(), deep / rows.to_f64())
+    for row in 0..rows { for column in 0..columns + row % 2 {
+        let from = column.to_f64() * stone - wide / 2.0 - (row % 2).to_f64() * stone / 2.0
+        let (x0, x1) = (from.max(-wide / 2.0), (from + stone).min(wide / 2.0))
+        let middle = (x0 + x1) / 2.0
+        let sunk = a.random() * 0.006
+        flagstone(mut a, (x1 - x0 - 0.022, tall - 0.022, 0.16), (middle, (row.to_f64() + 0.5) * tall, -0.08 - sunk), wear * (-(middle / (wide * 0.24)).pow(2.0)).exp())
+    } }
+}
+
+fn tread(mut a: carving.Carver, wide: f64, deep: f64, high: f64, at: (f64, f64, f64), row: u64) {
+    let (stones, from) = (3 + row % 2, 0.0f64)
+    for i in 1..stones + 1 {
+        let to = if i == stones { 1.0 } else { (i.to_f64() + (a.random() - 0.5) * 0.3) / stones.to_f64() }
+        let middle = ((from + to) / 2.0 - 0.5) * wide
+        flagstone(mut a, ((to - from) * wide - 0.012, deep, high), (at.0 + middle, at.1, at.2 - high / 2.0), 0.8 * (-(middle / (wide * 0.26)).pow(2.0)).exp())
+        from = to
+    }
+}
+
+fn coping(mut a: carving.Carver, long: f64, thick: f64, high: f64) {
+    let (stones, courses) = ((long / 1.3).round().max(1.0), (high / 0.34).round().max(1.0))
+    for i in 0..stones.to_u64() { a.box((long / stones - 0.014, thick + 0.12, 0.13), (((i.to_f64() + 0.5) / stones - 0.5) * long, 0.0, high), carving.blend(FLAG, FLAG_WORN, a.random() * 0.25), bevel: 0.028) }
+    for course in 0..courses.to_u64() { for i in 0..stones.to_u64() + 1 {
+        let slip = (course % 2).to_f64() * 0.5
+        let (from, to) = ((i.to_f64() - slip).max(0.0), (i.to_f64() + 1.0 - slip).min(stones))
+        if to - from < 0.2 { continue }
+        a.box(((to - from) / stones * long - 0.016, thick, high / courses - 0.016), (((from + to) / 2.0 / stones - 0.5) * long, 0.0, (course.to_f64() + 0.5) * high / courses), carving.blend(FLAG_DARK, FLAG, a.random()))
+    } }
+}
+
+fn hall_column(mut a: carving.Carver) {
+    a.box((3.3, 3.3, 0.34), (0.0, 0.0, 0.17), FLAG_DARK, bevel: 0.05)
+    a.turned([(1.62, 0.34), (1.66, 0.46), (1.58, 0.6), (1.36, 0.68), (1.34, 0.8), (1.44, 0.92), (1.38, 1.04), (1.12, 1.12)], FLAT, FLAG, 28, smooth: .Some(35.0))
+    for i in 0..8u64 { a.turned([(0.3, 1.1), (0.24, 1.3), (0.24, 15.2), (0.3, 15.34), (0.24, 15.48), (0.24, 31.0)], on_circle(share(i, 8) * TAU, 0.86, 0.0), if i % 2 == 1 { FLAG } else { carving.blend(FLAG, FLAG_DARK, 0.4) }, 10) }
+    a.cylinder(0.84, 30.0, (0.0, 0.0, 1.0), FLAG_DARK, 12)
+}
+
+fn nave_floor(mut a: carving.Carver) { paving(mut a, NAVE_HALF, 8.0, 14, 4, 0.0) }
+
+fn nave_aisle(mut a: carving.Carver) { paving(mut a, 3.6, 14.75, 3, 11, 1.0) }
+
+fn letter_wall(mut a: carving.Carver) {
+    let (columns, rows, size, foot): (u64, u64, f64, f64) = (10, 34, 0.8, 1.2)
+    let (wide, high) = (columns.to_f64() * size, rows.to_f64() * size)
+    a.box((wide, 0.4, foot), (0.0, 0.2, foot / 2.0), HALL_WALL)
+    a.box((wide + 0.1, 0.1, 31.0), (0.0, 0.42, 15.5), NICHE)
+    for row in 0..rows + 1 { a.box((wide, 0.36, 0.07), (0.0, 0.2, foot + row.to_f64() * size), SHELF) }
+    for column in 0..columns + 1 { a.box((0.07, 0.34, high), (column.to_f64() * size - wide / 2.0, 0.2, foot + high / 2.0), SHELF) }
+    for row in 0..rows { for column in 0..columns {
+        if a.random() < 0.45 { continue }
+        let (broad, tall, back) = (0.12 + a.random() * 0.5, 0.16 + a.random() * 0.42, a.random() * 0.1)
+        a.quad(broad, tall, ((column.to_f64() + 0.5) * size - wide / 2.0, 0.12 + back, foot + row.to_f64() * size + 0.04 + tall / 2.0), carving.blend(OLD_LETTER, SHELF, a.random() * 0.4))
+    } }
+}
+
+fn gallery(mut a: carving.Carver) {
+    let (half, deep) = GALLERY
+    a.box((half * 2.0 + 0.8, deep + 0.4, 0.35), (0.0, deep / 2.0 + 0.2, -0.325), FLAG_DARK)
+    paving(mut a, half * 2.0, deep, 9, 5, 0.6)
+    for side in SIDES {
+        a.at((side * (half + 0.2), deep / 2.0 + 0.2, 0.0), (0.0, 0.0, UP)) { mut a => coping(mut a, deep + 0.4, 0.4, RAIL) }
+        moved(mut a, (side * (half + GREAT_STAIR.0) / 2.0, deep + 0.2, 0.0)) { mut a => coping(mut a, half - GREAT_STAIR.0, 0.4, RAIL) }
+        a.box((1.1, 1.1, 14.0), (side * (half - 0.6), deep - 0.4, -7.5), HALL_WALL, bevel: 0.08)
+        moved(mut a, (side * 0.52, 0.12, 0.0)) { mut a =>
+            for i in 0..4u64 { a.box((0.25, 0.16, 2.9), ((i.to_f64() - 1.5) * 0.256, 0.0, 1.45), IRON, bevel: 0.012) }
+            for z in [0.4f64, 1.4, 2.4] {
+                a.box((0.98, 0.05, 0.1), (0.0, 0.105, z), SOOT, bevel: 0.01)
+                for x in [-0.36f64, -0.12, 0.12, 0.36] { a.ball(0.026, (x, 0.13, z), 0x54585d, 1) }
+            }
+        }
+        a.box((0.34, 0.5, 3.2), (side * 1.24, 0.15, 1.6), BEAM, bevel: 0.04)
+    }
+    a.box((3.1, 0.5, 0.4), (0.0, 0.15, 3.3), BEAM, bevel: 0.05)
+    a.box((4.0, 0.05, 0.12), (-4.2, 0.03, 1.72), BEAM, bevel: 0.01)
+    for i in 0..6u64 {
+        let x = i.to_f64() * 0.64 - 5.8
+        a.tube([(x, 0.05, 1.72), (x, 0.17, 1.7), (x, 0.17, 1.77)], 0.012, BRASS, 6)
+    }
+}
+
+fn great_stairs(mut a: carving.Carver) {
+    let (half, long, steps) = GREAT_STAIR
+    let (run, rise) = (long / steps.to_f64(), 14.0 / (steps - 1).to_f64())
+    for i in 0..steps { tread(mut a, half * 2.0, run + 0.06, 0.26, (0.0, (i.to_f64() + 0.5) * run, -i.to_f64() * rise), i) }
+    for i in 0..20u64 {
+        let (y0, y1) = (share(i, 20) * long + 0.006, share(i + 1, 20) * long - 0.006)
+        let (z0, z1) = (RAIL - 14.0 * y0 / long, RAIL - 14.0 * y1 / long)
+        for side in SIDES { for (low, high, thick, color, bevel) in [(9.0f64, 0.62f64, 0.4f64, HALL_WALL, 0.0f64), (0.61, 0.0, 0.4, if i % 3 == 0 { FLAG_DARK } else { FLAG }, 0.0), (-0.005, -0.12, 0.54, SHELF, 0.028)] {
+            let bottom: (f64, f64) = if low > 1.0 { (-14.0, -14.0) } else { (z0 - low, z1 - low) }
+            if z1 - high <= bottom.1 { continue }
+            sideways(mut a, [(y0, bottom.0), (y1, bottom.1), (y1, z1 - high), (y0, z0 - high)], thick, (side * (half + 0.2) - thick / 2.0, 0.0, 0.0), color, bevel: bevel)
+        } }
+    }
+}
+
+fn organ_dais(mut a: carving.Carver) {
+    let (half, deep, rise, steps) = DAIS
+    let (run, high) = (2.0 / (steps + 1).to_f64(), rise / steps.to_f64())
+    for i in 1..steps + 1 { for side in SIDES { tread(mut a, half, run + 0.08, high + 0.05, (side * half / 2.0, (i.to_f64() + 0.5) * run, i.to_f64() * high), i) } }
+    a.box((half * 2.0, deep - 1.7, rise - 0.17), (0.0, 2.0 + (deep - 2.0) / 2.0, (rise - 0.17) / 2.0), FLAG_DARK)
+    moved(mut a, (0.0, 2.0, rise)) { mut a => paving(mut a, half * 2.0, deep - 2.0, 11, 5, 0.5) }
+    for side in SIDES { a.at((side * (half + 0.2), deep / 2.0, 0.0), (0.0, 0.0, UP)) { mut a => coping(mut a, deep, 0.4, rise + RAIL) } }
+    a.box((1.8, 4.0, 0.2), (0.0, deep + 2.0, rise - 0.1), FLAG_DARK)
+}
+
+fn moon_window(mut a: carving.Carver) {
+    let radius: f64 = 17.0
+    a.cylinder(radius, 0.04, FLAT, 0x5f7f8a, 48, look: .Glow, turn: FACING)
+    for (reach, thick) in [(1.0f64, 0.7f64), (0.62, 0.22), (0.24, 0.26)] { tracery(mut a, (0.0, 0.0), radius * reach, thick, 48) }
+    for i in 0..16u64 {
+        let (turn, next) = (share(i, 16) * TAU, (share(i, 16) + 1.0 / 32.0) * TAU)
+        a.box((0.32, 0.28, radius * 0.76), (turn.sin() * radius * 0.62, -0.2, turn.cos() * radius * 0.62), HALL_WALL, turn: (0.0, turn, 0.0))
+        tracery(mut a, (next.sin() * radius * 0.8, next.cos() * radius * 0.8), radius * 0.13, 0.1, 20)
+    }
+}
+
+fn tracery(mut a: carving.Carver, at: (f64, f64), radius: f64, thick: f64, count: u64) {
+    a.tube([(at.0 + (share(i, count) * TAU).cos() * radius, -0.2, at.1 + (share(i, count) * TAU).sin() * radius) for i in 0..count], thick, HALL_WALL, 5, closed: true, smooth: .Some(60.0))
+}
+
+fn candle_ring(mut a: carving.Carver) {
+    let reach: f64 = 1.42
+    a.ring(reach, 0.03, FLAT, IRON, 40, 6)
+    a.ring(reach, 0.018, (0.0, 0.0, 0.1), IRON, 40, 5)
+    for i in 0..12u64 {
+        let (angle, tall) = (share(i, 12) * TAU, 0.18 + (i % 3).to_f64() * 0.07)
+        let (x, y, z) = on_circle(angle, reach, 0.12)
+        a.lathe([(0.02, -0.03), (0.075, 0.0), (0.08, 0.012), (0.03, 0.01)], (x, y, z), BRASS, 14, smooth: .Some(60.0))
+        a.lathe([(0.034, 0.0), (0.028, tall * 0.4), (0.029, tall - 0.01), (0.02, tall)], (x, y, z), WAX, 10, smooth: .Some(60.0))
+        flame(mut a, (x, y, z + tall), 1.9)
+        if i % 3 == 0 { wire(mut a, [on_circle(angle, 1.08, -0.34), on_circle(angle, 1.3, -0.2), on_circle(angle, reach, 0.0)], 0.022, IRON) }
+    }
+}
+
+fn standing_lantern(mut a: carving.Carver) {
+    a.lathe([(0.24, 0.0), (0.24, 0.035), (0.19, 0.05), (0.18, 0.09), (0.06, 0.13), (0.04, 0.2), (0.028, 0.24), (0.026, 0.9), (0.044, 0.93), (0.044, 0.98), (0.026, 1.01), (0.024, 1.6), (0.07, 1.68)], FLAT, IRON, 20, smooth: .Some(40.0))
+    for (size, z, thick) in [(0.36f64, 1.69f64, 0.024f64), (0.31, 1.712, 0.02), (0.33, 2.105, 0.022)] { a.box((size, size, thick), (0.0, 0.0, z), IRON, bevel: 0.006) }
+    four_corners(mut a, (0.018, 0.018, 0.38), 0.142, 0.142, 1.91, IRON)
+    for side in SIDES { for z in [1.84f64, 1.98] {
+        a.box((0.28, 0.007, 0.007), (0.0, side * 0.142, z), IRON)
+        a.box((0.007, 0.28, 0.007), (side * 0.142, 0.0, z), IRON)
+    } }
+    a.lathe([(0.235, 0.0), (0.22, 0.012), (0.1, 0.1), (0.09, 0.15), (0.05, 0.17), (0.045, 0.2), (0.012, 0.215)], (0.0, 0.0, 2.116), IRON, 4, turn: (0.0, 0.0, UP / 2.0))
+    a.ring(0.045, 0.006, (0.0, 0.0, 2.375), IRON, 16, 6, FACING)
+    candle(mut a, (0.0, 0.0, 1.722), 0.17)
+    a.ball(0.036, (0.012, 0.006, 1.725), WAX, 1, stretch: (1.3, 1.1, 0.35))
+}

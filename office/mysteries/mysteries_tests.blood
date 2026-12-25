@@ -1,0 +1,250 @@
+namespace mysteries
+
+const YOU: (f64, f64, f64) = (0.0, EYE_LEVEL, 0.0)
+const WINDS: [Weather; 5] = [Weather {}, Weather { is_wet: true }, Weather { is_upside_down: true }, Weather { is_endless: true }, Weather { is_asleep: true }]
+
+fn every_chamber() -> Vec<Chamber> {
+    let all: Vec<Chamber> = []
+    for name in layout_names() { if chamber(name) is .Some(one) { all.push(one) } }
+    all
+}
+
+fn told<T>(move what: T, at: u64, who: u32 = 1) -> Told<T> { Told { who, at, what } }
+
+test "every model of the strange places is sound and stays within its budget" { assert food.faults_of_models(names(), model) == "" }
+
+test "every place is made of known things, nothing stands in anything else, and one can walk from the way in to every spot" {
+    let chambers = every_chamber()
+    assert chambers.len() == layout_names().len()
+    for one in chambers { assert food.faults_of_layout(one.layout, model) == "" }
+}
+
+test "walls and people of every place are carved, and only painted things are tinted" {
+    for one in every_chamber() {
+        for around in [one.shell, one.folk] {
+            let seen: Vec<food.Piece> = []
+            for piece in around { if !seen.any({ other => other.model == piece.model }) { seen.push(.{ model: piece.model.clone(), ..piece }) } }
+            assert food.faults_of_layout(food.Layout { name: one.layout.name.clone(), room: one.layout.room, pieces: [.{ model: piece.model.clone(), at: (0.0, 50.0, 0.0), ..piece } for piece in seen] }, model) == ""
+        }
+    }
+}
+
+test "whatever moves in a place is carved too, and ends where its scene leaves it" {
+    let moving: Vec<food.Piece> = [lid_at(1.0), cupboard_at(1.0), moving_deck(DECK_TRAVEL), crank_turned(0.4), echo_hand(3000)]
+    for pieces in [tallies(RIGHT_ANSWERS), footbridge_laid(), great_door(1.2), lift_leaves(1.0), organ_doors(1.0), station_hands(5000), toy_train(TRAIN, .Some(.Rain)), procession(9000)] { for piece in pieces { moving.push(.{ model: piece.model.clone(), ..piece }) } }
+    for piece in moving { assert names().contains(piece.model) }
+    let reaches = moving_deck(DECK_TRAVEL).at.2 - DECK.1 / 2.0
+    assert (reaches + PIT.1).abs() < 0.001 && lid_at(0.0).at.2 == 0.0
+    for slip in slips() { assert slip_model(slip).is_sound() }
+}
+
+test "a carriage can be walked through in any weather" {
+    for coach in TRAIN { for wind in WINDS {
+        if wind.is_endless && coach != .Long { continue }
+        assert food.faults_of_layout(carriage(coach, wind).layout, model) == ""
+    } }
+}
+
+test "every act ends, sounds the same however time is cut, and has a spot, things and hands within reach" {
+    let layouts: Vec<food.Layout> = []
+    for name in layout_names() { if layout(name) is .Some(one) { layouts.push(one) } }
+    assert food.faults_of_acts(acts(), names(), layouts) == ""
+}
+
+test "each place leads on to another until one is home again, and every floor and scene it names exists" {
+    let (name, seen): (str, Vec<str>) = ("churchyard", [])
+    while !seen.contains(name) {
+        assert place(name).is_some()
+        let .Some(here) = place(name) else { return }
+        assert !here.floors.is_empty() && here.floors.all({ floor => layout_names().contains(floor.layout) })
+        assert scene_named(here.way_on.scene).is_some()
+        seen.push(name.clone())
+        name = here.way_on.leads_to.clone()
+    }
+    assert name == "churchyard" && seen.len() == places().len()
+}
+
+test "a scene goes through its stages in order and ends" {
+    for scene in scenes() {
+        let last = 0u64
+        for i in 0..scene.lasts() / 50 {
+            let moment = scene.at(i * 50)
+            assert moment.stage >= last && !moment.is_over && moment.since < moment.lasts
+            last = moment.stage
+        }
+        assert last == scene.stages.len() - 1 && scene.at(scene.lasts()).is_over && scene.at(scene.lasts()).share() == 1.0
+    }
+}
+
+test "the stone opens to its own rhythm at any pace, forwards or backwards, and to nobody who hammers" {
+    for pace in [60u64, 100, 140] {
+        let (one, two, three) = (0u64, KNOCKS[1] * pace / 100, KNOCKS[2] * pace / 100)
+        assert answer([one, two, three], 0) == .Opens && answer([one, three - two, three], 0, .Backwards) == .Opens
+        assert answer([one, three - two, three], 0) == .Repeats && answer([one, pace * 3, pace * 6], 0) == .Repeats
+    }
+    assert answer([0, 300, 600], PATIENCE) == .Opens
+    let knocks: Vec<u64> = [0, 300]
+    heard(mut knocks, 301 + LONGEST_PAUSE)
+    assert knocks.len() == 1
+}
+
+test "looking closely seven times in a row always opens the great door, and one mistake starts again" {
+    for copy in ["a", "b", "c", "d"] {
+        let deeds: Vec<Told<Choice>> = [told(Choice.Push, 0), told(Choice.Go(.Down, 0), 1)]
+        for i in 1..RIGHT_ANSWERS + 1 { deeds.push(told(Choice.Go(right_way(oddity_of(copy, i)), i), i * 1000)) }
+        let below = descend(copy, deeds)
+        assert below.streak == RIGHT_ANSWERS && below.is_cupboard_aside && below.oddity.is_none()
+        deeds.truncate(5)
+        deeds.push(told(Choice.Go(if right_way(oddity_of(copy, 4)) == .Down { .Up } else { .Down }, 4), 9000))
+        let lost = descend(copy, deeds)
+        assert lost.streak == 0 && !lost.was_right && lost.turn == 5
+    }
+}
+
+test "no landing deals the same change twice in ten turns, nor the usual room three times running" {
+    for copy in ["x", "y", "z"] {
+        let (seen, usual_run): (Vec<str>, u64) = ([], 0)
+        for turn in 1..11u64 {
+            if oddity_of(copy, turn) is .Some(name) {
+                assert !seen.contains(name)
+                seen.push(name)
+                usual_run = 0
+            } else {
+                usual_run += 1
+            }
+            assert usual_run <= LONGEST_USUAL
+        }
+    }
+}
+
+test "every oddity of the landing can be seen, and leaves both doors free" {
+    let usual_room = landing(.None, YOU, 0).layout.pieces
+    for one in oddities() {
+        let changed = landing(.Some(one.name.clone()), YOU, 5000)
+        assert food.faults_of_layout(changed.layout, model) == ""
+        let is_seen = changed.layout.pieces.len() != usual_room.len()
+        for i in 0..std.num.min(usual_room.len(), changed.layout.pieces.len()) { if differ(changed.layout.pieces[i], usual_room[i]) { is_seen = true } }
+        assert is_seen
+    }
+}
+
+fn differ(now: food.Piece, before: food.Piece) -> bool { now.model != before.model || now.at != before.at || now.turn != before.turn || now.roll != before.roll || now.size != before.size || now.tint != before.tint }
+
+test "whoever walks with the procession is never suspected, and whoever strolls through the standing is caught" {
+    let (follows, strolls) = (0u64, 0u64)
+    let caught_at = 0u64
+    for tick in 0..PHRASE * 6 / 50 {
+        let now = tick * 50
+        let speed: u64 = if office_at(now) == .Walk { 1200 } else { 0 }
+        follows = suspect(follows, now, Bearing { speed, faces_organ: true, is_robed: true }, 50)
+        strolls = suspect(strolls, now, Bearing { speed: 1200, faces_organ: false, is_robed: false }, 50)
+        if strolls == FULLY_SUSPECTED && caught_at == 0 { caught_at = now }
+    }
+    assert follows == 0 && caught_at > 0
+}
+
+test "the procession never walks through a desk, a column or a lantern" {
+    let hall = nave()
+    let solid = [(piece.at.0, piece.at.2, if piece.model == "hall_column" { 1.9f64 } else { 0.75f64 }) for piece in hall.layout.pieces]
+    for i in 0..60u64 {
+        for hood in procession(i * 487) { for (x, z, wide) in solid { assert (hood.at.0 - x).hypot(hood.at.2 - z) > wide } }
+    }
+}
+
+test "the organ is answered by one tune alone" {
+    assert is_answered([0, 2, 3, 1]) && is_answered([3, 0, 0, 2, 3, 1])
+    assert !is_answered([1, 3, 2, 0]) && !is_answered([0, 2, 1, 3]) && answered([0, 2, 0]) == 1
+}
+
+test "the night shift is over when every slip is handled once, however often it is sent" {
+    let handled: Vec<Told<Handled>> = []
+    for i in 0..slips().len() {
+        assert !read_shift(handled).is_over && read_shift(handled).slip == i
+        for who in 1..3u32 { handled.push(told(Handled.Slip(i), i * 5000, who)) }
+    }
+    assert read_shift(handled).is_over
+    for slip in 0..slips().len() { assert tube_for(slip, true).is_some() == (slip < 12) }
+    assert tube_for(10, true) != tube_for(11, true) && tube_for(9, true) != tube_for(9, false)
+}
+
+test "an order is obeyed only without a break" {
+    let (still, strolls) = (Conduct { speed: 0, looks_behind: false }, Conduct { speed: 1200, looks_behind: true })
+    assert Order.StandStill.obeyed(Order.StandStill.obeyed(0, still, 2500), still, 1500) >= (Order.StandStill.takes() ?? 0)
+    assert Order.StandStill.obeyed(3900, strolls, 50) == 0 && Order.KeepLooking.obeyed(6900, strolls, 50) == 0 && Order.LookBehind.obeyed(0, strolls, 50) == 50
+}
+
+fn until(deeds: [Told<Move>], now: u64) -> Evening { read_evening([told(deed.what, deed.at) for deed in deeds if deed.at <= now], [1], DECK_TRAVEL, now) }
+
+test "one guest alone can cross the other house with the help of ten seconds ago" {
+    let deeds: Vec<Told<Move>> = [
+        told(Move.On(.Prints), 1000), told(Move.Off, 4000), told(Move.FirstGate, 11500), told(Move.On(.LeftPrints), 20000), told(Move.Off, 23000), told(Move.On(.RightPrints), 30000), told(Move.Off, 33000), told(Move.SecondGate, 41000),
+        told(Move.Pour, 50000), told(Move.On(.CupHeldOut), 51000), told(Move.Off, 54000), told(Move.Give(0), 55000), told(Move.Take, 61500), told(Move.Give(1), 63000), told(Move.Take, 71500), told(Move.Give(2), 73000),
+        told(Move.On(.Crank), 80000), told(Move.Off, 84000), told(Move.Across, 93500),
+        told(Move.On(.Chair(0)), 100000), told(Move.Off, 105000), told(Move.On(.Chair(1)), 110000), told(Move.Off, 115000), told(Move.On(.Chair(2)), 120000), told(Move.Off, 125000), told(Move.On(.Chair(3)), 130000),
+    ]
+    assert !until(deeds, 5000).first_gate && until(deeds, 11500).first_gate && !until(deeds, 23500).second_gate && until(deeds, 40500).second_gate
+    assert until(deeds, 63500).third_gate_since.is_none() && until(deeds, 73000).third_gate_since == .Some(73000)
+    assert until(deeds, 89000).deck == 0 && until(deeds, 93000).deck == DECK_TRAVEL
+    assert until(deeds, 129000).complete_since.is_none() && until(deeds, 131000).complete_since == .Some(130000)
+}
+
+fn finds_all(train: [Coach], found: [Belonging], moves: u64) -> bool {
+    let held = [thing for thing in BELONGINGS if found.any({ one => one == thing }) || is_within_reach(thing, train)]
+    if held.len() == BELONGINGS.len() { return true }
+    if moves == 0 { return false }
+    for coach in TRAIN { for place in 0..TRAIN.len() { if finds_all(coupled(train, coach, place), held, moves - 1) { return true } } }
+    false
+}
+
+test "each thing the driver wants is one carriage away, and the brake waits for all three" {
+    for thing in BELONGINGS {
+        let ways = 0u64
+        for coach in TRAIN { for place in 0..TRAIN.len() { if is_within_reach(thing, coupled(TRAIN, coach, place)) { ways += 1 } } }
+        assert is_within_reach(thing, TRAIN) || ways > 0
+    }
+    assert finds_all(TRAIN, [], 2)
+    let deeds: Vec<Told<Ride>> = [told(Ride.Brake, 100)]
+    assert !read_journey(TRAIN, [.Cap, .Key], deeds, 200).has_braked && read_journey(TRAIN, BELONGINGS, deeds, 200).has_braked
+}
+
+test "a toy carriage moves its carriage, and goes back when nobody sets it down" {
+    let deeds: Vec<Told<Ride>> = [told(Ride.Lift(.Rain), 1000), told(Ride.SetDown(6), 3000, 2), told(Ride.SetDown(6), 4000)]
+    let journey = read_journey(TRAIN, [], deeds, 5000)
+    assert journey.lifted.is_none() && journey.wanted.is_some()
+    let .Some(wanted) = journey.wanted else { return }
+    assert wanted[6] == .Rain && weather_in(wanted, .Rain).is_wet && !weather_in(wanted, .Ceiling).is_wet
+    deeds.truncate(1)
+    assert read_journey(TRAIN, [], deeds, 1000 + PUT_BACK_AFTER - 1).lifted.is_some() && read_journey(TRAIN, [], deeds, 1000 + PUT_BACK_AFTER).lifted.is_none()
+}
+
+test "whoever sits in a carriage stays in it while the train is put together anew" {
+    let before = berths(TRAIN)
+    for coach in TRAIN { for place in 0..TRAIN.len() {
+        let after = berths(coupled(TRAIN, coach, place))
+        for berth in before { for at in [berth.from + 10, (berth.from + berth.to) / 2, berth.to - 10] {
+            let now = berth_at(after, at + carried_over(before, after, at))
+            assert now.is_some()
+            if now is .Some(sits_in) { assert sits_in.coach == berth.coach }
+        } }
+    } }
+}
+
+test "every curiosity is carved, can be reached past its own edge and is labelled above its head" {
+    let told_before: Vec<str> = []
+    for one in curiosities() {
+        assert names().contains(one.model)
+        let .Some(carved) = model(one.model) else { return }
+        let size = carved.size()
+        assert one.label_up + 0.35 > size.tall && one.reach > size.half_x && one.cue != ""
+        assert !told_before.contains(one.says)
+        told_before.push(one.says.clone())
+    }
+}
+
+test "nothing a neighbour reads down here speaks of machines that chat" {
+    let words: Vec<str> = [note.clone() for note in NOTES]
+    for slip in slips() { for line in slip.lines { words.push(line.clone()) } }
+    for one in places() { words.append_move([one.title.clone(), one.way_on.hint.clone(), one.gives.clone(), one.others_see.clone()]) }
+    for one in curiosities() { words.append_move([one.verb.clone(), one.says.clone()]) }
+    for line in words { for stray in ["agent", "chat", "thread", "code", "office", "T3", "commit", "prompt"] { assert !std.text.contains(line, stray) } }
+}

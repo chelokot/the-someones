@@ -1,0 +1,100 @@
+namespace mysteries
+
+@derive(Copy) pub struct Solid { pub x: f64, pub y: f64, pub half_wide: f64, pub half_deep: f64, pub round: f64, pub top: f64 }
+
+const LINEN: u32 = 0xc9c4b6
+const STITCH: u32 = 0x8d877a
+const HEM: f64 = 0.16
+const SAG: f64 = 2.6
+const LOOKS: u64 = 240
+const FOLD_EVERY: f64 = 0.34
+const FOLD_DEEP: f64 = 0.17
+const TOPS: [f64; 6] = [0.0, 0.2, 0.4, 0.6, 0.8, 0.95]
+const FALLS: [f64; 6] = [0.02, 0.2, 0.6, 0.95, 0.962, 1.0]
+
+@derive(Copy) struct Hang { across: f64, deep: f64, edge: f64, wave: f64 }
+
+fn solid(x: f64, y: f64, half_wide: f64, half_deep: f64, round: f64, top: f64) -> Solid { Solid { x, y, half_wide, half_deep, round, top } }
+
+pub fn covered_things() -> Vec<(str, Vec<Solid>)> {
+    [
+        ("covered_armchair", [solid(0.0, 0.0, 0.4, 0.38, 0.05, 0.46), solid(0.0, 0.32, 0.4, 0.07, 0.05, 0.96), solid(-0.42, 0.02, 0.05, 0.36, 0.05, 0.66), solid(0.42, 0.02, 0.05, 0.36, 0.05, 0.66)]),
+        ("covered_somebody", [solid(0.0, 0.0, 0.4, 0.38, 0.05, 0.46), solid(0.0, 0.32, 0.4, 0.07, 0.05, 0.96), solid(0.0, -0.2, 0.17, 0.3, 0.06, 0.6), solid(0.0, 0.1, 0.14, 0.05, 0.09, 1.0), solid(0.0, 0.08, 0.0, 0.0, 0.11, 1.32)]),
+        ("covered_sofa", [solid(0.0, 0.0, 0.95, 0.38, 0.05, 0.44), solid(0.0, 0.34, 0.95, 0.07, 0.05, 0.86), solid(-0.96, 0.02, 0.06, 0.36, 0.05, 0.62), solid(0.96, 0.02, 0.06, 0.36, 0.05, 0.62)]),
+        ("covered_table", [solid(0.0, 0.0, 0.75, 0.42, 0.03, 0.76), solid(0.22, 0.05, 0.02, 0.02, 0.07, 1.04)]),
+        ("covered_chair", [solid(0.0, 0.0, 0.2, 0.2, 0.03, 0.47), solid(0.0, 0.2, 0.19, 0.02, 0.03, 0.96)]),
+        ("covered_bed", [solid(0.0, 0.0, 0.74, 1.0, 0.05, 0.54), solid(0.0, 1.0, 0.74, 0.04, 0.03, 1.12), solid(-0.34, 0.72, 0.26, 0.14, 0.06, 0.66), solid(0.34, 0.72, 0.26, 0.14, 0.06, 0.66)]),
+        ("covered_piano", [solid(0.0, 0.1, 0.74, 0.18, 0.03, 1.24), solid(0.0, -0.2, 0.7, 0.16, 0.03, 0.76)]),
+        ("covered_lamp", [solid(0.0, 0.0, 0.0, 0.0, 0.24, 1.62)]),
+        ("covered_clock", [solid(0.0, 0.0, 0.2, 0.12, 0.04, 1.95), solid(0.0, 0.0, 0.05, 0.05, 0.05, 2.08)]),
+    ]
+}
+
+fn Solid.away(one: Solid, x: f64, y: f64) -> f64 { (((x - one.x).abs() - one.half_wide).max(0.0).hypot(((y - one.y).abs() - one.half_deep).max(0.0)) - one.round).max(0.0) }
+
+fn middle_of(edges: [(f64, f64)]) -> f64 {
+    let (low, high): (f64, f64) = edges[0]
+    for (from, to) in edges {
+        low = low.min(from)
+        high = high.max(to)
+    }
+    (low + high) / 2.0
+}
+
+fn height(solids: [Solid], x: f64, y: f64) -> f64 {
+    let top: f64 = -9.0
+    for one in solids { top = top.max(one.top + 0.015 - SAG * one.away(x, y)) }
+    top
+}
+
+fn rim_of(solids: [Solid], x0: f64, y0: f64) -> Vec<f64> {
+    let farthest: f64 = 0.0
+    for one in solids { farthest = farthest.max(((one.x - x0).abs() + one.half_wide).hypot((one.y - y0).abs() + one.half_deep) + one.round) }
+    let bare = [{
+        let (turn, far) = (share(look, LOOKS) * TAU, farthest)
+        while far > 0.05 && solids.all({ one => one.away(x0 + turn.cos() * far, y0 + turn.sin() * far) > 0.0 }) { far -= 0.02 }
+        far + 0.012
+    } for look in 0..LOOKS]
+    [{
+        let sum: f64 = 0.0
+        for by in 0..9u64 { sum += bare[(look + by + LOOKS - 4) % LOOKS] }
+        bare[look].max(sum / 9.0)
+    } for look in 0..LOOKS]
+}
+
+pub fn draped(mut a: carving.Carver, seed: f64, solids: [Solid]) {
+    let x0 = middle_of([(one.x - one.half_wide - one.round, one.x + one.half_wide + one.round) for one in solids])
+    let y0 = middle_of([(one.y - one.half_deep - one.round, one.y + one.half_deep + one.round) for one in solids])
+    let rim = rim_of(solids, x0, y0)
+    let outline = [on_circle(share(look, LOOKS) * TAU, rim[look % LOOKS], 0.0) for look in 0..LOOKS + 1]
+    let (walked, sum): (Vec<f64>, f64) = ([0.0], 0.0)
+    for look in 0..LOOKS {
+        sum += (outline[look + 1].0 - outline[look].0).hypot(outline[look + 1].1 - outline[look].1)
+        walked.push(sum)
+    }
+    let folds = (sum / FOLD_EVERY).round().max(6.0)
+    let around = std.num.clamp((folds * 4.0).to_u64(), 32, 64)
+    let next: u64 = 1
+    let hangs = [{
+        let t = share(i, around)
+        while next < LOOKS && walked[next] < t * sum { next += 1 }
+        let spot = between(outline[next - 1], outline[next], (t * sum - walked[next - 1]) / (walked[next] - walked[next - 1]))
+        let edge = spot.0.hypot(spot.1)
+        let turn = t * TAU
+        let wave = (t * folds * PI + 0.9 * (turn * 3.0 + seed).sin()).sin().abs() * (0.6 + 0.4 * (turn * 5.0 + seed * 1.7).sin())
+        Hang { across: spot.0 / edge, deep: spot.1 / edge, edge, wave }
+    } for i in 0..around]
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    for t in TOPS { rows.push([{
+        let one = hangs[i % around]
+        let (x, y) = (x0 + one.across * (one.edge * t).max(0.0012), y0 + one.deep * (one.edge * t).max(0.0012))
+        (x, y, height(solids, x, y))
+    } for i in 0..around + 1]) }
+    for row in 0..FALLS.len() { rows.push([{
+        let (one, fall) = (hangs[i % around], FALLS[row])
+        let up = height(solids, x0 + one.across * one.edge, y0 + one.deep * one.edge)
+        let far = one.edge + fall.pow(0.6) * (HEM - 0.012 - FOLD_DEEP * (1.0 - one.wave)) + if row >= 4 { 0.008 } else { 0.0 }
+        (x0 + one.across * far, y0 + one.deep * far, 0.006 + (up - 0.006) * (1.0 - fall) - 0.01 * (fall * PI).sin() * one.wave)
+    } for i in 0..around + 1]) }
+    a.sheet(rows, (x0, y0, 0.2), 180.0) { row, _ => plain(if row == TOPS.len() + 3 { STITCH } else { LINEN }) }
+}

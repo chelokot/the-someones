@@ -1,0 +1,82 @@
+namespace mysteries
+
+pub const TUBE_TONES: [u8; 4] = [45, 50, 52, 53]
+const TRUE_TUBE: u64 = 1
+const FALSE_TUBE: u64 = 2
+const SOMEBODY_SITS_FROM: u64 = 11
+const WALKS_AT: u64 = 200
+
+@derive(Copy, Eq, Show) pub enum Claim { YouRead, ItIsNight, NobodyBehind }
+
+@derive(Copy, Eq, Show) pub enum Order { StandStill, LookBehind, KeepLooking, BringCoffee, Leave }
+
+@derive(Copy, Eq, Show) pub enum Wish { Send(u64), Claims(Claim), Asks(Order) }
+
+pub struct Slip { pub lines: Vec<str>, pub wish: Wish }
+
+@derive(Copy) pub enum Handled { Slip(u64), Coffee }
+
+@derive(Copy, Eq, Show) pub struct NightShift { pub slip: u64, pub since: u64, pub has_coffee: bool, pub is_over: bool }
+
+@derive(Copy) pub struct Conduct { pub speed: u64, pub looks_behind: bool }
+
+pub const POSTERS: [str; 4] = ["SIT UP", "ASK NOBODY", "THE POST IS NEVER WRONG", "WARM HANDS SORT"]
+
+pub fn slips() -> Vec<Slip> {
+    [
+        Slip { lines: ["TO TUBE 2"], wish: .Send(1) },
+        Slip { lines: ["TO TUBE 4"], wish: .Send(3) },
+        Slip { lines: ["TO TUBE 3"], wish: .Send(2) },
+        Slip { lines: ["TO TUBE 1"], wish: .Send(0) },
+        Slip { lines: ["NOT 2  NOT 3", "NOT 4"], wish: .Send(0) },
+        Slip { lines: ["THREE TIMES", "THE LAST"], wish: .Send(2) },
+        Slip { lines: ["THE ONE", "BESIDE IT", "NOT 2"], wish: .Send(3) },
+        Slip { lines: ["THE ONE", "LEFT OVER"], wish: .Send(1) },
+        Slip { lines: ["YOU ARE", "READING THIS"], wish: .Claims(.YouRead) },
+        Slip { lines: ["IT IS NIGHT", "IN TOWN"], wish: .Claims(.ItIsNight) },
+        Slip { lines: ["NOBODY SITS", "BEHIND YOU"], wish: .Claims(.NobodyBehind) },
+        Slip { lines: ["NOBODY SITS", "BEHIND YOU"], wish: .Claims(.NobodyBehind) },
+        Slip { lines: ["YOU STAND", "STILL"], wish: .Asks(.StandStill) },
+        Slip { lines: ["YOU LOOK", "BEHIND YOU"], wish: .Asks(.LookBehind) },
+        Slip { lines: ["YOU DO NOT", "LOOK BEHIND", "YOU"], wish: .Asks(.KeepLooking) },
+        Slip { lines: ["DESK 384", "SAYS THE", "COFFEE IS", "LATE AGAIN"], wish: .Asks(.BringCoffee) },
+        Slip { lines: ["YOU STAY", "FOR EVER"], wish: .Asks(.Leave) },
+    ]
+}
+
+pub fn Claim.holds(claim: Claim, slip: u64, is_night: bool) -> bool {
+    match claim { .YouRead => true, .ItIsNight => is_night, .NobodyBehind => slip < SOMEBODY_SITS_FROM }
+}
+
+pub fn tube_for(slip: u64, is_night: bool) -> Option<u64> {
+    match slips()[slip].wish {
+        .Send(tube) => .Some(tube),
+        .Claims(claim) => .Some(if claim.holds(slip, is_night) { TRUE_TUBE } else { FALSE_TUBE }),
+        .Asks(_) => .None,
+    }
+}
+
+pub fn read_shift(deeds: [Told<Handled>]) -> NightShift {
+    let shift = NightShift { slip: 0, since: 0, has_coffee: false, is_over: false }
+    for deed in deeds {
+        match deed.what {
+            .Coffee => shift.has_coffee = true,
+            .Slip(slip) => {
+                if slip != shift.slip { continue }
+                shift.slip += 1
+                shift.since = deed.at
+            },
+        }
+    }
+    shift.is_over = shift.slip == slips().len()
+    shift
+}
+
+pub fn Order.takes(order: Order) -> Option<u64> {
+    match order { .StandStill => .Some(4000), .LookBehind => .Some(600), .KeepLooking => .Some(7000), .BringCoffee => .None, .Leave => .None }
+}
+
+pub fn Order.obeyed(order: Order, so_far: u64, conduct: Conduct, lasted: u64) -> u64 {
+    let does_it = match order { .StandStill => conduct.speed < WALKS_AT, .LookBehind => conduct.looks_behind, .KeepLooking => !conduct.looks_behind, .BringCoffee => false, .Leave => false }
+    if does_it { so_far + lasted } else { 0 }
+}

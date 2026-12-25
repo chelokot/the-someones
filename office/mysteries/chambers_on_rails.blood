@@ -1,0 +1,244 @@
+namespace mysteries
+
+const BAYS: u64 = 26
+const TRACK_OUT: f64 = -5.2
+const PLATFORM_EDGE: f64 = -3.5
+const ENGINE_STANDS: f64 = 42.3
+const GANGWAY_LONG: f64 = 1.4
+const COACH_PITCH: f64 = COACH_LONG + GANGWAY_LONG
+const LAST_DOOR: f64 = ENGINE_STANDS - 6.5 - GANGWAY_LONG - COACH_LONG / 2.0 - COACH_PITCH * 6.0 + COACH_DOOR
+const ARRIVES_AT: f64 = -42.5
+const HALF_AISLE: f64 = INSIDE.1 / 2.0
+const CAB_LONG: f64 = 4.45
+const SECTIONS: u64 = 5
+const ENDLESS_SECTIONS: u64 = 25
+
+const TOY: f64 = 1.0 / 40.0
+const TABLE_OUT: f64 = -0.85
+const TOY_RAILS: (f64, f64) = (TRAIN_TABLE.2 + 0.014 + 1.08 * TOY, TABLE_OUT + 0.22)
+const TOWN_ON_TABLE: (f64, f64, f64) = (1.13, TRAIN_TABLE.2 + 0.02, TABLE_OUT - 0.17)
+const STREET_LEANS: f64 = -0.26
+
+fn Coach.layout_name(coach: Coach) -> str { match coach { .Model => "coach_with_a_town", .Kitchen => "coach_with_a_kitchen", .Long => "coach_without_end", .Rain => "coach_with_rain", .Ceiling => "coach_on_the_ceiling", .Field => "coach_with_a_field", .Bench => "coach_with_benches" } }
+
+pub fn Coach.paint(coach: Coach) -> u32 { match coach { .Model => 0x2f3d33, .Kitchen => 0x54625c, .Long => 0x4a2338, .Rain => 0x2f5550, .Ceiling => 0x5f5030, .Field => 0xb48a3c, .Bench => 0x5b3526 } }
+
+fn Coach.lamplight(coach: Coach) -> u32 { match coach { .Model => 0xffc98a, .Kitchen => 0xcfeaff, .Long => 0xff9a5a, .Rain => 0x8fd0d6, .Ceiling => 0xffd48a, .Field => 0xfff1cc, .Bench => 0xffb469 } }
+
+pub fn train_floors(train: [Coach]) -> Vec<Floor> {
+    let floors: Vec<Floor> = [Floor { layout: "platform", at: (0.0, 0.0, 70.0) }, Floor { layout: "driving_cab", at: (CAB_LONG / 2.0, 0.0, 0.0) }, Floor { layout: "coach_roof", at: (-COACH_PITCH * 1.5, 0.0, -70.0) }]
+    for berth in berths(train) { floors.push(Floor { layout: berth.coach.layout_name(), at: ((berth.from + berth.to).to_f64() / 2000.0, 0.0, 0.0) }) }
+    floors
+}
+
+pub fn standing_train(train: [Coach]) -> Vec<food.Piece> {
+    let row: Vec<food.Piece> = [food.put("train_engine", (ENGINE_STANDS, 0.0, TRACK_OUT))]
+    for i in 0..train.len() {
+        let across = LAST_DOOR - COACH_DOOR + (6 - i).to_f64() * COACH_PITCH
+        row.append_move([food.put("train_coach", (across, 0.0, TRACK_OUT)), food.put("train_bellows", (across + COACH_PITCH / 2.0, 0.0, TRACK_OUT))])
+    }
+    row
+}
+
+pub fn station_hands(now: u64) -> Vec<food.Piece> {
+    let hands: Vec<food.Piece> = []
+    for (model, turns_in) in [("short_hand", 43200.0f64), ("long_hand", 3600.0), ("red_hand", 60.0)] { hands.push(food.Piece { model: model.clone(), at: (LAST_DOOR + 2.3, 3.55, -0.9), turn: UP, roll: -food.seconds(now) / turns_in * TAU }) }
+    hands
+}
+
+fn platform(train: [Coach]) -> Chamber {
+    let (bay, deep, high) = STATION
+    let (half, wall) = (BAYS.to_f64() * bay / 2.0, deep / 2.0)
+    let shell: Vec<food.Piece> = [food.put("tunnel_mouth", (half, 0.0, TRACK_OUT)), food.put("tunnel_mouth", (-half, 0.0, TRACK_OUT), PI), food.put("departures", (LAST_DOOR + 16.0, 3.9, 1.4), -UP), food.put("great_clock", (LAST_DOOR + 2.3, 3.55, -0.9), UP), food.put("lift_cabin", (ARRIVES_AT, 0.0, wall - 2.0), UP)]
+    let pieces: Vec<food.Piece> = []
+    let spots: Vec<food.Spot> = [standing("train", LAST_DOOR, PLATFORM_EDGE + 0.4, PI)]
+    let along = spread(BAYS, bay)
+    for side in SIDES { shell.push(food.Piece { model: "tiled_wall", at: (side * (half + 0.1), 0.0, 1.2), turn: -side * UP, size: (0.88, 1.0, 1.0) }) }
+    for i in 0..BAYS {
+        let x = along[i]
+        shell.append_move([
+            food.put("platform_bay", (x, 0.0, 0.0), PI), food.put("tiled_wall", (x, 0.0, wall + 0.05), PI), food.put("far_wall", (x, 0.0, TRACK_OUT - 5.3)), food.put("station_rails", (x, 0.0, TRACK_OUT)), food.put("vault_bay", (x, high - 1.4, PLATFORM_EDGE)),
+        ])
+        if i % 2 == 1 { pieces.push(food.put("station_column", (x, 0.0, -0.4))) }
+        if i % 6 == 4 {
+            pieces.push(food.put("station_bench", (x, 0.0, 2.7), PI))
+            for aside in [-0.5f64, 0.5] { spots.push(seated("bench", (x + aside, 0.46, 2.55), PI)) }
+        }
+        if i % 6 == 1 {
+            shell.append_move([food.put("network_map", (x, 1.75, wall - 0.3), PI), food.put("train_poster", (x + bay, 1.75, wall - 0.3), PI)])
+            spots.push(standing("map", x, wall - 1.1))
+        }
+    }
+    let lights: Vec<food.Light> = []
+    for x in spread(10, 12.0) {
+        shell.push(food.put("platform_lamp", (x, 3.6, 0.9)))
+        lights.push(food.light((x, 3.2, 0.9), 0xffe2b0, 9.0, 11.0))
+    }
+    shell.append_move(standing_train(train))
+    Chamber { layout: laid_out("platform", (half, PLATFORM_EDGE, wall, high), [door_at(ARRIVES_AT, wall - 2.0, 0.0, 1.8)], pieces, spots, lights), shell }
+}
+
+fn on_the_street(along: f64, aside: f64) -> (f64, f64, f64) {
+    let (c, s) = (STREET_LEANS.cos(), STREET_LEANS.sin())
+    (0.2 + aside * c - along * s, 0.0, -0.6 - aside * s - along * c)
+}
+
+pub fn town(at: (f64, f64, f64), size: f64) -> Vec<food.Piece> {
+    let pieces: Vec<food.Piece> = [
+        food.put("painted_ground", FLAT), food.put("moon_lamp", (3.0, 12.0, -12.0)).sized(1.0 / TOY), food.put("empty_base", (-1.2, 0.0, 9.3), -0.35), food.put("matchbox_tower", on_the_street(11.0, 0.4), STREET_LEANS),
+        food.Piece { model: "painted_folk", at: (4.1, 0.1, 4.7), turn: 2.2, pitch: -UP, tint: .Some(0x2f4a5c) },
+    ]
+    for (model, along, side, wall) in [
+        ("matchbox_low", -6.2f64, -1.0f64, 0xc9b48au32), ("matchbox_tall", -2.4, -1.0, 0x9fb0a6), ("matchbox_low", 1.5, -1.0, 0xc98f74), ("matchbox_tall", 5.6, -1.0, 0x8fa3b5),
+        ("matchbox_low", -4.4, 1.0, 0xd3c7a3), ("matchbox_tall", 0.0, 1.0, 0xb7796a), ("matchbox_low", 4.2, 1.0, 0xa7a48c),
+    ] { pieces.push(food.put(model, on_the_street(along, side * 3.3), STREET_LEANS - side * UP).painted(wall)) }
+    for (along, aside) in [(-7.6f64, -1.75f64), (-1.0, 1.75), (5.0, -1.75)] { pieces.push(food.put("match_lamp", on_the_street(along, aside))) }
+    for (along, aside) in [(-7.0f64, 2.9f64), (-9.0, -4.2), (8.6, -3.0), (8.2, 3.4), (2.1, 6.4), (-3.0, -6.4), (3.0, -6.4), (-1.6, 6.6)] { pieces.push(food.put("brush_tree", on_the_street(along, aside), along * 1.3)) }
+    for (along, aside, turn, coat) in [(-6.3f64, 0.9f64, 0.5f64, 0x7b2f2au32), (-3.6, -0.7, 2.4, 0x2f4a5c), (0.8, 0.6, 3.4, 0x54603a), (3.6, -0.9, 0.2, 0x8a6a2c)] { pieces.push(food.put("painted_folk", on_the_street(along, aside), turn).painted(coat)) }
+    [.{ at: (at.0 + piece.at.0 * size, at.1 + piece.at.1 * size, at.2 + piece.at.2 * size), size: (piece.size.0 * size, piece.size.1 * size, piece.size.2 * size), ..piece } for piece in pieces]
+}
+
+pub fn toy_at(place: u64) -> (f64, f64, f64) { ((3.0 - place.to_f64()) * COACH_PITCH * TOY - 0.25, TOY_RAILS.0, TOY_RAILS.1) }
+
+pub fn toy_train(train: [Coach], lifted: Option<Coach>) -> Vec<food.Piece> {
+    let (front, up, out) = toy_at(0)
+    let row: Vec<food.Piece> = [food.put("train_engine", (front + (6.5 + GANGWAY_LONG + COACH_LONG / 2.0) * TOY, up, out)).sized(TOY)]
+    for i in 0..train.len() {
+        let (across, on_rails, at_rails) = toy_at(i)
+        let is_lifted = if lifted is .Some(coach) { coach == train[i] } else { false }
+        row.push(food.put("toy_coach", (across, on_rails + if is_lifted { 0.22 } else { 0.0 }, at_rails)).painted(train[i].paint()).sized(TOY))
+    }
+    row
+}
+
+fn overhead(piece: food.Piece) -> food.Piece { .{ model: piece.model.clone(), at: (piece.at.0, INSIDE.2 - piece.at.1, -piece.at.2), turn: -piece.turn, pitch: piece.pitch + PI, ..piece } }
+
+struct Furnished { things: Vec<food.Piece>, folk: Vec<food.Piece>, spots: Vec<food.Spot> }
+
+fn Furnished.reader(mut room: Furnished, across: f64, out: f64, turn: f64, is_asleep: bool) { room.folk.push(food.Piece { model: "reader", at: (across, 0.0, out), turn, pitch: if is_asleep { 0.28 } else { 0.0 } }) }
+
+fn Furnished.benches(mut room: Furnished, x: f64) {
+    room.things.push(food.put("coach_seats", (x, 0.0, 0.0)))
+    for side in SIDES { for end in SIDES { room.spots.push(seated("seat", (x + end * 0.72, 0.46, side * 0.95), -end * UP)) } }
+}
+
+fn Furnished.section(mut room: Furnished, coach: Coach, weather: Weather, x: f64, i: u64) {
+    match coach {
+        .Bench => {
+            room.benches(x)
+            for (side, lot) in [(-1.0f64, 6u64), (1.0, 8)] { if (i * 5 + lot) % 3 != 0 { room.reader(x - 0.72, side * 0.95, UP, weather.is_asleep) } }
+            for aside in [-0.8f64, 0.0, 0.8] { for out in [-0.5f64, 0.5] { room.things.push(food.Piece { model: "hand_strap", at: (x + aside, INSIDE.2, out), roll: 0.05 * (i.to_f64() + aside).sin() }) } }
+        },
+        .Rain => {
+            room.benches(x)
+            for (side, lot) in [(-1.0f64, 3u64), (1.0, 5)] { if (i * 3 + lot) % 4 != 0 {
+                room.reader(x - 0.72, side * 0.95, UP, weather.is_asleep)
+                room.folk.append_move([food.Piece { model: "umbrella", at: (x - 0.62, 1.72, side * 0.9), roll: 0.1 * side }, food.put("hand_lantern", (x - 0.3, 1.28, side * 0.74))])
+            } }
+        },
+        .Field => for side in SIDES { for row in 0..3u64 { room.folk.push(food.put("wheat", (x, -0.02, side * (0.65 + (row.to_f64() + 0.5) * INSIDE.0)), side * UP)) } },
+        .Long => room.things.push(food.put("row_of_doors", (x, 0.0, 0.0))),
+        .Kitchen => match i {
+            1 => {
+                room.things.append_move([food.put("kitchen_units", (x, 0.0, 0.32 - HALF_AISLE)), food.put("train_tea_table", (x + 0.4, 0.0, 0.95)), food.put("cut_cake", (x + 0.3, 0.75, 0.8))])
+                room.reader(x - 0.35, 0.98, UP, weather.is_asleep)
+            },
+            2 => {
+                room.things.append_move([food.put("open_fridge", (x - 0.65, 0.0, 0.36 - HALF_AISLE)), food.put("mop_and_pail", (x + 0.95, 0.0, HALF_AISLE - 0.3))])
+                room.spots.push(standing("fridge", x - 0.4, 0.55, PI))
+            },
+            _ => {
+                let is_left = i % 2 == 0
+                room.things.push(food.put("kitchen_units", (x, 0.0, if is_left { 0.32 - HALF_AISLE } else { HALF_AISLE - 0.32 }), if is_left { 0.0 } else { PI }))
+            },
+        },
+        .Ceiling => {
+            for side in SIDES { room.things.push(food.put("train_tea_table", (x + 0.1, 0.0, side * 0.95))) }
+            for (aside, turn) in [(-0.62f64, UP), (0.82, -UP)] { room.reader(x + aside, -0.95, turn, weather.is_asleep) }
+            room.things.push(food.put("chandelier", (x, INSIDE.2, 0.2)))
+        },
+        .Model => match i {
+            2 => {
+                room.things.push(food.put("railway_table", (x, 0.0, TABLE_OUT)))
+                room.things.append_move(town((x + TOWN_ON_TABLE.0, TOWN_ON_TABLE.1, TOWN_ON_TABLE.2), TOY))
+                room.spots.push(standing("toy train", x - 0.25, 0.05, PI))
+            },
+            4 => room.things.append_move([food.put("train_shelf", (x - 0.3, 1.25, HALF_AISLE - 0.16), PI), food.put("empty_toy_box", (x - 0.3, 1.265, HALF_AISLE - 0.2), PI)]),
+            _ => {},
+        },
+    }
+}
+
+pub fn left_in(coach: Coach, weather: Weather) -> Option<(Belonging, food.Piece)> {
+    match coach {
+        .Bench => if weather.is_asleep { .Some((.Key, food.put("cab_key", (4.36, 0.95, 1.1)))) } else { .None },
+        .Kitchen => .Some((.Coffee, if weather.is_upside_down { food.Piece { model: "thermos", at: (1.05, 0.06, 1.1), roll: UP } } else { food.put("thermos", (1.05, 2.1, -1.1)) })),
+        _ => .None,
+    }
+}
+
+pub fn carriage(coach: Coach, weather: Weather) -> Chamber {
+    let (sections, is_down) = (if weather.is_endless { ENDLESS_SECTIONS } else { SECTIONS }, weather.is_upside_down)
+    let half = sections.to_f64() * INSIDE.0 / 2.0
+    let along = spread(sections, INSIDE.0)
+    let room = Furnished { things: [], folk: [], spots: [] }
+    let shell: Vec<food.Piece> = []
+    for i in 0..sections {
+        let x = along[i]
+        room.section(coach, weather, x, i % SECTIONS)
+        if coach == .Field {
+            room.folk.push(food.put("field_path", (x, 0.0, 0.0), UP))
+            if is_down { shell.push(food.put("field_path", (x, 0.0, 0.0), UP)) }
+            continue
+        }
+        shell.push(food.put("coach_shell", (x, 0.0, 0.0)).painted(coach.paint()))
+        if coach != .Long && coach != .Ceiling { shell.push(food.put("coach_lamp", (x, INSIDE.2, 0.0))) }
+        if weather.is_wet { room.folk.append_move([food.put("water_on_floor", (x, 0.0, 0.0)), food.put("rain_indoors", (x, 0.0, 0.0))]) }
+    }
+    for side in SIDES { shell.append_move([food.put("coach_end", (side * (half - 0.05), 0.0, 0.0), if side < 0.0 { 0.0 } else { PI }).painted(coach.paint())]) }
+    shell.push(food.put("gangway", (half + GANGWAY_LONG / 2.0, 0.0, 0.0)))
+    if coach == .Bench { room.folk.push(food.Piece { model: "conductor", at: (4.6, 0.0, 0.98), turn: -UP, pitch: if weather.is_asleep { 0.2 } else { 0.0 } }) }
+    if coach == .Field {
+        room.folk.append_move([food.put("painted_sky", FLAT).sized(SKY_DRAWN_AT), food.put("lamp_sun", (17.0, 13.0, -10.0)).sized(SKY_DRAWN_AT), food.put("golden_field", FLAT).sized(SKY_DRAWN_AT), food.put("golden_field", FLAT, PI).sized(SKY_DRAWN_AT), food.put("scarecrow", (3.1, 0.0, -2.2), -0.3)])
+        for (across, up, out, size) in [(24.0f64, 6.5f64, 13.0f64, 1.5f64), (38.0, 9.0, -21.0, 2.0), (27.0, 15.0, 3.0, 1.2), (-28.0, 8.0, -14.0, 1.8)] { room.folk.push(food.put("card_cloud", (across, up, out), (-across).atan2(-out)).sized(SKY_DRAWN_AT * size)) }
+        if weather.is_wet { room.things.push(food.put("beanstalk", (0.0, 0.0, 1.05))) }
+    }
+    let ends: Vec<food.Spot> = [standing("rear door", 0.6 - half, 0.0, -UP), standing("front door", half - 0.6, 0.0, UP)]
+    if coach == .Kitchen { ends.push(standing("thermos", 1.05, 0.0, PI)) }
+    if coach == .Bench { ends.push(standing("conductor", 4.2, 0.0)) }
+    if !is_down { ends.append_move(room.spots) }
+    let pieces: Vec<food.Piece> = if is_down { [overhead(piece) for piece in room.things] } else { room.things }
+    if left_in(coach, weather) is .Some((_, thing)) { pieces.push(move thing) }
+    let depth = if coach == .Field { 9.0 } else { HALF_AISLE }
+    let light = if coach == .Field { food.light((17.0, 13.0, -10.0), 0xfff1cc, 260.0, 110.0) } else { food.light((0.0, if is_down { 1.0 } else { 2.1 }, 0.0), coach.lamplight(), if weather.is_asleep { 1.5 } else { 6.0 }, if weather.is_endless { 40.0 } else { 11.0 }) }
+    Chamber {
+        layout: laid_out(coach.layout_name(), (half, -depth, depth, INSIDE.2), [door_at(-half, 0.0, -UP, 0.9), door_at(half, 0.0, UP, 0.9)], pieces, ends, [light]), shell,
+        folk: if is_down { [overhead(piece) for piece in room.folk] } else { room.folk },
+    }
+}
+
+fn cab() -> Chamber {
+    let half = CAB_LONG / 2.0
+    Chamber {
+        layout: laid_out("driving_cab", (half, -HALF_AISLE, HALF_AISLE, INSIDE.2), [door_at(-half, 0.0, -UP, 0.9)], [food.put("time_brake", (3.62 - half, 1.0, 0.2))], [standing("brake", 0.75, -0.95, UP), standing("window", 0.9, 1.1, UP)], [food.light((0.6, 2.1, 0.0), LOW_LIGHT, 4.0, 5.0)]),
+        shell: [food.put("driving_cab", (-half, 0.0, 0.0))],
+    }
+}
+
+fn on_the_roof() -> Chamber {
+    let half = COACH_PITCH * 1.5
+    let shell: Vec<food.Piece> = [food.put("train_engine", (half + 6.6, -3.03, 0.0))]
+    for x in spread(3, COACH_PITCH) { shell.append_move([food.put("coach_roof", (x, 0.0, 0.0)), food.put("train_bellows", (x + COACH_PITCH / 2.0, -2.75, 0.0))]) }
+    for x in spread(8, 8.0) { shell.append_move([food.put("tunnel_bay", (x, 0.0, 0.0)), food.put("light_streak", (x, 1.4, if x < 0.0 { 2.3 } else { -2.3 }))]) }
+    Chamber {
+        layout: laid_out("coach_roof", (half, -1.3, 1.3, 3.2), [door_at(-half, 0.0, -UP, 1.2)], [], [standing("cap", half - 1.4, 0.0, UP), standing("hatch", 0.6 - half, 0.0, -UP)], [food.light((half, 1.6, 0.0), LOW_LIGHT, 6.0, 9.0)]), shell,
+        folk: [food.put("conductor", (half - 0.62, 0.0, 0.0), -UP), food.put("conductor_cap", (half - 1.0, 1.2, 0.19))],
+    }
+}
+
+fn terminus() -> Chamber {
+    let shell: Vec<food.Piece> = [food.put("railway_table", (-53.0, -0.6 - TRAIN_TABLE.2 / TOY, 6.0)).sized(1.0 / TOY), food.put("toy_coach", (-13.0, 1.1, 14.0)).painted(TRAIN[6].paint())]
+    for i in 0..4u64 { shell.push(food.put("station_rails", (i.to_f64() * STATION.0 - 17.0, 1.1, 14.0))) }
+    let spots: Vec<food.Spot> = [standing("empty base", -1.2, 9.3, PI), standing("street", 0.2, -0.6, PI), standing("own door", 1.4, -11.2, PI)]
+    Chamber { layout: laid_out("terminus", (22.0, -13.0, 13.0, 14.0), [door_at(-7.3, 13.0, 0.0)], town(FLAT, 1.0), spots, [food.light((3.0, 15.0, -11.0), MOONLIGHT, 120.0, 60.0), food.light((0.0, 3.0, 0.0), LOW_LIGHT, 12.0, 16.0)]), shell }
+}

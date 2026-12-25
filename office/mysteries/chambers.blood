@@ -1,0 +1,307 @@
+namespace mysteries
+
+pub struct Chamber { pub layout: food.Layout, pub shell: Vec<food.Piece> = [], pub folk: Vec<food.Piece> = [] }
+
+const LOW_LIGHT: u32 = 0xffb878
+const MOONLIGHT: u32 = 0x9fc2cf
+const EYE_LEVEL: f64 = 1.6
+
+fn door_at(across: f64, out: f64, turn: f64, wide: f64 = 1.5) -> food.Opening { food.Opening { at: (across, 0.0, out), wide, high: 2.3, turn, is_door: true } }
+
+fn standing(name: str, across: f64, out: f64, turn: f64 = 0.0) -> food.Spot { food.Spot { name: name.clone(), at: (across, 0.0, out), turn } }
+
+fn seated(name: str, at: (f64, f64, f64), turn: f64) -> food.Spot { food.Spot { name: name.clone(), at, turn, posture: .AtTable } }
+
+fn spread(count: u64, apart: f64) -> Vec<f64> { [(i.to_f64() - (count - 1).to_f64() / 2.0) * apart for i in 0..count] }
+
+fn laid_out(name: str, size: (f64, f64, f64, f64), move openings: Vec<food.Opening>, move pieces: Vec<food.Piece>, move spots: Vec<food.Spot>, move lights: Vec<food.Light>) -> food.Layout {
+    let (half_width, back, front, height) = size
+    let room = food.Room { half_width, back, front, height, door: openings[0].at.0 }
+    food.Layout { name: name.clone(), room, outline: room.outline(), openings, pieces, spots, lights }
+}
+
+pub fn layout_names() -> Vec<str> {
+    let names: Vec<str> = ["grave", "landing", "gallery", "nave", "dais", "night_post", "other_house", "platform", "driving_cab", "coach_roof", "terminus"]
+    for coach in TRAIN { names.push(coach.layout_name()) }
+    names
+}
+
+pub fn chamber(name: str) -> Option<Chamber> {
+    for coach in TRAIN { if name == coach.layout_name() { return .Some(carriage(coach, weather_in(TRAIN, coach))) } }
+    match name {
+        "grave" => .Some(grave(0.0)),
+        "landing" => .Some(landing(.None, (0.0, EYE_LEVEL, 0.0), 0)),
+        "gallery" => .Some(gallery_above()),
+        "nave" => .Some(nave()),
+        "dais" => .Some(dais()),
+        "night_post" => .Some(night_post_room()),
+        "other_house" => .Some(other_house()),
+        "platform" => .Some(platform(TRAIN)),
+        "driving_cab" => .Some(cab()),
+        "coach_roof" => .Some(on_the_roof()),
+        "terminus" => .Some(terminus()),
+        _ => .None,
+    }
+}
+
+pub fn layout(name: str) -> Option<food.Layout> { if chamber(name) is .Some(found) { .Some(found.layout) } else { .None } }
+
+pub fn lid_at(open: f64) -> food.Piece { food.put("tomb_lid", (0.0, 0.52, LID_SLIDES * eased(open))) }
+
+pub fn grave(open: f64) -> Chamber {
+    let lid = lid_at(open)
+    Chamber {
+        layout: laid_out("grave", (2.5, -2.5, 2.8, 4.0), [door_at(0.0, 2.8, 0.0, 2.4)], [food.put("tomb", FLAT), lid], [standing("tomb", 1.05, 0.0, -UP), standing("tomb", -1.05, 0.0, UP), standing("steps", 0.0, -1.55)], [food.light((0.0, 0.9, 0.3), LOW_LIGHT, 1.4, 4.0)]),
+    }
+}
+
+const FLIGHT_FALLS: f64 = 3.2
+const FLIGHT_RUNS: f64 = 4.35
+const CUPBOARD_ASIDE: f64 = -2.02
+
+pub fn next_landing(way: Way) -> (f64, f64, f64) {
+    let on: f64 = match way { .Down => -1.0, .Up => 1.0 }
+    (0.0, on * FLIGHT_FALLS, on * (LANDING.1 * 2.0 + FLIGHT_RUNS))
+}
+
+pub fn cupboard_at(aside: f64) -> food.Piece { food.put("hidden_cupboard", (CUPBOARD_ASIDE * eased(aside), 0.0, 0.24 - LANDING.1)) }
+
+pub fn tallies(streak: u64) -> Vec<food.Piece> { [{
+    let is_struck = i % 5 == 4
+    let across = if is_struck { 1.02 } else { 0.9 + (i % 5).to_f64() * 0.055 + if i > 4 { 0.36 } else { 0.0 } }
+    food.Piece { model: "tally_mark", at: (across, 1.72, LANDING.1 - 0.012), turn: PI, roll: if is_struck { 1.1 } else { 0.0 } }
+} for i in 0..streak] }
+
+pub fn landing(oddity: Option<str>, you: (f64, f64, f64), now: u64) -> Chamber {
+    let (wide, deep, high) = LANDING
+    let (_, rise, away) = next_landing(.Up)
+    Chamber {
+        layout: laid_out("landing", (wide, -deep, deep, high), [door_at(0.0, -deep, PI), door_at(0.0, deep, 0.0)], furnish(oddity, you, now),
+            [
+                standing("down", 0.0, 0.5 - deep, PI), standing("up", 0.0, deep - 0.5), standing("cupboard", 1.15, 0.95 - deep, PI), standing("wall", 1.0, deep - 0.55),
+                seated("chair", (-1.35, 0.45, 0.2), UP), seated("chair", (0.32, 0.45, 0.35), -UP), seated("chair", (-0.4, 0.45, 1.08), PI),
+            ],
+            [food.light((-0.5, 1.12, 0.1), 0xffc592, 5.0, 7.5), food.light((1.15 - wide, 0.55, -1.35), 0xff6a24, 1.6, 2.6)]),
+        shell: [food.put("landing_room", FLAT), food.put("cellar_flight", (0.0, 0.0, -deep)), food.put("cellar_flight", (0.0, rise, away - deep))],
+    }
+}
+
+const NAVE: (f64, f64, f64) = (30.0, 96.0, 31.0)
+const GALLERY_DEEP: f64 = 6.0
+const STAIR_FOOT: f64 = -30.0
+const DAIS_OUT: f64 = -91.0
+const DAIS_UP: f64 = 1.2
+const DAIS_HALF: f64 = 8.0
+const ORGAN_OUT: f64 = -5.0
+const PEDALS_ACROSS: [f64; 4] = [-4.5, -1.6, 1.6, 4.5]
+const PIPES_TALL: [f64; 4] = [1.75, 1.4, 1.2, 1.05]
+const PEWS: [(f64, u64); 3] = [(-34.0, 9), (-55.5, 8), (-75.0, 7)]
+const PEW_COLUMNS: u64 = 8
+const PEW_APART: (f64, f64) = (2.0, 1.9)
+const AISLE_HALF: f64 = 3.2
+const CLEAR_OF_THE_FILE: f64 = 1.2
+const HOODS: [str; 3] = ["tall", "stout", "thin"]
+
+fn hood_of(i: u64) -> str { HOODS[(i * 3 + i / 7) % HOODS.len()] }
+
+fn seats_of_the_congregation() -> Vec<(f64, f64, f64)> {
+    let seats: Vec<(f64, f64, f64)> = []
+    for (from, rows) in PEWS { for row in 0..rows { for side in SIDES { for column in 0..PEW_COLUMNS {
+        seats.push((side * (AISLE_HALF + (column.to_f64() + 0.5) * PEW_APART.0), 0.0, from - row.to_f64() * PEW_APART.1))
+    } } } }
+    seats
+}
+
+pub fn procession(now: u64) -> Vec<food.Piece> {
+    let hoods: Vec<food.Piece> = []
+    for side in SIDES { for i in 0..WALKERS_A_SIDE {
+        let walks = walker(now, i, side)
+        hoods.push(food.Piece { model: "hood_walking_${hood_of(i)}", at: walks.at, turn: walks.turn, roll: walks.sway })
+    } }
+    hoods
+}
+
+fn gallery_above() -> Chamber {
+    let pieces: Vec<food.Piece> = [food.put("mop_and_pail", (6.4, 0.0, -0.6)), food.put("standing_lantern", (-6.4, 0.0, -0.6)), food.put("candle_flame", (-6.4, 1.895, -0.6))]
+    let spots: Vec<food.Spot> = [standing("stairs", 0.0, 0.5 - GALLERY_DEEP, PI)]
+    for i in 0..6u64 {
+        let across = -5.8 + i.to_f64() * 0.64
+        pieces.push(food.put("robe_on_a_hook", (across, 0.0, -0.17), PI))
+        spots.push(standing("robe", across, -0.75))
+    }
+    Chamber {
+        layout: laid_out("gallery", (7.0, -GALLERY_DEEP, 0.0, 3.5), [door_at(0.0, 0.0, 0.0), door_at(0.0, -GALLERY_DEEP, PI, 4.0)], pieces, spots, [food.light((-4.2, 2.0, -1.4), LOW_LIGHT, 5.0, 9.0)]),
+        shell: [food.put("gallery", FLAT), food.put("great_stairs", (0.0, 0.0, -GALLERY_DEEP))],
+    }
+}
+
+fn nave() -> Chamber {
+    let (half, long, _) = NAVE
+    let seats = seats_of_the_congregation()
+    let pieces = [food.put(if at.0.abs() < AISLE_HALF + PEW_APART.0 { "post_desk" } else { "post_desk_far" }, at, PI) for at in seats]
+    let folk = [food.put("hood_sitting_${hood_of(i)}", seats[i], PI) for i in 0..seats.len()]
+    folk.push(food.put("hood_waiting", (0.0, 0.0, -82.0)))
+    let lights: Vec<food.Light> = []
+    for out in [LAMPS[0] + CLEAR_OF_THE_FILE, LAMPS[1], LAMPS[2] - CLEAR_OF_THE_FILE] {
+        pieces.append_move([food.put("standing_lantern", (AISLE_HALF - 0.1, 0.0, out)), food.put("candle_flame", (AISLE_HALF - 0.1, 1.895, out))])
+        lights.push(food.light((AISLE_HALF - 0.1, 1.95, out), LOW_LIGHT, 5.0, 9.0))
+    }
+    let shell: Vec<food.Piece> = [food.put("moon_window", (0.0, 31.0, -long - 4.2))]
+    for side in SIDES {
+        for out in [-12.0f64, -32.0, -52.0, -72.0, -90.0] {
+            pieces.push(food.put("hall_column", (side * 25.0, 0.0, out)))
+            shell.push(food.put("candle_ring", (side * 25.0, 3.4, out)))
+            lights.push(food.light((side * 22.9, 3.9, out + 0.8), LOW_LIGHT, 5.0, 9.0))
+        }
+        for i in 0..12u64 { shell.push(food.put("nave_floor", (side * half / 2.0, 0.0, -i.to_f64() * 8.0))) }
+        for i in 0..12u64 { shell.push(food.put("letter_wall", (side * half, 0.0, -(i.to_f64() + 0.5) * 8.0), -side * UP)) }
+        for out in [-42.0f64, -62.0, -81.0] { lights.push(food.light((side * 11.0, 5.0, out), 0xffc890, 18.0, 27.0)) }
+    }
+    for i in 0..4u64 { shell.push(food.put("nave_aisle", (0.0, 0.036, STAIR_FOOT - i.to_f64() * 14.75))) }
+    for across in spread(8, 8.0) { shell.append_move([food.put("letter_wall", (across, 0.0, 0.4), PI), food.put("letter_wall", (across, 0.0, -long - 4.5))]) }
+    Chamber {
+        layout: laid_out("nave", (half, -long, 0.0, NAVE.2), [door_at(0.0, STAIR_FOOT, 0.0, 4.0)], pieces, [standing("aisle", 0.0, STAIR_FOOT - 1.6, PI), standing("stranger", 0.0, -80.8, PI),standing("steps", 0.0, -88.0, PI)], lights),
+        shell, folk,
+    }
+}
+
+fn flues(count: u64, apart: f64, back: f64, wide: f64, tall: f64) -> Vec<food.Piece> {
+    let middle = (count - 1).to_f64() / 2.0
+    let across = spread(count, apart)
+    [{
+        let aside = (i.to_f64() - middle).abs() / (count.to_f64() / 2.0)
+        let rise = tall * (1.12 - 0.6 * aside * aside.sqrt() + if i % 2 == 1 { 0.07 } else { 0.0 })
+        food.Piece { model: if i % 5 == 2 { "letter_pipe" } else { "organ_flue" }, at: (across[i], 5.7 - DAIS_UP, ORGAN_OUT - back), size: (wide, rise, wide) }
+    } for i in 0..count]
+}
+
+pub fn organ_doors(open: f64) -> Vec<food.Piece> { [food.put("organ_door", (side * 0.9 * (0.5 + eased(open) * 0.96), 0.0, ORGAN_OUT + 0.08)) for side in SIDES] }
+
+fn dais() -> Chamber {
+    let pieces: Vec<food.Piece> = [food.put("organ_console", (3.05, 0.0, -3.55)), food.put("music_stand", (-3.05, 0.0, -3.7)), food.Piece { model: "sheet_read_it_back", at: (-3.05, 1.25, -3.67), pitch: -0.4 }]
+    let spots: Vec<food.Spot> = [standing("music stand", -3.05, -2.95, PI), standing("organ door", 0.0, -4.3, PI)]
+    let lights: Vec<food.Light> = [food.light((-3.05, 1.7, -3.2), LOW_LIGHT, 3.0, 6.0), food.light((4.75, 2.1, -2.05), MOONLIGHT, 9.0, 5.5)]
+    pieces.append_move(organ_doors(0.0))
+    for i in 0..4u64 {
+        let across = PEDALS_ACROSS[i]
+        pieces.append_move([food.put("organ_pedal", (across, 0.0, DAIS_PEDALS)), food.Piece { model: "voice_pipe", at: (across, 0.0, ORGAN_OUT + 0.95), size: (1.0, PIPES_TALL[i], 1.0) }])
+        spots.push(standing("pedal", across, DAIS_PEDALS, PI))
+    }
+    let shell: Vec<food.Piece> = [food.put("organ_dais", (0.0, -DAIS_UP, 2.0)), food.put("organ_case", (0.0, -DAIS_UP, ORGAN_OUT))]
+    shell.append_move(flues(27, 1.04, 0.75, 1.0, 0.95))
+    shell.append_move(flues(17, 1.72, 2.1, 1.7, 1.7))
+    Chamber { layout: laid_out("dais", (DAIS_HALF, ORGAN_OUT, 0.0, 12.0), [door_at(0.0, 0.0, 0.0, 16.0)], pieces, spots, lights), shell }
+}
+
+const DAIS_PEDALS: f64 = -2.4
+const TUBES_ACROSS: [f64; 4] = [-2.4, -0.95, 0.95, 2.4]
+const POST_LIFT: f64 = -10.8
+const YOUR_NEIGHBOUR: (f64, f64, f64) = (-3.6, 0.0, -8.6)
+const BEHIND_YOU: (f64, f64, f64) = (0.0, 0.0, -9.2)
+
+pub fn slip_at(dropped: f64) -> (f64, f64, f64) { (0.0, 1.62 + 1.1 * (1.0 - dropped * dropped), -13.715) }
+
+fn night_post_room() -> Chamber {
+    let (half, deep, high) = POST_ROOM
+    let seats: Vec<(f64, f64, f64)> = [BEHIND_YOU]
+    for row in 0..8u64 { for side in SIDES { for across in [3.6f64, 6.8, 10.0, 13.2] { seats.push((side * across, 0.0, YOUR_NEIGHBOUR.2 + row.to_f64() * 2.7)) } } }
+    let pieces = [food.put("post_desk", at, PI) for at in seats]
+    pieces.append_move([food.put("post_counter", (0.0, 0.0, -13.44)), food.put("coffee_urn", (17.3, 0.0, -11.0), -UP), food.put("mop_and_pail", (17.2, 0.0, 13.6), PI)])
+    let spots: Vec<food.Spot> = [
+        standing("start", 0.0, 12.6, PI), standing("counter", 0.0, -12.35, PI), standing("urn", 16.4, -11.0, UP), standing("neighbour", YOUR_NEIGHBOUR.0 + 0.85, YOUR_NEIGHBOUR.2 - 0.5, -UP), standing("lift", 0.8 - half, POST_LIFT, -UP),
+    ]
+    let shell: Vec<food.Piece> = [food.put("post_room", FLAT), food.put("lift_cabin", (-half, 0.0, POST_LIFT))]
+    for across in TUBES_ACROSS {
+        shell.push(food.put("post_tube", (across, 0.0, -13.35)))
+        spots.push(standing("tube", across, -12.45, PI))
+    }
+    let lights: Vec<food.Light> = [food.light((0.0, 2.2, -11.95), 0xffdfa0, 6.0, 6.0)]
+    for out in [-11.6f64, -4.0, 4.0, 11.0] { for across in [-10.0f64, 0.0, 10.0] {
+        shell.push(food.put("post_lamp", (across, high, out)))
+        lights.push(food.light((across, high - 0.9, out), 0xe9e6c0, 10.0, 9.0))
+    } }
+    Chamber {
+        layout: laid_out("night_post", (half, -deep, deep, high), [door_at(-half, POST_LIFT, -UP, 1.8)], pieces, spots, lights), shell,
+        folk: [food.put("hood_sitting_${hood_of(i)}", seats[i], PI) for i in 1..seats.len()],
+    }
+}
+
+pub fn lift_leaves(open: f64) -> Vec<food.Piece> { [food.put("lift_leaf", (-POST_ROOM.0 - 0.12, 0.0, POST_LIFT + side * 0.9 * (0.5 + 0.96 * eased(open)))) for side in SIDES] }
+
+const HOUSE: (f64, f64, f64) = (3.0, 40.0, 3.2)
+pub const GATES_OUT: [f64; 3] = [7.0, 14.5, 21.0]
+const PIT: (f64, f64) = (22.8, 29.0)
+const CRANK_UP: f64 = 0.88
+const DINNER_OUT: f64 = -33.0
+pub const DECK_TRAVEL: u64 = 4000
+
+pub fn moving_deck(floated: u64) -> food.Piece { food.put("moving_floor", (0.0, 0.0, -PIT.0 - DECK.1 / 2.0 - food.seconds(floated))) }
+
+pub fn footbridge_laid() -> Vec<food.Piece> { [food.put("footbridge", (-2.0, 0.0, -PIT.0 - 0.5 - i.to_f64() * 1.04)) for i in 0..6u64] }
+
+pub fn crank_turned(turns: f64) -> food.Piece { food.Piece { model: "crank_arm", at: (2.1, CRANK_UP, 0.25 - PIT.0), pitch: turns * TAU } }
+
+pub fn echo_hand(now: u64) -> food.Piece { .{ roll: -share(now % ECHO, ECHO) * TAU, ..food.put("echo_clock_hand", (0.7, 2.35, 0.15 - HOUSE.1)) } }
+
+pub fn great_door(open: f64) -> Vec<food.Piece> { [food.Piece { model: "great_door_leaf", at: (side * 0.75, 0.0, -LANDING.1 - 0.14), turn: -side * open, size: (-side, 1.0, 1.0) } for side in SIDES] }
+
+fn walled(at: (f64, f64, f64), turn: f64, mut shell: Vec<food.Piece>) { shell.append_move([food.put("papered_wall", at, turn), food.put("earth_over_wall", at, turn)]) }
+
+fn house_shell() -> Vec<food.Piece> {
+    let (half, long, high) = HOUSE
+    let shell: Vec<food.Piece> = [food.put("lift_cabin", FLAT, UP), food.put("neighbours_board", (0.0, 2.62, 0.5 - GATES_OUT[0])), food.put("echo_clock", (0.7, 2.35, 0.15 - long)), food.put("hanging_lamp", (0.0, 2.05, DINNER_OUT))]
+    let middle = -(PIT.0 + PIT.1) / 2.0
+    for i in 0..long.to_u64() {
+        let out = -i.to_f64() - 0.5
+        if -out > PIT.0 - 0.5 && -out < PIT.1 + 0.5 { continue }
+        for side in SIDES { walled((side * half, 0.0, out), -side * UP, mut shell) }
+        if i % 2 == 0 { for across in [-2.0f64, 0.0, 2.0] { shell.push(food.put("cold_floor", (across, 0.0, out - 0.5))) } }
+        if i % 5 == 0 { for side in SIDES { shell.push(food.put("wall_post", (side * half, 0.0, out + 0.5), -side * UP)) } }
+    }
+    for across in spread(6, 1.0) { walled((across, 0.0, -long), 0.0, mut shell) }
+    for side in SIDES {
+        for wide in [0.5f64, 1.5] { walled((side * (1.0 + wide), 0.0, 0.0), PI, mut shell) }
+        for row in 0..10u64 { shell.push(food.put(if row == 2 && side > 0.0 { "earth_with_a_door" } else { "earth_with_roots" }, (side * 2.0, high - 0.1, -2.0 - row.to_f64() * EARTH_TILE), (row % 4).to_f64() * UP)) }
+        shell.append_move([food.Piece { model: "pit_wall", at: (side * half, -0.1, middle), turn: -side * UP, size: ((PIT.1 - PIT.0) / 4.0, 1.0, 1.0) }, food.put("rope_rail", (2.05, 0.0, middle - side * ((PIT.1 - PIT.0) / 2.0 + 0.12)))])
+    }
+    for (out, turn) in [(-PIT.0, PI), (-PIT.1, 0.0f64)] {
+        shell.push(food.Piece { model: "pit_wall", at: (0.0, -0.6, out), turn, size: (half / 2.0, 1.0, 1.0) })
+        for across in spread(6, 1.0) { shell.push(food.put("broken_edge", (across, 0.0, out), turn)) }
+    }
+    shell.push(food.Piece { model: "wire_ropes", at: (0.0, 2.72, middle), turn: UP, size: (PIT.1 - PIT.0 + 1.4, 1.0, 1.0) })
+    for out in GATES_OUT { shell.append_move([food.put("gate_frame", (0.0, 0.0, -out)), food.put("iron_gate", (0.0, 0.0, -out))]) }
+    shell
+}
+
+fn other_house() -> Chamber {
+    let (half, long, high) = HOUSE
+    let (first, second, third) = (GATES_OUT[0], GATES_OUT[1], GATES_OUT[2])
+    let prints = [("prints", 1.9f64, 1.8f64), ("left prints", -2.0, first + 1.4), ("right prints", 2.0, second - 1.8)]
+    let pieces: Vec<food.Piece> = [
+        food.put("covered_clock", (0.35 - half, 0.0, -3.4), UP), food.put("covered_armchair", (half - 0.75, 0.0, -4.7), -UP), food.put("covered_piano", (half - 0.55, 0.0, -9.7), -UP), food.put("covered_sofa", (0.7 - half, 0.0, -11.6), UP),
+        food.put("coffee_urn", (0.45 - half, 0.0, -second - 1.4), UP), food.put("covered_bed", (half - 1.1, 0.0, -second - 1.7)), food.put("covered_lamp", (0.45 - half, 0.0, -18.2)), food.put("crank_post", (2.1, 0.0, 0.25 - PIT.0)), crank_turned(0.0),
+        food.put("table_for_four", (0.0, 0.0, DINNER_OUT)), food.Piece { model: "note_1", at: (0.3, 0.78, DINNER_OUT + 0.45), pitch: 0.0, turn: 0.3 },
+        food.put("writing_desk", (0.7, 0.0, 2.4 - long)), food.put("cellar_chair", (0.7, 0.0, 3.4 - long), PI), food.put("reading_lamp", (1.42, 0.765, 2.3 - long)), food.put("note_5", (0.2, 0.765, 2.6 - long), -0.2), food.put("train_ticket", (0.75, 0.775, 2.6 - long)),
+        food.put("covered_chair", (0.5 - half, 0.0, -30.3), UP), food.put("covered_table", (-1.9, 0.0, 1.2 - long)),
+        food.put("note_2", (-1.2, 0.03, -9.0), 0.4), food.put("note_3", (-1.0, 0.03, -20.0), -0.5), food.put("note_4", (0.9, 0.03, -third + 1.9), 0.2),
+    ]
+    let spots: Vec<food.Spot> = []
+    for (name, across, along) in prints {
+        pieces.append_move([food.put("footplate", (across, 0.0, -along)), food.put("two_soles", (across, 0.022, -along), PI)])
+        spots.push(standing(name, across, -along, PI))
+    }
+    spots.append_move([standing("urn", 1.15 - half, -second - 1.4, -UP), standing("crank", 2.1, 0.95 - PIT.0, PI), standing("pass a cup", 0.0, -second - 0.9, 0.0), standing("deck", 0.0, 0.6 - PIT.0, PI), standing("ticket", -0.65, 2.4 - long, UP)])
+    for (across, turn) in [(-1.3f64, 0.0f64), (0.0, 0.0), (1.3, 0.0)] { spots.push(standing("guest", across, 1.9 - third, PI + turn)) }
+    for i in 0..4u64 {
+        let turn = i.to_f64() * UP
+        let at: (f64, f64, f64) = (-turn.sin() * 1.2, 0.0, DINNER_OUT - turn.cos() * 1.2)
+        pieces.push(food.put("cellar_chair", at, turn))
+        spots.push(seated("chair", (at.0, 0.45, at.2), turn))
+    }
+    let lights: Vec<food.Light> = [food.light((0.0, 1.9, DINNER_OUT), LOW_LIGHT, 6.0, 7.0), food.light((1.3, 1.3, 2.5 - long), LOW_LIGHT, 3.0, 4.0), food.light((0.0, 1.9, 1.0), 0xfff0c4, 6.0, 7.0)]
+    for out in [-5.0f64, -11.0, -18.0] { lights.push(food.light((0.0, high - 0.5, out), 0xb9c4cf, 3.0, 7.0)) }
+    Chamber {
+        layout: laid_out("other_house", (half, -long, 0.0, high), [door_at(0.0, 0.0, 0.0, 1.8)], pieces, spots, lights), shell: house_shell(),
+        folk: [food.put("covered_somebody", (across, 0.0, 0.75 - third)) for across in [-1.3f64, 0.0, 1.3]],
+    }
+}
