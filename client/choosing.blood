@@ -1,0 +1,102 @@
+namespace client
+
+const SHEET_FROM: f64 = 0.665
+const CHEST: f64 = 0.7
+
+fn Lens.pins(lens: Lens, spot: Point, paper: Paper) -> Option<(f64, f64)> {
+    let seen = lens.sees(spot) ?? return .None
+    .Some(((seen.0 * 0.5 + 0.5) * paper.width, (0.5 - seen.1 * 0.5) * paper.height))
+}
+
+fn draws_photo(mut paper: Paper, w: town.World, photo: Photo, folk: Folk, lens: Lens) {
+    let rem = paper.rem
+    let chosen = folk.find(photo.chosen) ?? return
+    let heart = lens.pins(folk.bodies[chosen].at.plus(point(0.0, folk.bodies[chosen].tall * CHEST, 0.0)), paper) ?? return
+    let ties = strongest_ties(w, photo.chosen)
+    for tie in ties {
+        let i = folk.find(tie.to) ?? continue
+        if photo.place(tie.to).is_none() { continue }
+        let other = lens.pins(folk.bodies[i].at.plus(point(0.0, folk.bodies[i].tall * CHEST, 0.0)), paper) ?? continue
+        paper.hangs(heart, other, rem * (2.2 + (other.0 - heart.0).abs() / rem * 0.07), tie.hue.tone())
+    }
+    for place in photo.places {
+        let i = folk.find(place.0) ?? continue
+        let body = folk.bodies[i]
+        let feet = lens.pins(body.at, paper) ?? continue
+        let crown = lens.pins(body.crown(), paper) ?? continue
+        let is_chosen = place.0 == photo.chosen
+        let half = (feet.1 - crown.1) * 0.2
+        let is_over = !is_chosen && paper.is_over(feet.0, (feet.1 + crown.1) / 2.0, half, (feet.1 - crown.1) / 2.0)
+        let size = rem * if is_chosen { 2.3 } else if is_over { 1.7 } else { 1.5 }
+        let name = name_of(w, place.0)
+        let wide = paper.font.width(name) * size / 2.0 + size * 0.55
+        let y = feet.1 + rem * 0.9
+        paper.cuts(Shape { x: feet.0, y, half_x: wide, half_y: size * 0.72, round: size * 0.3, color: if is_chosen || is_over { MARIGOLD } else { WHITE }, seed: place.0.n.to_f64() * 3.0, turn: (place.0.n.to_f64() * 2.1).sin() * 0.03 })
+        paper.writes_amid(name, feet.0, y + size * 0.34, size, PLUM)
+        paper.listens(feet.0, (feet.1 + crown.1) / 2.0, half, (feet.1 - crown.1) / 2.0 + rem * 1.5, "meet ${place.0.n}")
+    }
+    let notes: Vec<(f64, f64, f64)> = []
+    for tie in ties {
+        let i = folk.find(tie.to) ?? continue
+        if photo.place(tie.to).is_none() { continue }
+        let crown = lens.pins(folk.bodies[i].crown(), paper) ?? continue
+        let half = paper.note_width(tie.words) / 2.0
+        let y = crown.1 - rem * 1.5
+        for _ in notes {
+            for other in notes { if (other.0 - crown.0).abs() < half + other.2 && (other.1 - y).abs() < rem * 2.0 { y = other.1 - rem * 2.2 } }
+        }
+        notes.push((crown.0, y, half))
+        paper.notes(tie.words, crown.0, y, tie.hue.tone())
+    }
+    draws_life(mut paper, w, photo.chosen, ties)
+    let title = "Whose life will you lead?"
+    paper.shouts(title, rem * 3.4, rem * 6.2, rem * 3.7, WHITE)
+}
+
+fn Paper.note_width(paper: Paper, words: str) -> f64 { (paper.font.width(words) * 1.06 + 1.4) * paper.rem }
+
+fn Paper.notes(mut paper: Paper, words: str, x: f64, y: f64, tone: u32) {
+    let rem = paper.rem
+    let half = paper.note_width(words) / 2.0
+    paper.cuts(Shape { x, y, half_x: half, half_y: rem * 0.95, round: rem * 0.35, color: tone, seed: words.len().to_f64() * 1.3 + x * 0.01, turn: (words.len().to_f64() * 1.9).sin() * 0.03 })
+    paper.writes_amid(words, x, y + rem * 0.36, rem * 1.06, PLUM)
+}
+
+fn draws_life(mut paper: Paper, w: town.World, who: town.Who, ties: Vec<Tie>) {
+    let rem = paper.rem
+    let left = paper.width * SHEET_FROM
+    let wide = paper.width - left - rem * 2.6
+    let soul = w.souls[who.n]
+    let size = rem * 1.42
+    let lines: Vec<(u32, Vec<str>)> = []
+    let letters = wide / size - 3.4
+    for tie in ties { lines.push((tie.hue.tone(), paper.font.wraps(tie.line, letters))) }
+    if trade_of(w, who) is .Some(trade) { lines.push((MINT, paper.font.wraps(trade, letters))) }
+    let kin = [name_of(w, other) for other in w.people() if other != who && w.family(other) == w.family(who)]
+    if !kin.is_empty() { lines.push((LIME, paper.font.wraps("You will lead ${std.text.join(kin, ", ")} too.", letters))) }
+    let tall = rem * 8.6
+    for line in lines { tall += size * (1.22 * line.1.len().to_f64() + 0.62) }
+    tall += rem * 5.0
+    let top = (paper.height - tall) / 2.0
+    paper.cuts(Shape { x: left + wide / 2.0, y: top + tall / 2.0, half_x: wide / 2.0, half_y: tall / 2.0, round: rem * 0.5, color: WHITE, seed: who.n.to_f64() * 5.0 + 1.0, turn: 0.008 })
+    paper.cuts(Shape { x: left + wide * 0.5, y: top, half_x: rem * 3.4, half_y: rem * 0.85, round: rem * 0.1, color: tone_of(w.family(who)), seed: 3.0, turn: -0.05, ink: 0.92 })
+    let x = left + rem * 2.0
+    paper.inks(name_of(w, who), x, top + rem * 4.7, rem * 4.2, PLUM, 0.05)
+    paper.writes("${w.years(who)} years old, ${soul.purse} coins", x + rem * 0.2, top + rem * 6.7, rem * 1.15, INK_FAINT)
+    let y = top + rem * 9.4
+    for line in lines {
+        paper.puts(Shape { x: x + size * 0.42, y: y - size * 0.34, half_x: size * 0.36, half_y: size * 0.36, round: size * 0.36, color: line.0, seed: y })
+        for row in line.1 {
+            paper.writes(row, x + size * 1.35, y, size, PLUM)
+            y += size * 1.22
+        }
+        y += size * 0.62
+    }
+    let words = "Live as ${name_of(w, who)}"
+    let half = wide / 2.0 - rem * 1.8
+    let (middle, low) = (left + wide / 2.0, top + tall - rem * 3.1)
+    let is_over = paper.is_over(middle, low, half, rem * 1.9)
+    paper.cuts(Shape { x: middle, y: low, half_x: half + if is_over { rem * 0.2 } else { 0.0 }, half_y: rem * 1.9, round: rem * 0.4, color: if is_over { PLUM } else { MARIGOLD }, seed: 11.0, turn: -0.012 })
+    paper.writes_amid(words, middle, low + rem * 0.62, rem * 1.9, if is_over { WHITE } else { PLUM })
+    paper.listens(middle, low, half, rem * 1.9, "say claim ${w.family(who).n}")
+}

@@ -1,6 +1,6 @@
 # The Someones
 
-![The yard in the morning](docs/yard.jpg)
+![Choosing whose life to lead: Tomo stole bread from Kenji and owes Ada 40 coins](docs/yard.jpg)
 
 A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
@@ -17,15 +17,16 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 ```
 
 - **Camera:** drag with the left button to move, with the right button to turn, scroll to come closer. WASD, Q and E do the same.
-- **Family:** pick one and its people listen to you. The others live their own lives.
-- **Order:** pick one of your people, then click a place or a neighbour to see what they can do there. The right button walks there at once. With Shift the order waits its turn.
-- **Be someone:** `be Mika` puts you behind their eyes. Mouse, WASD, a click on a person or a place, and Q to step out.
+- **Family:** everybody poses for a photo. Click a person to see their debts, secrets and loves, then live as them. Their family listens to you, the others live their own lives.
+- **Threads** tie the person you lead to those who matter most to them right now: who they owe, who knows their secret, who they love.
+- **Order:** click a place or a neighbour to see what your person can do there. The right button walks there at once. With Shift the order waits its turn.
+- **Be someone:** `through their eyes` puts you behind their eyes. Mouse, WASD, a click on a person or a place, and Q to step out.
 - **News:** click a line to see why it happened.
 - **Time** is one for everybody.
 
 The server listens on your own computer only. To invite friends, put a tunnel or a proxy in front of it.
 
-![Boris blackmails Tomo](docs/blackmail.jpg)
+![What Tomo can do about Kenji](docs/talk.jpg)
 
 ## How it is built
 
@@ -89,7 +90,7 @@ day 0 18:23, the ramen bar: Boris lied to Ada [desire, norm]
   because day 0 0:00, the home of Kenji: Tomo stole bread of Kenji
 ```
 
-![The ramen bar through the eyes of Mika](docs/inside.jpg)
+![The ramen bar through the eyes of Tomo](docs/inside.jpg)
 
 ## What the measurements say
 

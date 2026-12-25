@@ -1,0 +1,106 @@
+namespace client
+
+const THREADS: u64 = 3
+const LINES: u64 = 3
+const DEAR: i64 = 250
+const LIKED: i64 = 120
+const DISLIKED: i64 = -100
+const FELT: i64 = 60
+
+@derive(Copy) enum Hue { Love, Debt, Harm, Calm }
+
+struct Tie { to: town.Who, hue: Hue, words: str, line: str, pull: i64 }
+
+fn Hue.tone(hue: Hue) -> u32 { match hue { .Love => ROSE, .Debt => MARIGOLD, .Harm => CORAL, .Calm => LAGOON } }
+
+fn capital(words: str) -> str { if words.is_empty() { "" } else { "${std.text.upper(words[0..1].clone())}${words[1..words.len()]}" } }
+
+struct Bundle { to: town.Who, ties: Vec<Tie> }
+
+fn Bundle.binds(mut bundle: Bundle, hue: Hue, pull: i64, words: str, line: str) {
+    bundle.ties.push(Tie { to: bundle.to, hue, words: words.clone(), line: line.clone(), pull })
+}
+
+fn ties_between(w: town.World, who: town.Who, other: town.Who) -> Vec<Tie> {
+    let bundle = Bundle { to: other, ties: [] }
+    let soul = w.souls[who.n]
+    let name = name_of(w, other)
+    if w.spouse(who) == .Some(other) { bundle.binds(.Love, 900, "your other half", "You are married to $name.") }
+    for desire in soul.desires {
+        if desire.want is .Hide { fact } && w.deeds[fact.n].to == .Some(other) {
+            bundle.binds(.Harm, 850, "must never know", "${capital(w.tells_to(fact, .Some(who)))}. Nobody may find out.")
+        }
+    }
+    for belief in soul.beliefs {
+        match belief.claim {
+            .Knows { who: witness, fact } => { if witness == other { bundle.binds(.Harm, 950, "knows your secret", "$name knows that ${w.tells_to(fact, .Some(who))}.") } },
+            .Did { who: doer, fact } => {
+                if doer == other && w.deeds[fact.n].verb.harm() > 0 { bundle.binds(.Harm, 500 + belief.sure / 10, "you know what they did", "You know that ${w.tells_to(fact, .Some(who))}.") }
+            },
+        }
+    }
+    for vow in w.promises {
+        if !vow.live || vow.done { continue }
+        let .Pay { coins } = vow.duty else { continue }
+        if vow.from == who && vow.to == other {
+            match vow.only {
+                .WhileUnknown { .. } => bundle.binds(.Harm, 960, "you pay for silence", "You pay $name $coins coins a week to keep quiet."),
+                .UntilKept => bundle.binds(.Debt, 700, "you owe $coins", "You owe $name $coins coins."),
+                .Always | .WhileKept { .. } => bundle.binds(.Debt, 260, "you pay $coins a week", "You pay $name $coins coins a week."),
+            }
+        }
+        if vow.from == other && vow.to == who {
+            match vow.only {
+                .WhileUnknown { .. } => bundle.binds(.Debt, 920, "pays for your silence", "$name pays you $coins coins a week to keep quiet."),
+                .UntilKept => bundle.binds(.Debt, 690, "owes you $coins", "$name owes you $coins coins."),
+                .Always | .WhileKept { .. } => bundle.binds(.Debt, 280, "pays you $coins a week", "$name pays you $coins coins a week."),
+            }
+        }
+    }
+    let (fear, anger) = (w.mood(who, .Fear, .Some(other)), w.mood(who, .Anger, .Some(other)))
+    if fear >= FELT { bundle.binds(.Harm, 400 + fear, "scares you", "You are afraid of $name.") }
+    if anger >= FELT { bundle.binds(.Harm, 380 + anger, "made you angry", "You are angry with $name.") }
+    let warmth = w.bond(who, other).warmth
+    if warmth >= DEAR { bundle.binds(.Love, 200 + warmth, "dear to you", "You are fond of $name.") } else if warmth >= LIKED { bundle.binds(.Calm, 200 + warmth, "a friend", "$name is your friend.") }
+    if warmth <= DISLIKED { bundle.binds(.Harm, 300 - warmth, "gets on your nerves", "You cannot stand $name.") }
+    bundle.ties.sort_by { (a: Tie, b: Tie) -> std.Ordering => if a.pull > b.pull { .Less } else if a.pull < b.pull { .Greater } else { .Equal } }
+    bundle.ties
+}
+
+fn strongest_ties(w: town.World, who: town.Who) -> Vec<Tie> {
+    let ties: Vec<Tie> = []
+    for other in w.people() {
+        if other == who { continue }
+        for tie in ties_between(w, who, other) {
+            ties.push(Tie { to: tie.to, hue: tie.hue, words: tie.words.clone(), line: tie.line.clone(), pull: tie.pull })
+            break
+        }
+    }
+    ties.sort_by { (a: Tie, b: Tie) -> std.Ordering => if a.pull > b.pull { .Less } else if a.pull < b.pull { .Greater } else { .Equal } }
+    ties.truncate(THREADS)
+    ties
+}
+
+fn trade_of(w: town.World, who: town.Who) -> Option<str> {
+    for vow in w.promises {
+        if vow.live && vow.from == who && vow.duty is .Work { spot, .. } {
+            let place = w.sites[spot.n].name
+            return .Some(if vow.to == town.EVERYONE { "You run $place." } else { "You work at $place." })
+        }
+    }
+    .None
+}
+
+fn life_of(w: town.World, who: town.Who) -> Vec<str> {
+    let lines: Vec<str> = [tie.line.clone() for tie in strongest_ties(w, who)]
+    if trade_of(w, who) is .Some(trade) {
+        lines.truncate(LINES - 1)
+        lines.push(trade)
+    }
+    lines
+}
+
+fn warmth_words(w: town.World, from: town.Who, to: town.Who) -> str {
+    let warmth = w.bond(from, to).warmth
+    if w.spouse(from) == .Some(to) { "loves you" } else if warmth >= DEAR { "is fond of you" } else if warmth >= LIKED { "likes you" } else if warmth <= DISLIKED { "cannot stand you" } else { "barely knows you" }
+}

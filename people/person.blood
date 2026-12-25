@@ -8,6 +8,7 @@ pub enum Stance {
     Talking,
     Working,
     Lying { height: f64, is_asleep: bool },
+    Posing(Manner),
 }
 
 @derive(Copy) pub struct Place { pub at: V3, pub yaw: f64 }
@@ -43,6 +44,7 @@ pub struct Person {
     task: Task,
     busy: f64,
     made: Option<Made>,
+    bearing: Bearing,
 }
 
 pub fn Person.new(identity: str, look: Look, age: f64) -> Person {
@@ -51,6 +53,7 @@ pub fn Person.new(identity: str, look: Look, age: f64) -> Person {
     Person {
         identity: identity.clone(), looks_at: .None, wetness: 0.0, skeleton, gait, seating: Seating.new(), idle: Idle.new(),
         face: Expression.new(identity), at: ORIGIN, yaw: 0.0, is_new: true, bed: .None, lying: 0.0, stood: ORIGIN, task: .Talking, busy: 0.0, made: .None,
+        bearing: Bearing.new(identity),
     }
 }
 
@@ -88,6 +91,7 @@ pub fn Person.step(mut person: Person, stance: Stance, place: Place, now: f64, d
     person.age_gesture(dt)
     let is_at_ease = stance == .Standing && !is_walking && person.lying == 0.0 && !person.seating.is_down() && person.made.is_none()
     person.idle.step(person.identity, person.skeleton.rest.look, now, is_at_ease, dt)
+    person.bearing.step(stance, if was_new { SETTLES } else { dt })
     let follow = if was_new { 1.0 } else { least(1.0, dt * JOINTS_FOLLOW) }
     person.pose_body(is_walking, now, follow, dt)
     person.use_hands(stance, now, dt)
@@ -140,12 +144,17 @@ fn Person.pose_body(mut person: Person, is_walking: bool, now: f64, follow: f64,
         person.gait.release(mut person.skeleton)
         person.skeleton.lower_onto(sits, person.yaw, held(HIP - sits.height / scale, 0.0, person.skeleton.girth.behind))
         person.skeleton.bend_onto(sits, follow)
-    } else { swing = person.gait.step(mut person.skeleton, person.at, person.yaw, person.idle.posture(), dt) }
+    } else { swing = person.gait.step(mut person.skeleton, person.at, person.yaw, person.posture(), dt) }
     for side in SIDES {
         let hang = if is_walking { swing_arm(-side * swing.left_lead, swing.running) } else if seat is .Some(sits) { ArmHang { arm: sits.arm, spread: 0.0, elbow: sits.elbow } } else { hang_arm(side, now) }
         person.skeleton.joints[arm_of(side).slot()].ease_to(hang.arm, hang.spread, follow)
         person.skeleton.joints[elbow_of(side).slot()].ease_to(hang.elbow, 0.0, follow)
     }
+}
+
+fn Person.posture(person: Person) -> Posture {
+    let idle = person.idle.posture()
+    Posture { aside: idle.aside + person.bearing.lean(), ..idle }
 }
 
 fn Person.age_gesture(mut person: Person, dt: f64) {
@@ -158,7 +167,7 @@ fn Person.age_gesture(mut person: Person, dt: f64) {
 fn Person.use_hands(mut person: Person, stance: Stance, now: f64, dt: f64) {
     person.skeleton.relax_fingers()
     person.idle.reach(mut person.skeleton)
-    let wanted: Option<Task> = match stance { .Talking => .Some(.Talking), .Working => .Some(.Working), .Standing | .Walking | .Sitting { .. } | .Lying { .. } => .None }
+    let wanted: Option<Task> = match stance { .Talking => .Some(.Talking), .Working => .Some(.Working), .Standing | .Walking | .Sitting { .. } | .Lying { .. } | .Posing(_) => .None }
     if wanted is .Some(task) && person.busy == 0.0 { person.task = task }
     let is_busy = wanted is .Some(task) && task == person.task && !person.seating.is_down() && person.lying == 0.0
     person.busy = held(person.busy + if is_busy { dt } else { -dt } / HANDS_MOVE, 0.0, 1.0)
@@ -167,6 +176,9 @@ fn Person.use_hands(mut person: Person, stance: Stance, now: f64, dt: f64) {
         if person.busy > 0.0 {
             let pose = match person.task { .Talking => talking_arm(person.identity, side, now), .Working => working_arm(side, now, person.skeleton.scale) }
             person.skeleton.pose_arm(side, pose, smooth(0.0, 1.0, person.busy))
+        }
+        if person.bearing.share > 0.0 {
+            if person.bearing.arm(person.skeleton.rest, side) is .Some(pose) { person.skeleton.pose_arm(side, pose, smooth(0.0, 1.0, person.bearing.share)) }
         }
         if person.made is .Some(made) {
             if made.gesture.arm(side, made.age) is .Some(pose) { person.skeleton.pose_arm(side, pose, made.gesture.share(made.age)) }

@@ -1,0 +1,125 @@
+namespace client
+
+const PHOTO_MIDDLE: Point = Point { x: 4.6, y: 0.0, z: 2.2 }
+const PHOTO_TURN: f64 = 0.74
+const PHOTO_REACH: f64 = 5.0
+const PHOTO_EYES: f64 = 1.08
+const PHOTO_ASIDE: f64 = 1.02
+const PHOTO_WIDE: f64 = 3.6
+const PHOTO_ROW: u64 = 6
+const SHOULDERS: f64 = 0.86
+const STEP_OUT: f64 = 0.5
+const STEP_PACE: f64 = 1.1
+const PORTRAIT_REACH: f64 = 3.7
+const PORTRAIT_ASIDE: f64 = 0.24
+const PORTRAIT_TURN: f64 = 0.38
+const PORTRAIT_WIDE: f64 = 0.64
+const TRUNK: f64 = 1.2
+
+struct Photo { places: Vec<(town.Who, Point)>, chosen: town.Who }
+
+fn aside(turn: f64) -> Point { point(turn.cos(), 0.0, -turn.sin()) }
+
+fn Photo.of(l: lobby.Lobby, asked: Option<town.Who>) -> Option<Photo> {
+    let w = l.town
+    let free = [who for who in w.people() if !l.grants.any({ grant => grant.1 == w.family(who) })]
+    if free.is_empty() { return .None }
+    let chosen = if asked is .Some(who) && free.contains(who) { who } else { most_entangled(w, free) }
+    let places: Vec<(town.Who, Point)> = []
+    let rows = (free.len() + PHOTO_ROW - 1) / PHOTO_ROW
+    for i in 0..free.len() {
+        let row = i / PHOTO_ROW
+        let count = if row + 1 == rows { free.len() - row * PHOTO_ROW } else { PHOTO_ROW }
+        let apart = SHOULDERS.min(PHOTO_WIDE / std.num.max(count, 2).to_f64())
+        let across = ((i % PHOTO_ROW).to_f64() - (count - 1).to_f64() / 2.0) * apart + (row % 2).to_f64() * apart / 2.0
+        let bow = 0.3 * across * across / PHOTO_WIDE
+        let place = PHOTO_MIDDLE.plus(aside(PHOTO_TURN).times(across)).plus(heading(PHOTO_TURN).times(bow - row.to_f64() * 0.8))
+        places.push((free[i], if free[i] == chosen { place.plus(photo_eye().minus(place).unit().times(STEP_OUT)) } else { place }))
+    }
+    .Some(Photo { places, chosen })
+}
+
+fn most_entangled(w: town.World, people: Vec<town.Who>) -> town.Who {
+    let best = people[0]
+    let most: i64 = -1
+    for who in people {
+        let pull: i64 = 0
+        for tie in strongest_ties(w, who) { pull = std.num.max(pull, tie.pull) }
+        if pull > most {
+            most = pull
+            best = who
+        }
+    }
+    best
+}
+
+fn Photo.frame(photo: Photo) -> Frame {
+    Frame { aim: PHOTO_MIDDLE.plus(aside(PHOTO_TURN).times(PHOTO_ASIDE)).plus(point(0.0, PHOTO_EYES, 0.0)), turn: PHOTO_TURN, tilt: 0.05, reach: PHOTO_REACH, has_roofs: true }
+}
+
+fn photo_eye() -> Point { PHOTO_MIDDLE.plus(aside(PHOTO_TURN).times(PHOTO_ASIDE)).plus(heading(PHOTO_TURN).times(PHOTO_REACH)) }
+
+fn Photo.eye(photo: Photo) -> people.V3 {
+    let eye = photo_eye()
+    people.v3(eye.x, PHOTO_EYES + 0.25, eye.z)
+}
+
+fn Photo.place(photo: Photo, who: town.Who) -> Option<Point> {
+    for place in photo.places {
+        if place.0 == who { return .Some(place.1) }
+    }
+    .None
+}
+
+fn manner_of(felt: Option<Hue>, who: town.Who) -> people.Manner {
+    match felt {
+        .Some(.Harm) => .Folded,
+        .Some(.Love) => .Clasped,
+        .Some(.Debt) => .OneAtHip,
+        .Some(.Calm) | .None => if who.n % 2 == 0 { .InPockets } else { .Clasped },
+    }
+}
+
+fn Body.poses(mut body: Body, photo: Photo, place: Point, w: town.World, dt: f64) -> people.Stance {
+    let gap = place.minus(body.at)
+    let far = gap.size()
+    body.turn = PHOTO_TURN
+    let chosen = photo.place(photo.chosen)
+    let felt = Option<Hue>.None
+    if body.who != photo.chosen {
+        for tie in ties_between(w, body.who, photo.chosen) {
+            felt = .Some(tie.hue)
+            break
+        }
+    }
+    body.person.looks_at = if felt.is_some() && chosen is .Some(at) { .Some(people.v3(at.x, body.tall * 0.9, at.z)) } else { .Some(photo.eye()) }
+    if far > STEP_OUT * 2.0 || far < STEP_PACE * dt {
+        body.at = place
+        return .Posing(if body.who == photo.chosen { .OneAtHip } else { manner_of(felt, body.who) })
+    }
+    body.at = body.at.plus(gap.times(STEP_PACE * dt / far))
+    .Walking
+}
+
+fn is_clear(w: town.World, at: Point, turn: f64, reach: f64) -> bool {
+    let eye = at.plus(aside(turn).times(reach * PORTRAIT_ASIDE)).plus(heading(turn).times(reach))
+    !w.sites[w.yard.n].props.any({ prop =>
+        let way = metres(prop.at).minus(eye)
+        let ahead = -way.dot(heading(turn))
+        prop.model == "tree" && ahead > -TRUNK && ahead < reach * 0.8 && way.dot(aside(turn)).abs() < ahead.max(0.0) * PORTRAIT_WIDE + TRUNK
+    })
+}
+
+fn portrait_of(body: Body, w: town.World) -> Frame {
+    let is_low = body.is_abed || w.souls[body.who.n].at != w.yard
+    let reach = PORTRAIT_REACH * if body.is_abed { 1.25 } else { 1.0 }
+    let eyes = if body.is_abed { 0.6 } else { body.person.head_at().y - 0.2 }
+    let turn = body.turn + PORTRAIT_TURN
+    for lean in [PORTRAIT_TURN, -PORTRAIT_TURN, 2.4 * PORTRAIT_TURN, -2.4 * PORTRAIT_TURN, 3.7 * PORTRAIT_TURN, -3.7 * PORTRAIT_TURN] {
+        if is_clear(w, body.at, body.turn + lean, reach) {
+            turn = body.turn + lean
+            break
+        }
+    }
+    Frame { aim: body.at.plus(point(0.0, eyes, 0.0)).plus(aside(turn).times(reach * PORTRAIT_ASIDE)), turn, tilt: if body.is_abed { 0.62 } else if is_low { 0.3 } else { 0.07 }, reach, has_roofs: !is_low }
+}

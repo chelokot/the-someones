@@ -29,6 +29,9 @@ pub struct Client {
     camera: Camera
     screen: Screen
     picked: Option<town.Who>
+    candidate: Option<town.Who>
+    is_posing: bool
+    is_following: bool
     inside: Option<town.Who>
     keys: Vec<str>
     pressed: Option<u32>
@@ -49,7 +52,7 @@ pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
     Client {
         table, me: lobby.HOST, name: name.clone(), is_known: !name.is_empty(), is_here: false, later: [], heard: 0.0, clock: SHOWROOM_FROM.to_f64(), drawn: 0.0,
         art: Art.new(), paper: Paper.new(letters), scene, folk: Folk { bodies: [], rows: [] }, camera: Camera.new(), screen: Screen.new(),
-        picked: .None, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0,
+        picked: .None, candidate: .None, is_posing: false, is_following: false, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0,
     }
 }
 
@@ -159,8 +162,12 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     c.drawn = now
     let dt = dt_ms / 1000.0
     let played = c.lives(dt_ms)
-    c.folk.moves(c.table.lobby.town, played)
+    let photo = c.photo()
+    c.is_posing = photo.is_some()
+    c.folk.moves(c.table.lobby.town, photo, if c.is_posing { dt } else { played })
     c.minds_the_body()
+    if c.is_following && c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) { c.camera.follows(spot, c.table.lobby.town.souls[who.n].at != c.table.lobby.town.yard) }
+    c.camera.staged = if photo is .Some(taken) { .Some(taken.frame()) } else { c.portrait() }
     if c.inside is .Some(who) { c.walks(who, now) } else if c.is_known { c.roams(dt) } else { c.camera.turn_goal += dt * 0.05 }
     c.camera.eases(dt)
     if c.inside is .Some(who) && c.folk.find(who) is .Some(i) {
@@ -169,15 +176,35 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     }
     c.screen.reads(c.table.lobby.town, now)
     c.paper.clears()
-    if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now }) } else { c.paper.welcomes(c.name, now) }
+    if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now }, photo) } else { c.paper.welcomes(c.name, now) }
     stage.Stage.table_rows(c.art.table, people.ROW_TEXELS.to_u32(), c.folk.rows)
     stage.Stage.begins("portraits")
     c.art.takes_portraits(c.scene, c.folk, c.paper.faces, now / 1000.0)
-    let watched = if c.picked is .Some(who) && c.inside.is_none() { c.folk.spot(who) } else { Option<Point>.None }
+    let watched = if c.inside.is_some() || c.is_posing { Option<Point>.None } else if c.talks_to() is .Some(other) { c.folk.spot(other) } else if c.picked is .Some(who) { c.folk.spot(who) } else { Option<Point>.None }
     let shot = Shot.new(c.camera, watched, c.table.lobby.town.now, now / 1000.0)
     c.art.paints(mut c.scene, c.folk, shot, c.table.lobby.town.now, Marks { picked: c.picked, inside: c.inside })
     c.paper.lands(c.art.faces)
     c.reaches_out()
+}
+
+fn Client.photo(c: Client) -> Option<Photo> {
+    if !c.is_here || c.inside.is_some() || !mine_of(c.table.lobby, c.me).is_empty() { return .None }
+    Photo.of(c.table.lobby, c.candidate)
+}
+
+fn Client.talks_to(c: Client) -> Option<town.Who> { if c.screen.menu is .Some(menu) { menu.target } else { .None } }
+
+fn Client.portrait(c: Client) -> Option<Frame> {
+    if c.inside.is_some() { return .None }
+    let other = c.talks_to() ?? return .None
+    let i = c.folk.find(other) ?? return .None
+    .Some(portrait_of(c.folk.bodies[i], c.table.lobby.town))
+}
+
+fn Client.leads(mut c: Client, who: town.Who) {
+    c.picked = .Some(who)
+    c.is_following = true
+    c.camera.comes_close()
 }
 
 fn Client.reaches_out(mut c: Client) needs { stage.Stage } {
@@ -204,7 +231,7 @@ fn Client.minds_the_body(mut c: Client) needs { stage.Stage } {
         c.camera.nod = 0.0
         c.camera.head = c.folk.bodies[i].at.plus(point(0.0, c.folk.bodies[i].tall * 0.93, 0.0))
     } else {
-        if c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) { c.camera.goal = spot }
+        c.is_following = c.picked.is_some()
         stage.Stage.holds(.Free)
     }
 }
@@ -218,7 +245,9 @@ fn Client.pull(c: Client, forth: str, back: str) -> f64 {
 
 fn Client.roams(mut c: Client, dt: f64) {
     let speed = c.camera.reach * PAN * dt
-    c.camera.slides((c.pull("KeyD", "KeyA") + c.pull("ArrowRight", "ArrowLeft")) * speed, (c.pull("KeyW", "KeyS") + c.pull("ArrowUp", "ArrowDown")) * speed)
+    let (across, along) = (c.pull("KeyD", "KeyA") + c.pull("ArrowRight", "ArrowLeft"), c.pull("KeyW", "KeyS") + c.pull("ArrowUp", "ArrowDown"))
+    if across != 0.0 || along != 0.0 { c.is_following = false }
+    c.camera.slides(across * speed, along * speed)
     c.camera.turn_goal += c.pull("KeyQ", "KeyE") * dt * 1.8
 }
 
@@ -266,8 +295,11 @@ fn Client.points(mut c: Client, x: f64, y: f64) {
     c.paper.mouse = (x, y)
     let held_button = c.pressed ?? return
     c.moved += dx.abs() + dy.abs()
-    if c.moved < CLICK || c.inside.is_some() { return }
-    if held_button == 0 { c.camera.drags(dx, dy) } else { c.camera.spins(dx, dy) }
+    if c.moved < CLICK || c.inside.is_some() || c.camera.staged.is_some() { return }
+    if held_button == 0 {
+        c.is_following = false
+        c.camera.drags(dx, dy)
+    } else { c.camera.spins(dx, dy) }
 }
 
 fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
@@ -278,7 +310,7 @@ fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
         c.chooses(action)
         return
     }
-    if !c.is_here { return }
+    if !c.is_here || c.is_posing { return }
     if c.screen.menu.is_some() {
         c.screen.menu = .None
         if c.inside.is_some() { stage.Stage.holds(.Held) }
@@ -316,7 +348,7 @@ fn Client.meets(mut c: Client, who: town.Who) needs { stage.Stage } {
         c.offers(mine, .Some(who), "", [.Talk(who), .Court(who), .Give(who), .Teach(who), .Accuse(who), .Wreck(who)])
         return
     }
-    c.picked = .Some(who)
+    c.leads(who)
 }
 
 fn Client.doer(c: Client) -> Option<town.Who> {
@@ -346,7 +378,7 @@ fn Client.touches(mut c: Client, spot: Point, which: u32) needs { stage.Stage } 
 
 fn Client.offers(mut c: Client, who: town.Who, target: Option<town.Who>, title: str, commands: Vec<town.Command>) needs { stage.Stage } {
     let w = c.table.lobby.town
-    let choices = [(ordered(w, command), "order ${command_words(command)}") for command in commands if w.can(who, command)]
+    let choices = [choice_of(w, who, command) for command in commands if w.can(who, command)]
     let is_inside = c.inside.is_some()
     let (x, y) = if is_inside { (c.camera.width / 2.0, c.camera.height / 2.0) } else { c.paper.mouse }
     let half = c.paper.menu_half(title, choices)
@@ -361,6 +393,7 @@ fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     if words == "enter" { c.enters() }
     if words.starts_with("say ") {
         stage.Stage.says(words[4..words.len()].clone())
+        if words.starts_with("say claim") && c.photo() is .Some(taken) { c.leads(taken.chosen) }
         if words.starts_with("say enter") { stage.Stage.holds(.Held) }
         return
     }
@@ -372,10 +405,10 @@ fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     let parts = words.split(" ")
     if parts.len() < 2 { return }
     let n = std.num.parse_u64(parts[1]) catch { _ => return }
-    if parts[0] == "pick" {
-        c.picked = .Some(town.Who { n })
-        if c.folk.spot(town.Who { n }) is .Some(spot) { c.camera.goal = spot }
-        c.camera.reach_goal = c.camera.reach_goal.min(17.0)
+    if parts[0] == "pick" { c.leads(town.Who { n }) }
+    if parts[0] == "meet" {
+        c.candidate = .Some(town.Who { n })
+        if c.folk.find(town.Who { n }) is .Some(i) { c.folk.bodies[i].person.makes(.Wave) }
     }
     if parts[0] == "open" { c.screen.open = if c.screen.open == .Some(town.Fact { n }) { .None } else { .Some(town.Fact { n }) } }
 }
