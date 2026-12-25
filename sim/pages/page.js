@@ -172,8 +172,10 @@ function watchHands() {
   document.addEventListener("pointerlockchange", () => tell("hold", document.pointerLockElement ? 1 : 0))
   canvas.addEventListener("pointermove", ({ clientX, clientY, movementX, movementY }) => document.pointerLockElement ? tell("look", movementX, movementY) : tell("move", clientX, clientY))
   canvas.addEventListener("pointerdown", (event) => {
-    canvas.setPointerCapture(event.pointerId)
-    tell("move", event.clientX, event.clientY)
+    if (!document.pointerLockElement) {
+      canvas.setPointerCapture(event.pointerId)
+      tell("move", event.clientX, event.clientY)
+    }
     tell("down", event.button)
   })
   canvas.addEventListener("pointerup", ({ button }) => tell("up", button))
