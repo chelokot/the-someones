@@ -47,11 +47,13 @@ blood build --release yard.main -o yard.bin
 Двор номер 4. Рамен украл Кофи, но виноватым сочли музыканта Феликса, и против него сговорились соседи. Никто не писал этот сценарий.
 
 ```text
-day 141 18:00: those against Felix banded together against Felix [group]
+day 141 18:00, the home of Kenji: those against Felix banded together against Felix [group]
   because day 141 17:00, the ramen bar: Felix quarrelled with Kenji [emotion]
   because day 141 17:00, the ramen bar: Kenji accused Felix [knowledge, emotion]
   because day 140 7:00, the ramen bar: Kofi stole ramen of Kenji [flow, transformation]
 ```
+
+Это начало цепочки, целиком её печатает `./yard.bin longest 4 365`.
 
 ## Что показали измерения
 
@@ -82,7 +84,7 @@ day 141 18:00: those against Felix banded together against Felix [group]
 | норма | 607 (406..1069) | 42 (38..46) |
 
 - **Держат всё:** знание, поток, место, желание, свойство, вещь, тело. Без них двор плоский. С появлением семей к ним добавилась группа.
-- **Тормоза:** норма, отношение, вкус. Без них люди чаще враждуют. Без норм длинных историй примерно в 12 раз больше, но это сплошная месть.
+- **Тормоза:** норма, отношение, вкус. Без них люди чаще враждуют. Без норм длинных историй примерно в 12 раз больше.
 - **Пока почти не видны:** условие и умение. Им нужно больше поводов, либо их придётся убрать.
 
 Мера считает ссоры, помощь, увольнения, свадьбы и подобные повороты. Интересно ли за этим наблюдать, она не говорит.
