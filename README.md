@@ -1,3 +1,11 @@
+# The Someones
+
+![The yard in the evening](docs/yard.png)
+
+A multiplayer life sim where everything is made of [twenty shared words](docs/keywords.md), written entirely in Blood. The game lives in [sim](sim/README.md): `sim/play.sh` starts it.
+
+It grew out of T3 Office, which is still here and gives it its people and furniture.
+
 # T3 Office
 
 Multiplayer 2D virtual office for [T3 Code](https://github.com/pingdotgg/t3code) agents and subagents with spatial cubicle routing and native T3 voice reuse.
