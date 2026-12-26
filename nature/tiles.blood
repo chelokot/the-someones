@@ -7,11 +7,12 @@ const LITTER_PAGE: u64 = 1
 const STONE_PAGE: u64 = 2
 const TURF_SPAN: f64 = 2.0
 const STONE_SPAN: f64 = 4.0
-const TURF_BLADES: u64 = 36000
+const TURF_BLADES: u64 = 44000
 const TURF_TOP: f64 = 0.07
 const STONES_ACROSS: u64 = 9
 const SEAM_REACH: f64 = 0.1
 const HEART_REACH: f64 = 0.8
+const HEART_GRID: f64 = 32.0
 
 /// A square of ground seen from above that repeats without a seam. What lies higher hides what lies lower.
 struct Tile { span: f64, high: Vec<f32>, pixels: Vec<u8> }
@@ -106,17 +107,24 @@ fn stone_heart(hearts: [(f64, f64)], column: i64, row: i64) -> (f64, f64) {
     (column.to_f64() + x, row.to_f64() + z)
 }
 
+/// Hearts stand on a grid, so that every point of a stone finds exactly the same one and a stone is never paved in part.
+fn on_heart_grid(cell: u64, share: f64, metres: f64) -> f64 { ((cell.to_f64() + share) * metres * HEART_GRID).round() / HEART_GRID / metres - cell.to_f64() }
+
 /// Light is how far a point is from the nearest seam, the slope leads to the heart of its stone.
 fn stone_tile() -> Tile {
     let tile = Tile.new(STONE_SPAN, 0.0)
     let dice = carving.Dice.new(505)
-    let hearts: Vec<(f64, f64)> = [(mix(0.14, 0.86, dice.roll()), mix(0.14, 0.86, dice.roll())) for _ in 0..STONES_ACROSS * STONES_ACROSS]
     let cell = STONE_SPAN / STONES_ACROSS.to_f64()
+    let hearts: Vec<(f64, f64)> = [
+        (on_heart_grid(i % STONES_ACROSS, mix(0.14, 0.86, dice.roll()), cell), on_heart_grid(i / STONES_ACROSS, mix(0.14, 0.86, dice.roll()), cell))
+        for i in 0..STONES_ACROSS * STONES_ACROSS
+    ]
     for row in 0..TILE_SIZE {
         for column in 0..TILE_SIZE {
             let (u, v) = ((column.to_f64() + 0.5) / TILE_SIZE.to_f64() * TAU, (row.to_f64() + 0.5) / TILE_SIZE.to_f64() * TAU)
-            let x = u / TAU * STONES_ACROSS.to_f64() + 0.035 * (v * 11.0 + (u * 3.0).sin()).sin()
-            let z = v / TAU * STONES_ACROSS.to_f64() + 0.035 * (u * 13.0 + (v * 2.0).sin() * 2.0).sin()
+            let (straight_x, straight_z) = (u / TAU * STONES_ACROSS.to_f64(), v / TAU * STONES_ACROSS.to_f64())
+            let x = straight_x + 0.035 * (v * 11.0 + (u * 3.0).sin()).sin()
+            let z = straight_z + 0.035 * (u * 13.0 + (v * 2.0).sin() * 2.0).sin()
             let (left, low) = (x.floor().to_i64(), z.floor().to_i64())
             let (nearest, heart, own) = (100.0f64, (0.0f64, 0.0f64), (0i64, 0i64))
             for spot in 0..9i64 {
@@ -142,7 +150,7 @@ fn stone_tile() -> Tile {
             }
             let hue = ((wrapped(own.0) * 37 + wrapped(own.1) * 61) % 97).to_f64() / 96.0
             tile.dabs((column.to_f64() + 0.5) / TILE_SIZE.to_f64() * STONE_SPAN, (row.to_f64() + 0.5) / TILE_SIZE.to_f64() * STONE_SPAN, Dab {
-                high: 1.0, light: seam * cell / SEAM_REACH, hue, slope: ((heart.0 - x) * cell / HEART_REACH * 2.0, (heart.1 - z) * cell / HEART_REACH * 2.0),
+                high: 1.0, light: seam * cell / SEAM_REACH, hue, slope: ((heart.0 - straight_x) * cell / HEART_REACH * 2.0, (heart.1 - straight_z) * cell / HEART_REACH * 2.0),
             })
         }
     }
