@@ -10,7 +10,7 @@ const TICK_MS: u64 = 50
 const SAVE_EVERY_MS: u64 = 5000
 
 service House {
-    fn comes(key: str, name: str, conn: http.ConnId);
+    fn comes(key: str, name: str, conn: http.ConnId) -> bool;
     fn goes(conn: http.ConnId);
     fn says(key: str, words: str) -> bool;
     fn ticks();
@@ -25,7 +25,8 @@ fn spread(line: Option<str>) needs { http.SseHub } {
 }
 
 layer OneHouse(book: str, keeper: std.sync.Shared<std.sync.Mutex<Keeper>>): House needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.SseHub } {
-    fn comes(key: str, name: str, conn: http.ConnId) {
+    fn comes(key: str, name: str, conn: http.ConnId) -> bool {
+        if !is_key(key) { return false }
         let now = now_ms()
         let (past, line) = std.sync.Shared.with_mutex(keeper, { mut k =>
             let (player, line) = k.room.comes(key, tidy(name), conn, now)
@@ -34,6 +35,7 @@ layer OneHouse(book: str, keeper: std.sync.Shared<std.sync.Mutex<Keeper>>): Hous
         spread(line)
         let _ = http.SseHub.subscribe(conn, SPOKEN)
         let _ = http.SseHub.push_to(conn, http.SseFrame { event: "past", data: past })
+        true
     }
 
     fn goes(conn: http.ConnId) {
@@ -65,7 +67,7 @@ layer OneHouse(book: str, keeper: std.sync.Shared<std.sync.Mutex<Keeper>>): Hous
             (clock, .Some(k.room.save(now)))
         })
         let _ = http.SseHub.publish(SPOKEN, http.SseFrame { event: "clock", data: "$clock" })
-        if page is .Some(text) { std.sys.Fs.write_atomic(book, std.bytes.of_str(text)) catch { e => std.sys.Stdio.eprintln("could not save the yard: $e") } }
+        if page is .Some(text) { std.sys.Fs.write_durable(book, std.bytes.of_str(text), .Ordered) catch { e => std.sys.Stdio.eprintln("could not save the yard: $e") } }
     }
 }
 
@@ -78,9 +80,7 @@ layer Doors(pages: str): http.Exchange needs { House, std.sys.Fs } {
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id == HEAR {
-            let key = asked(req, "key")
-            if key.len() < 16 { return .Reply(http.Response.status(400)) }
-            House.comes(key, asked(req, "name"), meta.conn_id)
+            if !House.comes(asked(req, "key"), asked(req, "name"), meta.conn_id) { return .Reply(http.Response.status(400)) }
             return .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 16000000 } }
         }
         if meta.route_id == SAY {

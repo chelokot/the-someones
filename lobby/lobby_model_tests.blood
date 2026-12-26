@@ -1,0 +1,296 @@
+namespace lobby
+
+/// What is said in the lobby about families and bodies, or what happens to a family meanwhile.
+@derive(Copy, Eq, Hash, Show)
+enum Turn {
+    Claim { player: Player, family: town.Who },
+    Grant { player: Player, other: Player, family: town.Who },
+    Withdraw { player: Player, other: Player, family: town.Who },
+    Enter { player: Player, who: town.Who },
+    Out { player: Player },
+    Leave { player: Player },
+    Return { player: Player },
+    Joins { who: town.Who, family: town.Who },
+}
+
+/// A lobby as far as leading families goes, and what went wrong on the way to it.
+@derive(Eq, Hash, Show)
+struct Hold {
+    here: Vec<bool>
+    grants: Vec<(Player, town.Who)>
+    inside: Vec<(Player, town.Who)>
+    families: Vec<town.Who>
+    wrong: str
+}
+
+const PAIR: [Player; 2] = [Player { n: 0 }, Player { n: 1 }]
+
+fn three() -> Lobby {
+    let w = town.World.new(1)
+    let nature = town.Nature { temper: 500, honesty: 500, conscience: 500, diligence: 500, openness: 500 }
+    for name in ["Ann", "Bo", "Cy"] { let _ = w.settle(name, nature) }
+    let people = w.people()
+    w.joins_family(people[2], w.family(people[1]), w.souls[people[1].n].home)
+    let l = Lobby.open(w)
+    let _ = l.council.joins(.Member)
+    l
+}
+
+fn sorted(pairs: Vec<(Player, town.Who)>) -> Vec<(Player, town.Who)> {
+    let all = pairs.clone()
+    all.sort_by_key { pair => pair.0.n * 1000 + pair.1.n }
+    all
+}
+
+fn Hold.of(l: Lobby, people: Vec<town.Who>) -> Hold {
+    Hold {
+        here: [seat.present for seat in l.council.seats], grants: sorted(l.grants), inside: sorted(l.inside),
+        families: [l.town.family(who) for who in people], wrong: "",
+    }
+}
+
+fn Lobby.set_as(mut l: Lobby, s: Hold, people: Vec<town.Who>) {
+    for i in 0..people.len() {
+        if l.town.family(people[i]) != s.families[i] { l.town.joins_family(people[i], s.families[i], l.town.souls[people[i].n].home) }
+    }
+    for i in 0..s.here.len() { l.council.seats[i].present = s.here[i] }
+    l.grants = s.grants.clone()
+    l.inside = s.inside.clone()
+    for pair in s.inside { l.town.possess(pair.1, true) }
+    l.settles()
+}
+
+fn take(mut l: Lobby, turn: Turn) -> bool {
+    let is_done: Option<()> = match turn {
+        .Claim { player, family } => try l.claims(player, family),
+        .Grant { player, other, family } => try l.grant(player, other, family),
+        .Withdraw { player, other, family } => try l.withdraw(player, other, family),
+        .Enter { player, who } => try l.enters(player, who),
+        .Out(player) => .Some(l.steps_out(player)),
+        .Leave(player) => .Some(l.leaves(player)),
+        .Return(player) => .Some(l.returns(player)),
+        .Joins { who, family } => {
+            l.town.joins_family(who, family, l.town.souls[who.n].home)
+            l.settles()
+            .Some(())
+        }
+    }
+    is_done.is_some()
+}
+
+fn wrong_after(before: Hold, turn: Turn, l: Lobby, people: Vec<town.Who>) -> str {
+    let families = l.town.families()
+    for grant in before.grants {
+        if l.grants.contains(grant) || !families.contains(grant.1) { continue }
+        if !(turn is .Withdraw { player, .. } && player == HOST) { return "somebody lost a family without an admin" }
+    }
+    for grant in l.grants {
+        if !families.contains(grant.1) { return "somebody leads a family that is no more" }
+        if before.grants.contains(grant) { continue }
+        let is_right = match turn {
+            .Grant { player, .. } => player == HOST && before.here[0],
+            .Claim { player, family } => player == grant.0 && !before.grants.any({ other => other.1 == family || other.0 == player }),
+            .Withdraw { .. } | .Enter { .. } | .Out(_) | .Leave(_) | .Return(_) | .Joins { .. } => false,
+        }
+        if !is_right { return "somebody got a family without a right" }
+    }
+    for pair in l.inside {
+        if !l.controls(pair.0, pair.1) { return "somebody is inside a stranger" }
+        if l.inside.count({ other => other.0 == pair.0 || other.1 == pair.1 }) != 1 { return "two are inside one" }
+    }
+    for who in people {
+        if l.town.souls[who.n].possessed != l.inside_of(who).is_some() { return "a body waits for nobody or listens to nobody" }
+    }
+    for family in families {
+        let leaders = [grant.0 for grant in l.grants if grant.1 == family]
+        let keeping: town.Keeping = if leaders.is_empty() { .Free } else if leaders.any({ player => l.council.seats[player.n].present }) { .Watched } else { .Left }
+        if l.town.souls[family.n].keeping != keeping { return "a family is kept as nobody keeps it" }
+        for player in PAIR {
+            let is_idle = l.council.seats[player.n].present && !l.grants.any({ grant => grant.0 == player })
+            let tried = l.clone()
+            if is_idle && leaders.is_empty() && !take(mut tried, .Claim { player, family }) { return "somebody without a family cannot lead a free one" }
+        }
+    }
+    ""
+}
+
+struct Holds { start: Lobby, people: Vec<town.Who> }
+
+impl verify.Model<Hold, Turn> for Holds {
+    fn init(m: Self, mut out: Vec<Hold>) { out.push(Hold.of(m.start, m.people)) }
+
+    fn actions(m: Self, s: Hold, mut out: Vec<Turn>) {
+        for player in PAIR {
+            for family in m.start.town.families() {
+                out.push(.Claim { player, family })
+                for other in PAIR {
+                    out.push(.Grant { player, other, family })
+                    out.push(.Withdraw { player, other, family })
+                }
+            }
+            for who in m.people { out.push(.Enter { player, who }) }
+            out.push(.Out(player))
+            out.push(.Leave(player))
+            out.push(.Return(player))
+        }
+        for who in m.people {
+            for family in m.start.town.families() { out.push(.Joins { who, family }) }
+        }
+    }
+
+    fn step(m: Self, s: Hold, turn: Turn) -> Option<Hold> {
+        let l = m.start.clone()
+        l.set_as(s, m.people)
+        if !take(mut l, turn) { return .None }
+        let next = Hold.of(l, m.people)
+        next.wrong = wrong_after(s, turn, l, m.people)
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Hold, mut broken: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { broken.push(verify.FailureId.invariant("holding", .Custom(s.wrong.clone()))) }
+    }
+}
+
+test "in every reachable lobby of two players and two families, families and bodies are led by right" {
+    let start = three()
+    let people = start.town.people()
+    let space = verify.spec<Holds, Hold, Turn>(Holds { start, people }).explore(.{ name: "holding" })
+    assert space.is_exhausted()
+    assert space.states_len() > 1000
+}
+
+const TOLD: [town.Command; 3] = [.Rest, .Go { spot: town.Spot { n: 0 } }, .Give { who: town.EVERYONE }]
+const LONGEST: u64 = 3
+
+/// What happens to somebody whom two players may send about.
+@derive(Copy, Eq, Hash, Show)
+enum Step {
+    Told { player: Player, what: u64, is_now: bool },
+    Enter { player: Player },
+    Out { player: Player },
+    Hungers,
+    Eats,
+    TakesTurn,
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Busy { OwnWill, Waiting, Doing { what: u64 } }
+
+@derive(Eq, Hash, Show)
+struct Queue { told: Vec<u64>, busy: Busy, driver: Option<Player>, is_hungry: bool, wrong: str }
+
+struct Queues { start: Lobby, who: town.Who }
+
+/// The last thing told cannot be done by anybody here, so it waits for its day without holding up the others.
+fn can_be_done(what: u64) -> bool { what < 2 }
+
+fn Queues.lobby_of(m: Queues, s: Queue) -> Lobby {
+    let l = m.start.clone()
+    if s.driver is .Some(player) { let _ = try l.enters(player, m.who) }
+    if s.busy is .Doing(what) {
+        let _ = l.town.order(m.who, TOLD[what])
+        l.town.takes_turn(m.who)
+    }
+    for what in s.told { let _ = l.town.order(m.who, TOLD[what]) }
+    if s.is_hungry { l.town.souls[m.who.n].body[town.Need.Food.slot()] = town.FULL }
+    l
+}
+
+fn is_doing(act: town.Act, what: u64) -> bool { if what == 0 { act is .Sleep } else { act is .Visit(_) } }
+
+/// The queue as it has to be after a step, written down without looking at how the town does it.
+fn expected(s: Queue, step: Step) -> Queue {
+    let next = s.clone()
+    match step {
+        .Told { player, what, is_now } => if s.driver is .None || s.driver == .Some(player) {
+            if is_now {
+                next.told = []
+                next.busy = .Waiting
+            }
+            next.told.push(what)
+        },
+        .Enter(player) => if s.driver.is_none() {
+            next.driver = .Some(player)
+            next.told = []
+            next.busy = .Waiting
+        },
+        .Out(player) => if s.driver == .Some(player) {
+            next.driver = .None
+            next.told = []
+            next.busy = .Waiting
+        },
+        .Hungers => next.is_hungry = true,
+        .Eats => next.is_hungry = false,
+        .TakesTurn => {
+            let is_free = s.driver.is_some() || !s.is_hungry
+            next.busy = if s.driver.is_some() { .Waiting } else { .OwnWill }
+            for i in 0..s.told.len() {
+                if is_free && can_be_done(s.told[i]) {
+                    let _ = try next.told.remove(i)
+                    next.busy = .Doing { what: s.told[i] }
+                    break
+                }
+            }
+        }
+    }
+    next
+}
+
+impl verify.Model<Queue, Step> for Queues {
+    fn init(_m: Self, mut out: Vec<Queue>) { out.push(Queue { told: [], busy: .Waiting, driver: .None, is_hungry: false, wrong: "" }) }
+
+    fn actions(_m: Self, s: Queue, mut out: Vec<Step>) {
+        for player in PAIR {
+            for what in 0..TOLD.len() {
+                out.push(.Told { player, what, is_now: true })
+                if s.told.len() < LONGEST { out.push(.Told { player, what, is_now: false }) }
+            }
+            out.push(.Enter(player))
+            out.push(.Out(player))
+        }
+        for step in [Step.Hungers, Step.Eats, Step.TakesTurn] { out.push(step) }
+    }
+
+    fn step(m: Self, s: Queue, step: Step) -> Option<Queue> {
+        let l = m.lobby_of(s)
+        let who = m.who
+        match step {
+            .Told { player, what, is_now } => { let _ = try l.orders(player, who, TOLD[what], if is_now { .Now } else { .Later }) }
+            .Enter(player) => { let _ = try l.enters(player, who) }
+            .Out(player) => l.steps_out(player),
+            .Hungers => l.town.souls[who.n].body[town.Need.Food.slot()] = town.FULL,
+            .Eats => l.town.souls[who.n].body[town.Need.Food.slot()] = 0,
+            .TakesTurn => l.town.takes_turn(who),
+        }
+        let next = expected(s, step)
+        let soul = l.town.souls[who.n]
+        let told = [order.command for order in soul.orders]
+        if told != [TOLD[what] for what in next.told] { next.wrong = "the orders in the queue are not the ones that were given" }
+        if l.inside_of(who) != next.driver { next.wrong = "the wrong one is inside" }
+        let is_busy = soul.doing.urged.is_some()
+        if is_busy != (next.busy is .Doing(_)) { next.wrong = "somebody drops what they were told, or goes on when told otherwise" }
+        if step is .TakesTurn {
+            let is_so = match next.busy {
+                .Waiting => soul.doing.stage == .Waiting && soul.doing.until == town.NEVER,
+                .OwnWill => soul.doing.urged.is_none() && soul.doing.until != town.NEVER,
+                .Doing(what) => soul.doing.urged.is_some() && is_doing(soul.doing.act, what),
+            }
+            if !is_so { next.wrong = "somebody does something else than they should" }
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Queue, mut broken: Vec<verify.FailureId>) {
+        if !s.wrong.is_empty() { broken.push(verify.FailureId.invariant("orders", .Custom(s.wrong.clone()))) }
+    }
+}
+
+test "whatever two players tell somebody is done in its order, hunger goes first, and only the one inside is heard" {
+    let start = three()
+    let who = start.town.people()[0]
+    for player in PAIR { start.grant(HOST, player, start.town.family(who))? }
+    let space = verify.spec<Queues, Queue, Step>(Queues { start, who }).explore(.{ name: "orders" })
+    assert space.is_exhausted()
+    assert space.states_len() > 100
+}

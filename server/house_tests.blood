@@ -1,0 +1,201 @@
+namespace server
+
+const BOOK: str = "yard.txt"
+const NAMES: [str; 4] = ["Ann", "Bob", "Cy\nthe 2nd", "Ann"]
+const KEYS: [str; 4] = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccc cccc\ncccc cccc", "dddddddddddddddd"]
+const MOST_TABS: u64 = 5
+const LONG_BEAT_MS: u64 = 40000
+
+struct Post { ears: Vec<http.ConnId>, letters: Vec<(http.ConnId, http.SseFrame)> }
+
+/// Carries the words of the house to everybody at once, without a network.
+layer Mail(post: std.sync.Shared<std.sync.Mutex<Post>>): http.SseHub {
+    fn subscribe(conn: http.ConnId, _topic: str) -> bool {
+        std.sync.Shared.with_mutex(post, { mut p => p.ears.push(conn) })
+        true
+    }
+
+    fn unsubscribe(conn: http.ConnId, _topic: str) { std.sync.Shared.with_mutex(post, { mut p => p.ears.retain { ear => ear != conn } }) }
+
+    fn unsubscribe_all(conn: http.ConnId) { std.sync.Shared.with_mutex(post, { mut p => p.ears.retain { ear => ear != conn } }) }
+
+    fn publish(_topic: str, frame: http.SseFrame) -> u64 {
+        std.sync.Shared.with_mutex(post, { mut p =>
+            for ear in p.ears { p.letters.push((ear, frame.clone())) }
+            p.ears.len()
+        })
+    }
+
+    fn push_to(conn: http.ConnId, frame: http.SseFrame) -> bool {
+        std.sync.Shared.with_mutex(post, { mut p => p.letters.push((conn, frame.clone())) })
+        true
+    }
+
+    fn drain_pending() -> Vec<http.SseDelivery> { [] }
+
+    fn subscriber_count(_topic: str) -> u64 { std.sync.Shared.with_mutex(post, { mut p => p.ears.len() }) }
+}
+
+/// A page of a player, which works out the yard on its own from what it hears.
+struct Tab { who: u64, conn: http.ConnId, past: Option<wire.Past> }
+
+fn Tab.hears(mut tab: Tab, frame: http.SseFrame) fails { wire.Rubbish } {
+    if frame.event == "past" {
+        tab.past = .Some(wire.read_past(frame.data)?)
+        return
+    }
+    let past = tab.past.take() ?? fail wire.Rubbish {}
+    if frame.event == "line" {
+        let _ = try past.table.hears(wire.read_line(frame.data)?)
+    } else {
+        past.table.runs_until(std.num.parse_u64(frame.data) ?? fail wire.Rubbish {})
+    }
+    tab.past = .Some(past)
+}
+
+/// Everything that players could see of a yard, as words to compare.
+fn story(t: wire.Table) -> str {
+    let l = t.lobby
+    let w = l.town
+    let text = "${l.clock_ms} ${w.now} ${w.dice} ${w.deeds.len()} ${l.council} ${l.grants} ${l.inside} ${t.names}"
+    for i in 0..w.souls.len() {
+        let soul = w.souls[i]
+        let at = w.stands_at(town.Who { n: i }, w.now)
+        text.push("\n${soul.name} ${soul.alive} ${soul.orders.len()} ${w.family(town.Who { n: i })} $at ${t.looks.lookup(i) ?? ""}")
+    }
+    text
+}
+
+/// Lets time pass the way the server feels it: beat by beat, long ones when the machine is busy.
+fn beats(count: u64, beat_ms: u64) needs { House, std.sys.Clock.TestControl } {
+    for _ in 0..count {
+        std.sys.Clock.TestControl.advance(std.time.millis(beat_ms.to_i64()))
+        House.ticks()
+    }
+}
+
+/// Something a player might say: mostly about people of their own, now and then about somebody else's or nobody at all.
+fn words(mut t: std.Tape, table: wire.Table, me: lobby.Player) -> str {
+    let w = table.lobby.town
+    let mine = [who.n for who in w.people() if table.lobby.controls(me, who)]
+    let who = if mine.is_empty() || t.pick(6) == 0 { t.pick(w.souls.len() + 1) } else { mine[t.pick(mine.len())] }
+    let other = t.pick(w.souls.len())
+    let families = w.families()
+    let family = families[t.pick(families.len())].n
+    match t.pick(18) {
+        0 | 1 | 2 => "claim $family",
+        3 => "speed ${t.pick(5)}",
+        4 => "vote ${t.pick(2)}",
+        5 => "role ${t.pick(4)} ${t.pick(3)}",
+        6 => "rule ${t.pick(3)}",
+        7 => "grant ${t.pick(4)} $family",
+        8 => "withdraw ${t.pick(4)} $family",
+        9 | 10 => "enter $who",
+        11 => "out",
+        12 => "look $who Az09-_$other",
+        13 => "order $who ${t.pick(2)} go ${t.pick(w.sites.len())}",
+        14 => "order $who ${t.pick(2)} walk -${t.pick(9000)} ${t.pick(9000)}",
+        15 | 16 => "order $who ${t.pick(2)} ${["talk", "court", "give", "teach", "accuse", "wreck"][t.pick(6)]} $other",
+        _ => "order $who ${t.pick(2)} ${["rest", "eat", "work"][t.pick(3)]}",
+    }
+}
+
+struct Night { keeper: std.sync.Shared<std.sync.Mutex<Keeper>>, post: std.sync.Shared<std.sync.Mutex<Post>>, tabs: Vec<Tab>, slots: u32 }
+
+fn ends(move night: Night) {
+    let Night { keeper, post, .. } = night
+    std.sync.Shared.release_mutex(move keeper)
+    std.sync.Shared.release_mutex(move post)
+}
+
+fn Night.connects(mut night: Night, who: u64) needs { House } {
+    night.slots += 1
+    let conn = http.ConnId { slot: night.slots, gen: 1 }
+    if House.comes(KEYS[who], NAMES[who], conn) { night.tabs.push(Tab { who, conn, past: .None }) }
+}
+
+/// The server stops without a word, starts again from what it had saved, and most of the pages find their way back.
+fn Night.falls(mut night: Night, mut t: std.Tape) -> bool needs { House, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, wire.Rubbish } {
+    let (lines, clock) = std.sync.Shared.with_mutex(night.keeper, { mut k => (k.room.lines.clone(), k.room.table.lobby.clock_ms) })
+    let again = opened(BOOK)?
+    let kept = again.lines.clone()
+    std.sync.Shared.with_mutex(night.keeper, { mut k => k = Keeper { room: move again, saved_ms: now_ms() } })
+    std.sync.Shared.with_mutex(night.post, { mut p => p = Post { ears: [], letters: [] } })
+    let lost_from = std.u64.saturating_sub(clock, SAVE_EVERY_MS + TICK_MS)
+    for i in 0..lines.len() {
+        let is_kept = i < kept.len() && kept[i] == lines[i]
+        if !is_kept && wire.read_line(lines[i])?.clock_ms < lost_from { return false }
+    }
+    let tabs = std.mem.replace(mut night.tabs, [])
+    for tab in tabs { if t.pick(4) > 0 { night.connects(tab.who) } }
+    true
+}
+
+/// A save that was hurt on the disk is refused, whatever happened to it, and stays as it was.
+fn Night.notices(night: Night, mut t: std.Tape) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(BOOK)? { return true }
+    let whole = std.sys.Fs.read(BOOK)?
+    let hurt = whole.clone()
+    let at = t.pick(whole.len())
+    if t.pick(2) == 0 { hurt.truncate(at) } else { hurt[at] = hurt[at] ^ (1 << t.pick(7).to_u8()) }
+    std.sys.Fs.write(BOOK, hurt)?
+    let again: Option<Room> = try opened(BOOK)
+    std.sys.Fs.write(BOOK, whole)?
+    again.is_none()
+}
+
+/// Whoever has a page open sits in the lobby, and nobody else does.
+fn Night.seats(night: Night, room: Room) -> bool {
+    for i in 0..room.keys.len() {
+        if room.table.lobby.council.seats[i].present != night.tabs.any({ tab => KEYS[tab.who] == room.keys[i] }) { return false }
+    }
+    true
+}
+
+fn Night.agrees(mut night: Night) -> bool fails { wire.Rubbish } {
+    let letters = std.sync.Shared.with_mutex(night.post, { mut p => std.mem.replace(mut p.letters, []) })
+    for letter in letters {
+        for tab in mut night.tabs { if tab.conn == letter.0 { tab.hears(letter.1)? } }
+    }
+    let (truth, is_right) = std.sync.Shared.with_mutex(night.keeper, { mut k => (story(k.room.table), night.seats(k.room)) })
+    is_right && night.tabs.all { tab => if tab.past is .Some(past) { story(past.table) == truth } else { false } }
+}
+
+fn Night.passes(mut night: Night, mut t: std.Tape) -> bool needs { House, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl } fails { std.sys.IoError, std.Malformed, wire.Rubbish } {
+    for _ in 0..t.pick(24) + 1 {
+        let act = t.pick(9)
+        t.show("act", act)
+        match act {
+            0 => if night.tabs.len() < MOST_TABS { night.connects(t.pick(KEYS.len())) },
+            1 => if !night.tabs.is_empty() {
+                let gone = night.tabs.remove(t.pick(night.tabs.len())) ?? return false
+                House.goes(gone.conn)
+            },
+            2 => beats(t.pick(140), TICK_MS),
+            5 => beats(t.pick(4), LONG_BEAT_MS),
+            3 => if !night.falls(mut t)? { return false },
+            4 => if !night.notices(mut t)? { return false },
+            _ => if !night.tabs.is_empty() {
+                let who = night.tabs[t.pick(night.tabs.len())].who
+                let said = std.sync.Shared.with_mutex(night.keeper, { mut k => words(mut t, k.room.table, k.room.player_of(KEYS[who]) ?? lobby.HOST) })
+                t.show("says", "$who: $said")
+                let _ = House.says(KEYS[who], said)
+            },
+        }
+        beats(1, TICK_MS)
+        if !night.agrees()? { return false }
+    }
+    true
+}
+
+@tag("search")
+test "every page works out the same yard as the server, whoever comes, goes or speaks and whenever it falls" (seed: u64) {
+    verify.property(seed: seed, trials: 4) { mut t =>
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null } {
+            std.sys.Clock.TestControl.advance(std.time.millis(t.pick(5000).to_i64()))
+            let night = Night { keeper: kept(BOOK)?, post: std.sync.Shared.new_mutex<Post>(Post { ears: [], letters: [] }), tabs: [], slots: 0 }
+            defer ends(move night)
+            provide { Mail(night.post) } { provide { OneHouse(BOOK, night.keeper) } { night.passes(mut t) catch { _ => false } } }
+        }
+    }
+}

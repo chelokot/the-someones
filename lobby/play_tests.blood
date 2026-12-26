@@ -1,0 +1,109 @@
+namespace lobby
+
+const FASTEST: i64 = 1400
+
+fn command(mut t: std.Tape, w: town.World) -> town.Command {
+    let who = town.Who { n: t.pick(w.souls.len()) }
+    let spot = town.Spot { n: t.pick(w.sites.len()) }
+    match t.pick(16) {
+        0 => .Rest,
+        1 => .Eat,
+        2 => .Work,
+        3 => .Go { spot },
+        4 => .Walk { to: town.Pos { x: t.pick(60000).to_i64() - 30000, z: t.pick(60000).to_i64() - 30000 } },
+        5 => .Talk { who },
+        6 | 7 | 8 => .Court { who },
+        9 => .Give { who },
+        10 => .Teach { who },
+        11 => .Accuse { who },
+        12 => .Wreck { who },
+        13 => .Steal { spot },
+        14 => .Mend { spot },
+        _ => .Play { spot },
+    }
+}
+
+fn is_blood(w: town.World, a: town.Who, b: town.Who) -> bool {
+    let is_shared = w.souls[a.n].parents is .Some(mine) && w.souls[b.n].parents is .Some(theirs) && (mine.0 == theirs.0 || mine.0 == theirs.1 || mine.1 == theirs.0 || mine.1 == theirs.1)
+    is_shared || w.is_parent(a, b) || w.is_parent(b, a)
+}
+
+/// The first law of the town that does not hold, if any.
+fn broken_law(l: Lobby) -> Option<str> {
+    let w = l.town
+    let held: i64 = 0
+    for soul in w.souls { held += soul.purse }
+    if held != w.coins_from_outside { return .Some("coins came from nowhere") }
+    let people = w.people()
+    for who in people {
+        let soul = w.souls[who.n]
+        if soul.body.any({ lack => lack < 0 || lack > town.FULL }) { return .Some("${soul.name} feels more than a body can") }
+        if soul.bonds.any({ bond => bond.warmth.abs() > town.FULL || bond.trust.abs() > town.FULL }) { return .Some("${soul.name} feels more than a heart can") }
+        if w.is_in_a_wall(w.stands_at(who, w.now)) { return .Some("${soul.name} is in a wall") }
+        if !w.souls[soul.family.n].members.contains(who) { return .Some("${soul.name} belongs to a family that does not know it") }
+        if soul.possessed != l.inside_of(who).is_some() { return .Some("${soul.name} waits for nobody, or obeys nobody") }
+        if soul.doing.until >= town.NEVER && !soul.possessed { return .Some("${soul.name} never moves again") }
+        for other in people {
+            if other != who && soul.doing.stand.is_some() && soul.doing.stand == w.souls[other.n].doing.stand { return .Some("${soul.name} shares a place") }
+        }
+        if soul.doing.act is .Court(other) && (who == other || is_blood(w, who, other) || !w.is_adult(who) || !w.is_adult(other)) { return .Some("${soul.name} flirts with a child or with kin") }
+        if w.spouse(who) is .Some(mate) {
+            if is_blood(w, who, mate) || w.family(who) != w.family(mate) || w.spouse(mate) != .Some(who) { return .Some("${soul.name} is wed amiss") }
+        }
+    }
+    .None
+}
+
+fn leads(mut t: std.Tape, mut l: Lobby) -> bool {
+    let (host, ann) = (HOST, l.council.joins(.Member))
+    for family in l.town.families() { let _ = try l.grant(HOST, if t.pick(2) == 0 { host } else { ann }, family) }
+    for _ in 0..t.pick(30) + 1 {
+        let player = if t.pick(2) == 0 { host } else { ann }
+        let people = l.town.people()
+        let who = people[t.pick(people.len())]
+        match t.pick(8) {
+            0 => {
+                t.show("goes inside", who)
+                let _ = try l.enters(player, who)
+            }
+            1 => {
+                t.show("steps out", player)
+                l.steps_out(player)
+            }
+            2 => {
+                t.show("goes away", player)
+                l.leaves(player)
+                l.returns(player)
+            }
+            _ => {
+                let what = command(mut t, l.town)
+                t.show("${l.town.souls[who.n].name} is told", what)
+                let _ = try l.orders(player, who, what, if t.pick(3) == 0 { .Later } else { .Now })
+            }
+        }
+        let stood = [l.town.stands_at(who, l.town.now) for who in people]
+        let since = l.town.now
+        l.passes([250u64, town.MINUTE * 5, town.HOUR, town.DAY][t.pick(4)] * (t.pick(6) + 1))
+        let longest = (l.town.now - since).to_i64() * FASTEST / 1000 + 5
+        for i in 0..people.len() {
+            if l.town.stands_at(people[i], l.town.now).gap(stood[i]) > longest {
+                t.show("jumps", people[i])
+                return false
+            }
+        }
+        if broken_law(l) is .Some(law) {
+            t.show("then", law)
+            return false
+        }
+    }
+    true
+}
+
+@tag("search")
+test "the laws of the town hold whatever its players say" (seed: u64) {
+    verify.property(seed: seed, trials: 2, shrink_replays: 40) { mut t =>
+        let l = Lobby.open(yard.furnish(t.pick(1000), yard.everything()))
+        l.passes(t.pick(300) * town.DAY + t.pick(24) * town.HOUR)
+        leads(mut t, mut l)
+    }
+}

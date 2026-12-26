@@ -1,6 +1,8 @@
 namespace server
 
 const LONGEST_NAME: u64 = 24
+const SHORTEST_KEY: u64 = 16
+const LONGEST_KEY: u64 = 64
 
 pub struct Room {
     seed: u64
@@ -64,10 +66,12 @@ pub fn Room.save(room: Room, now_ms: u64) -> str {
     let text = "${room.seed} ${room.clock(now_ms)} ${room.keys.len()}"
     for key in room.keys { text.push("\n$key") }
     for line in room.lines { text.push("\n$line") }
-    text
+    "${std.hash.crc32(std.bytes.of_str(text))}\n$text"
 }
 
-pub fn Room.restore(text: str, now_ms: u64) -> Room fails { wire.Rubbish } {
+pub fn Room.restore(page: str, now_ms: u64) -> Room fails { wire.Rubbish } {
+    let std.text.Pair { before: seal, after: text } = std.text.split_once(page, "\n") ?? fail wire.Rubbish {}
+    if seal != "${std.hash.crc32(std.bytes.of_str(text))}" { fail wire.Rubbish {} }
     let rows = text.split("\n")
     let head = rows[0].split(" ")
     if head.len() != 3 { fail wire.Rubbish {} }
@@ -84,6 +88,11 @@ pub fn Room.restore(text: str, now_ms: u64) -> Room fails { wire.Rubbish } {
         if room.table.lobby.council.seats[i].present { let _ = room.says(lobby.Player { n: i }, .Leave, now_ms) }
     }
     room
+}
+
+/// A key goes into the save on a line of its own, so it holds nothing that could end the line.
+pub fn is_key(key: str) -> bool {
+    key.len() >= SHORTEST_KEY && key.len() <= LONGEST_KEY && std.bytes.of_str(key).all { letter => letter > 32 && letter < 127 }
 }
 
 pub fn tidy(name: str) -> str {

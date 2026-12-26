@@ -57,6 +57,7 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 
 ```sh
 blood test --release
+blood test --release --tag search --seeds 9000:100 lobby   # players who say anything at all, a hundred times over
 blood build --release measure.main -o build/measure
 ./build/measure diary 2 60      # what happened in 60 days of yard 2
 ./build/measure longest 2 365   # the longest stories of a year, with reasons
