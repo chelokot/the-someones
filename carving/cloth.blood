@@ -78,6 +78,7 @@ fn Carver.folded(mut a: Carver, size: (f64, f64, f64), at: (f64, f64, f64), colo
 @derive(Copy, Eq) enum Weave { Kilim, Medallion, Stripes, Lattice }
 
 const WARP: f64 = 0.026
+const PILE: f64 = 0.032
 
 fn knot(weave: Weave, x: f64, y: f64, half: (f64, f64), dyes: [u32; 4]) -> u32 {
     let edge = (half.0 - x.abs()).min(half.1 - y.abs())
@@ -105,20 +106,29 @@ fn knot(weave: Weave, x: f64, y: f64, half: (f64, f64), dyes: [u32; 4]) -> u32 {
     }
 }
 
+/// A flat picture of `cells` across and up. Neighbours of one colour are one piece.
+fn Carver.mosaic(mut a: Carver, size: (f64, f64), cells: (u64, u64), at: (f64, f64, f64), turn: (f64, f64, f64), look: Look, color_of: (u64, u64) -> u32) {
+    let (wide, tall) = (size.0 / cells.0.to_f64(), size.1 / cells.1.to_f64())
+    a.draft.clear()
+    for row in 0..cells.1 {
+        let (from, low) = (0u64, row.to_f64() * tall - size.1 / 2.0)
+        for column in 1..=cells.0 {
+            let color = color_of(from, row)
+            if column < cells.0 && color_of(column, row) == color { continue }
+            let (left, right, first) = (from.to_f64() * wide - size.0 / 2.0, column.to_f64() * wide - size.0 / 2.0, a.draft.points.len())
+            a.draft.points.append_copy([(left, 0.0, low), (right, 0.0, low), (right, 0.0, low + tall), (left, 0.0, low + tall)])
+            a.draft.quad(first, first + 1, first + 2, first + 3)
+            a.draft.skins.push((color, look.code(mut a.dice, false, 0)))
+            from = column
+        }
+    }
+    a.lay(Frame.new(at, turn, UNSTRETCHED), 0, Finish { look }, CREASE)
+}
+
 fn Carver.woven(mut a: Carver, wide: f64, deep: f64, weave: Weave, dyes: [u32; 4]) {
     let (columns, rows) = (rounded(wide / WARP).to_u64(), rounded(deep / WARP).to_u64())
     let (across, along) = (wide / columns.to_f64(), deep / rows.to_f64())
-    let seed = a.random() * 30.0
-    let edges: Vec<Vec<(f64, f64, f64)>> = []
-    for row in 0..=rows {
-        let y = row.to_f64() * along - deep / 2.0
-        edges.push(path(columns + 1, { i => (i.to_f64() * across - wide / 2.0, y, 0.03 + 0.004 * crumple(i.to_f64() * across - wide / 2.0, y, seed)) }))
-    }
-    a.sheet(edges, (0.0, 0.0, -1.0), 80.0) { row, column =>
-        let (x, y) = ((column.to_f64() + 0.5) * across - wide / 2.0, (row.to_f64() + 0.5) * along - deep / 2.0)
-        let shade = 0.1 * noise(fraction(y * 0.7 + 0.5), 0.3, 40, 3)
-        Skin { color: blend(knot(weave, x, y, (wide / 2.0, deep / 2.0), dyes), dyes[3], shade), look: .Of(.Wool) }
-    }
+    a.mosaic((wide, deep), (columns, rows), (0.0, 0.0, PILE), (-UP, 0.0, 0.0), .Of(.Wool)) { column, row => knot(weave, (column.to_f64() + 0.5) * across - wide / 2.0, (row.to_f64() + 0.5) * along - deep / 2.0, (wide / 2.0, deep / 2.0), dyes) }
     for side in SIDES { a.box((0.012, deep, 0.014), (side * wide / 2.0, 0.0, 0.026), dyes[1], bevel: 0.005) }
     for side in SIDES {
         let threads = rounded(deep / 0.022)

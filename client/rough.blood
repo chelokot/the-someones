@@ -1,12 +1,14 @@
 namespace client
 
-const ROUGH_CELL: i64 = 44
+const LEVELS: [i64; 3] = [13, 44, 120]
 const FOLK_FINE_WITHIN: f64 = 16.0
-const FINE_WITHIN: f64 = 11.0
+const FINE_WITHIN: f64 = 3.2
+const PLAIN_WITHIN: f64 = 11.0
+const SHAPES_WITHIN: f64 = 20.0
 
 @derive(Copy) struct Span { from: u32, count: u32 }
 
-@derive(Copy) struct Cluster { middle: Point, reach: f64, fine: Span, rough: Span }
+@derive(Copy) struct Cluster { middle: Point, reach: f64, levels: [Span; 4] }
 
 struct Furnished { mesh: Mesh, clusters: Vec<Cluster>, fine: u32 }
 
@@ -54,7 +56,7 @@ fn Heap.cluster(heap: Heap, from: u64) -> Cluster {
         high = point(high.x.max(spot.x), high.y.max(spot.y), high.z.max(spot.z))
     }
     let span = Span { from: from.to_u32(), count: (heap.corners.len() - from).to_u32() }
-    Cluster { middle: low.toward(high, 0.5), reach: high.minus(low).size() / 2.0, fine: span, rough: span }
+    Cluster { middle: low.toward(high, 0.5), reach: high.minus(low).size() / 2.0, levels: [span; 4] }
 }
 
 fn Heap.furnishes(mut heap: Heap, clusters: Vec<Cluster>) -> Furnished needs { stage.Stage } {
@@ -62,10 +64,14 @@ fn Heap.furnishes(mut heap: Heap, clusters: Vec<Cluster>) -> Furnished needs { s
     let seams = seams_of(heap.tone)
     let fine = heap.corners.len().to_u32()
     for cluster in clusters {
-        let from = cluster.fine.from.to_u64()
-        let rough = roughened(heap.position, heap.normal, seams, heap.corners[from..from + cluster.fine.count.to_u64()], ROUGH_CELL)
-        ready.push(Cluster { rough: Span { from: heap.corners.len().to_u32(), count: rough.len().to_u32() }, ..cluster })
-        heap.corners.append_copy(rough)
+        let known = cluster
+        for level in 0..LEVELS.len() {
+            let from = known.levels[level]
+            let rough = roughened(heap.position, heap.normal, seams, heap.corners[from.from.to_u64()..(from.from + from.count).to_u64()], LEVELS[level])
+            known.levels[level + 1] = Span { from: heap.corners.len().to_u32(), count: rough.len().to_u32() }
+            heap.corners.append_copy(rough)
+        }
+        ready.push(known)
     }
     Furnished { mesh: heap.lands(), clusters: ready, fine }
 }
@@ -80,8 +86,8 @@ fn Furnished.draws(f: Furnished, lens: Lens) needs { stage.Stage } {
     for is_rough in [false, true] {
         numbers("uRough", [if is_rough { 1.0 } else { 0.0 }], 1)
         for (away, i) in seen {
-            if (away > FINE_WITHIN) != is_rough { continue }
-            let span = if is_rough { f.clusters[i].rough } else { f.clusters[i].fine }
+            if (away > PLAIN_WITHIN) != is_rough { continue }
+            let span = f.clusters[i].levels[if away > SHAPES_WITHIN { 3 } else if is_rough { 2 } else if away > FINE_WITHIN { 1 } else { 0 }]
             stage.Stage.draws(f.mesh.id, span.from, span.count, 1, .Solid)
         }
     }
