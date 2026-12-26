@@ -25,6 +25,12 @@ pub enum Act {
     Entrust { who: Who },
     Clean { spot: Spot },
     Post { spot: Spot },
+    Make { spot: Spot, craft: u64, for_who: Option<Who> },
+    Tend { item: Item },
+    Harvest { item: Item },
+    GiveThing { item: Item, to: Who, lend: bool },
+    Return { vow: Vow },
+    MendThing { item: Item, craft: u64 },
 }
 
 @derive(Copy)
@@ -87,6 +93,7 @@ pub fn World.choose(mut w: World, who: Who) -> Act {
         w.choose_company(who, mut best)
         w.choose_crafts(who, mut best)
         w.choose_places(who, mut best)
+        w.choose_making(who, mut best)
     }
     if hour >= 7 { w.choose_wishes(who, mut best) }
     best.act
@@ -95,7 +102,8 @@ pub fn World.choose(mut w: World, who: Who) -> Act {
 pub fn World.meal(mut w: World, who: Who) -> Option<Act> {
     let best = Best { act: .Stay, worth: -FULL }
     w.choose_food(who, mut best)
-    if best.act is .Eat { .. } | .Buy { .. } { .Some(best.act) } else { .None }
+    if best.act is .Eat { .. } | .Buy { .. } { return .Some(best.act) }
+    w.home_meal(who)
 }
 
 priv fn World.choose_food(mut w: World, who: Who, mut best: Best) {
@@ -104,6 +112,7 @@ priv fn World.choose_food(mut w: World, who: Who, mut best: Best) {
     for i in 0..w.things.len() {
         let thing = w.things[i]
         let item = Item { n: i }
+        if w.sorts[thing.kind.n].form != .Plain { continue }
         let relief = w.relief(who, thing.kind)
         if thing.place == (Whereabouts.Held { who }) { best.weigh(.Eat { item }, relief + 60) }
         let .Lying(spot) = thing.place else { continue }
@@ -206,11 +215,13 @@ priv fn World.choose_crafts(mut w: World, who: Who, mut best: Best) {
     for c in 0..w.souls[who.n].crafts.len() {
         let craft = w.souls[who.n].crafts[c]
         match w.recipes[craft.recipe].outcome {
-            .Mends { which, fee } => for i in 0..w.sites.len() {
-                let owner = w.sites[i].owner
-                if w.sites[i].traits[which.slot()] < 300 || !w.has(.Property) { continue }
-                let paid = owner == who || w.souls[owner.n].purse >= fee
-                if paid { best.weigh(.Mend { spot: Spot { n: i }, craft: c }, 260 + need + w.bond(who, owner).warmth / 2 - pressure(w.lack(who, .Health))) }
+            .Mends { which, fee } => if w.recipes[craft.recipe].tool.is_empty() {
+                for i in 0..w.sites.len() {
+                    let owner = w.sites[i].owner
+                    if w.sites[i].traits[which.slot()] < 300 || !w.has(.Property) { continue }
+                    let paid = owner == who || w.souls[owner.n].purse >= fee
+                    if paid { best.weigh(.Mend { spot: Spot { n: i }, craft: c }, 260 + need + w.bond(who, owner).warmth / 2 - pressure(w.lack(who, .Health))) }
+                }
             },
             .Plays { .. } => for i in 0..w.sites.len() {
                 let spot = Spot { n: i }

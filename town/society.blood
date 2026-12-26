@@ -14,6 +14,7 @@ pub fn World.pass_promises(mut w: World) {
         match vow.duty {
             .Work { spot, .. } => w.closes_shift(Vow { n: i }, spot),
             .Pay { coins } => w.pays(Vow { n: i }, coins),
+            .Return { item } => w.checks_return(Vow { n: i }, item),
             .Silence { .. } | .Marriage => {}
         }
     }
@@ -99,10 +100,11 @@ pub fn World.gossips(mut w: World, who: Who, other: Who) {
         i -= 1
         let belief = w.souls[who.n].beliefs[i]
         let .Did { who: doer, fact } = belief.claim else { continue }
-        if doer == who || doer == other || w.deeds[fact.n].to == .Some(other) && w.deeds[fact.n].verb.kindness() > 0 { continue }
         let age = ((w.now - belief.at) / HOUR).to_i64()
+        if FULL - age / 2 <= most { break }
         let worth = belief.weight - age / 2
-        if worth > most && w.knows(other, fact) is .None {
+        if worth <= most || doer == who || doer == other || w.deeds[fact.n].to == .Some(other) && w.deeds[fact.n].verb.kindness() > 0 { continue }
+        if w.knows(other, fact) is .None {
             best = .Some(belief)
             most = worth
         }
@@ -367,9 +369,7 @@ priv fn World.dies(mut w: World, who: Who) {
     for i in 0..w.sites.len() {
         if w.sites[i].owner == who && home != (Spot { n: i }) { w.sites[i].owner = next }
     }
-    for thing in mut w.things {
-        if thing.owner == who { thing.owner = next }
-    }
+    w.inherits_things(who, next, inherited)
     for right in mut w.rights {
         if right.who == who && right.spot != home { right.who = next; right.because = .Some(inherited) }
     }
@@ -437,7 +437,7 @@ priv fn World.earns_outside(mut w: World, next: Who, gone: Who) {
     let found = false
     let is_free = !w.souls[gone.n].alive
     for flow in mut w.flows {
-        if is_free && flow.target == (Target.To { who: gone }) {
+        if is_free && flow.cargo is .Coins { .. } && flow.target == (Target.To { who: gone }) {
             flow.target = .To { who: next }
             found = true
         }
@@ -462,6 +462,7 @@ pub fn World.pass_hour(mut w: World) {
     w.pass_flows()
     w.pass_growth()
     w.pass_traits()
+    w.pass_making()
     w.pass_body()
     w.pass_promises()
     w.pass_signs()

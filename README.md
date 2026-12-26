@@ -33,7 +33,7 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 ## How it is built
 
 - `town` is the core: the words, deeds, reasons, families, orders, choices, houses and paths. It knows none of the parts.
-- `parts/*` are the parts of the yard: the ramen bar, the cold, the rain, the pipes, the busker, the homes, the pharmacy, the past of the people. Each is a package that sees only `town`; the compiler does not let it import a neighbour.
+- `parts/*` are the parts of the yard: the ramen bar, the cold, the rain, the pipes, the busker, the homes, the pharmacy, the past of the people, chess under the tree, the notice board, housekeeping, home cooking, the garden, clothes and the workshop. Each is a package that sees only `town`; the compiler does not let it import a neighbour.
 - `yard` puts the parts together and checks them, `measure` measures them.
 - `lobby` is the players: who leads which family, who is inside whom, and how they agree on the pace of time.
 - `wire` is the language between players and the server, `server` is the server.

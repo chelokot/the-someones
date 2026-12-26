@@ -134,7 +134,11 @@ pub fn World.pass_flows(mut w: World) {
         let flow = w.flows[i]
         if w.hour() != flow.hour || w.day() % flow.every != 0 { continue }
         match flow.cargo {
-            .Goods { kind, count, cost } => if flow.target is .Into(spot) { w.deliver(spot, kind, count, cost) },
+            .Goods { kind, count, cost } => match flow.target {
+                .Into(spot) => w.deliver(spot, kind, count, cost),
+                .To(who) => if w.is_person(who) { w.deliver_craft(who, kind, count, cost) },
+                .Outdoors => {}
+            },
             .Coins { amount } => if flow.target is .To(who) && w.souls[who.n].alive { w.brings(who, amount) },
             .Trouble { which, chance, amount } => if w.chance(chance) { w.trouble(flow.target, which, amount) },
         }
@@ -146,6 +150,10 @@ priv fn World.deliver(mut w: World, spot: Spot, kind: Kind, count: u64, cost: i6
     if !w.is_person(owner) { return }
     if !w.sites[spot.n].dwelling {
         if w.stock(spot, kind) < count * 2 { w.delivers_batch(spot, owner, kind, count, cost) }
+        return
+    }
+    if w.sorts[kind.n].feeds[Need.Food.slot()] == 0 {
+        if w.needs_material_at(spot, kind) { w.deliver_craft(owner, kind, count, cost) }
         return
     }
     let payer = owner
@@ -166,7 +174,10 @@ priv fn World.delivers_batch(mut w: World, spot: Spot, owner: Who, kind: Kind, c
         return
     }
     w.brings(owner, -cost)
-    for _ in 0..count { let _ = w.lay(kind, owner, spot, .None, 500, 600, 0, .None) }
+    for _ in 0..count {
+        let _ = w.lay(kind, owner, spot, .None, 500, 600, 0, .None)
+        w.sorts[kind.n].arrived += 1
+    }
 }
 
 priv fn World.trouble(mut w: World, target: Target, which: Trait, amount: i64) {
@@ -185,10 +196,17 @@ priv fn World.trouble(mut w: World, target: Target, which: Trait, amount: i64) {
     }
 }
 
+/// Lays down something made for a purpose, not grown, cooked or brought.
+fn World.cuts(mut w: World, name: str, owner: Who, spot: Spot, because: Fact) -> Item {
+    let kind = w.sort(name)
+    w.sorts[kind.n].crafted += 1
+    w.lay(kind, owner, spot, .None, 0, 0, 0, .Some(because))
+}
+
 pub fn World.lay(mut w: World, kind: Kind, owner: Who, spot: Spot, maker: Option<Who>, style: i64, quality: i64, hot: i64, because: Option<Fact>) -> Item {
     let traits: [i64; 6] = [0; 6]
     traits[Trait.Hot.slot()] = hot
-    w.things.push(Thing { kind, owner, place: .Lying(spot), traits, style, quality, born: w.now, maker, says: .None, because })
+    w.things.push(Thing { kind, owner, place: .Lying(spot), traits, style, quality, growth: 0, born: w.now, maker, says: .None, because })
     Item { n: w.things.len() - 1 }
 }
 
@@ -205,6 +223,7 @@ pub fn World.uses(mut w: World, spot: Spot, kind: Kind, count: u64) {
     for thing in mut w.things {
         if left > 0 && thing.kind == kind && thing.place is .Lying(place) && place == spot {
             thing.place = .Gone
+            w.sorts[kind.n].used += 1
             left -= 1
         }
     }
@@ -222,6 +241,7 @@ pub fn World.pass_growth(mut w: World) {
         let thing = w.things[i]
         if thing.place is .Lying(spot) && w.sorts[thing.kind.n].lasts is .Some(age) && w.now >= thing.born + age {
             w.things[i].place = .Gone
+            w.sorts[thing.kind.n].spoiled += 1
             if thing.maker.is_some() {
                 let causes: Vec<Because> = []
                 because(mut causes, thing.because, .Growth)
@@ -258,10 +278,11 @@ priv fn World.clears_away(mut w: World) {
             act => act,
         }
     }
+    w.remap_making(kept)
     w.things.retain { thing => thing.place != .Gone }
 }
 
-priv fn moved(kept: Vec<u64>, item: Item) -> Item {
+fn moved(kept: Vec<u64>, item: Item) -> Item {
     for i in 0..kept.len() {
         if kept[i] == item.n { return Item { n: i } }
     }
