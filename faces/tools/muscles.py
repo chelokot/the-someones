@@ -76,7 +76,7 @@ def fields():
         "brow_down": eye((head.brow_in, [-3.0, -6.0, 1.2], 1.0), (head.brow_mid, [-1.6, -4.4, 1.0], 0.8), (head.brow_out, [-0.4, 0.4, 0], 0.7), (upper, [0, -0.9, 0], 0.7), still=brows),
         "cheek": lips((head.malar, [1.2, 4.0, 2.6], 1.0), (head.bag, [0, 3.0, 1.4], 0.6), (head.lip_corner, [0, 0.4, 0], 1.0), *held),
         "sneer": lips((head.wing, [0.9, 3.0, -0.2], 1.0), (head.lip_top, [0, 2.4, 0], 0.7), (seam_top, [0, 1.8, 0], 0.7), (seam_low, [0, 0, 0], 1.0), (head.lip_corner, [0, 0.6, 0], 0.7)),
-        "smile": lips((head.lip_corner, [7.5, 7.0, -4.5], 1.0), (head.hollow, [2.5, 3.0, 1.4], 0.6), (head.malar, [0.3, 1.2, 0.8], 0.4), (head.wing, [0.8, 0.4, 0], 0.5), *held),
+        "smile": lips((head.lip_corner, [6.6, 9.0, -4.5], 1.0), (head.hollow, [2.6, 3.8, 1.6], 0.6), (head.malar, [0.4, 1.6, 1.0], 0.4), (head.wing, [0.8, 0.4, 0], 0.5), *held),
         "frown": lips((head.lip_corner, [0.8, -6.0, -1.0], 1.0), (head.chin_side, [0, -0.8, 0], 0.4), *held),
         "jaw": jaw,
         "pucker": lips((head.lip_corner, [-9.5, 0, 3.5], 1.0), (head.lip_up_front, [0, 0.8, 4.5], 0.8), (head.lip_down_front, [0, -0.6, 4.5], 0.8), (seam_top, [0, 1.2, 3.5], 1.0), (seam_low, [0, -1.6, 3.5], 1.0)),

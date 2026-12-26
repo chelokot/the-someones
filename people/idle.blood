@@ -5,6 +5,8 @@ namespace people
 const STILL_BEFORE: f64 = 0.8
 const STRETCHES_AFTER: f64 = 25.0
 const HABIT_MOVES: f64 = 0.5
+/// What hands may do while somebody else talks.
+const HEARING: [Habit; 7] = [.ShiftWeight, .ShiftWeight, .Chin, .Hip, .Pockets, .Behind, .Hug]
 const USUAL: [Habit; 13] = [.LookAround, .ShiftWeight, .ShiftWeight, .Scratch, .Neck, .Hair, .Chin, .Nails, .Hip, .Behind, .Sleeve, .Hip, .Wrist]
 
 fn Habit.lasts(habit: Habit) -> f64 {
@@ -13,9 +15,6 @@ fn Habit.lasts(habit: Habit) -> f64 {
         .Wrist => 2.4, .Hip => 8.0, .Behind => 7.0, .Sleeve => 2.0, .Hug => 7.0, .Belly => 4.0, .Eyes => 2.4, .Yawn => 3.2, .Sigh => 2.8,
     }
 }
-
-/// The hands are off for a while and settle into a place, instead of doing something quick.
-fn Habit.is_pose(habit: Habit) -> bool { habit is .Pockets | .Straps | .Hip | .Behind | .Hug | .Chin }
 
 fn Look.habits(look: Look) -> Vec<Habit> {
     let habits: Vec<Habit> = [.LookAround, .ShiftWeight]
@@ -58,9 +57,9 @@ fn Moment.arm(moment: Moment, rest: Rest, arm: f64) -> Option<ArmPose> {
         .Sleeve => .Some(if arm == side { ArmPose { at: v3(arm * (0.02 - 0.1 * smooth(0.5, 1.4, since)), 1.12, 0.3), elbow_out: 0.3, palm: .Faces(v3(0.0, -1.0, 0.0)), fold: 0.1 } } else { ArmPose { at: v3(arm * 0.1, 1.09, 0.3), elbow_out: 0.2, palm: .Faces(v3(0.0, -1.0, 0.0)), fold: 0.3 } }),
         .Glasses if arm == side => .Some(ArmPose { at: v3(arm * 0.112, rest.eye_height - 0.04 + nudge, 0.142), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
         .Hat if arm == side => .Some(ArmPose { at: v3(arm * edge.x, edge.y + nudge, edge.z), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
-        .Scratch if arm == side => .Some(rest.hand_by_head(arm * 0.105, 0.19 + 0.008 * rub, -0.015 + 0.006 * rub, 0.5)),
-        .Neck if arm == side => .Some(rest.hand_by_head(arm * 0.045, 0.02 + 0.014 * (since * 6.0).sin(), -0.105, 0.35)),
-        .Hair if arm == side => .Some(rest.hand_by_head(arm * (0.07 + 0.05 * smooth(0.4, 1.6, since)), 0.2 - 0.05 * smooth(0.9, 1.7, since), 0.09 - 0.13 * smooth(0.4, 1.6, since), 0.25)),
+        .Scratch if arm == side => .Some(rest.hand_by_head(arm * 0.07, 0.172 + 0.008 * rub, -0.01 + 0.006 * rub, 0.5)),
+        .Neck if arm == side => .Some(rest.hand_by_head(arm * 0.035, 0.02 + 0.014 * (since * 6.0).sin(), -0.085, 0.35)),
+        .Hair if arm == side => .Some(rest.hand_by_head(arm * (0.04 + 0.035 * smooth(0.4, 1.6, since)), 0.185 - 0.05 * smooth(0.9, 1.7, since), 0.06 - 0.11 * smooth(0.4, 1.6, since), 0.25)),
         .Chin if arm == side => .Some(rest.hand_by_head(arm * 0.018, 0.004, 0.13, 0.6)),
         .Eyes if arm == side => .Some(rest.hand_by_head(arm * (0.035 + 0.01 * rub), 0.098, 0.125, 0.7)),
         .Yawn if arm == side => .Some(rest.hand_by_head(arm * 0.012, 0.035, 0.15, 0.12)),
@@ -81,7 +80,8 @@ fn Idle.new(identity: str) -> Idle {
 }
 
 /// The next small thing: often one that shows how they feel, otherwise one of anybody's or of those their clothes invite to.
-fn Idle.picks(mut idle: Idle, own: Vec<Habit>, feeling: Feeling) -> Habit {
+fn Idle.picks(mut idle: Idle, own: Vec<Habit>, feeling: Feeling, is_listening: bool) -> Habit {
+    if is_listening { return idle.dice.pick(HEARING) }
     let felt: [(f64, [Habit; 3]); 8] = [
         (feeling.tired, [.Yawn, .Stretch, .Eyes]), (feeling.cold, [.Hug, .Hug, .Neck]), (feeling.fear, [.Hug, .Nails, .LookAround]), (feeling.shame, [.Neck, .Behind, .Nails]),
         (feeling.grief, [.Eyes, .Hug, .Sigh]), (feeling.hungry, [.Belly, .Sigh, .Wrist]), (feeling.hurt, [.Belly, .Neck, .Sigh]), (feeling.anger, [.Hip, .Hug, .Wrist]),
@@ -95,7 +95,7 @@ fn Idle.picks(mut idle: Idle, own: Vec<Habit>, feeling: Feeling) -> Habit {
     if idle.dice.roll() < 0.35 { idle.dice.pick(own) } else { idle.dice.pick(USUAL) }
 }
 
-fn Idle.step(mut idle: Idle, own: Vec<Habit>, feeling: Feeling, is_at_ease: bool, dt: f64) {
+fn Idle.step(mut idle: Idle, own: Vec<Habit>, feeling: Feeling, is_at_ease: bool, is_listening: bool, dt: f64) {
     idle.still_for = if is_at_ease { idle.still_for + dt } else { 0.0 }
     if idle.moment is .Some(moment) {
         let since = moment.since + dt
@@ -110,7 +110,7 @@ fn Idle.step(mut idle: Idle, own: Vec<Habit>, feeling: Feeling, is_at_ease: bool
     }
     idle.wait -= dt
     if idle.wait > 0.0 || idle.still_for < STILL_BEFORE { return }
-    let habit = idle.picks(own, feeling)
+    let habit = idle.picks(own, feeling, is_listening)
     idle.moment = .Some(Moment { habit, side: if idle.dice.roll() < 0.35 { -1.0 } else { 1.0 }, since: 0.0 })
 }
 
