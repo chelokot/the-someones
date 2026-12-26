@@ -1,0 +1,95 @@
+namespace likeness
+
+const AROUND: u64 = 112
+const HUES_BEHIND: u64 = 24
+const VIVIDS: [f32; 6] = [0.0, 0.12, 0.25, 0.4, 0.6, 0.8]
+const BRIGHTS: u64 = 50
+const FELT: f32 = 0.0837
+
+fn Photo.cloth_frame(photo: Photo) -> Frame { photo.frame(0.35, 0.9) }
+
+fn cloths() -> Vec<Vec<(str, f32)>> { [[("cloth_vivid", 0.0), ("cloth_bright", 0.2)], [("cloth_vivid", 0.0), ("cloth_bright", 0.5)]] }
+
+/// How much of one colour most of these pixels have.
+fn usually(shot: [u8], some: Vec<u64>, k: u64) -> f32 { level([shot[i * 4 + k].to_f32() / 255.0 for i in some], 0.5).pow(2.2) + 0.0001 }
+
+/// The colour of the clothes, from how a grey cloth looks in the same light.
+fn Photo.cloth(photo: Photo, shots: Vec<Vec<u8>>) -> Vec<(str, f32)> {
+    let frame = photo.cloth_frame()
+    let (cloth, real) = (photo.part(.Clothes, frame, AROUND), photo.shot(frame, AROUND))
+    let theirs = [i for i in 0..AROUND * AROUND if cloth.data[i] > 0.8]
+    let ours: Vec<u64> = []
+    for i in 0..AROUND * AROUND {
+        let change = shots[1][i * 4].to_i64() + shots[1][i * 4 + 1].to_i64() + shots[1][i * 4 + 2].to_i64() - shots[0][i * 4].to_i64() - shots[0][i * 4 + 1].to_i64() - shots[0][i * 4 + 2].to_i64()
+        if change.abs() > 7 && shots[1][i * 4 + 3] > 229 { ours.push(i) }
+    }
+    if theirs.len() < AROUND || ours.len() < AROUND { return [] }
+    let (red, green, blue) = (FELT * usually(real, theirs, 0) / usually(shots[1], ours, 0), FELT * usually(real, theirs, 1) / usually(shots[1], ours, 1), FELT * usually(real, theirs, 2) / usually(shots[1], ours, 2))
+    let (most, least) = (red.max(green).max(blue), red.min(green).min(blue))
+    let apart = (most - least).max(0.000001)
+    let hue = if most == red { (green - blue) / apart } else if most == green { 2.0 + (blue - red) / apart } else { 4.0 + (red - green) / apart } / 6.0
+    [("cloth_hue", if hue < 0.0 { hue + 1.0 } else { hue }), ("cloth_vivid", (most - least) / most * 0.85), ("cloth_bright", ((most.max(0.011) / 0.010).ln() / (70.0f32).ln()).clamp(0.05, 0.95))]
+}
+
+/// What the film of the easel makes of a light.
+fn filmed(light: [f32; 3], contrast: f32, vivid: f32, bright: f32, faded: f32) -> [f32; 3] {
+    let mixed = [light[0] * 0.842479 + light[1] * 0.0423303 + light[2] * 0.0423757, light[0] * 0.0784336 + light[1] * 0.878469 + light[2] * 0.0784336, light[0] * 0.0792237 + light[1] * 0.0791661 + light[2] * 0.879142]
+    for k in 0..3 {
+        let v = ((mixed[k].max(0.000001).log2() + 12.47393) / 16.5).clamp(0.0, 1.0)
+        let two = v * v
+        let curved = (15.5 * two * two * two - 40.14 * two * two * v + 31.96 * two * two - 6.868 * two * v + 0.4298 * two + 0.1191 * v - 0.00232).max(0.0).pow(1.28)
+        mixed[k] = curved + (curved * curved * (3.0 - 2.0 * curved) - curved) * (contrast * 1.4 - 0.4)
+    }
+    let (grey, share) = (mixed[0] * 0.2126 + mixed[1] * 0.7152 + mixed[2] * 0.0722, 0.7 + 1.1 * vivid)
+    for k in 0..3 { mixed[k] = grey + (mixed[k] - grey) * share }
+    let made = [mixed[0] * 1.19688 - mixed[1] * 0.0528969 - mixed[2] * 0.0529716, mixed[1] * 1.1519 - mixed[0] * 0.0980209 - mixed[2] * 0.0980435, mixed[2] * 1.15107 - mixed[0] * 0.0990297 - mixed[1] * 0.0989612]
+    let dim = (2.0f32).pow((bright - 0.5).min(0.0) * 7.0 / 2.2)
+    for k in 0..3 {
+        let v = made[k].clamp(0.0, 1.0) * dim
+        made[k] = faded * 0.24 * (1.0 - v) * (1.0 - v) + v
+    }
+    made
+}
+
+fn shaded(value: f32) -> f32 { (value.pow(2.2) + 0.002).ln() }
+
+/// The colour of the wall behind the head.
+fn Photo.wall(photo: Photo, style: faces.Style, look: Vec<f32>) -> Vec<(str, f32)> {
+    let frame = photo.frame(-0.18, 0.8)
+    let (real, back, within) = (photo.cut(frame, AROUND), photo.part(.Back, frame, AROUND), photo.within(frame, AROUND))
+    let empty = [i for i in 0..AROUND * AROUND if back.data[i] > 0.9 && within.data[i] > 0.99]
+    if empty.len() < AROUND { return [] }
+    let (shades, side) = ([shaded(value) for value in real.data], look[style.place("back_side")])
+    let away = [(((i % AROUND).to_f32() + 0.5) / AROUND.to_f32() * 1.6 - 0.8 - (side - 0.5) * 1.8).hypot(-(((i / AROUND).to_f32() + 0.5) / AROUND.to_f32() * 1.4 - 0.7) - 0.15) for i in empty]
+    let light = [shades[i * 3] + shades[i * 3 + 1] + shades[i * 3 + 2] for i in 0..AROUND * AROUND]
+    empty.sort_by({ a, b => light[a].cmp(light[b]) })
+    let (goal, from, until) = ([0.0f32, 0.0, 0.0], empty.len() * 3 / 10, empty.len() * 7 / 10)
+    for i in from..until {
+        for k in 0..3 { goal[k] += shades[empty[i] * 3 + k] / (until - from).to_f32() }
+    }
+    let fall = 1.25 - 0.8 * ramp(0.0, 1.5, level(away, 0.5))
+    let taste = [look[style.place(key)] for key in ["contrast", "vivid", "sun_bright", "faded"]]
+    let (best, least) = ((0.0f32, 0.0f32, 0.0f32), std.f32.INFINITY)
+    for step in 0..HUES_BEHIND * VIVIDS.len() {
+        let (hue, vivid) = ((step / VIVIDS.len()).to_f32() / HUES_BEHIND.to_f32(), VIVIDS[step % VIVIDS.len()])
+        let pure = [hue, hue + 2.0 / 3.0, hue + 1.0 / 3.0]
+        for k in 0..3 { pure[k] = ((pure[k].fract() * 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0).pow(2.0) }
+        let whole = (pure[0] * GREY[0] + pure[1] * GREY[1] + pure[2] * GREY[2]).max(0.12)
+        for i in 0..BRIGHTS {
+            let bright = 0.02 + 0.98 * i.to_f32() / (BRIGHTS - 1).to_f32()
+            let power = 0.0015 * (900.0f32).pow(bright) * fall
+            let light = pure
+            for k in 0..3 { light[k] = (1.0 + (pure[k] / whole - 1.0) * (vivid * vivid * 0.8 + vivid * 0.2)) * power }
+            let shown = filmed(light, taste[0], taste[1], taste[2], taste[3])
+            let gap = [shaded(shown[k]) - goal[k] for k in 0..3u64]
+            let mean = (gap[0] + gap[1] + gap[2]) / 3.0
+            let cost = mean * mean
+            for k in 0..3 { cost += 5.0 / 3.0 * (gap[k] - mean) * (gap[k] - mean) }
+            if cost < least {
+                least = cost
+                best = (hue, vivid, bright)
+            }
+        }
+    }
+    [("back_hue", best.0), ("back_vivid", best.1), ("back_bright", best.2)]
+}

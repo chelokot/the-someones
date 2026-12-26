@@ -1,0 +1,242 @@
+namespace likeness
+
+const EYED: u64 = 112
+const DARK_IRISES: [f32; 4] = [0.0, 0.33, 0.67, 1.0]
+const WARM_IRISES: [f32; 3] = [0.0, 0.5, 1.0]
+const FINE_IRISES: u64 = 21
+const SHINES: [f32; 4] = [0.30, 0.42, 0.54, 0.66]
+const WHITES: [f32; 3] = [0.0, 0.5, 1.0]
+const LID_KNOTS: u64 = 9
+const LIFTS: str = "Eyelids: Upper"
+
+/// The square around those marks of the photo that rest close to a place of the head on both its sides.
+fn Photo.beside(photo: Photo, mould: faces.Mould, x: f32, wide: f32, y: f32, high: f32, half: f32) -> Frame {
+    let near: Vec<f32> = []
+    for i in 0..mould.marks.len() {
+        let at = mould.marks[i].to_u64() * 3
+        if (mould.rest[at].abs() - x).abs() < wide && (mould.rest[at + 1] - y).abs() < high { near.append_copy([photo.marks[i * 2], photo.marks[i * 2 + 1]]) }
+    }
+    let (left, _, right, _) = bounds_of(near)
+    let (across, down): (f32, f32) = (0.0, 0.0)
+    for i in 0..near.len() / 2 {
+        across += near[i * 2]
+        down += near[i * 2 + 1]
+    }
+    Frame { x: across / (near.len() / 2).to_f32(), y: down / (near.len() / 2).to_f32(), half: (right - left) * half }
+}
+
+fn Photo.eye_frame(photo: Photo, mould: faces.Mould) -> Frame { photo.beside(mould, 0.0315, 0.0150, 0.3015, 0.0085, 0.6) }
+
+fn Photo.mouth_frame(photo: Photo, mould: faces.Mould) -> Frame { photo.beside(mould, 0.0, 0.03, 0.233, 0.014, 0.55) }
+
+/// Even light, in which the eyes only have their own colour.
+fn even_light() -> Vec<(str, f32)> { [("sun_hard", 0.0), ("sun_turn", 0.5), ("sun_high", 0.6), ("sun_bright", 0.5), ("lamp", 0.0), ("faded", 0.0), ("shine", 0.1), ("shine_brow", 0.0)] }
+
+fn irises() -> Vec<Vec<(str, f32)>> {
+    let all: Vec<Vec<(str, f32)>> = []
+    for dark in DARK_IRISES {
+        for warm in WARM_IRISES {
+            let one = even_light()
+            one.push(("iris_dark", dark))
+            one.push(("iris_hue", warm))
+            all.push(move one)
+        }
+    }
+    all
+}
+
+/// How much every pixel differs between two pictures.
+fn changed(one: Sheet, other: Sheet) -> Sheet {
+    let made = blank(one.wide, one.high, 1)
+    for i in 0..one.data.len() { made.data[i / 3] += (one.data[i] - other.data[i]).abs() }
+    made
+}
+
+/// The colour of the darker part of the irises.
+fn dusk(picture: Sheet, iris: Vec<u64>) -> [f32; 3] {
+    let (order, sum) = (iris.clone(), [0.0f32, 0.0, 0.0])
+    let light = [picture.data[i * 3] + picture.data[i * 3 + 1] + picture.data[i * 3 + 2] for i in 0..EYED * EYED]
+    order.sort_by({ a, b => light[a].cmp(light[b]) })
+    let count = iris.len() * 6 / 10
+    for i in 0..count {
+        for k in 0..3 { sum[k] += picture.data[order[i] * 3 + k] / count.to_f32() }
+    }
+    sum
+}
+
+/// How dark and how warm the irises of the photo are, found between the few that were painted.
+fn Photo.irises(photo: Photo, frame: Frame, shots: Vec<Vec<u8>>) -> Vec<(str, f32)> {
+    let pictures = [sheet_of(shot, EYED, linears()) for shot in shots]
+    let (pale, deep, amber, goal) = (0u64, 9u64, 2u64, sheet_of(photo.shot(frame, EYED), EYED, linears()))
+    let (change, eye, skin) = (changed(pictures[pale], pictures[amber]), over(changed(pictures[pale], pictures[deep]), 0.02), photo.part(.Face, frame, EYED))
+    let strong = [v for v in change.data if v > 0.08]
+    if strong.is_empty() { return [] }
+    let edge = 0.4 * level(strong, 0.9)
+    let (iris, near, far) = ([i for i in 0..EYED * EYED if change.data[i] > edge], eye.spread(3), eye.spread(10))
+    let scale = [0.0f32, 0.0, 0.0]
+    for k in 0..3 {
+        let (there, mine): (f32, f32) = (0.0001, 0.0001)
+        for i in 0..EYED * EYED {
+            if near.data[i] == 0.0 && far.data[i] > 0.0 && skin.data[i] > 0.8 {
+                there += goal.data[i * 3 + k]
+                mine += pictures[pale].data[i * 3 + k]
+            }
+        }
+        scale[k] = there / mine
+    }
+    let (seen, known) = (dusk(goal, iris), Sheet { wide: WARM_IRISES.len(), high: DARK_IRISES.len(), deep: 3, data: [] })
+    for picture in pictures {
+        for one in dusk(picture, iris) { known.data.push((one + 0.01).ln()) }
+    }
+    let (best, least) = ((0.0f32, 0.0f32), std.f32.INFINITY)
+    for i in 0..FINE_IRISES * FINE_IRISES {
+        let (dark, warm) = ((i / FINE_IRISES).to_f32() / (FINE_IRISES - 1).to_f32(), (i % FINE_IRISES).to_f32() / (FINE_IRISES - 1).to_f32())
+        let gap = [known.sampled(warm * 2.0, dark * 3.0, k) - (seen[k] / scale[k] + 0.01).ln() for k in 0..3u64]
+        let mean = (gap[0] + gap[1] + gap[2]) / 3.0
+        let cost = (gap[0] - mean) * (gap[0] - mean) + (gap[1] - mean) * (gap[1] - mean) + (gap[2] - mean) * (gap[2] - mean) + 1.5 * mean * mean
+        if cost < least {
+            least = cost
+            best = (dark, warm)
+        }
+    }
+    [("iris_dark", best.0), ("iris_hue", best.1)]
+}
+
+fn shines() -> Vec<Vec<(str, f32)>> {
+    let all: Vec<Vec<(str, f32)>> = []
+    for shine in SHINES { all.push([("shine", shine), ("shine_brow", shine * 0.35)]) }
+    all
+}
+
+/// How far the shine of the skin stands out from the rest of it.
+fn shine_told(shot: [u8], skin: Vec<u64>) -> [f32; 3] {
+    let light = light_of(sheet_of(shot, EYED, [i.to_f32() / 255.0 for i in 0..256])).softened(0.8)
+    let some = [light.data[i] for i in skin]
+    let middle = level(some, 0.5)
+    [level(some, 0.9) - middle, level(some, 0.96) - middle, level(some, 0.99) - middle]
+}
+
+fn Photo.shine(photo: Photo, frame: Frame, shots: Vec<Vec<u8>>) -> Vec<(str, f32)> {
+    let face = photo.part(.Face, frame, EYED)
+    let skin = [i for i in 0..EYED * EYED if face.data[i] > 0.9 && shots[0][i * 4 + 3] > 229]
+    if skin.is_empty() { return [] }
+    let (goal, told) = (shine_told(photo.shot(frame, EYED), skin), [shine_told(shot, skin) for shot in shots])
+    let (best, least) = (0.45f32, std.f32.INFINITY)
+    for i in 0..37 {
+        let shine = 0.30 + 0.01 * i.to_f32()
+        let cost = 0.02 * (shine - 0.45) * (shine - 0.45)
+        for k in 0..3 {
+            let gap = through(SHINES, [one[k] for one in told], shine) - goal[k]
+            cost += gap * gap
+        }
+        if cost < least {
+            least = cost
+            best = shine
+        }
+    }
+    [("shine", best), ("shine_brow", best * 0.35)]
+}
+
+/// The teeth: close together or apart, and how white.
+fn bites(bite: f32) -> Vec<Vec<(str, f32)>> {
+    let all: Vec<Vec<(str, f32)>> = []
+    for apart in [0.0f32, 1.0] {
+        for white in WHITES { all.push([("teeth_apart", apart), ("teeth_low", if apart == 0.0 { (0.3 + (bite - 0.0012) / 0.012).clamp(0.15, 0.62) } else { 0.3 }), ("teeth_white", white)]) }
+    }
+    all
+}
+
+fn bitten(shot: [u8]) -> Sheet { sheet_of(shot, EYED, [i.to_f32() / 255.0 for i in 0..256]).softened(0.95).turned({ v => (v + 0.05).ln() }) }
+
+fn Photo.teeth(photo: Photo, frame: Frame, bite: f32, shots: Vec<Vec<u8>>) -> Vec<(str, f32)> {
+    let (pictures, goal) = ([bitten(shot) for shot in shots], bitten(photo.shot(frame, EYED)))
+    let mouth = over(changed(pictures[0], pictures[2]), 0.06).spread(2)
+    let inside = [i for i in 0..EYED * EYED if mouth.data[i] > 0.5]
+    if inside.is_empty() { return [] }
+    let (best, least) = ((0u64, 0.0f32), std.f32.INFINITY)
+    for i in 0..18 {
+        let (row, white) = (i / 9 * 3, (i % 9).to_f32() / 4.0)
+        let low = std.num.min(white.to_u64(), 1)
+        let (share, sum) = (white - low.to_f32(), 0.4 * (i / 9).to_f32())
+        for at in inside {
+            for k in 0..3 {
+                let gap = pictures[row + low].data[at * 3 + k] * (1.0 - share) + pictures[row + low + 1].data[at * 3 + k] * share - goal.data[at * 3 + k]
+                sum += gap * gap / (inside.len() * 3).to_f32()
+            }
+        }
+        if sum < least {
+            least = sum
+            best = (i / 9, white / 2.0)
+        }
+    }
+    let worn = bites(bite)[best.0 * 3].clone()
+    worn[2] = ("teeth_white", best.1)
+    worn
+}
+
+/// How far each eye is open at every knot along its lids.
+fn opened(mould: faces.Mould, ways: Vec<f32>) -> Vec<f32> {
+    let lids = mould.casts(mould.bent(ways, (0.0, 0.0))).lids
+    [lids[i / LID_KNOTS * 2 * LID_KNOTS + i % LID_KNOTS] - lids[(i / LID_KNOTS * 2 + 1) * LID_KNOTS + i % LID_KNOTS] for i in 0..2 * LID_KNOTS]
+}
+
+/// Narrow eyes are easily lost in the shades of a picture: opens them again as far as the marks had them open.
+fn reopened(mould: faces.Mould, ways: Vec<f32>, goal: Vec<f32>) -> Vec<f32> {
+    let (now, wanted, widest) = (opened(mould, ways), opened(mould, goal), 0.0f32)
+    for open in wanted { widest = widest.max(open) }
+    let narrow = through([0.006, 0.009], [1.0, 0.0], widest)
+    let made = ways.clone()
+    if narrow == 0.0 { return made }
+    let (lifts, slopes): (Vec<u64>, Vec<Vec<f32>>) = ([], [])
+    for i in 0..faces.PULLS {
+        if !mould.names[faces.NAMED + i].starts_with(LIFTS) { continue }
+        let way = FIRST_PULL + i
+        let other = ways.clone()
+        other[way] += 1.0
+        let open = opened(mould, other)
+        lifts.push(way)
+        slopes.push([open[k] - now[k] for k in 0..now.len()])
+    }
+    let (count, gap) = (lifts.len(), [wanted[k] - now[k] for k in 0..now.len()])
+    let (squares, change) = (Vec.filled<f32>(count * count, 0.0), [dot(slope, gap) * 1000000.0 for slope in slopes])
+    for i in 0..count {
+        for j in 0..count { squares[i * count + j] = dot(slopes[i], slopes[j]) * 1000000.0 + if i == j { 0.1 } else { 0.0 } }
+    }
+    solves(mut squares, count, count, mut change)
+    for i in 0..count { made[lifts[i]] += change[i] * narrow }
+    made
+}
+
+/// Closed eyes show fewer lashes.
+fn lashes(cast: faces.Cast) -> f32 {
+    let sum: f32 = 0.0
+    for eye in 0..2 {
+        let widest: f32 = -1.0
+        for k in 0..LID_KNOTS { widest = widest.max(cast.lids[eye * 2 * LID_KNOTS + k] - cast.lids[(eye * 2 + 1) * LID_KNOTS + k]) }
+        sum += widest / 2.0
+    }
+    through([0.002, 0.008], [0.3, 1.0], sum)
+}
+
+fn far_between(points: [f32], a: u64, b: u64) -> f32 { (points[a] - points[b]).hypot(points[a + 1] - points[b + 1]).hypot(points[a + 2] - points[b + 2]) }
+
+/// A smile folds the skin around the mouth and the eyes.
+fn creases(mould: faces.Mould, style: faces.Style, ways: Vec<f32>, look: Vec<f32>) -> Vec<(str, f32)> {
+    let calm = ways.clone()
+    for way in FIRST_ACT..FIRST_PULL { calm[way] = 0.0 }
+    let (left, right) = (0u64, 0u64)
+    for i in mould.marks {
+        let at = i.to_u64() * 3
+        if mould.rest[at].abs() < 0.03 && (mould.rest[at + 1] - 0.233).abs() < 0.014 {
+            if left == 0 || mould.rest[at] < mould.rest[left] { left = at }
+            if right == 0 || mould.rest[at] > mould.rest[right] { right = at }
+        }
+    }
+    let (after, before) = (mould.bent(ways, (0.0, 0.0)), mould.bent(calm, (0.0, 0.0)))
+    let raised = (after[left + 1] - before[left + 1] + after[right + 1] - before[right + 1]) / 2.0
+    let smile = ((far_between(after, left, right) / far_between(before, left, right) - 1.03) / 0.14).clamp(0.0, 1.0) * (raised / 0.003).clamp(0.0, 1.0).sqrt()
+    let worn: Vec<(str, f32)> = []
+    for key in ["fold_brow", "fold_frown"] { worn.push((key.clone(), (look[style.place(key)] - 0.25).max(0.0) / 0.75)) }
+    for fold in [("fold_smile", 0.75f32), ("fold_cheek", 0.55), ("fold_eyes", 0.35), ("fold_bags", 0.35)] { worn.push((fold.0.clone(), look[style.place(fold.0)].max(fold.1 * smile))) }
+    worn
+}

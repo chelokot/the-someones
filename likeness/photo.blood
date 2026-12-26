@@ -1,0 +1,210 @@
+namespace likeness
+
+const FOCAL: f32 = 2.6
+const PARTS_SIDE: u64 = 256
+const PARTS: u64 = 6
+
+/// What a pixel of the photo shows.
+@derive(Copy, Eq) enum Part { Back, Hair, Body, Face, Clothes, Other }
+
+/// A square cut out of the photo: its middle and half of its side, in pixels.
+@derive(Copy) struct Frame { x: f32, y: f32, half: f32 }
+
+/// Where the head stands before the lens: how it is turned, row by row, and where to.
+@derive(Copy) struct Pose { turn: [f32; 9], place: [f32; 3] }
+
+struct Photo {
+    wide: f32
+    high: f32
+    pixels: image.Image
+    parts: Sheet
+    parted: Frame
+    /// The marks of the face and its middle, in pixels, and how far it is from its highest mark to its lowest.
+    marks: Vec<f32>
+    x: f32
+    y: f32
+    tall: f32
+}
+
+fn Frame.at(frame: Frame, x: f32, y: f32, size: u64) -> (f32, f32) {
+    let step = 2.0 * frame.half / size.to_f32()
+    (frame.x - frame.half + x * step, frame.y - frame.half + y * step)
+}
+
+/// The square of the photo around the face, moved down by `low` and `half` as large, both counted in faces.
+fn Photo.frame(photo: Photo, low: f32, half: f32) -> Frame { Frame { x: photo.x, y: photo.y + low * photo.tall, half: half * photo.tall } }
+
+struct Tap { from: u64, shares: Vec<f32> }
+
+/// Which pixels of a line `long` pixels long make up each of the `size` pixels cut out of it.
+fn taps(middle: f32, half: f32, size: u64, long: u64) -> Vec<Tap> {
+    let step = 2.0 * half / size.to_f32()
+    let reach = step.max(1.0)
+    let made: Vec<Tap> = []
+    for i in 0..size {
+        let left = middle - half + (i.to_f32() + 0.5) * step - reach / 2.0
+        let first = left.floor()
+        let shares: Vec<f32> = []
+        while first + shares.len().to_f32() < left + reach {
+            let at = first + shares.len().to_f32()
+            shares.push(((at + 1.0).min(left + reach) - at.max(left)).max(0.0) / reach)
+        }
+        let (from, until) = (first.max(0.0).min((long - 1).to_f32()).to_u64(), (first + shares.len().to_f32()).max(1.0).min(long.to_f32()).to_u64())
+        let kept = Vec.filled<f32>(until - from, 0.0)
+        for k in 0..shares.len() { kept[(first + k.to_f32() - from.to_f32()).clamp(0.0, (kept.len() - 1).to_f32()).to_u64()] += shares[k] }
+        made.push(Tap { from, shares: move kept })
+    }
+    made
+}
+
+/// Cuts a square out of a picture whose numbers `told` tells by the row, the column and the place in the pixel.
+@inline(always)
+fn cuts(wide: u64, high: u64, deep: u64, frame: Frame, size: u64, told: (u64, u64, u64) -> f32) -> Sheet {
+    let (across, down) = (taps(frame.x, frame.half, size, wide), taps(frame.y, frame.half, size, high))
+    let made = blank(size, size, deep)
+    let line = Vec.filled<f32>(size * deep, 0.0)
+    let last = down[size - 1]
+    let row: u64 = 0
+    for y in down[0].from..last.from + last.shares.len() {
+        for x in 0..size {
+            let tap = across.get_view(x) ?? return made
+            for k in 0..deep {
+                let sum: f32 = 0.0
+                for i in 0..tap.shares.len() { sum += tap.shares[i] * told(y, tap.from + i, k) }
+                line[x * deep + k] = sum
+            }
+        }
+        while row < size && down[row].from + down[row].shares.len() <= y { row += 1 }
+        for to in row..size {
+            if down[to].from > y { break }
+            if y < down[to].from + down[to].shares.len() { adds(line, line, down[to].shares[y - down[to].from] * 0.5, mut made.data[to * size * deep..(to + 1) * size * deep]) }
+        }
+    }
+    made
+}
+
+/// A square of the photo in red, green and blue from 0 to 1.
+fn Photo.cut(photo: Photo, frame: Frame, size: u64) -> Sheet {
+    let wide = photo.pixels.w.to_u64()
+    cuts(wide, photo.pixels.h.to_u64(), 3, frame, size, { y, x, k => photo.pixels.pixels[(y * wide + x) * 4 + k].to_f32() / 255.0 })
+}
+
+/// How much a spot of the photo, counted in its pixels, belongs to a part.
+fn Photo.shows(photo: Photo, part: Part, x: f32, y: f32) -> f32 {
+    let k = match part { .Back => 0, .Hair => 1, .Body => 2, .Face => 3, .Clothes => 4, .Other => 5 }
+    let scale = PARTS_SIDE.to_f32() / (2.0 * photo.parted.half)
+    let (u, v) = ((x - photo.parted.x + photo.parted.half) * scale - 0.5, (y - photo.parted.y + photo.parted.half) * scale - 0.5)
+    let is_inside = u > -0.5 && v > -0.5 && u < PARTS_SIDE.to_f32() - 0.5 && v < PARTS_SIDE.to_f32() - 0.5
+    if is_inside { photo.parts.sampled(u, v, k) } else if part == .Back { 1.0 } else { 0.0 }
+}
+
+/// How much of every pixel of a square belongs to a part.
+fn Photo.part(photo: Photo, part: Part, frame: Frame, size: u64) -> Sheet {
+    let made = blank(size, size, 1)
+    for y in 0..size {
+        for x in 0..size {
+            let (across, down) = frame.at(x.to_f32() + 0.5, y.to_f32() + 0.5, size)
+            made.data[y * size + x] = photo.shows(part, across, down)
+        }
+    }
+    made
+}
+
+/// The square around all of the hair near the face.
+fn Photo.closely(photo: Photo) -> Frame {
+    let (left, right, top, low) = (std.f32.INFINITY, -std.f32.INFINITY, std.f32.INFINITY, -std.f32.INFINITY)
+    for y in 0..PARTS_SIDE {
+        for x in 0..PARTS_SIDE {
+            if photo.parts.data[(y * PARTS_SIDE + x) * PARTS + 1] <= 0.5 { continue }
+            let (across, down) = photo.parted.at(x.to_f32() + 0.5, y.to_f32() + 0.5, PARTS_SIDE)
+            left = left.min(across)
+            right = right.max(across)
+            top = top.min(down)
+            low = low.max(down)
+        }
+    }
+    left = left.max(photo.x - 1.1 * photo.tall)
+    top = top.max(photo.y - 1.1 * photo.tall)
+    right = right.min(photo.x + 1.1 * photo.tall)
+    low = low.min(photo.y + 0.85 * photo.tall)
+    Frame { x: (left + right) / 2.0, y: (top + low) / 2.0, half: (right - left).max(low - top) / 2.0 * 1.12 }
+}
+
+/// Where the photo itself ends inside a square: one within it and nothing beyond.
+fn Photo.within(photo: Photo, frame: Frame, size: u64) -> Sheet {
+    let made = blank(size, size, 1)
+    for y in 0..size {
+        for x in 0..size {
+            let (at, down) = frame.at(x.to_f32() + 0.5, y.to_f32() + 0.5, size)
+            made.data[y * size + x] = if at > 1.0 && down > 1.0 && at < photo.wide - 1.0 && down < photo.high - 1.0 { 1.0 } else { 0.0 }
+        }
+    }
+    made
+}
+
+/// The scores of the net as shares of one.
+fn shares_of(scores: Vec<f32>) -> Sheet {
+    let made = blank(PARTS_SIDE, PARTS_SIDE, PARTS)
+    for i in 0..PARTS_SIDE * PARTS_SIDE {
+        let (sum, most): (f32, f32) = (0.0, std.f32.NEG_INFINITY)
+        for k in 0..PARTS { most = most.max(scores[i * PARTS + k]) }
+        for k in 0..PARTS {
+            made.data[i * PARTS + k] = (scores[i * PARTS + k] - most).exp()
+            sum += made.data[i * PARTS + k]
+        }
+        for k in 0..PARTS { made.data[i * PARTS + k] /= sum }
+    }
+    made
+}
+
+fn Pose.turned(pose: Pose, v: [f32; 3]) -> [f32; 3] {
+    let t = pose.turn
+    [t[0] * v[0] + t[1] * v[1] + t[2] * v[2], t[3] * v[0] + t[4] * v[1] + t[5] * v[2], t[6] * v[0] + t[7] * v[1] + t[8] * v[2]]
+}
+
+fn Pose.turned_back(pose: Pose, v: [f32; 3]) -> [f32; 3] {
+    let t = pose.turn
+    [t[0] * v[0] + t[3] * v[1] + t[6] * v[2], t[1] * v[0] + t[4] * v[1] + t[7] * v[2], t[2] * v[0] + t[5] * v[1] + t[8] * v[2]]
+}
+
+/// Where a point of the head is seen, counted in the longest side of the photo from its middle, and how deep.
+fn Pose.sees(pose: Pose, middle: [f32; 3], x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+    let at = pose.turned([x - middle[0], y - middle[1], z - middle[2]])
+    let deep = -(at[2] + pose.place[2])
+    ((at[0] + pose.place[0]) * FOCAL / deep, -(at[1] + pose.place[1]) * FOCAL / deep, deep)
+}
+
+/// Turns further by a small `swing` around the three axes and moves on by `shift`.
+fn Pose.swung(pose: Pose, swing: [f32; 3], shift: [f32; 3]) -> Pose {
+    let angle = (swing[0] * swing[0] + swing[1] * swing[1] + swing[2] * swing[2]).sqrt()
+    let far = angle.max(0.0000001)
+    let (x, y, z) = (swing[0] / far, swing[1] / far, swing[2] / far)
+    let (sin, cos) = angle.sin_cos()
+    let rest = 1.0 - cos
+    let by = [cos + x * x * rest, x * y * rest - z * sin, x * z * rest + y * sin, y * x * rest + z * sin, cos + y * y * rest, y * z * rest - x * sin, z * x * rest - y * sin, z * y * rest + x * sin, cos + z * z * rest]
+    let turn: [f32; 9] = [0.0; 9]
+    for i in 0..9 { turn[i] = by[i / 3 * 3] * pose.turn[i % 3] + by[i / 3 * 3 + 1] * pose.turn[i % 3 + 3] + by[i / 3 * 3 + 2] * pose.turn[i % 3 + 6] }
+    Pose { turn, place: [pose.place[0] + shift[0], pose.place[1] + shift[1], pose.place[2] + shift[2]] }
+}
+
+/// The turn as one axis as long as the angle.
+fn Pose.axis(pose: Pose) -> [f32; 3] {
+    let t = pose.turn
+    let angle = ((t[0] + t[4] + t[8] - 1.0) / 2.0).clamp(-1.0, 1.0).acos()
+    let by = if angle < 0.0001 { 0.5 } else { angle / (2.0 * angle.sin()) }
+    [(t[7] - t[5]) * by, (t[2] - t[6]) * by, (t[3] - t[1]) * by]
+}
+
+/// Looks at the head the way the photo does, through a square of it. The lowest row of what is painted is the top row of the square.
+fn Photo.view(photo: Photo, pose: Pose, middle: [f32; 3], frame: Frame, size: u64) -> faces.View {
+    let longest = photo.wide.max(photo.high)
+    let (half, x, y) = (frame.half / longest, (frame.x - photo.wide / 2.0) / longest, (frame.y - photo.high / 2.0) / longest)
+    let moved = pose.turned(middle)
+    let shift = [pose.place[0] - moved[0], pose.place[1] - moved[1], pose.place[2] - moved[2]]
+    let (eye, t) = (pose.turned_back([-shift[0], -shift[1], -shift[2]]), pose.turn)
+    let lens = faces.lens(half / FOCAL, -half / FOCAL, (x / half, y / half))
+    faces.View {
+        eye: faces.spot_at(eye[0], eye[1], eye[2]), lens, pixel: 2.0 * half / FOCAL / size.to_f32(),
+        place: [t[0], t[3], t[6], 0.0, t[1], t[4], t[7], 0.0, t[2], t[5], t[8], 0.0, shift[0], shift[1], shift[2], 1.0],
+    }
+}

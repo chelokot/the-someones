@@ -1,0 +1,83 @@
+namespace likeness
+
+const DYED: u64 = 224
+const DYE_CELL: u64 = 16
+const DYE_CELLS: u64 = DYED / DYE_CELL
+const LEVELS: [f32; 5] = [0.1, 0.3, 0.5, 0.7, 0.9]
+const LEVEL_TRUST: [f32; 5] = [1.3, 1.3, 0.35, 0.08, 0.04]
+const LIGHT_TRUST: f32 = 0.45
+const TINT_TRUST: f32 = 0.70
+const DYES: [(str, f32); 7] = [("hair_dark", 0.03), ("gloss", 0.20), ("hair_depth", 0.80), ("streaks", 0.30), ("tip_light", 0.40), ("hair_red", 0.60), ("root_dark", 0.80)]
+const UNDYED: [(str, f32); 7] = [("hair_dark", 0.68), ("gloss", 0.45), ("hair_depth", 0.60), ("streaks", 0.20), ("tip_light", 0.18), ("hair_red", 0.22), ("root_dark", 0.22)]
+const BLACK: [(str, f32); 2] = [("hair_dark", 0.92), ("hair_red", 0.14)]
+
+/// How dark hair is from its shades to its shine, and how its broad light lies, cell by cell.
+struct Tresses { levels: Vec<f32>, broad: Vec<f32>, weight: Vec<f32> }
+
+fn tresses(shot: [u8], there: Vec<bool>, count: u64) -> Tresses {
+    let logs = [(light + DIM).ln() for light in linears()]
+    let (many, levels) = (Vec.filled<u64>(768, 0), Vec.filled<f32>(15, 0.0))
+    for i in 0..there.len() {
+        if there[i] {
+            for k in 0..3 { many[k * 256 + shot[i * 4 + k].to_u64()] += 1 }
+        }
+    }
+    for at in 0..5 {
+        let place = (count.to_f32() * LEVELS[at]).to_u64()
+        for k in 0..3 {
+            let (sum, value) = (many[k * 256], 0u64)
+            while sum <= place {
+                value += 1
+                sum += many[k * 256 + value]
+            }
+            levels[at * 3 + k] = logs[value]
+        }
+    }
+    let shine = levels[3] * GREY[0] + levels[4] * GREY[1] + levels[5] * GREY[2]
+    let (broad, weight) = (Vec.filled<f32>(DYE_CELLS * DYE_CELLS, 0.0), Vec.filled<f32>(DYE_CELLS * DYE_CELLS, 0.0))
+    for i in 0..there.len() {
+        if !there[i] { continue }
+        let cell = i / DYED / DYE_CELL * DYE_CELLS + i % DYED / DYE_CELL
+        broad[cell] += shine.min(logs[shot[i * 4]] * GREY[0] + logs[shot[i * 4 + 1]] * GREY[1] + logs[shot[i * 4 + 2]] * GREY[2])
+        weight[cell] += 1.0
+    }
+    let whole = (DYE_CELL * DYE_CELL).to_f32()
+    for cell in 0..broad.len() {
+        weight[cell] /= whole
+        broad[cell] /= whole * (weight[cell] + 0.02)
+    }
+    Tresses { levels, broad, weight }
+}
+
+fn Close.dyes(photo: Photo, style: faces.Style, look: Vec<f32>) -> Close {
+    let frame = photo.closely()
+    let rules = Rules.of(style, DYES, 1.0, 0.08, 0.3)
+    rules.within(style.place("hair_red"), 0.14, 1.0)
+    rules.within(style.place("gloss"), 0.0, 0.75)
+    let start = look.clone()
+    wears(style, mut start, UNDYED)
+    let black = start.clone()
+    wears(style, mut black, BLACK)
+    let shot = photo.shot(frame, DYED)
+    Close { matter: .Dye, frame, size: DYED, race: Race.starts([start, black], move rules, 3, 0.05), masks: [photo.part(.Hair, frame, DYED)], goal: [byte.to_f32() for byte in shot] }
+}
+
+fn Close.dye_gap(close: Close, shot: [u8]) -> Vec<f32> {
+    let there = [close.masks[0].data[i] > 0.8 && shot[i * 4 + 3] > 204 for i in 0..DYED * DYED]
+    let count: u64 = 0
+    for one in there {
+        if one { count += 1 }
+    }
+    if count < DYED { return Vec.filled<f32>(15 + DYE_CELLS * DYE_CELLS, 0.0) }
+    let (mine, real) = (tresses(shot, there, count), tresses([value.to_u8() for value in close.goal], there, count))
+    let gap: Vec<f32> = []
+    for at in 0..5 {
+        let away = [mine.levels[at * 3 + k] - real.levels[at * 3 + k] for k in 0..3u64]
+        let light = away[0] * GREY[0] + away[1] * GREY[1] + away[2] * GREY[2]
+        for one in [light * LIGHT_TRUST, (away[0] - light) * TINT_TRUST, (away[2] - light) * TINT_TRUST] { gap.push(one * LEVEL_TRUST[at]) }
+    }
+    let whole: f32 = 1.0
+    for share in mine.weight { whole += share }
+    for i in 0..mine.broad.len() { gap.push((mine.broad[i] - real.broad[i]) * (mine.weight[i] / whole).sqrt() * 0.4) }
+    gap
+}

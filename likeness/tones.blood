@@ -1,0 +1,126 @@
+namespace likeness
+
+const TONES: u64 = 56
+const FEW: u64 = 2
+const FIRM_TONE: f32 = 0.19
+
+/// The two halves of the face laid one over the other, each as far as it is well seen.
+fn folded(log: Sheet, sure: Sheet) -> (Sheet, Sheet) {
+    let (half, trust, middle) = (blank(HALF, CHART, 3), blank(HALF, CHART, 1), CHART / 2)
+    for y in 0..CHART {
+        for x in 0..HALF {
+            let (right, left, to) = (y * CHART + middle + x, y * CHART + middle - 1 - x, y * HALF + x)
+            let (one, two) = (sure.data[right] + 0.00001, sure.data[left] + 0.00001)
+            for k in 0..3 { half.data[to * 3 + k] = (log.data[right * 3 + k] * one + log.data[left * 3 + k] * two) / (one + two) }
+            trust.data[to] = (one + two).min(1.0)
+        }
+    }
+    (half, trust)
+}
+
+/// Takes the trust away from spots that are not skin: far less red or far brighter than the rest.
+fn believed(log: Sheet, sure: Sheet) -> Sheet {
+    let few = log.shrunk(2).softened(1.5)
+    let seen = sure.shrunk(2)
+    let (lights, reds): (Vec<f32>, Vec<f32>) = ([], [])
+    let odd = blank(few.wide, few.high, 1)
+    for i in 0..seen.data.len() {
+        if seen.data[i] > 0.5 {
+            let light = (few.data[i * 3] + few.data[i * 3 + 1] + few.data[i * 3 + 2]) / 3.0
+            lights.push(light)
+            reds.push(few.data[i * 3] - light)
+        }
+    }
+    if lights.is_empty() { return sure.clone() }
+    let (usual_light, usual_red) = (level(lights, 0.5), level(reds, 0.5))
+    for i in 0..odd.data.len() {
+        let light = (few.data[i * 3] + few.data[i * 3 + 1] + few.data[i * 3 + 2]) / 3.0
+        odd.data[i] = (ramp(0.09, 0.20, usual_red - few.data[i * 3] + light) + ramp(0.40, 0.75, light - usual_light)).min(1.0)
+    }
+    odd = odd.spread(1)
+    let kept = sure.clone()
+    for i in 0..kept.data.len() { kept.data[i] *= 1.0 - odd.data[i / CHART / 2 * odd.wide + i % CHART / 2] }
+    kept
+}
+
+/// Softens what is seen; what is not seen has no say in it.
+fn smoothed(field: Sheet, sure: Sheet, width: f32) -> Sheet {
+    let (sum, whole) = (field.times(sure).softened(width), sure.softened(width))
+    for i in 0..sum.data.len() { sum.data[i] /= whole.data[i / field.deep] + 0.00001 }
+    sum
+}
+
+fn Chart.half(chart: Chart, field: Sheet) -> Sheet {
+    let made = blank(HALF, CHART, 1)
+    for i in 0..made.data.len() { made.data[i] = field.data[i / HALF * CHART + CHART / 2 + i % HALF] }
+    made
+}
+
+/// Where the brows are: their skin is never seen.
+fn Chart.browed(chart: Chart) -> Sheet {
+    chart.along.joined(chart.across, { along, across => ramp(-0.32, -0.20, along) * ramp(1.36, 1.22, along) * ramp(-0.0115, -0.0085, across) * ramp(0.0125, 0.0095, across) })
+}
+
+/// Fills the holes from around them, narrow ones first.
+fn healed(log: Sheet, sure: Sheet) -> Sheet {
+    let (filled, trust) = (log.clone(), sure.clone())
+    for width in [3.0f32, 7.0, 20.0] {
+        let around = smoothed(filled, trust.turned({ v => v.max(0.000001) }), width)
+        for i in 0..filled.data.len() { filled.data[i] += (around.data[i] - filled.data[i]) * (1.0 - trust.data[i / 3]) }
+        trust = trust.softened(width).turned({ v => (v * 3.0).clamp(0.0, 1.0) })
+    }
+    filled
+}
+
+/// What is left of the tones without the broad change of light over the whole face: how dark every spot is and, apart from that, its tint.
+fn evened(log: Sheet, sure: Sheet, inside: Sheet) -> Sheet {
+    let trust = sure.joined(inside, { a, b => a * b + 0.001 })
+    let (grey, tint) = (blank(log.wide, log.high, 1), log.clone())
+    for i in 0..grey.data.len() {
+        grey.data[i] = (log.data[i * 3] + log.data[i * 3 + 1] + log.data[i * 3 + 2]) / 3.0
+        for k in 0..3 { tint.data[i * 3 + k] -= grey.data[i] }
+    }
+    tint = tint.softened(0.7)
+    let (broad_tint, broad) = (smoothed(tint, trust, 17.0), smoothed(grey, trust, 20.0))
+    let made = blank(log.wide, log.high, 3)
+    for i in 0..grey.data.len() {
+        let tinted = ramp(0.66, 0.42, ((i % HALF).to_f32() + 0.5) / CHART.to_f32() * 2.0 * TURN)
+        for k in 0..3 { made.data[i * 3 + k] = inside.data[i] * (grey.data[i] - broad.data[i] + (tint.data[i * 3 + k] - broad_tint.data[i * 3 + k]) * tinted) }
+    }
+    made
+}
+
+/// How much of each learnt way of colouring a face this skin shows.
+fn Chart.tones(chart: Chart, skin: Skin, tones: faces.Tones) -> Vec<f32> {
+    let (half, sure) = folded(skin.log, believed(skin.log, skin.sure))
+    let (inside, browed) = (chart.half(chart.inside), chart.half(chart.browed()))
+    let seen = sure.joined(browed, { a, b => a * (1.0 - b) })
+    let even = evened(healed(half, seen), sure, inside)
+    let usual = Sheet { wide: HALF, high: CHART, deep: 3, data: tones.usual.clone() }
+    let goal = even.joined(usual, { a, b => a - b }).shrunk(FEW)
+    let trust = seen.joined(inside, { a, b => a * b }).shrunk(FEW)
+    let long = goal.data.len()
+    let ways = Vec.with_capacity<f32>(long * TONES)
+    for way in 0..TONES {
+        let few = Vec.filled<f32>(long, 0.0)
+        for i in 0..long * FEW * FEW {
+            let (y, x, k) = (i / (HALF * 3) / FEW, i % (HALF * 3) / 3 / FEW, i % 3)
+            few[(y * goal.wide + x) * 3 + k] += tones.ways[way * long * FEW * FEW + i].to_f32() * tones.scales[way] / 127.0 / (FEW * FEW).to_f32()
+        }
+        ways.append_move(move few)
+    }
+    let share = Vec.filled<f32>(TONES, 0.0)
+    for _ in 0..4 {
+        let (miss, pull) = (goal.data.clone(), ways.clone())
+        for way in 0..TONES { adds(ways.view_of()[way * long..(way + 1) * long], ways.view_of()[way * long..(way + 1) * long], -share[way] * 0.5, mut miss) }
+        let weights = [(trust.data[i / 3] / (1.0 + (miss[i] / 0.35) * (miss[i] / 0.35))).sqrt() for i in 0..long]
+        for i in 0..pull.len() { pull[i] *= weights[i % long] }
+        let sums = Vec.filled<f32>(TONES * TONES, 0.0)
+        adds_squares(pull, long, mut sums, TONES)
+        for way in 0..TONES { sums[way * TONES + way] += FIRM_TONE }
+        let wanted = [goal.data[i] * weights[i] for i in 0..long]
+        share = [dot(pull.view_of()[way * long..(way + 1) * long], wanted) for way in 0..TONES]
+        solves(mut sums, TONES, TONES, mut share)
+    }
+    share
+}

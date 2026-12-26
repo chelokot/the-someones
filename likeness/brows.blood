@@ -1,0 +1,93 @@
+namespace likeness
+
+const BROWS: u64 = 160
+const ARCHES: [(str, f32); 8] = [("brow_high", 0.3), ("brow_thick", 0.3), ("brow_slant", 0.6), ("brow_arch", 0.4), ("brow_tail", 0.6), ("brow_start", 0.6), ("brow_end", 0.6), ("brow_peak", 1.0)]
+const ARCH_FIRM: f32 = 0.25
+const RANKS: [(f32, f32); 3] = [(0.03, 0.12), (0.12, 0.25), (0.25, 0.40)]
+
+fn Photo.brow_frame(photo: Photo) -> Frame { photo.frame(-0.16, 0.30) }
+
+/// No brows at all, and then thick ones everywhere they could be.
+fn brow_heights() -> Vec<Vec<(str, f32)>> {
+    let all: Vec<Vec<(str, f32)>> = [[("brow_dense", 0.0)]]
+    for high in [0.3f32, 0.5, 0.7] { all.push([("brow_dense", 1.0), ("brow_dark", 0.9), ("brow_thick", 0.9), ("brow_high", high)]) }
+    all
+}
+
+fn brow_extremes() -> Vec<Vec<(str, f32)>> { [[("brow_dense", 0.0)], [("brow_dense", 0.85), ("brow_dark", 0.9)]] }
+
+/// What is darker than the skin around it.
+fn arched(light: Sheet, bare: Sheet, few: Sheet, around: Sheet) -> Sheet {
+    let gap = light.shrunk(2).joined(bare, { a, b => a - b })
+    gap.joined(gap.times(few).softened(6.7).joined(around, { a, b => a / b }), { a, b => a - b }).softened(0.6)
+}
+
+/// The shape of the brows. The masks: how bright bare skin is, where brows can be, and how much of that is around.
+fn Close.arches(photo: Photo, style: faces.Style, look: Vec<f32>, shots: Vec<Vec<u8>>) -> Close {
+    let (frame, bare) = (photo.brow_frame(), lights_in(shots[0], BROWS))
+    let change = blank(BROWS, BROWS, 1)
+    for i in 1..shots.len() {
+        let full = lights_in(shots[i], BROWS)
+        for k in 0..change.data.len() { change.data[k] = change.data[k].max(bare.data[k] - full.data[k]) }
+    }
+    let few = over(change, 0.3 * level(change.data, 0.99)).softened(2.0).times(over(photo.part(.Face, frame, BROWS), 0.8)).shrunk(2)
+    let (around, small) = (few.softened(6.7).turned({ v => v + 0.001 }), bare.shrunk(2))
+    let goal = arched(lights_in(photo.shot(frame, BROWS), BROWS), small, few, around)
+    let whole: f32 = 0.0
+    for i in 0..few.data.len() { whole += goal.data[i] * goal.data[i] * few.data[i] }
+    let rules = Rules.of(style, ARCHES, ARCH_FIRM, 0.08, 0.2)
+    Close { matter: .Arches, frame, size: BROWS, race: Race.starts([look.clone()], move rules, 3, 0.05), goal: goal.data.clone(), masks: [small, few.clone(), around, few.turned({ v => (v / whole.max(0.000001)).sqrt() })] }
+}
+
+fn Close.arch_gap(close: Close, shot: [u8]) -> Vec<f32> {
+    let mine = arched(lights_in(shot, BROWS), close.masks[0], close.masks[1], close.masks[2])
+    let (both, own): (f32, f32) = (0.0, 0.000001)
+    for i in 0..mine.data.len() {
+        both += mine.data[i] * close.goal[i] * close.masks[1].data[i]
+        own += mine.data[i] * mine.data[i] * close.masks[1].data[i]
+    }
+    let scale = (both / own).clamp(0.5, 2.0)
+    [(mine.data[i] * scale - close.goal[i]) * close.masks[3].data[i] for i in 0..mine.data.len()]
+}
+
+fn washed(shot: [u8]) -> Sheet { sheet_of(shot, BROWS, linears()).softened(1.35).turned({ v => (v + DIM).ln() }) }
+
+/// How much darker than bare skin the darkest hairs of the brows are, and what colour.
+fn brow_told(shot: [u8], bare: Sheet, zone: Sheet, around: Sheet) -> Vec<f32> {
+    let darker = washed(shot).joined(bare, { a, b => a - b })
+    let (order, beside) = ([i for i in 0..BROWS * BROWS if zone.data[i] > 0.5], [i for i in 0..BROWS * BROWS if around.data[i] > 0.5])
+    let light = [darker.data[i * 3] + darker.data[i * 3 + 1] + darker.data[i * 3 + 2] for i in 0..BROWS * BROWS]
+    order.sort_by({ a, b => light[a].cmp(light[b]) })
+    let told: Vec<f32> = []
+    let calm = [if beside.is_empty() { 0.0f32 } else { level([darker.data[i * 3 + k] for i in beside], 0.5) } for k in 0..3u64]
+    for rank in RANKS {
+        let (from, until) = ((order.len().to_f32() * rank.0).to_u64(), (order.len().to_f32() * rank.1).to_u64())
+        for k in 0..3 {
+            let sum: f32 = 0.0
+            for i in from..until { sum += darker.data[order[i] * 3 + k] }
+            told.push((sum / (until - from).to_f32().max(1.0) - calm[k]) / 3.0)
+        }
+    }
+    told
+}
+
+/// The colour of the brows. The masks: bare skin, where the brows are and the skin right around them.
+fn Close.brow_dyes(photo: Photo, style: faces.Style, look: Vec<f32>, shots: Vec<Vec<u8>>) -> Close {
+    let (frame, bare, full) = (photo.brow_frame(), washed(shots[0]), washed(shots[1]))
+    let change = blank(BROWS, BROWS, 1)
+    for i in 0..change.data.len() * 3 { change.data[i / 3] += (bare.data[i] - full.data[i]) / 3.0 }
+    let hairy = over(change, 0.45 * level(change.data, 0.995))
+    let (zone, around) = (hairy.spread(2), hairy.spread(5).joined(hairy.spread(1), { a, b => a - b }))
+    let goal = brow_told(photo.shot(frame, BROWS), bare, zone, around)
+    let rules = Rules.of(style, [("brow_dark", 0.15), ("brow_dense", 0.10), ("brow_red", 0.03)], 1.0, 0.08, 0.3)
+    rules.within(style.place("brow_dense"), 0.5, 0.9)
+    rules.within(style.place("brow_red"), 0.1, 0.7)
+    let start = look.clone()
+    wears(style, mut start, [("brow_dark", 0.45), ("brow_dense", 0.70), ("brow_red", 0.5)])
+    Close { matter: .BrowDye, frame, size: BROWS, race: Race.starts([start], move rules, 3, 0.05), masks: [bare, zone, around], goal }
+}
+
+fn Close.brow_gap(close: Close, shot: [u8]) -> Vec<f32> {
+    let told = brow_told(shot, close.masks[0], close.masks[1], close.masks[2])
+    [told[i] - close.goal[i] for i in 0..told.len()]
+}

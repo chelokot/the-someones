@@ -1,0 +1,170 @@
+namespace likeness
+
+const WIDEST: f32 = 4.0
+const GREY: [f32; 3] = [0.3, 0.6, 0.1]
+
+/// A picture of numbers, `deep` of them in every pixel, the top row first.
+pub struct Sheet { pub wide: u64, pub high: u64, pub deep: u64, pub data: Vec<f32> }
+
+fn blank(wide: u64, high: u64, deep: u64) -> Sheet { Sheet { wide, high, deep, data: Vec.filled(wide * high * deep, 0.0) } }
+
+fn Sheet.row(sheet: Sheet, y: u64) -> [f32] from { sheet } { sheet.data.view_of()[y * sheet.wide * sheet.deep..(y + 1) * sheet.wide * sheet.deep] }
+
+fn Sheet.lone(sheet: Sheet, k: u64) -> Sheet { Sheet { wide: sheet.wide, high: sheet.high, deep: 1, data: [sheet.data[i * sheet.deep + k] for i in 0..sheet.wide * sheet.high] } }
+
+@inline(always)
+fn Sheet.turned(sheet: Sheet, change: f32 -> f32) -> Sheet { Sheet { wide: sheet.wide, high: sheet.high, deep: sheet.deep, data: [change(value) for value in sheet.data] } }
+
+@inline(always)
+fn Sheet.joined(sheet: Sheet, other: Sheet, change: (f32, f32) -> f32) -> Sheet {
+    Sheet { wide: sheet.wide, high: sheet.high, deep: sheet.deep, data: [change(sheet.data[i], other.data[i]) for i in 0..sheet.data.len()] }
+}
+
+/// Every number of a pixel times the one number `by` has there.
+fn Sheet.times(sheet: Sheet, by: Sheet) -> Sheet {
+    let made = sheet.clone()
+    for i in 0..by.data.len() {
+        for k in 0..sheet.deep { made.data[i * sheet.deep + k] *= by.data[i] }
+    }
+    made
+}
+
+fn Sheet.sum(sheet: Sheet) -> f32 { seeing.summed(sheet.data, 0.0, { v => v }) }
+
+fn light_of(colour: Sheet) -> Sheet {
+    let deep = colour.deep
+    Sheet { wide: colour.wide, high: colour.high, deep: 1, data: [colour.data[i * deep] * GREY[0] + colour.data[i * deep + 1] * GREY[1] + colour.data[i * deep + 2] * GREY[2] for i in 0..colour.wide * colour.high] }
+}
+
+fn mirrored(at: i64, long: u64) -> u64 {
+    let last = long.to_i64() - 1
+    if last == 0 { return 0 }
+    let place = at.abs() % (2 * last)
+    (if place <= last { place } else { 2 * last - place }).to_u64()
+}
+
+/// The weights of a bell `width` wide, from its middle outwards.
+fn bell(width: f32) -> Vec<f32> {
+    let reach = (width * WIDEST).round().max(1.0).to_u64()
+    let taps = [(-(i * i).to_f32() / (2.0 * width * width)).exp() for i in 0..reach + 1]
+    let whole = -taps[0]
+    for tap in taps { whole += 2.0 * tap }
+    [tap / whole for tap in taps]
+}
+
+@inline(always)
+fn adds(a: [f32], b: [f32], tap: f32, mut to: [f32]) {
+    let times = seeing.all(tap)
+    let at: u64 = 0
+    while at < to.len() {
+        seeing.save(seeing.blend(seeing.load(a, at) + seeing.load(b, at), times, seeing.load(to, at)), mut to, at)
+        at += 8
+    }
+}
+
+/// Softened by a bell `width` pixels wide. Beyond an edge lies its mirror image.
+fn Sheet.softened(sheet: Sheet, width: f32) -> Sheet {
+    let taps = bell(width)
+    let (reach, deep, long) = (taps.len() - 1, sheet.deep, sheet.wide * sheet.deep)
+    let made = blank(sheet.wide, sheet.high, deep)
+    let line = Vec.filled<f32>(long + 2 * reach * deep, 0.0)
+    let from = reach * deep
+    for y in 0..sheet.high {
+        std.slice.fill(mut line, 0.0)
+        adds(sheet.row(y), sheet.row(y), taps[0] * 0.5, mut line[from..from + long])
+        for i in 1..reach + 1 { adds(sheet.row(mirrored(y.to_i64() - i.to_i64(), sheet.high)), sheet.row(mirrored((y + i).to_i64(), sheet.high)), taps[i], mut line[from..from + long]) }
+        for i in 1..reach + 1 {
+            let (left, right) = (mirrored(-i.to_i64(), sheet.wide), mirrored((sheet.wide - 1 + i).to_i64(), sheet.wide))
+            for k in 0..deep {
+                line[(reach - i) * deep + k] = line[(reach + left) * deep + k]
+                line[(reach + sheet.wide - 1 + i) * deep + k] = line[(reach + right) * deep + k]
+            }
+        }
+        let whole = line.view_of()
+        adds(whole[from..from + long], whole[from..from + long], taps[0] * 0.5, mut made.data[y * long..(y + 1) * long])
+        for i in 1..reach + 1 { adds(whole[from - i * deep..from - i * deep + long], whole[from + i * deep..from + i * deep + long], taps[i], mut made.data[y * long..(y + 1) * long]) }
+    }
+    made
+}
+
+/// The largest number within `reach` pixels on every side, or the smallest one.
+fn Sheet.spread(sheet: Sheet, reach: u64, is_largest: bool = true) -> Sheet {
+    let sign: f32 = if is_largest { 1.0 } else { -1.0 }
+    let (across, made) = (sheet.turned({ v => v * sign }), sheet.turned({ v => v * sign }))
+    for y in 0..sheet.high {
+        for x in 0..sheet.wide {
+            let most = across.data[y * sheet.wide + x]
+            for i in x - std.num.min(x, reach)..std.num.min(x + reach + 1, sheet.wide) { most = most.max(sheet.data[y * sheet.wide + i] * sign) }
+            across.data[y * sheet.wide + x] = most
+        }
+    }
+    for y in 0..sheet.high {
+        for i in y - std.num.min(y, reach)..std.num.min(y + reach + 1, sheet.high) {
+            for x in 0..sheet.wide { made.data[y * sheet.wide + x] = made.data[y * sheet.wide + x].max(across.data[i * sheet.wide + x]) }
+        }
+    }
+    made.turned({ v => v * sign })
+}
+
+/// `by` times smaller, every pixel the average of those it stands for.
+fn Sheet.shrunk(sheet: Sheet, by: u64) -> Sheet {
+    let made = blank(sheet.wide / by, sheet.high / by, sheet.deep)
+    let (long, share) = (made.wide * sheet.deep, 1.0 / (by * by).to_f32())
+    for y in 0..made.high * by {
+        let (from, to) = (y * sheet.wide * sheet.deep, y / by * long)
+        for x in 0..made.wide {
+            for i in 0..by {
+                for k in 0..sheet.deep { made.data[to + x * sheet.deep + k] += sheet.data[from + (x * by + i) * sheet.deep + k] * share }
+            }
+        }
+    }
+    made
+}
+
+/// How steep a sheet is, across and down, by a brush of three pixels.
+fn Sheet.slopes(sheet: Sheet) -> (Sheet, Sheet) {
+    let (across, down) = (blank(sheet.wide, sheet.high, 1), blank(sheet.wide, sheet.high, 1))
+    for y in 0..sheet.high {
+        let (top, middle, low) = (sheet.row(mirrored(y.to_i64() - 1, sheet.high)), sheet.row(y), sheet.row(mirrored((y + 1).to_i64(), sheet.high)))
+        for x in 0..sheet.wide {
+            let (left, right) = (mirrored(x.to_i64() - 1, sheet.wide), mirrored((x + 1).to_i64(), sheet.wide))
+            across.data[y * sheet.wide + x] = top[right] - top[left] + 2.0 * (middle[right] - middle[left]) + low[right] - low[left]
+            down.data[y * sheet.wide + x] = low[left] - top[left] + 2.0 * (low[x] - top[x]) + low[right] - top[right]
+        }
+    }
+    (across, down)
+}
+
+fn Sheet.sampled(sheet: Sheet, x: f32, y: f32, k: u64) -> f32 {
+    let (across, down) = (x.max(0.0).min((sheet.wide - 1).to_f32()), y.max(0.0).min((sheet.high - 1).to_f32()))
+    let (left, top) = (across.to_u64(), down.to_u64())
+    let (right, low) = (std.num.min(left + 1, sheet.wide - 1), std.num.min(top + 1, sheet.high - 1))
+    let (u, v) = (across - left.to_f32(), down - top.to_f32())
+    let (above, below) = (top * sheet.wide, low * sheet.wide)
+    let upper = sheet.data[(above + left) * sheet.deep + k] * (1.0 - u) + sheet.data[(above + right) * sheet.deep + k] * u
+    let lower = sheet.data[(below + left) * sheet.deep + k] * (1.0 - u) + sheet.data[(below + right) * sheet.deep + k] * u
+    upper * (1.0 - v) + lower * v
+}
+
+/// The value that `share` of the others stay under.
+fn level(values: [f32], share: f32) -> f32 {
+    let order = values.to_vec()
+    std.slice.sort_f32(mut order)
+    let at = share * (order.len() - 1).to_f32()
+    let low = at.to_u64()
+    order[low] + (order[std.num.min(low + 1, order.len() - 1)] - order[low]) * (at - low.to_f32())
+}
+
+fn ramp(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).max(0.0).min(1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Follows straight lines from knot to knot.
+fn through(knots: [f32], values: [f32], x: f32) -> f32 {
+    if x <= knots[0] { return values[0] }
+    for i in 1..knots.len() {
+        if x < knots[i] { return values[i - 1] + (values[i] - values[i - 1]) * (x - knots[i - 1]) / (knots[i] - knots[i - 1]) }
+    }
+    values[knots.len() - 1]
+}

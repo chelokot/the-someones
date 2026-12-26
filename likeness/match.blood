@@ -1,0 +1,472 @@
+namespace likeness
+
+const DARKEST: f32 = 0.06
+const ROBUST: f32 = 1.2
+const HELD: f32 = 0.00002
+const LOOSE: f32 = 0.0004
+const STIR: f32 = 0.15
+const NUDGE: f32 = 0.05
+const FINE_BAND: (f32, f32, f32) = (0.7, 1.7, 0.8)
+const WIDE_BAND: (f32, f32, f32) = (0.8, 2.0, 1.2)
+const LEVEL: f32 = 1.43
+const TINT: f32 = 2.92
+const USUAL_SPREAD: f32 = 7.0
+const FIRST_TONE: u64 = SHAPES
+const FIRST_LOOK: u64 = FIRST_TONE + TONES
+const ALL: u64 = 384
+const HUES: u64 = ALL - FIRST_TONE
+const SIXTEEN: u64 = 16
+const MOST_SHOTS: u64 = 20
+const LIGHTS: [str; 8] = ["sun_turn", "sun_high", "sun_hard", "rim", "lamp", "lamp_turn", "contrast", "faded"]
+const COLOURS: [str; 4] = ["melanin", "blood", "warm", "sun_bright"]
+
+/// Bends, turns and paints a head until its picture is like the photo: every step asks how each slider would change the picture and moves all of them at once.
+struct Match {
+    frame: Frame
+    real: Sheet
+    mask: Sheet
+    /// The pixels that count, on the sheet and on the one half as large, and how much each of them does.
+    spots: Vec<u32>
+    few: Vec<u32>
+    fine: Vec<f32>
+    wide: Vec<f32>
+    level: Vec<f32>
+    tint: Vec<f32>
+    bands: u64
+    hues: u64
+    pixels: f32
+    goal: Vec<f32>
+    free: Vec<u64>
+    units: Vec<f32>
+    leash: Vec<f32>
+    drift: Vec<f32>
+    seen: Sheet
+    miss: Vec<f32>
+    cost: f32
+    tight: f32
+    steps: u64
+    phase: Phase
+    /// The pixels of the face, and what the current step has found out so far.
+    inside: Vec<u32>
+    looks: Vec<Vec<f32>> = []
+    stirs: Vec<faces.Stir> = []
+    shots: Vec<Vec<u8>> = []
+    raw: Vec<f32> = []
+    raw_hues: Vec<Vec<f32>> = []
+    rows: Vec<f32> = []
+    hue_rows: Vec<f32> = []
+    sums: Vec<f32> = []
+    pull: Vec<f32> = []
+    best: Vec<(Guess, f32)> = []
+}
+
+/// A step is made in parts, each about as long as a frame.
+@derive(Copy, Eq) enum Phase { Looks, Paints, Follows, Compares, Weighs, Leaps, LeapsFurther }
+
+fn even_up(field: Sheet) -> Sheet { field.shrunk(2) }
+
+fn band(field: Sheet, widths: (f32, f32, f32)) -> Sheet { field.softened(widths.0).joined(field.softened(widths.1), { a, b => a - b }) }
+
+/// How bright a picture is and how red and how blue apart from that, all in logarithms.
+fn split(colour: Sheet) -> (Sheet, Sheet) {
+    let light = light_of(colour).turned({ v => (v + DARKEST).ln() })
+    let tint = blank(colour.wide, colour.high, 2)
+    for i in 0..light.data.len() {
+        tint.data[i * 2] = (colour.data[i * 3] + DARKEST).ln() - light.data[i]
+        tint.data[i * 2 + 1] = (colour.data[i * 3 + 2] + DARKEST).ln() - light.data[i]
+    }
+    (light, tint)
+}
+
+/// How strong a band usually is around every pixel, so that a faint line counts where the skin is smooth.
+fn usual_of(band: Sheet, mask: Sheet, width: f32) -> Vec<f32> {
+    let strong = band.joined(mask, { v, m => v * v * m })
+    let (around, whole, usual) = (strong.softened(width), mask.softened(width), strong.sum() / mask.sum() * 0.5 + 0.00001)
+    [(around.data[i] / (whole.data[i] + 0.001) + usual).sqrt() for i in 0..mask.data.len()]
+}
+
+/// The photo wherever the painted head leaves a pixel free.
+fn laid_over(shot: Vec<u8>, real: Sheet) -> Sheet {
+    let made = blank(real.wide, real.high, 3)
+    for i in 0..real.wide * real.high {
+        let share = shot[i * 4 + 3].to_f32() / 255.0
+        for k in 0..3 { made.data[i * 3 + k] = shot[i * 4 + k].to_f32() / 255.0 * share + real.data[i * 3 + k] * (1.0 - share) }
+    }
+    made
+}
+
+fn Match.starts(style: faces.Style, photo: Photo, beard: Vec<Vec<u8>>, stiff: Vec<f32>) -> Match {
+    let frame = photo.frame(0.0, 0.62)
+    let (real, face) = (photo.cut(frame, MATCH), photo.part(.Face, frame, MATCH))
+    let hair = photo.part(.Hair, frame, MATCH).spread(1)
+    let (_, _, _, low) = bounds_of(photo.marks)
+    let end = ((low - frame.y) / frame.half * 0.5 + 0.5) * MATCH.to_f32() + 2.0
+    let mask = face.joined(hair, { f, h => (f * 1.3 - 0.15).clamp(0.0, 1.0) * (1.0 - (h * 1.5).clamp(0.0, 1.0)) })
+    for i in 0..mask.data.len() {
+        if (i / MATCH).to_f32() > end { mask.data[i] = 0.0 }
+    }
+    for shot in beard { mask = mask.joined(shares_in(shot, MATCH).softened(1.5), { m, h => m * (1.0 - 0.75 * (h * 1.5).clamp(0.0, 1.0)) }) }
+    mask = mask.softened(0.75)
+    let half = even_up(mask)
+    let spots = [i.to_u32() for i in 0..mask.data.len() if mask.data[i] > 0.05]
+    let few = [i.to_u32() for i in 0..half.data.len() if half.data[i] > 0.05]
+    let (light, _) = split(real)
+    let share = 1.0 / mask.sum().sqrt()
+    let (fine_usual, wide_usual) = (usual_of(band(light, FINE_BAND), mask, USUAL_SPREAD), usual_of(band(even_up(light), WIDE_BAND), half, USUAL_SPREAD / 2.0))
+    let free: Vec<u64> = []
+    for i in 0..style.named {
+        let knob = style.knobs.get_view(i) ?? continue
+        if knob.part == "Lines" || knob.part == "Eyebrows" || knob.key == "lashes" || LIGHTS.any({ key => key == knob.key }) || COLOURS.any({ key => key == knob.key }) { free.push(i) }
+    }
+    let (units, leash) = (Vec.filled<f32>(ALL, 1.0), Vec.filled<f32>(ALL * ALL, 0.0))
+    for i in 0..faces.WAYS { units[i] = if i >= faces.NAMED && i < FIRST_ACT { 0.25 } else { 0.35 } }
+    for i in 0..SWINGS { units[faces.WAYS + i] = if i < 3 { 0.02 } else { 0.002 } }
+    for i in 0..COLUMNS {
+        for j in 0..i + 1 { leash[i * ALL + j] = stiff[i * ROOM + j] * HELD * units[i] * units[j] }
+    }
+    for i in COLUMNS..ALL { leash[i * ALL + i] = LOOSE }
+    for i in 0..TONES { units[FIRST_TONE + i] = 0.6 }
+    for i in 0..free.len() {
+        let key = style.knobs[free[i]].key.clone()
+        units[FIRST_LOOK + i] = if key.starts_with("fold_") { 0.30 } else { 0.12 }
+        leash[(FIRST_LOOK + i) * (ALL + 1)] = LOOSE * if COLOURS.any({ one => one == key }) { 30.0 } else if LIGHTS.any({ one => one == key }) { 6.0 } else if key.starts_with("fold_") { 0.5 } else { 1.0 }
+    }
+    let made = Match {
+        frame, fine: [mask.data[i] * share * FINE_BAND.2 / fine_usual[i] for i in spots], wide: [half.data[i] * share * 2.0 * WIDE_BAND.2 / wide_usual[i] for i in few],
+        level: [half.data[i] * share * 2.0 * LEVEL for i in few], tint: [half.data[i] * share * 2.0 * TINT for i in few], bands: padded(spots.len() + few.len(), LANES), hues: padded(few.len() * 3, LANES),
+        pixels: 2.0 / share, goal: [], free, units, leash, drift: Vec.filled<f32>(ALL, 0.0), seen: real.clone(), miss: [], cost: std.f32.INFINITY, tight: 0.05, steps: 0, phase: .Looks, inside: [i.to_u32() for i in 0..mask.data.len() if mask.data[i] > 0.02], real, mask, spots, few,
+    }
+    let (light, tint) = split(made.real)
+    made.goal = made.told(light, tint)
+    made
+}
+
+/// What of a picture is compared with the photo: two bands of its brightness, then the broad light, how red it is and how blue.
+fn Match.told(match_: Match, light: Sheet, tint: Sheet) -> Vec<f32> {
+    let (fine, half) = (band(light, FINE_BAND), even_up(light))
+    let (wide, level, hue) = (band(half, WIDE_BAND), half.softened(2.0), even_up(tint))
+    let told = Vec.filled<f32>(match_.bands + match_.hues, 0.0)
+    for i in 0..match_.spots.len() { told[i] = fine.data[match_.spots[i]] * match_.fine[i] }
+    let count = match_.few.len()
+    for i in 0..count {
+        let at = match_.few[i].to_u64()
+        told[match_.spots.len() + i] = wide.data[at] * match_.wide[i]
+        told[match_.bands + i] = level.data[at] * match_.level[i]
+        told[match_.bands + count + i] = hue.data[at * 2] * match_.tint[i]
+        told[match_.bands + 2 * count + i] = hue.data[at * 2 + 1] * match_.tint[i]
+    }
+    told
+}
+
+fn Match.costs(match_: Match, miss: Vec<f32>, drift: Vec<f32>) -> f32 {
+    let (sum, scale): (f32, f32) = (0.0, match_.pixels / ROBUST)
+    for gap in miss { sum += std.f32.log1p(gap * scale * gap * scale) }
+    sum / (scale * scale) + dot(match_.leashed(drift), drift)
+}
+
+/// How hard the leash pulls back everything that has drifted.
+fn Match.leashed(match_: Match, drift: Vec<f32>) -> Vec<f32> {
+    let pull = Vec.filled<f32>(ALL, 0.0)
+    for i in 0..ALL {
+        let row = match_.leash.view_of()[i * ALL..i * ALL + i + 1]
+        pull[i] += dot(row, drift.view_of()[0..i + 1])
+        for j in 0..i { pull[j] += row[j] * drift[i] }
+    }
+    pull
+}
+
+/// Where a head stands and what it wears while it is being matched.
+struct Guess { face: faces.Features, pose: Pose, drift: Vec<f32> }
+
+fn Guess.same(guess: Guess) -> Guess { Guess { face: guess.face.clone(), pose: guess.pose, drift: guess.drift.clone() } }
+
+/// Paints a guess and tells how far its picture is from the photo.
+fn Match.judges(match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo) -> (Sheet, Vec<f32>, f32) needs { stage.Stage } {
+    easel.reshapes(mut workshop.bare.sitter, easel.mould.casts(easel.mould.bent(guess.face.ways, guess.face.gaze)))
+    easel.tints(workshop.bare.sitter, guess.face.tone)
+    let shots = workshop.bare.shots(mut easel, [guess.face.look.clone()], [], photo.view(guess.pose, workshop.middle, match_.frame, MATCH), MATCH.to_u32())
+    let seen = laid_over(shots[0], match_.real)
+    let (light, tint) = split(seen)
+    let told = match_.told(light, tint)
+    let miss = [told[i] - match_.goal[i] for i in 0..told.len()]
+    let cost = match_.costs(miss, guess.drift)
+    (move seen, move miss, cost)
+}
+
+fn Match.moves(match_: Match, guess: Guess, change: Vec<f32>) -> Guess {
+    let other = guess.same()
+    for i in 0..ALL { other.drift[i] += change[i] }
+    let by = [change[i] * match_.units[i] for i in 0..ALL]
+    for way in 0..faces.WAYS { other.face.ways[way] += by[way] }
+    let first = faces.WAYS
+    other.pose = guess.pose.swung([by[first], by[first + 1], by[first + 2]], [by[first + 3], by[first + 4], by[first + 5]])
+    for tone in 0..TONES { other.face.tone[tone] += by[FIRST_TONE + tone] }
+    for i in 0..match_.free.len() { other.face.look[match_.free[i]] = (other.face.look[match_.free[i]] + by[FIRST_LOOK + i]).clamp(0.0, 1.0) }
+    other
+}
+
+/// Does the next part of a step closer to the photo. Says whether the step is made; the guess stays as it was if no leap makes it better.
+fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, mut guess: Guess, photo: Photo) -> bool needs { stage.Stage } {
+    match match_.phase {
+        .Looks => {
+            let (seen, miss, cost) = match_.judges(mut easel, mut workshop, guess, photo)
+            match_.seen = move seen
+            match_.miss = move miss
+            match_.cost = cost
+            match_.varies(guess.face.look)
+        }
+        .Paints => {
+            let (from, view) = (match_.shots.len(), photo.view(guess.pose, workshop.middle, match_.frame, MATCH))
+            let until = std.num.min(from + MOST_SHOTS, match_.looks.len())
+            for shot in workshop.bare.shots(mut easel, match_.looks.slice(from, until), match_.stirs.slice(from, until), view, MATCH.to_u32()) { match_.shots.push(shot.clone()) }
+            if until == match_.looks.len() { match_.phase = .Follows }
+        }
+        .Follows => {
+            match_.follows(easel, workshop, guess, photo)
+            match_.phase = .Compares
+        }
+        .Compares => {
+            match_.compares()
+            match_.phase = .Weighs
+        }
+        .Weighs => {
+            match_.weighs(guess)
+            match_.phase = .Leaps
+        }
+        .Leaps => {
+            match_.leaps(mut easel, mut workshop, guess, photo, match_.tight * 0.25)
+            match_.phase = .LeapsFurther
+        }
+        .LeapsFurther => {
+            match_.leaps(mut easel, mut workshop, guess, photo, match_.tight * 2.0)
+            if match_.best.is_empty() { match_.tight *= 8.0 } else {
+                match_.tight = match_.best[0].1
+                guess = match_.best[0].0.same()
+                match_.best.clear()
+            }
+            match_.steps += 1
+            match_.varies(guess.face.look)
+            return true
+        }
+    }
+    false
+}
+
+/// Lists the looks that show how the picture follows the slopes of the skin, its colours and every free slider.
+fn Match.varies(mut match_: Match, look: Vec<f32>) {
+    match_.looks = [look.clone() for _ in 0..6 + match_.free.len()]
+    match_.stirs = [faces.Stir {} for _ in 0..6 + match_.free.len()]
+    for k in 0..3 {
+        match_.stirs[k].bend[k] = STIR
+        match_.stirs[k + 3].dye[k] = STIR
+    }
+    for i in 0..match_.free.len() { match_.looks[6 + i][match_.free[i]] += if look[match_.free[i]] < 0.6 { NUDGE } else { -NUDGE } }
+    match_.shots.clear()
+    match_.phase = .Paints
+}
+
+/// Sums up how all the sliders go together and which way they are pulled.
+fn Match.weighs(mut match_: Match, guess: Guess) {
+    let scale = match_.pixels / ROBUST
+    let trust = [1.0 / (1.0f32).hypot(gap * scale) for gap in match_.miss]
+    let wanted = [match_.miss[i] * trust[i] for i in 0..trust.len()]
+    for i in 0..match_.rows.len() { match_.rows[i] *= trust[i % match_.bands] }
+    for i in 0..match_.hue_rows.len() { match_.hue_rows[i] *= trust[match_.bands + i % match_.hues] }
+    match_.sums = Vec.filled<f32>(ALL * ALL, 0.0)
+    adds_squares(match_.rows, match_.bands, mut match_.sums, ALL)
+    adds_squares(match_.hue_rows, match_.hues, mut match_.sums[FIRST_TONE * (ALL + 1)..ALL * ALL], ALL)
+    let pull = match_.leashed(guess.drift)
+    for i in 0..ALL {
+        pull[i] = -pull[i] - dot(match_.rows.view_of()[i * match_.bands..(i + 1) * match_.bands], wanted.view_of()[0..match_.bands])
+        if i >= FIRST_TONE { pull[i] -= dot(match_.hue_rows.view_of()[(i - FIRST_TONE) * match_.hues..(i - FIRST_TONE + 1) * match_.hues], wanted.view_of()[match_.bands..wanted.len()]) }
+    }
+    match_.pull = move pull
+}
+
+/// Leaps from the guess, the shorter the tighter, and keeps where it lands if that is better than all before.
+fn Match.leaps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo, tighter: f32) needs { stage.Stage } {
+    let (rows, change) = ([match_.sums[i] + match_.leash[i] for i in 0..match_.sums.len()], match_.pull.clone())
+    for i in 0..ALL { rows[i * (ALL + 1)] += tighter * (match_.sums[i * (ALL + 1)] + 0.0001) }
+    solves(mut rows, ALL, ALL, mut change)
+    for i in 0..ALL { change[i] = change[i].clamp(-1.5, 1.5) }
+    let other = match_.moves(guess, change)
+    let (seen, miss, cost) = match_.judges(mut easel, mut workshop, other, photo)
+    if cost >= match_.cost { return }
+    match_.seen = move seen
+    match_.miss = move miss
+    match_.cost = cost
+    match_.best = [(move other, tighter.clamp(0.002, 5.0))]
+}
+
+/// How every pixel follows every slider: its brightness for all of them, its colour for those that can change it.
+fn Match.follows(mut match_: Match, easel: faces.Easel, workshop: Workshop, guess: Guess, photo: Photo) {
+    let (view, inside) = (photo.view(guess.pose, workshop.middle, match_.frame, MATCH), match_.inside.clone())
+    let (light, tint) = split(match_.seen)
+    let (changes, reds, blues): (Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>) = ([], [], [])
+    for i in 0..match_.shots.len() {
+        let by = if i < 6 { STIR } else { match_.looks[i][match_.free[i - 6]] - guess.face.look[match_.free[i - 6]] }
+        let (change, red, blue): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+        for at in inside {
+            let (pixel, share) = (at.to_u64(), match_.shots[i][at.to_u64() * 4 + 3].to_f32() / 255.0)
+            let colour = [match_.shots[i][pixel * 4 + k].to_f32() / 255.0 * share + match_.real.data[pixel * 3 + k] * (1.0 - share) for k in 0..3u64]
+            let bright = (colour[0] * GREY[0] + colour[1] * GREY[1] + colour[2] * GREY[2] + DARKEST).ln()
+            change.push((bright - light.data[pixel]) / by)
+            red.push(((colour[0] + DARKEST).ln() - bright - tint.data[pixel * 2]) / by)
+            blue.push(((colour[2] + DARKEST).ln() - bright - tint.data[pixel * 2 + 1]) / by)
+        }
+        changes.push(move change)
+        reds.push(move red)
+        blues.push(move blue)
+    }
+    let long = inside.len()
+    let raw = Vec.filled<f32>(ALL * long, 0.0)
+    let raw_hues: Vec<Vec<f32>> = [Vec.filled<f32>(HUES * long, 0.0), Vec.filled<f32>(HUES * long, 0.0)]
+    let points = easel.mould.bent(guess.face.ways, guess.face.gaze)
+    let (follows, places) = match_.grounds(workshop, easel.mould.rest, points, view, inside, light, changes)
+    workshop.bends.follows(points, guess.pose, workshop.middle, follows, mut raw, long)
+    for i in 0..long {
+        let toned = toned_at(easel.tones, places[i])
+        for tone in 0..TONES {
+            for k in 0..3 {
+                raw[(FIRST_TONE + tone) * long + i] += toned[tone * 3 + k] * changes[3 + k][i]
+                raw_hues[0][tone * long + i] += toned[tone * 3 + k] * reds[3 + k][i]
+                raw_hues[1][tone * long + i] += toned[tone * 3 + k] * blues[3 + k][i]
+            }
+        }
+        for slider in 0..match_.free.len() {
+            raw[(FIRST_LOOK + slider) * long + i] = changes[6 + slider][i]
+            raw_hues[0][(TONES + slider) * long + i] = reds[6 + slider][i]
+            raw_hues[1][(TONES + slider) * long + i] = blues[6 + slider][i]
+        }
+    }
+    match_.raw = move raw
+    match_.raw_hues = move raw_hues
+}
+
+/// Turns changes at single pixels into changes of what is compared, sixteen sliders at a time.
+fn Match.compares(mut match_: Match) {
+    let count = match_.few.len()
+    let (bands, hues) = (Vec.filled<f32>(ALL * match_.bands, 0.0), Vec.filled<f32>(HUES * match_.hues, 0.0))
+    for block in 0..ALL / SIXTEEN {
+        let first = block * SIXTEEN
+        let field = spread_out(match_.raw, first, match_.inside)
+        let (fine, half) = (band(field, FINE_BAND), even_up(field))
+        let wide = band(half, WIDE_BAND)
+        for k in 0..SIXTEEN {
+            let (row, unit) = ((first + k) * match_.bands, match_.units[first + k])
+            for i in 0..match_.spots.len() { bands[row + i] = fine.data[match_.spots[i].to_u64() * SIXTEEN + k] * match_.fine[i] * unit }
+            for i in 0..count { bands[row + match_.spots.len() + i] = wide.data[match_.few[i].to_u64() * SIXTEEN + k] * match_.wide[i] * unit }
+        }
+        if first < FIRST_TONE { continue }
+        let level = half.softened(2.0)
+        let (red, blue) = (even_up(spread_out(match_.raw_hues[0], first - FIRST_TONE, match_.inside)), even_up(spread_out(match_.raw_hues[1], first - FIRST_TONE, match_.inside)))
+        for k in 0..SIXTEEN {
+            let (row, unit) = ((first - FIRST_TONE + k) * match_.hues, match_.units[first + k])
+            for i in 0..count {
+                let at = match_.few[i].to_u64() * SIXTEEN + k
+                hues[row + i] = level.data[at] * match_.level[i] * unit
+                hues[row + count + i] = red.data[at] * match_.tint[i] * unit
+                hues[row + 2 * count + i] = blue.data[at] * match_.tint[i] * unit
+            }
+        }
+    }
+    match_.rows = move bands
+    match_.hue_rows = move hues
+}
+
+/// Sixteen rows of numbers known inside the face as one picture.
+fn spread_out(rows: Vec<f32>, first: u64, inside: Vec<u32>) -> Sheet {
+    let field = blank(MATCH, MATCH, SIXTEEN)
+    for k in 0..SIXTEEN {
+        let row = rows.view_of()[(first + k) * inside.len()..(first + k + 1) * inside.len()]
+        for i in 0..row.len() { field.data[inside[i].to_u64() * SIXTEEN + k] = row[i] }
+    }
+    field
+}
+
+/// Finds the piece of skin behind every pixel: how the pixel follows its corners, and where it lies on the rolled out skin.
+fn Match.grounds(match_: Match, workshop: Workshop, calm: [f32], points: [f32], view: faces.View, inside: Vec<u32>, light: Sheet, changes: Vec<Vec<f32>>) -> (Vec<Follow>, Vec<(f32, f32)>) {
+    let (clip, size) = (faces.times(view.lens, view.place), MATCH.to_f32())
+    let spots = Vec.with_capacity<f32>(points.len())
+    for i in 0..points.len() / 3 {
+        let (x, y, z) = (points[i * 3], points[i * 3 + 1], points[i * 3 + 2])
+        let far = clip[3] * x + clip[7] * y + clip[11] * z + clip[15]
+        spots.append_copy([((clip[0] * x + clip[4] * y + clip[8] * z + clip[12]) / far * 0.5 + 0.5) * size, ((clip[1] * x + clip[5] * y + clip[9] * z + clip[13]) / far * 0.5 + 0.5) * size, 1.0 / far])
+    }
+    let ground = lays(spots, workshop.faces_.clone(), MATCH, MATCH)
+    let slope = workshop.bends.slopes(points)
+    let (soft, real) = (light.softened(0.5), split(match_.real).0.softened(0.5))
+    let (follows, places): (Vec<Follow>, Vec<(f32, f32)>) = ([], [])
+    for i in 0..inside.len() {
+        let at = inside[i].to_u64()
+        let (x, y) = (at % MATCH, at / MATCH)
+        let nearest = at
+        for down in y - std.num.min(y, 1)..std.num.min(y + 2, MATCH) {
+            for across in x - std.num.min(x, 1)..std.num.min(x + 2, MATCH) {
+                if ground.near[down * MATCH + across] > ground.near[nearest] { nearest = down * MATCH + across }
+            }
+        }
+        if ground.near[nearest] - ground.near[at] < CLOSER { nearest = at }
+        let follow = Follow { corners: [0, 0, 0], moves: [0.0; 9], leans: [0.0; 9] }
+        let place = (0.0f32, 0.0f32)
+        if ground.faces[nearest] != NOBODY {
+            let (corners, _) = ground.told(nearest)
+            let known = [workshop.bends.where[corner] for corner in corners]
+            let (left, right) = (x - std.num.min(x, 1), std.num.min(x + 1, MATCH - 1))
+            let (top, low) = (y - std.num.min(y, 1), std.num.min(y + 1, MATCH - 1))
+            let across = 0.25 * (soft.data[y * MATCH + right] - soft.data[y * MATCH + left] + real.data[y * MATCH + right] - real.data[y * MATCH + left])
+            let down = 0.25 * (soft.data[low * MATCH + x] - soft.data[top * MATCH + x] + real.data[low * MATCH + x] - real.data[top * MATCH + x])
+            let shares = shares_at(spots, corners, x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let rest = [0.0f32, 0.0, 0.0]
+            for c in 0..3 {
+                let (from, near) = (corners[c] * 3, spots[corners[c] * 3 + 2])
+                let (u, v) = (spots[from] / size * 2.0 - 1.0, spots[from + 1] / size * 2.0 - 1.0)
+                let by = -shares[c] * near * 0.5 * size
+                for k in 0..3 {
+                    follow.moves[c * 3 + k] = by * (across * (clip[k * 4] - clip[k * 4 + 3] * u) + down * (clip[k * 4 + 1] - clip[k * 4 + 3] * v))
+                    rest[k] += shares[c] * calm[from + k]
+                }
+                if known[c] == HIDDEN { continue }
+                follow.corners[c] = known[c]
+                let (own, push) = (known[c].to_u64(), [changes[0][i], changes[1][i], changes[2][i]])
+                let normal = [slope.total[own * 3], slope.total[own * 3 + 1], slope.total[own * 3 + 2]]
+                let along = push[0] * normal[0] + push[1] * normal[1] + push[2] * normal[2]
+                for k in 0..3 { follow.leans[c * 3 + k] = shares[c] * (push[k] - normal[k] * along) / slope.size[own] }
+            }
+            if known[0] == HIDDEN || known[1] == HIDDEN || known[2] == HIDDEN { follow = Follow { corners: [0, 0, 0], moves: [0.0; 9], leans: [0.0; 9] } }
+            place = ((rest[0].atan2(rest[2] - AXIS)).abs() / TURN * CHART.to_f32() / 2.0 - 0.5, (rest[1] - LOW) / (HIGH - LOW) * CHART.to_f32() - 0.5)
+        }
+        follows.push(follow)
+        places.push(place)
+    }
+    (move follows, move places)
+}
+
+/// How much of each corner of a triangle belongs to a spot, even to one a little beside it.
+fn shares_at(spots: Vec<f32>, corners: [u64; 3], x: f32, y: f32) -> [f32; 3] {
+    let (a, b, c) = (corners[0] * 3, corners[1] * 3, corners[2] * 3)
+    let (ax, ay, bx, by, cx, cy) = (spots[a] - x, spots[a + 1] - y, spots[b] - x, spots[b + 1] - y, spots[c] - x, spots[c + 1] - y)
+    let whole = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    let safe = if whole.abs() < 0.000001 { 0.000001 } else { whole }
+    let raw = [((bx * cy - by * cx) / safe).clamp(-0.5, LONGEST_SHARE) * spots[a + 2], ((cx * ay - cy * ax) / safe).clamp(-0.5, LONGEST_SHARE) * spots[b + 2], ((ax * by - ay * bx) / safe).clamp(-0.5, LONGEST_SHARE) * spots[c + 2]]
+    let sum = raw[0] + raw[1] + raw[2]
+    [raw[0] / sum, raw[1] / sum, raw[2] / sum]
+}
+
+/// All the learnt ways of colouring at one spot of the rolled out skin, red, green and blue of each.
+fn toned_at(tones: faces.Tones, place: (f32, f32)) -> Vec<f32> {
+    let (x, y) = (place.0.clamp(0.0, (HALF - 1).to_f32()), place.1.clamp(0.0, (CHART - 1).to_f32()))
+    let (left, low) = (x.to_u64(), y.to_u64())
+    let (right, high) = (std.num.min(left + 1, HALF - 1), std.num.min(low + 1, CHART - 1))
+    let (u, v) = (x - left.to_f32(), y - low.to_f32())
+    let four = [((low * HALF + left) * 3, (1.0 - u) * (1.0 - v)), ((low * HALF + right) * 3, u * (1.0 - v)), ((high * HALF + left) * 3, (1.0 - u) * v), ((high * HALF + right) * 3, u * v)]
+    let made = Vec.filled<f32>(TONES * 3, 0.0)
+    for tone in 0..TONES {
+        let (from, scale) = (tone * HALF * CHART * 3, tones.scales[tone] / 127.0)
+        for i in 0..4 {
+            let (at, share) = four[i]
+            for k in 0..3 { made[tone * 3 + k] += tones.ways[from + at + k].to_f32() * share * scale }
+        }
+    }
+    made
+}

@@ -1,0 +1,308 @@
+namespace likeness
+
+const NET_MILLIONS: u64 = 400
+const MARKS_SIDE: u64 = 448
+const FEWEST_PIXELS: u64 = 24
+const WORST_MISS: f32 = 0.02
+const MATCHES: u64 = 4
+/// How the race of the haircuts goes on: how many are kept, how many steps they make, and whether their combing and every place of the head may change.
+const ROUNDS: [(u64, u64, bool, bool); 4] = [(16, 1, false, false), (6, 2, true, false), (2, 2, true, false), (1, 2, true, true)]
+const LEAST_GAP: f32 = 0.0025
+const BEARDS_KEPT: u64 = 2
+const LONGER: f32 = 0.12
+
+@derive(Copy, Eq, Show) pub enum State { Busy, Done, Faceless }
+
+@derive(Copy, Eq) enum Task { Finds, Looks, LooksCloser, Fits, Parts, Lifts, Tones, Guesses, Furs, Matches, Aims, Combs, Around, Dyes, Beard, Beards, Mouth, Shine, Irises, Brows, Arches, BrowDyes, Ends }
+
+/// Somebody's face taking the shape of a photo, a little with every step. Only sliders come out of it, never a pixel of the photo.
+pub struct Likeness {
+    pub face: faces.Features
+    /// What it is doing now, in a word or two.
+    pub busy: str
+    pub state: State
+    photo: Photo
+    task: Task
+    runs: Vec<seeing.Run>
+    frame: Frame
+    shape: Shape
+    skins: Vec<Skin>
+    /// The look the workshop paints with: short hair until the hair of the photo is found.
+    look: Vec<f32>
+    /// What the net of the beards has told, nothing for a shaven chin.
+    beard: Vec<f32>
+    matches: Vec<Match>
+    drift: Vec<f32>
+    strands: Vec<Strands>
+    races: Vec<Race>
+    rounds: u64
+    closer: Vec<Close>
+}
+
+pub fn Likeness.starts(easel: faces.Easel, move photo: image.Image) -> Likeness {
+    let (wide, high) = (photo.w.to_f32(), photo.h.to_f32())
+    let whole = Frame { x: wide / 2.0, y: high / 2.0, half: wide.max(high) / 2.0 }
+    Likeness {
+        face: faces.Features.usual(easel), busy: "Looking for a face", state: .Busy, task: .Finds, runs: [], frame: whole, shape: Shape {}, skins: [], look: easel.style.usual(), beard: [],
+        matches: [], drift: Vec.filled<f32>(ALL, 0.0), strands: [], races: [], rounds: 0, closer: [],
+        photo: Photo { wide, high, pixels: move photo, parts: blank(PARTS_SIDE, PARTS_SIDE, PARTS), parted: whole, marks: [], x: whole.x, y: whole.y, tall: whole.half },
+    }
+}
+
+/// Where the head stands before the lens of the photo: how it is turned, as one axis as long as the angle, and where to.
+pub fn Likeness.stands(likeness: Likeness) -> ([f32; 3], [f32; 3]) { (likeness.shape.pose.axis(), likeness.shape.pose.place) }
+
+/// Lets a net look at the current frame, some rows of it at a time. Says whether it has seen all.
+fn Likeness.looks(mut likeness: Likeness, net: seeing.Net, size: u64, brightness: f32) -> bool {
+    if likeness.runs.is_empty() {
+        let picture = likeness.photo.cut(likeness.frame, size).turned({ v => v * brightness })
+        likeness.runs.push(net.starts(move picture.data))
+    }
+    likeness.runs[0].steps(net, NET_MILLIONS)
+}
+
+fn Likeness.turns(mut likeness: Likeness, task: Task, busy: str) {
+    likeness.task = task
+    likeness.busy = busy.clone()
+    likeness.runs.clear()
+}
+
+/// Does a slice of the work, about as much as fits into a frame.
+pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) -> State needs { stage.Stage } {
+    let middle = workshop.middle
+    match likeness.task {
+        .Finds => {
+            if likeness.looks(workshop.nets.parts, PARTS_SIDE, 1.0) { likeness.finds() }
+        }
+        .Looks | .LooksCloser => {
+            if likeness.looks(workshop.nets.marks, MARKS_SIDE, 255.0) { likeness.takes_marks(easel.mould) }
+        }
+        .Fits => likeness.fits(easel.mould)
+        .Parts => {
+            if likeness.looks(workshop.nets.parts, PARTS_SIDE, 1.0) {
+                likeness.photo.parts = shares_of(likeness.runs[0].found("Identity") ?? [])
+                likeness.photo.parted = likeness.frame
+                likeness.turns(.Lifts, "The colours of the skin")
+            }
+        }
+        .Lifts => {
+            likeness.face.gaze = likeness.photo.gaze(easel.mould, likeness.face.ways, likeness.shape.pose, middle)
+            likeness.settles(easel, mut workshop.bare)
+            let skin = workshop.chart.lifts(likeness.photo, workshop.bare.sitter.cast, likeness.shape.pose, middle, workshop.faces_)
+            likeness.skins = [move skin]
+            likeness.turns(.Tones, "The colours of the skin")
+        }
+        .Tones => {
+            likeness.face.tone = workshop.chart.tones(likeness.skins[0], easel.tones)
+            easel.tints(workshop.bare.sitter, likeness.face.tone)
+            likeness.turns(.Guesses, "The light")
+        }
+        .Guesses => {
+            likeness.look = guesses(mut easel, mut workshop, likeness.photo, likeness.shape.pose, likeness.skins[0].daylight)
+            likeness.turns(.Furs, "The light")
+        }
+        .Furs => {
+            likeness.furs(mut easel, mut workshop)
+            likeness.turns(.Matches, "The face")
+        }
+        .Matches => {
+            let guess = Guess { face: faces.Features { ways: likeness.face.ways.clone(), gaze: likeness.face.gaze, look: likeness.look.clone(), tone: likeness.face.tone.clone() }, pose: likeness.shape.pose, drift: likeness.drift.clone() }
+            if !likeness.matches[0].steps(mut easel, mut workshop, mut guess, likeness.photo) { return .Busy }
+            likeness.shape.pose = guess.pose
+            likeness.drift = guess.drift.clone()
+            likeness.look = guess.face.look.clone()
+            likeness.face = guess.face.clone()
+            if likeness.matches[0].steps == MATCHES { likeness.turns(.Aims, "The hair") }
+        }
+        .Aims => {
+            likeness.face.ways = reopened(easel.mould, likeness.face.ways, likeness.shape.ways)
+            likeness.settles(easel, mut workshop.bare)
+            likeness.settles(easel, mut workshop.drafts)
+            likeness.settles(easel, mut workshop.full)
+            let line = likeness.photo.hairline(easel.mould, workshop.drafts.sitter.cast, likeness.shape.pose, middle)
+            likeness.strands.push(Strands.aims(likeness.photo))
+            likeness.races.push(Race.starts(cuts_of(easel.style, likeness.look, line), hair_rules(easel.style, false, false), 0, 0.1))
+            likeness.turns(.Combs, "The hair")
+        }
+        .Combs => likeness.combs(mut easel, mut workshop)
+        .Around => {
+            let shots = likeness.glances(mut easel, mut workshop.bare, middle, cloths(), likeness.photo.cloth_frame(), AROUND)
+            wears(easel.style, mut likeness.look, likeness.photo.cloth(shots))
+            wears(easel.style, mut likeness.look, likeness.photo.wall(easel.style, likeness.look))
+            likeness.closer = [Close.dyes(likeness.photo, easel.style, likeness.look)]
+            likeness.turns(.Dyes, "The colour of the hair")
+        }
+        .Dyes => {
+            if likeness.closes(mut easel, mut workshop.full, middle, .Hair) {
+                easel.style.wears(easel.style.beards[0], mut likeness.look)
+                if likeness.beard.is_empty() { likeness.turns(.Mouth, "The mouth") } else { likeness.turns(.Beard, "The beard") }
+            }
+        }
+        .Beard => {
+            let shots = likeness.glances(mut easel, mut workshop.bare, middle, [[]], likeness.photo.chin_frame(), BEARDS)
+            likeness.closer = [Close.beards(likeness.photo, easel.style, likeness.look, likeness.beard, shots[0])]
+            likeness.turns(.Beards, "The beard")
+        }
+        .Beards => {
+            if likeness.closes(mut easel, mut workshop.bare, middle, .Beard) {
+                if likeness.closer[0].race.rivals.len() > BEARDS_KEPT { likeness.closer[0].race.goes_on(BEARDS_KEPT, Rules.of(easel.style, GROWN, 1.0, 0.08, 0.3), 3) } else {
+                    for key in ["beard_long", "beard_lip_long"] { likeness.look[easel.style.place(key)] = (likeness.look[easel.style.place(key)] + LONGER).min(1.0) }
+                    likeness.turns(.Mouth, "The mouth")
+                }
+            }
+        }
+        .Mouth => {
+            let (gap, bite, lash) = (workshop.bare.sitter.cast.gap, workshop.bare.sitter.cast.bite, lashes(workshop.bare.sitter.cast))
+            if gap > LEAST_GAP {
+                let frame = likeness.photo.mouth_frame(easel.mould)
+                let shots = likeness.glances(mut easel, mut workshop.bare, middle, bites(bite), frame, EYED)
+                wears(easel.style, mut likeness.look, likeness.photo.teeth(frame, bite, shots))
+            }
+            wears(easel.style, mut likeness.look, creases(easel.mould, easel.style, likeness.face.ways, likeness.look))
+            likeness.look[easel.style.place("lashes")] *= lash
+            likeness.turns(.Shine, "The shine of the skin")
+        }
+        .Shine => {
+            let frame = likeness.photo.frame(0.0, 0.6)
+            let shots = likeness.glances(mut easel, mut workshop.bare, middle, shines(), frame, EYED)
+            wears(easel.style, mut likeness.look, likeness.photo.shine(frame, shots))
+            likeness.turns(.Irises, "The eyes")
+        }
+        .Irises => {
+            let frame = likeness.photo.eye_frame(easel.mould)
+            let shots = likeness.glances(mut easel, mut workshop.bare, middle, irises(), frame, EYED)
+            wears(easel.style, mut likeness.look, likeness.photo.irises(frame, shots))
+            likeness.turns(.Brows, "The brows")
+        }
+        .Brows => {
+            let shots = likeness.glances(mut easel, mut workshop.bare, middle, brow_heights(), likeness.photo.brow_frame(), BROWS)
+            likeness.closer = [Close.arches(likeness.photo, easel.style, likeness.look, shots)]
+            likeness.turns(.Arches, "The brows")
+        }
+        .Arches => {
+            if likeness.closes(mut easel, mut workshop.bare, middle, .All) {
+                let shots = likeness.glances(mut easel, mut workshop.bare, middle, brow_extremes(), likeness.photo.brow_frame(), BROWS)
+                likeness.closer = [Close.brow_dyes(likeness.photo, easel.style, likeness.look, shots)]
+                likeness.turns(.BrowDyes, "The brows")
+            }
+        }
+        .BrowDyes => {
+            if likeness.closes(mut easel, mut workshop.bare, middle, .All) { likeness.turns(.Ends, "Done") }
+        }
+        .Ends => { likeness.state = .Done }
+    }
+    likeness.shows(easel.style)
+    likeness.state
+}
+
+/// What there is to be seen so far. The hair stays the usual one until the race has a leader.
+fn Likeness.shows(mut likeness: Likeness, style: faces.Style) {
+    likeness.face.look = likeness.look.clone()
+    if likeness.rounds == 0 { style.wears(faces.Preset { name: "", values: [] }, mut likeness.face.look) }
+}
+
+/// Sees whether there is a beard, and gives the head a short one so that the skin under it is not taken for dirt.
+fn Likeness.furs(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) needs { stage.Stage } {
+    let axis = likeness.shape.pose.axis()
+    let run = workshop.nets.beard.starts_with([likeness.photo.chin(), [axis[0], axis[1], axis[2], 0.0, 0.0, 0.0]])
+    while !run.steps(workshop.nets.beard, NET_MILLIONS) {}
+    let told = run.found("told") ?? []
+    let shots: Vec<Vec<u8>> = []
+    if has_beard(told, likeness.photo.fur(easel.mould, workshop.bare.sitter.cast.points, likeness.shape.pose, workshop.middle)) {
+        likeness.beard = move told
+        for beard in easel.style.beards {
+            if beard.name == "Short beard" { easel.style.wears(beard, mut likeness.look) }
+        }
+        shots = likeness.glances(mut easel, mut workshop.bare, workshop.middle, [[]], likeness.photo.frame(0.0, 0.62), MATCH, .Beard)
+    }
+    likeness.matches.push(Match.starts(easel.style, likeness.photo, shots, likeness.shape.stiff))
+}
+
+/// Sketches the next haircuts of the race. After every round the best of them goes on the head.
+fn Likeness.combs(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) needs { stage.Stage } {
+    let view = likeness.photo.view(likeness.shape.pose, workshop.middle, likeness.strands[0].frame, SKETCH)
+    let sketches = workshop.drafts.sketches(mut easel, likeness.races[0].asks(SKETCHES), view, SKETCH.to_u32())
+    likeness.races[0].hears([likeness.strands[0].gap(sketch) for sketch in sketches])
+    if !likeness.races[0].is_over() { return }
+    likeness.look = likeness.races[0].rivals[0].look.clone()
+    if likeness.rounds == ROUNDS.len() {
+        flattens(easel.style, mut likeness.look, likeness.photo.evenness())
+        likeness.turns(.Around, "The clothes")
+        return
+    }
+    let (kept, steps, has_combs, has_places) = ROUNDS[likeness.rounds]
+    likeness.races[0].goes_on(kept, hair_rules(easel.style, has_combs, has_places), steps)
+    likeness.rounds += 1
+}
+
+/// Bends a head in the workshop the way the face is bent now.
+fn Likeness.settles(likeness: Likeness, easel: faces.Easel, mut bench: faces.Bench) needs { stage.Stage } {
+    easel.reshapes(mut bench.sitter, easel.mould.casts(easel.mould.bent(likeness.face.ways, likeness.face.gaze)))
+    easel.tints(bench.sitter, likeness.face.tone)
+}
+
+fn bounds_of(points: Vec<f32>) -> (f32, f32, f32, f32) {
+    let bounds = (points[0], points[1], points[0], points[1])
+    for i in 0..points.len() / 2 {
+        let (x, y) = (points[i * 2], points[i * 2 + 1])
+        bounds = (bounds.0.min(x), bounds.1.min(y), bounds.2.max(x), bounds.3.max(y))
+    }
+    bounds
+}
+
+/// Looks at the square around everything in the photo that seems to be a face.
+fn Likeness.finds(mut likeness: Likeness) {
+    let parts = shares_of(likeness.runs[0].found("Identity") ?? [])
+    let (across, down): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..PARTS_SIDE * PARTS_SIDE {
+        if parts.data[i * PARTS + 3] > 0.5 {
+            across.push((i % PARTS_SIDE).to_f32() + 0.5)
+            down.push((i / PARTS_SIDE).to_f32() + 0.5)
+        }
+    }
+    if across.len() < FEWEST_PIXELS {
+        likeness.state = .Faceless
+        return
+    }
+    let (left, right, top, low) = (level(across, 0.02), level(across, 0.98), level(down, 0.02), level(down, 0.98))
+    let (x, y) = likeness.frame.at((left + right) / 2.0, (top + low) / 2.0, PARTS_SIDE)
+    likeness.frame = Frame { x, y, half: (right - left).max(low - top) * likeness.frame.half / PARTS_SIDE.to_f32() * 1.5 }
+    likeness.turns(.Looks, "Looking for a face")
+}
+
+fn Likeness.takes_marks(mut likeness: Likeness, mould: faces.Mould) {
+    let (at, spread) = (likeness.runs[0].found("landmarks_pixel") ?? [], likeness.runs[0].found("landmarks_variances") ?? [])
+    let step = 2.0 * likeness.frame.half / MARKS_SIDE.to_f32()
+    let all: Vec<f32> = []
+    for i in 0..spread.len() {
+        let (x, y) = likeness.frame.at(at[i * 2], at[i * 2 + 1], MARKS_SIDE)
+        all.append_copy([x, y])
+    }
+    if likeness.task == .Looks {
+        let (left, top, right, low) = bounds_of(all)
+        likeness.frame = Frame { x: (left + right) / 2.0, y: (top + low) / 2.0, half: (right - left).max(low - top) * 0.6 }
+        likeness.turns(.LooksCloser, "Looking closer")
+        return
+    }
+    let marks: Vec<f32> = []
+    for i in mould.kept_marks { marks.append_copy([all[i.to_u64() * 2], all[i.to_u64() * 2 + 1]]) }
+    let (left, top, right, low) = bounds_of(marks)
+    likeness.photo.marks = move marks
+    likeness.photo.x = (left + right) / 2.0
+    likeness.photo.y = (top + low) / 2.0
+    likeness.photo.tall = low - top
+    likeness.shape = Shape.starts(mould, [spread[i].sqrt() * step for i in mould.kept_marks], likeness.photo)
+    likeness.turns(.Fits, "The shape of the head")
+}
+
+fn Likeness.fits(mut likeness: Likeness, mould: faces.Mould) {
+    likeness.shape.steps(mould)
+    likeness.face.ways = likeness.shape.ways.clone()
+    if !likeness.shape.is_done() { return }
+    if likeness.shape.miss > WORST_MISS {
+        likeness.state = .Faceless
+        return
+    }
+    likeness.frame = likeness.photo.frame(-0.25, 1.35)
+    likeness.turns(.Parts, "Hair and skin")
+}

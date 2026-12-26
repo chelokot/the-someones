@@ -1,0 +1,182 @@
+namespace likeness
+
+const CHART: u64 = 256
+const HALF: u64 = 80
+const TURN: f32 = 1.75
+const LOW: f32 = 0.16
+const HIGH: f32 = 0.42
+const AXIS: f32 = 0.015
+const FURTHEST_TURN: f32 = 2.2
+const PICTURE: u64 = 320
+const LAMPS_AROUND: u64 = 12
+const LAMPS_UP: u64 = 7
+const EARS: u32 = 256
+const SKIN: u32 = 2048
+const EYES: u32 = 4
+const ODD: f32 = 0.18
+
+/// The skin of the head rolled out flat, its lowest row first, and what is always true of its spots.
+struct Chart { ground: Ground, open: Sheet, along: Sheet, across: Sheet, inside: Sheet }
+
+fn is_in(mould: faces.Mould, point: u64, groups: u32) -> bool { mould.groups[point] & groups != 0 }
+
+fn turn_of(mould: faces.Mould, i: u64) -> f32 { mould.rest[i * 3].atan2(mould.rest[i * 3 + 2] - AXIS) }
+
+fn Chart.rolls(mould: faces.Mould) -> Chart {
+    let spots: Vec<f32> = []
+    for i in 0..mould.count {
+        let radius = mould.rest[i * 3].hypot(mould.rest[i * 3 + 2] - AXIS)
+        spots.append_copy([(turn_of(mould, i) / TURN * 0.5 + 0.5) * CHART.to_f32(), (mould.rest[i * 3 + 1] - LOW) / (HIGH - LOW) * CHART.to_f32(), radius])
+    }
+    let corners: Vec<u32> = []
+    for face in 0..mould.coats[0].corners.to_u64() / 3 {
+        let three = mould.corners.slice(face * 3, face * 3 + 3)
+        if three.all({ i => is_in(mould, i.to_u64(), SKIN) && !is_in(mould, i.to_u64(), EYES) && turn_of(mould, i.to_u64()).abs() < FURTHEST_TURN }) { corners.append_copy(three) }
+    }
+    let ground = lays(spots, move corners, CHART, CHART)
+    let inside = blank(CHART, CHART, 1)
+    for i in 0..CHART * CHART {
+        let (turn, high) = ((((i % CHART).to_f32() + 0.5) / CHART.to_f32() * 2.0 - 1.0).abs() * TURN, LOW + ((i / CHART).to_f32() + 0.5) / CHART.to_f32() * (HIGH - LOW))
+        let jaw = through([0.0, 0.25, 0.5, 0.75, 1.0], [0.184, 0.187, 0.195, 0.206, 0.222], turn)
+        inside.data[i] = ramp(1.02, 0.74, turn) * ramp(0.0, 0.016, high - jaw) * ramp(0.374, 0.356, high)
+    }
+    Chart {
+        open: ground.spreads([share.to_f32() / 255.0 for share in mould.shares], 13, 1, 1), along: ground.spreads(mould.lines, 4, 2, 1), across: ground.spreads(mould.lines, 4, 3, 1), inside, ground,
+    }
+}
+
+/// The light the photo was taken in: from where the sun shines, how bright it is and the sky around it.
+struct Daylight { turn: f32 = 0.0, high: f32 = 0.0, around: [f32; 3] = [0.0; 3], direct: [f32; 3] = [0.0; 3] }
+
+/// The skin as it would look in even light, in logarithms of its colour, and how well it is seen.
+struct Skin { log: Sheet, sure: Sheet, daylight: Daylight }
+
+fn toward(turn: f32, high: f32) -> [f32; 3] { [turn.sin() * high.cos(), high.sin(), turn.cos() * high.cos()] }
+
+fn sky_at(up: f32, open: f32) -> f32 { (0.40 + 0.53 * (up * 0.5 + 0.5)) * open }
+
+fn sun_at(way: [f32; 3], x: f32, y: f32, z: f32, open: f32) -> f32 { ((way[0] * x + way[1] * y + way[2] * z + 0.10) / 1.10).clamp(0.0, 1.0) * (open * 3.0 - 0.2).clamp(0.0, 1.0) }
+
+fn shone(way: [f32; 3], some: Vec<u64>, normals: Sheet, open: Sheet) -> Vec<f32> {
+    [sun_at(way, normals.data[i * 3], normals.data[i * 3 + 1], normals.data[i * 3 + 2], open.data[i]) for i in some]
+}
+
+/// How much light comes from the sky and how much from the sun, if together they make `colour`.
+fn weighed(sky: [f32], suns: [f32], colour: [f32], trust: [f32]) -> (f32, f32) {
+    let sums = [seeing.all(0.0); 5]
+    for block in 0..sky.len() / 8 {
+        let at = block * 8
+        let (s, d, c, t) = (std.simd.f32x8.load_slice(sky, at), std.simd.f32x8.load_slice(suns, at), std.simd.f32x8.load_slice(colour, at), std.simd.f32x8.load_slice(trust, at))
+        let (ts, td) = (t * s, t * d)
+        sums = [sums[0] + ts * s, sums[1] + ts * c, sums[2] + td * d, sums[3] + ts * d, sums[4] + td * c]
+    }
+    let (ss, sc, dd, ds, dc) = (sums[0].reduce_add(), sums[1].reduce_add(), sums[2].reduce_add(), sums[3].reduce_add(), sums[4].reduce_add())
+    let direct = ((dc * ss - ds * sc) / (dd * ss - ds * ds + 0.000000001)).max(0.0)
+    let around = (sc - direct * ds) / ss
+    if around > 0.04 * direct { (around, direct) } else { (0.04 * direct, dc / dd) }
+}
+
+fn doubts(sky: [f32], suns: [f32], colour: [f32], sure: [f32], lights: (f32, f32), mut trust: [f32]) -> f32 {
+    let gaps = [(colour[i] / (sky[i] * lights.0 + suns[i] * lights.1).max(0.003)).ln() for i in 0..sky.len()]
+    let middle = level(gaps, 0.5)
+    let cost: f32 = 0.0
+    for i in 0..gaps.len() {
+        let far = (gaps[i] - middle) / ODD
+        trust[i] = sure[i] / (1.0 + far * far)
+        cost += sure[i] * (1.0 + far * far).ln()
+    }
+    cost
+}
+
+/// Tries lamps all around the head and says which light explains the skin best.
+fn lit(log: Sheet, normals: Sheet, open: Sheet, sure: Sheet) -> Daylight {
+    let (some, colour, trusts): (Vec<u64>, Vec<f32>, Vec<f32>) = ([], [], [])
+    for y in 0..CHART / 4 {
+        for x in 0..CHART / 4 {
+            let i = (y * CHART + x) * 4
+            if sure.data[i] > 0.05 { some.push(i) }
+        }
+    }
+    some.truncate(some.len() / 8 * 8)
+    for i in some {
+        colour.push((log.data[i * 3].exp() + log.data[i * 3 + 1].exp() + log.data[i * 3 + 2].exp()) / 3.0)
+        trusts.push(sure.data[i])
+    }
+    let sky = [sky_at(normals.data[i * 3 + 1], open.data[i]) for i in some]
+    let whole = seeing.summed(trusts, 0.0, { v => v })
+    let tried: Vec<(f32, f32, f32)> = []
+    let least = std.f32.INFINITY
+    for lamp in 0..LAMPS_AROUND * LAMPS_UP {
+        let (turn, high) = (-1.65 + 3.3 * (lamp % LAMPS_AROUND).to_f32() / (LAMPS_AROUND - 1).to_f32(), -0.30 + 1.40 * (lamp / LAMPS_AROUND).to_f32() / (LAMPS_UP - 1).to_f32())
+        let suns = shone(toward(turn, high), some, normals, open)
+        let (trust, cost) = (trusts.clone(), 0.0f32)
+        for _ in 0..3 { cost = doubts(sky, suns, colour, trusts, weighed(sky, suns, colour, trust), mut trust) }
+        tried.push((turn, high, cost))
+        least = least.min(cost)
+    }
+    let light = Daylight {}
+    let sum: f32 = 0.0
+    for one in tried {
+        let chance = (-(one.2 - least) / whole * 300.0).exp()
+        sum += chance
+        light.turn += one.0 * chance
+        light.high += one.1 * chance
+    }
+    light.turn /= sum
+    light.high /= sum
+    let suns = shone(toward(light.turn, light.high), some, normals, open)
+    let trust = trusts.clone()
+    for _ in 0..3 { let _ = doubts(sky, suns, colour, trusts, weighed(sky, suns, colour, trust), mut trust) }
+    for k in 0..3 {
+        let (around, direct) = weighed(sky, suns, [log.data[i * 3 + k].exp() for i in some], trust)
+        light.around[k] = around
+        light.direct[k] = direct
+    }
+    light
+}
+
+/// The colours as light, not as the screen shows them.
+fn linear(value: f32) -> f32 { value.max(0.0001).pow(2.2) }
+
+/// Rolls out the skin the photo shows and takes the light off it.
+fn Chart.lifts(chart: Chart, photo: Photo, cast: faces.Cast, pose: Pose, middle: [f32; 3], faces_: [u32]) -> Skin {
+    let frame = photo.frame(0.0, 0.62)
+    let spots = photo.lies(cast.points, pose, middle, frame, PICTURE)
+    let seen = lays(spots, faces_.to_vec(), PICTURE, PICTURE)
+    let at = chart.ground.spreads(spots, 3, 0, 3)
+    let normals = chart.ground.spreads(cast.normals, 3, 0, 3)
+    let ways = chart.ground.spreads(cast.points, 3, 0, 3)
+    let eye = pose.turned_back([-pose.place[0], -pose.place[1], -pose.place[2]])
+    let picture = photo.cut(frame, PICTURE).turned({ v => (linear(v) + 0.002).ln() })
+    let hair = photo.part(.Hair, frame, PICTURE).spread(1)
+    let (face, cloth, other, within) = (photo.part(.Face, frame, PICTURE), photo.part(.Clothes, frame, PICTURE), photo.part(.Other, frame, PICTURE), photo.within(frame, PICTURE))
+    let free = blank(PICTURE, PICTURE, 1)
+    for i in 0..free.data.len() {
+        free.data[i] = (face.data[i] * 1.6 - 0.5).clamp(0.0, 1.0) * (1.0 - (hair.data[i] * 1.5).clamp(0.0, 1.0)) * (1.0 - cloth.data[i]) * (1.0 - (other.data[i] * 2.0).clamp(0.0, 1.0)) * within.data[i]
+    }
+    let (log, sure) = (blank(CHART, CHART, 3), blank(CHART, CHART, 1))
+    for i in 0..CHART * CHART {
+        if chart.ground.faces[i] == NOBODY { continue }
+        let (x, y) = (at.data[i * 3] - 0.5, at.data[i * 3 + 1] - 0.5)
+        let sight = [eye[0] + middle[0] - ways.data[i * 3], eye[1] + middle[1] - ways.data[i * 3 + 1], eye[2] + middle[2] - ways.data[i * 3 + 2]]
+        let (n, long) = ([normals.data[i * 3], normals.data[i * 3 + 1], normals.data[i * 3 + 2]], (sight[0] * sight[0] + sight[1] * sight[1] + sight[2] * sight[2]).sqrt())
+        let facing = (n[0] * sight[0] + n[1] * sight[1] + n[2] * sight[2]) / long
+        let is_seen = x > 0.0 && y > 0.0 && x < (PICTURE - 1).to_f32() && y < (PICTURE - 1).to_f32() && 1.0 / at.data[i * 3 + 2] < 1.0 / seen.near[y.round().to_u64() * PICTURE + x.round().to_u64()] + 0.004
+        for k in 0..3 { log.data[i * 3 + k] = picture.sampled(x, y, k) }
+        if is_seen { sure.data[i] = ramp(0.05, 0.38, facing) * free.sampled(x, y, 0) }
+    }
+    sure = sure.spread(1, false).softened(1.0)
+    let daylight = lit(log, normals, chart.open, sure)
+    let (way, shading) = (toward(daylight.turn, daylight.high), blank(CHART, CHART, 3))
+    let kept: Vec<Vec<f32>> = [[], [], []]
+    for i in 0..CHART * CHART {
+        let (sky, sun) = (sky_at(normals.data[i * 3 + 1], chart.open.data[i]), sun_at(way, normals.data[i * 3], normals.data[i * 3 + 1], normals.data[i * 3 + 2], chart.open.data[i]))
+        for k in 0..3 {
+            shading.data[i * 3 + k] = sky * daylight.around[k] + sun * daylight.direct[k]
+            if sure.data[i] > 0.3 { kept[k].push(shading.data[i * 3 + k]) }
+        }
+    }
+    let floor = [if part.is_empty() { 0.01 } else { level(part, 0.04) * 0.7 } for part in kept]
+    for i in 0..log.data.len() { log.data[i] -= shading.data[i].max(floor[i % 3]).ln() }
+    Skin { log, sure, daylight }
+}

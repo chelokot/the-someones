@@ -1,0 +1,116 @@
+namespace likeness
+
+const MATCH: u64 = 112
+const DARKS: [f32; 4] = [0.12, 0.3, 0.5, 0.75]
+const WARMS: [f32; 2] = [0.3, 0.7]
+const LEAN_GAZE: f32 = 0.002
+
+/// Where the eyes look: how far aside and how far up, so that the marks around the irises fall into place.
+fn Photo.gaze(photo: Photo, mould: faces.Mould, ways: Vec<f32>, pose: Pose, middle: [f32; 3]) -> (f32, f32) {
+    let calm = ways.clone()
+    for way in FIRST_ACT..FIRST_PULL { calm[way] = 0.0 }
+    let points = mould.bent(calm, (0.0, 0.0))
+    let longest = photo.wide.max(photo.high)
+    let (eyes, marks): (Vec<(f32, f32, f32)>, Vec<(u64, u64)>) = ([], [])
+    for eye in 0..2u64 {
+        let ball = picked(points, mould.members(if eye == 0 { faces.LEFT_EYE } else { faces.RIGHT_EYE }))
+        let sum = (0.0f32, 0.0f32, 0.0f32)
+        for i in 0..ball.len() / 3 { sum = (sum.0 + ball[i * 3], sum.1 + ball[i * 3 + 1], sum.2 + ball[i * 3 + 2]) }
+        let many = (ball.len() / 3).to_f32()
+        eyes.push((sum.0 / many, sum.1 / many, sum.2 / many))
+        for i in 0..mould.marks.len() {
+            if is_in(mould, mould.marks[i].to_u64(), if eye == 0 { faces.LEFT_EYE } else { faces.RIGHT_EYE }) { marks.push((eye, i)) }
+        }
+    }
+    let gaze = [0.0f32, 0.0]
+    for _ in 0..5 {
+        let (squares, pull) = ([LEAN_GAZE * LEAN_GAZE, 0.0f32, LEAN_GAZE * LEAN_GAZE], [-gaze[0] * LEAN_GAZE * LEAN_GAZE, -gaze[1] * LEAN_GAZE * LEAN_GAZE])
+        for one in marks {
+            let (centre, at, i) = (eyes[one.0], mould.marks[one.1].to_u64() * 3, one.1 * 2)
+            let told = [looked_at(points, at, centre, gaze[0], gaze[1], pose, middle), looked_at(points, at, centre, gaze[0] + 0.01, gaze[1], pose, middle), looked_at(points, at, centre, gaze[0], gaze[1] + 0.01, pose, middle)]
+            for k in 0..2 {
+                let goal = (photo.marks[i + k] - (if k == 0 { photo.wide } else { photo.high }) / 2.0) / longest
+                let (miss, aside, up) = ((goal - told[0][k]) * longest / photo.tall, (told[1][k] - told[0][k]) * 100.0 * longest / photo.tall, (told[2][k] - told[0][k]) * 100.0 * longest / photo.tall)
+                squares = [squares[0] + aside * aside, squares[1] + aside * up, squares[2] + up * up]
+                pull = [pull[0] + aside * miss, pull[1] + up * miss]
+            }
+        }
+        let whole = squares[0] * squares[2] - squares[1] * squares[1]
+        gaze = [(gaze[0] + (pull[0] * squares[2] - pull[1] * squares[1]) / whole).clamp(-0.6, 0.6), (gaze[1] + (pull[1] * squares[0] - pull[0] * squares[1]) / whole).clamp(-0.6, 0.6)]
+    }
+    (gaze[0], gaze[1])
+}
+
+/// Where the photo shows a point of an eyeball that is turned aside and up.
+fn looked_at(points: [f32], at: u64, centre: (f32, f32, f32), aside: f32, up: f32, pose: Pose, middle: [f32; 3]) -> [f32; 2] {
+    let ((sin, cos), (dip, flat)) = (aside.sin_cos(), up.sin_cos())
+    let (x, y, z) = (points[at] - centre.0, points[at + 1] - centre.1, points[at + 2] - centre.2)
+    let deep = flat * z - dip * y
+    let (across, down, _) = pose.sees(middle, centre.0 + cos * x + sin * deep, centre.1 + flat * y + dip * z, centre.2 + cos * deep - sin * x)
+    [across, down]
+}
+
+fn wears(style: faces.Style, mut look: Vec<f32>, values: [(str, f32)]) {
+    for i in 0..values.len() { look[style.place(values[i].0)] = values[i].1 }
+}
+
+/// The colours of the brighter three quarters of the skin, from dark to bright by what the photo shows.
+fn quarters(colours: [f32], deep: u64, order: Vec<u64>) -> [f32; 9] {
+    let sums: [f32; 9] = [0.0; 9]
+    let part = order.len() / 4
+    for i in part..part * 4 {
+        for k in 0..3 { sums[(i / part - 1) * 3 + k] += colours[order[i] * deep + k] / part.to_f32() }
+    }
+    sums
+}
+
+fn screened(shot: Vec<u8>) -> Vec<f32> { [value.to_f32() / 255.0 for value in shot] }
+
+/// The first guess of the complexion and of the light, from a few heads painted in the light found on the skin.
+fn guesses(mut easel: faces.Easel, mut workshop: Workshop, photo: Photo, pose: Pose, daylight: Daylight) -> Vec<f32> needs { stage.Stage } {
+    let frame = photo.frame(0.0, 0.62)
+    let (view, real) = (photo.view(pose, workshop.middle, frame, MATCH), photo.cut(frame, MATCH))
+    let skin = photo.part(.Face, frame, MATCH).turned({ v => if v > 0.9 { 1.0 } else { 0.0 } }).spread(1, false)
+    let light = light_of(real)
+    let order = [i for i in 0..MATCH * MATCH if skin.data[i] > 0.5]
+    order.sort_by({ a, b => light.data[a].cmp(light.data[b]) })
+    let want = quarters(real.data, 3, order)
+    let share = (daylight.direct[0] + daylight.direct[1] + daylight.direct[2]) / (daylight.around[0] + daylight.around[1] + daylight.around[2]).max(0.0001)
+    let look = easel.style.usual()
+    if easel.style.haircut("Crew cut") is .Some(cut) { easel.style.wears(cut, mut look) }
+    wears(easel.style, mut look, [
+        ("sun_soft", 0.45), ("back_lit", 0.12), ("sun_turn", (daylight.turn / 3.4 + 0.5).clamp(0.02, 0.98)), ("sun_high", ((daylight.high + 0.35) / 1.5).clamp(0.02, 0.98)),
+        ("sun_hard", through([-1.204, -0.868, -0.446, -0.051, 0.262], [0.05, 0.25, 0.5, 0.75, 0.95], share.ln())),
+    ])
+    let tried: Vec<Vec<f32>> = []
+    for dark in DARKS {
+        for warm in WARMS {
+            let one = look.clone()
+            wears(easel.style, mut one, [("melanin", dark), ("sun_warm", warm)])
+            tried.push(move one)
+        }
+    }
+    let bright = easel.style.place("sun_bright")
+    let (best, least) = (0u64, std.f32.INFINITY)
+    for turn in 0..3 {
+        let shots = workshop.bare.shots(mut easel, tried, [], view, MATCH.to_u32())
+        for i in 0..tried.len() {
+            let seen = quarters(screened(shots[i]), 4, order)
+            let (sum, goal, cost): (f32, f32, f32) = (0.0, 0.0, 0.0)
+            for k in 0..9 {
+                sum += seen[k].pow(2.2)
+                goal += want[k].pow(2.2)
+                let gap = ((seen[k] + 0.02) / (want[k] + 0.02)).ln()
+                cost += gap * gap / 9.0
+            }
+            if turn < 2 { tried[i][bright] = (tried[i][bright] + (goal / sum).log2() / 7.0).clamp(0.0, 1.0) } else {
+                cost += 0.15 * (DARKS[i / 2] - 0.25) * (DARKS[i / 2] - 0.25)
+                if cost < least {
+                    least = cost
+                    best = i
+                }
+            }
+        }
+    }
+    tried[best].clone()
+}

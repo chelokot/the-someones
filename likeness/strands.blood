@@ -1,0 +1,121 @@
+namespace likeness
+
+const SKETCH: u64 = 160
+const GRID: u64 = 40
+const COARSE: u64 = 20
+const AIMED: u64 = 320
+const BARE_WEIGHT: f32 = 4.0
+const FAINT: f32 = 0.3
+const TURNED: f32 = 0.5
+const WOVEN: f32 = 1.0
+const SIZED: [(str, f32); 7] = [("long_front", 0.6), ("long_top", 0.6), ("long_sides", 0.6), ("long_back", 0.6), ("lift_front", 0.3), ("lift_top", 1.6), ("lift_sides", 0.4)]
+const COMBED: [(str, f32); 11] = [("long_nape", 0.6), ("part_at", 0.5), ("part_strong", 0.3), ("comb", 0.3), ("sweep", 0.3), ("sides_back", 0.3), ("tuck", 0.4), ("ahead", 0.4), ("wave", 0.6), ("curl", 0.6), ("flip", 0.3)]
+const LAID_HERE: f32 = 1.2
+const FLAT: [(str, f32); 6] = [("clump", 0.40), ("lock_size", 0.30), ("layers", 0.02), ("uneven", 0.05), ("strays", 0.04), ("frizz", 0.0)]
+
+/// The hair of the photo, cell by cell: how much of each is hair, which way it goes there and how sure that is.
+struct Strands { frame: Frame, full: Vec<f32>, open: Vec<f32>, bare: Vec<f32>, ways: Vec<f32>, sure: Vec<f32>, calm: Vec<f32>, firm: Vec<f32>, scale: f32 }
+
+/// Which way the threads of a picture go, as twice the angle, and how strong they are: three numbers a pixel.
+fn threads(light: Sheet, inside: Sheet, width: f32) -> Sheet {
+    let (across, down) = light.slopes()
+    let made = blank(light.wide, light.high, 3)
+    for i in 0..inside.data.len() {
+        let (x, y) = (across.data[i] * inside.data[i], down.data[i] * inside.data[i])
+        made.data[i * 3] = y * y - x * x
+        made.data[i * 3 + 1] = 2.0 * x * y
+        made.data[i * 3 + 2] = x * x + y * y
+    }
+    made.softened(width)
+}
+
+fn dimmed(colour: Sheet, width: f32) -> Sheet { light_of(colour).turned({ v => (v + 0.03).ln() }).softened(width) }
+
+fn Strands.aims(photo: Photo) -> Strands {
+    let frame = photo.closely()
+    let (hair, face, cloth) = (photo.part(.Hair, frame, AIMED), photo.part(.Face, frame, AIMED), photo.part(.Clothes, frame, AIMED))
+    let inside = hair.turned({ v => if v > 0.8 { 1.0 } else { 0.0 } }).spread(1, false)
+    let parts = threads(dimmed(photo.cut(frame, AIMED), 0.8), inside, 4.0).shrunk(AIMED / COARSE)
+    let (full, sure) = (hair.shrunk(AIMED / GRID), inside.shrunk(AIMED / COARSE))
+    let (ways, even): (Vec<f32>, Sheet) = ([], blank(COARSE, COARSE, 1))
+    for i in 0..COARSE * COARSE {
+        let (x, y) = (parts.data[i * 3] / (parts.data[i * 3 + 2] + 0.0001), parts.data[i * 3 + 1] / (parts.data[i * 3 + 2] + 0.0001))
+        even.data[i] = x.hypot(y)
+        ways.append_copy([x / (even.data[i] + 0.001), y / (even.data[i] + 0.001)])
+    }
+    let (woven, around) = (even.times(sure).softened(1.5), sure.softened(1.5))
+    Strands {
+        frame, open: [(1.0 - 0.6 * v).sqrt() for v in cloth.shrunk(AIMED / GRID).data], bare: [if v > 0.95 { (BARE_WEIGHT / FAINT).sqrt() } else { 0.0 } for v in face.shrunk(AIMED / GRID).data], scale: 1.0 / (full.sum() + 1.0).sqrt(),
+        full: full.data.clone(), sure: sure.data.clone(), ways, calm: [through([0.2, 0.45, 0.6, 0.8], [0.40, 0.68, 0.85, 0.95], woven.data[i] / (around.data[i] + 0.001)) for i in 0..COARSE * COARSE], firm: [(v * TURNED * 4.0).sqrt() for v in even.data],
+    }
+}
+
+/// How far a sketch of a haircut is from the hair of the photo.
+fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
+    let gap = Vec.with_capacity<f32>(2 * GRID * GRID + 2 * COARSE * COARSE + 1)
+    for i in 0..GRID * GRID { gap.push((sketch[i * 4] - strands.full[i]) * strands.open[i] * strands.scale) }
+    for i in 0..GRID * GRID { gap.push(sketch[i * 4].min(FAINT) * strands.bare[i] * strands.scale) }
+    let (woven, all, whole): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..COARSE * COARSE {
+        let at = (i / COARSE * GRID + i % COARSE) * 8
+        let (there, x, y) = ((sketch[at] + sketch[at + 4] + sketch[at + GRID * 4] + sketch[at + GRID * 4 + 4]) / 4.0, (sketch[at + 1] + sketch[at + 5] + sketch[at + GRID * 4 + 1] + sketch[at + GRID * 4 + 5]) / 4.0, (sketch[at + 2] + sketch[at + 6] + sketch[at + GRID * 4 + 2] + sketch[at + GRID * 4 + 6]) / 4.0)
+        let (size, sure) = (x.hypot(y), there.min(strands.sure[i]))
+        let share = sure.sqrt() * strands.firm[i] * strands.scale
+        gap.append_copy([(x / (size + 0.01) - strands.ways[i * 2]) * share, (y / (size + 0.01) - strands.ways[i * 2 + 1]) * share])
+        woven += (2.0 * size / (there + 0.01) - strands.calm[i]) * sure
+        all += sure
+        whole += strands.sure[i]
+    }
+    gap.push(woven / (all + 1.0) * (whole * WOVEN * 4.0).sqrt() * strands.scale)
+    gap
+}
+
+/// Every ready haircut with the hairline of the photo, those that lean to one side also mirrored.
+fn cuts_of(style: faces.Style, look: Vec<f32>, line: Vec<(str, f32)>) -> Vec<Vec<f32>> {
+    let (all, bare): (Vec<Vec<f32>>, [u64; 3]) = ([], [style.place("dense_top"), style.place("dense_front"), style.place("dense_sides")])
+    let (part, sweep) = (style.place("part_at"), style.place("sweep"))
+    for cut in style.haircuts {
+        if cut.name == "Shaved" || cut.values.any({ value => bare.any({ slider => slider == value.0 }) }) { continue }
+        let worn = look.clone()
+        style.wears(cut, mut worn)
+        wears(style, mut worn, [("gloss", 0.45), ("streaks", 0.2), ("hair_depth", 0.6)])
+        wears(style, mut worn, line)
+        all.push(worn.clone())
+        if worn[style.place("part_strong")] > 0.2 || worn[sweep] != 0.5 {
+            worn[part] = 1.0 - worn[part]
+            worn[sweep] = 1.0 - worn[sweep]
+            all.push(move worn)
+        }
+    }
+    all
+}
+
+fn hair_rules(style: faces.Style, has_combs: bool, has_places: bool) -> Rules {
+    let sliders: Vec<(str, f32)> = []
+    for one in SIZED { sliders.push(one.clone()) }
+    if has_combs {
+        for one in COMBED { sliders.push(one.clone()) }
+    }
+    if has_places {
+        for i in style.named..style.knobs.len() { sliders.push((style.knobs[i].key.clone(), LAID_HERE)) }
+    }
+    Rules.of(style, sliders, 0.5, 0.1, 0.3)
+}
+
+/// How evenly the hair is combed, from 0 to 1.
+fn Photo.evenness(photo: Photo) -> f32 {
+    let frame = photo.frame(-0.12, 0.6)
+    let inside = photo.part(.Hair, frame, AIMED).turned({ v => if v > 0.9 { 1.0 } else { 0.0 } }).spread(3, false)
+    if inside.sum() < AIMED.to_f32() { return 0.0 }
+    let parts = threads(dimmed(photo.cut(frame, AIMED), 0.7), inside.turned({ _ => 1.0 }), 4.0)
+    let aligned = [parts.data[i * 3].hypot(parts.data[i * 3 + 1]) / (parts.data[i * 3 + 2] + 0.00001) for i in 0..AIMED * AIMED if inside.data[i] > 0.5]
+    through([0.55, 0.70], [0.0, 1.0], level(aligned, 0.5))
+}
+
+/// Calms the locks of evenly combed hair.
+fn flattens(style: faces.Style, mut look: Vec<f32>, share: f32) {
+    for one in FLAT {
+        let slider = style.place(one.0)
+        look[slider] += (one.1 - look[slider]) * share
+    }
+}

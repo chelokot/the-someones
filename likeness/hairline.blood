@@ -1,0 +1,87 @@
+namespace likeness
+
+const TURNS: u64 = 20
+const TURN_STEP: f32 = 0.06
+const FALLEN: f32 = -0.045
+const FRINGED: f32 = -0.024
+const FURTHEST: f32 = 0.036
+const THIN: f32 = 0.005
+const EVEN_LINE: f32 = 0.7
+const FIRM_LINE: f32 = 8.16
+
+/// How a slider moves the edge of the hair: where the slider rests, how far it goes, around which turn of the head and how wide, and where it usually is.
+struct Line { key: str, zero: f32, far: f32, at: f32, wide: f32, usual: f32 }
+
+fn lines() -> Vec<Line> {
+    [
+        Line { key: "line_front", zero: 0.45, far: -0.055, at: 0.0, wide: 0.0, usual: 0.45 }, Line { key: "line_temples", zero: 0.25, far: -0.050, at: 0.66, wide: 0.20, usual: 0.25 },
+        Line { key: "line_peak", zero: 0.0, far: 0.018, at: 0.0, wide: 0.13, usual: 0.10 }, Line { key: "line_round", zero: 0.20, far: 0.022, at: 0.58, wide: 0.20, usual: 0.30 },
+        Line { key: "line_sides", zero: 0.30, far: 0.065, at: 0.92, wide: 0.15, usual: 0.50 }, Line { key: "line_burns", zero: 0.45, far: 0.045, at: 1.14, wide: 0.09, usual: 0.45 },
+    ]
+}
+
+fn Line.moves(line: Line, turn: f32) -> f32 {
+    if line.wide == 0.0 { return line.far * ramp(1.0, 0.35, turn) }
+    let away = (turn - line.at) / line.wide
+    line.far * (-away * away).exp()
+}
+
+/// How far above its usual place the hair begins on one side, `turn` around the head from its front. Nothing where too little is seen.
+fn edge(mould: faces.Mould, seen: Vec<(u64, bool)>, turn: f32, side: f32) -> Option<f32> {
+    let near = [one for one in seen if (mould.lines[one.0 * 4 + 1] - turn).abs() < 0.07 && mould.rest[one.0 * 3] * side > -0.001]
+    if near.len() < 6 { return .None }
+    near.sort_by({ a, b => mould.lines[a.0 * 4].cmp(mould.lines[b.0 * 4]) })
+    let wrong: i64 = 0
+    let (least, best) = (wrong, 0u64)
+    for i in 0..near.len() {
+        wrong += if near[i].1 { 1 } else { -1 }
+        if wrong < least {
+            least = wrong
+            best = i + 1
+        }
+    }
+    let above = mould.lines[near[std.num.min(best, near.len() - 1)].0 * 4]
+    if above < FALLEN { .None } else { .Some(above) }
+}
+
+/// The sliders that put the edge of the hair where the photo has it.
+fn Photo.hairline(photo: Photo, mould: faces.Mould, cast: faces.Cast, pose: Pose, middle: [f32; 3]) -> Vec<(str, f32)> {
+    let longest = photo.wide.max(photo.high)
+    let seen: Vec<(u64, bool)> = []
+    for i in 0..mould.count {
+        if !is_in(mould, i, SKIN) || is_in(mould, i, EARS) || mould.rest[i * 3 + 1] <= 0.262 { continue }
+        let arm = pose.turned([cast.points[i * 3] - middle[0], cast.points[i * 3 + 1] - middle[1], cast.points[i * 3 + 2] - middle[2]])
+        let (at, normal) = ([arm[0] + pose.place[0], arm[1] + pose.place[1], arm[2] + pose.place[2]], pose.turned([cast.normals[i * 3], cast.normals[i * 3 + 1], cast.normals[i * 3 + 2]]))
+        if -(at[0] * normal[0] + at[1] * normal[1] + at[2] * normal[2]) <= 0.12 * (at[0] * at[0] + at[1] * at[1] + at[2] * at[2]).sqrt() { continue }
+        let (x, y) = (at[0] * FOCAL / -at[2] * longest + photo.wide / 2.0, at[1] * FOCAL / at[2] * longest + photo.high / 2.0)
+        seen.push((i, photo.shows(.Hair, x, y) > photo.shows(.Face, x, y) * 0.3))
+    }
+    let sliders = lines()
+    let (squares, pull) = (Vec.filled<f32>(36, 0.0), [slider.usual * FIRM_LINE for slider in sliders])
+    for i in 0..6 { squares[i * 7] = FIRM_LINE }
+    for k in 0..TURNS {
+        let turn = k.to_f32() * TURN_STEP
+        let (left, right) = (edge(mould, seen, turn, -1.0), edge(mould, seen, turn, 1.0))
+        if left.is_none() && right.is_none() { continue }
+        let (one, other) = (left ?? right ?? 0.0, right ?? left ?? 0.0)
+        let line = (if turn < EVEN_LINE && (one - other).abs() > 0.012 { one.max(other) } else { (one + other) / 2.0 }) - THIN
+        if turn < EVEN_LINE && line < FRINGED { continue }
+        let trust: f32 = if turn > 1.05 { 62.5 } else { 125.0 }
+        let ways = [-slider.moves(turn) * trust for slider in sliders]
+        let goal = line.clamp(-FURTHEST, FURTHEST) * trust
+        for i in 0..6 { goal += ways[i] * sliders[i].zero }
+        for i in 0..6 {
+            pull[i] += ways[i] * goal
+            for j in 0..6 { squares[i * 6 + j] += ways[i] * ways[j] }
+        }
+    }
+    let found = [slider.usual for slider in sliders]
+    for _ in 0..200 {
+        for i in 0..6 {
+            let rest = pull[i] + squares[i * 7] * found[i]
+            for j in 0..6 { rest -= squares[i * 6 + j] * found[j] }
+            found[i] = (rest / squares[i * 7]).clamp(0.0, 1.0)
+        }
+    }
+    [(sliders[i].key.clone(), found[i]) for i in 0..6]
+}

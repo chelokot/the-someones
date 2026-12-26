@@ -1,0 +1,164 @@
+namespace likeness
+
+const SWINGS: u64 = 6
+const COLUMNS: u64 = faces.WAYS + SWINGS
+const ROOM: u64 = 288
+const FIRST_ACT: u64 = faces.NAMED + faces.FINE
+const FIRST_PULL: u64 = FIRST_ACT + faces.ACTS
+const ROUGH_STEPS: u64 = 16
+const FINE_STEPS: u64 = 4
+const FINEST_BLUR: f32 = 0.0012
+
+/// How a head has to be bent and turned for its marks to fall where the photo has them.
+struct Shape {
+    on: Vec<u32> = []
+    /// Where every way moves every mark: all the marks of the first way, then of the next one.
+    moves: Vec<f32> = []
+    middle: [f32; 3] = [0.0; 3]
+    goal: Vec<f32> = []
+    trust: Vec<f32> = []
+    ways: Vec<f32> = []
+    pose: Pose = Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }
+    steps: u64 = 0
+    /// How firmly the marks hold every way, and every way together with another one.
+    stiff: Vec<f32> = []
+    /// How far off the marks are, as a share of the size of the face.
+    miss: f32 = 0.0
+}
+
+/// The middle of the marks on the resting head.
+fn middle_of(mould: faces.Mould) -> [f32; 3] {
+    let middle: [f32; 3] = [0.0; 3]
+    for i in mould.marks {
+        for k in 0..3 { middle[k] += mould.rest[i.to_u64() * 3 + k] / mould.marks.len().to_f32() }
+    }
+    middle
+}
+
+fn picked(points: [f32], which: [u32]) -> Vec<f32> {
+    let some = Vec.with_capacity<f32>(which.len() * 3)
+    for i in which {
+        for k in 0..3 { some.push(points[i.to_u64() * 3 + k]) }
+    }
+    some
+}
+
+fn Shape.starts(mould: faces.Mould, blur: Vec<f32>, photo: Photo) -> Shape {
+    let longest = photo.wide.max(photo.high)
+    let moves = Vec.with_capacity<f32>(faces.WAYS * mould.marks.len() * 3)
+    for way in 0..faces.WAYS { moves.append_move(mould.moves(way, mould.marks)) }
+    let rests = [mould.rest[i.to_u64() * 3 + 1] for i in mould.marks]
+    let trust = [1.0 / (sigma / longest).max(FINEST_BLUR) for sigma in blur]
+    let most = 2.0 * level(trust, 0.5)
+    let deep = FOCAL * (level(rests, 1.0) - level(rests, 0.0)) / (photo.tall / longest)
+    Shape {
+        on: mould.marks.clone(), moves, middle: middle_of(mould), goal: [(photo.marks[i] - (if i % 2 == 0 { photo.wide } else { photo.high }) / 2.0) / longest for i in 0..photo.marks.len()],
+        trust: [one.min(most) for one in trust], ways: Vec.filled<f32>(faces.WAYS, 0.0), steps: 0, stiff: [], miss: 0.0,
+        pose: Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [(photo.x - photo.wide / 2.0) / longest * deep / FOCAL, -(photo.y - photo.high / 2.0) / longest * deep / FOCAL, -deep] },
+    }
+}
+
+fn Shape.is_done(shape: Shape) -> bool { shape.steps == ROUGH_STEPS + FINE_STEPS }
+
+/// Holds the ways that may move now where they usually are, however the photo pulls them.
+fn holds(mould: faces.Mould, open: Vec<u64>, ways: Vec<f32>, calm: f32, firm: f32, mut sums: [f32], mut pull: [f32]) {
+    for row in 0..open.len() - SWINGS {
+        let i = open[row]
+        if i < faces.NAMED {
+            for j in 0..faces.NAMED {
+                let lean = mould.leans[i * faces.NAMED + j] * 6.0 * firm
+                if j <= row { sums[row * ROOM + j] += lean }
+                pull[row] -= lean * ways[j]
+            }
+        } else {
+            let hold = if i < FIRST_ACT { 6.0 * firm } else if i < FIRST_PULL { calm } else { 1.5 * firm }
+            sums[row * ROOM + row] += hold
+            pull[row] -= hold * ways[i]
+        }
+    }
+}
+
+/// How the numbers of a mark in the photo follow its three numbers on the head.
+@derive(Copy) struct Sight { across: [f32; 3], down: [f32; 3] }
+
+fn sight(weight: f32, x: f32, y: f32, deep: f32, turn: [f32; 9]) -> Sight {
+    let (by, aside, up) = (FOCAL * weight / deep, x / deep, y / deep)
+    Sight {
+        across: [by * (turn[0] + aside * turn[6]), by * (turn[1] + aside * turn[7]), by * (turn[2] + aside * turn[8])],
+        down: [-by * (turn[3] + up * turn[6]), -by * (turn[4] + up * turn[7]), -by * (turn[5] + up * turn[8])],
+    }
+}
+
+/// One step closer to the marks. The first steps move only the named sliders and the acts of the face, then come the fine ones, then the pulls.
+fn Shape.steps(mut shape: Shape, mould: faces.Mould) {
+    let is_rough = shape.steps < ROUGH_STEPS
+    let share = shape.steps.to_f32() / (ROUGH_STEPS - 1).to_f32()
+    let (damping, calm, firm) = if is_rough { (3.0 * std.f32.exp2(-share * 7.2), 9.0f32, 1.0f32) } else { (std.f32.pow(0.4, (shape.steps - ROUGH_STEPS).to_f32()), 30.0f32, 0.35f32) }
+    let open: Vec<u64> = []
+    for way in 0..COLUMNS {
+        let is_open = way < faces.NAMED || way >= FIRST_ACT && way < FIRST_PULL || way >= faces.WAYS || !is_rough || way < FIRST_ACT && share > 0.75
+        if is_open { open.push(way) }
+    }
+    let count = shape.on.len()
+    let long = padded(count * 2, 8)
+    let first = open.len() - SWINGS
+    let rows = Vec.filled<f32>(padded(open.len(), 4) * long, 0.0)
+    let (spots, miss) = (picked(mould.rest, shape.on), Vec.filled<f32>(long, 0.0))
+    for way in 0..faces.WAYS {
+        if shape.ways[way] != 0.0 {
+            let moved = shape.moves.view_of()[way * count * 3..(way + 1) * count * 3]
+            adds(moved, moved, shape.ways[way] * 0.5, mut spots)
+        }
+    }
+    let far: f32 = 0.0
+    let sights: Vec<Sight> = []
+    for i in 0..count {
+        let arm = shape.pose.turned([spots[i * 3] - shape.middle[0], spots[i * 3 + 1] - shape.middle[1], spots[i * 3 + 2] - shape.middle[2]])
+        let (x, y, deep) = (arm[0] + shape.pose.place[0], arm[1] + shape.pose.place[1], -(arm[2] + shape.pose.place[2]))
+        let (across, down) = (shape.goal[i * 2] - x * FOCAL / deep, shape.goal[i * 2 + 1] + y * FOCAL / deep)
+        let gap = across.hypot(down)
+        far += gap * gap
+        let weight = shape.trust[i] / (1.0f32).hypot(gap * shape.trust[i] / 3.0)
+        miss[i * 2] = across * weight
+        miss[i * 2 + 1] = down * weight
+        sights.push(sight(weight, x, y, deep, shape.pose.turn))
+        let plain = sight(weight, x, y, deep, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+        let swings = [[0.0f32, -arm[2], arm[1]], [arm[2], 0.0, -arm[0]], [-arm[1], arm[0], 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        for k in 0..SWINGS {
+            let at = (first + k) * long + i * 2
+            for axis in 0..3 {
+                rows[at] += plain.across[axis] * swings[k][axis]
+                rows[at + 1] += plain.down[axis] * swings[k][axis]
+            }
+        }
+    }
+    shape.miss = (far / count.to_f32()).sqrt() * shape.size()
+    for row in 0..first {
+        let moved = shape.moves.view_of()[open[row] * count * 3..(open[row] + 1) * count * 3]
+        for i in 0..count {
+            let (at, x, y, z) = (sights[i], moved[i * 3], moved[i * 3 + 1], moved[i * 3 + 2])
+            rows[row * long + i * 2] = at.across[0] * x + at.across[1] * y + at.across[2] * z
+            rows[row * long + i * 2 + 1] = at.down[0] * x + at.down[1] * y + at.down[2] * z
+        }
+    }
+    let sums = Vec.filled<f32>(ROOM * ROOM, 0.0)
+    adds_squares(rows, long, mut sums, ROOM)
+    let change = [dot(rows.view_of()[row * long..(row + 1) * long], miss) for row in 0..open.len()]
+    holds(mould, open, shape.ways, calm, firm, mut sums, mut change)
+    shape.stiff = sums.clone()
+    for row in 0..open.len() { sums[row * ROOM + row] *= 1.0 + damping }
+    solves(mut sums, open.len(), ROOM, mut change)
+    for row in 0..first { shape.ways[open[row]] += change[row] }
+    shape.pose = shape.pose.swung([change[first], change[first + 1], change[first + 2]], [change[first + 3], change[first + 4], change[first + 5]])
+    shape.steps += 1
+}
+
+/// How many faces, from corner to corner of the marks, fit along the longest side of the photo.
+fn Shape.size(shape: Shape) -> f32 {
+    let (low, high) = ([1.0f32, 1.0], [-1.0f32, -1.0])
+    for i in 0..shape.goal.len() {
+        low[i % 2] = low[i % 2].min(shape.goal[i])
+        high[i % 2] = high[i % 2].max(shape.goal[i])
+    }
+    1.0 / (high[0] - low[0]).hypot(high[1] - low[1])
+}

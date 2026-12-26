@@ -1,0 +1,87 @@
+namespace likeness
+
+fn easel_in_the_dark() -> faces.Easel needs { std.sys.Fs } fails { std.sys.IoError, faces.Rubbish } {
+    let said = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move said)
+    provide { stage.Nowhere(said) } { faces.Easel.read(std.sys.Fs.read("web/faces.bin")?, "")? }
+}
+
+fn grey_photo() -> image.Image { image.Image { w: 640, h: 480, pixels: Vec.filled<u8>(640 * 480 * 4, 128) } }
+
+fn dark_photo() -> Photo {
+    Photo { wide: 640.0, high: 480.0, pixels: grey_photo(), parts: blank(PARTS_SIDE, PARTS_SIDE, PARTS), parted: Frame { x: 320.0, y: 240.0, half: 320.0 }, marks: [], x: 320.0, y: 240.0, tall: 200.0 }
+}
+
+test "a head is found again from where its marks are seen" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let ways = faces.Features.born(easel, faces.Birth { seed: 11, is_woman: true, years: 30, melanin: 0.3 }).ways
+        let (middle, mould) = (middle_of(easel.mould), easel.mould)
+        let pose = Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.02, -0.01, -1.3] }.swung([0.12, -0.35, 0.05], [0.0, 0.0, 0.0])
+        let (photo, whole) = (dark_photo(), Frame { x: 320.0, y: 320.0, half: 320.0 })
+        let real = picked(mould.bent(ways, (0.0, 0.0)), mould.marks)
+        let seen = photo.lies(real, pose, middle, whole, 640)
+        for i in 0..mould.marks.len() { photo.marks.append_copy([seen[i * 3], seen[i * 3 + 1]]) }
+        let (left, top, right, low) = bounds_of(photo.marks)
+        photo.x = (left + right) / 2.0
+        photo.y = (top + low) / 2.0
+        photo.tall = low - top
+        let shape = Shape.starts(mould, Vec.filled<f32>(mould.marks.len(), 0.5), photo)
+        while !shape.is_done() { shape.steps(mould) }
+        let (told, axis) = (shape.pose.axis(), pose.axis())
+        for k in 0..3 { assert (told[k] - axis[k]).abs() < 0.03 }
+        let again = photo.lies(picked(mould.bent(shape.ways, (0.0, 0.0)), mould.marks), shape.pose, middle, whole, 640)
+        let far: f32 = 0.0
+        for i in 0..mould.marks.len() { far = far.max((again[i * 3] - seen[i * 3]).hypot(again[i * 3 + 1] - seen[i * 3 + 1])) }
+        assert far < 0.02 * photo.tall
+    }
+}
+
+test "a pixel follows a way as far as the skin under it goes" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let (middle, mould) = (middle_of(easel.mould), easel.mould)
+        let bends = Bends.gathers(mould)
+        let points = mould.rest.clone()
+        let follow = Follow { corners: [40, 900, 5000], moves: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, -1.0], leans: [0.0; 9] }
+        let rows = Vec.filled<f32>(SHAPES, 0.0)
+        bends.follows(points, Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }, middle, [follow], mut rows, 1)
+        for way in [0u64, 20, 70, 130, 280] {
+            let moved = mould.moves(way, [bends.near[40], bends.near[900], bends.near[5000]])
+            assert (rows[way] - (moved[0] + 2.0 * moved[4] - moved[8])).abs() < 0.00001
+        }
+        assert (rows[faces.WAYS + 3] - 1.0).abs() < 0.00001
+    }
+}
+
+test "a race ends at the look that is like the photo" {
+    let style = faces.Style.new()
+    let rules = Rules.of(style, [("long_top", 0.001), ("wave", 0.001)], 1.0, 0.1, 0.3)
+    let (long, wave) = (style.place("long_top"), style.place("wave"))
+    let near = style.usual()
+    wears(style, mut near, [("long_top", 0.5), ("wave", 0.5)])
+    let race = Race.starts([style.usual(), near], move rules, 4, 0.1)
+    while !race.is_over() {
+        let gaps: Vec<Vec<f32>> = []
+        for look in race.asks(3) { gaps.push([look[long] - 0.8, (look[wave] - 0.35) * 2.0, (look[long] - 0.8) * (look[wave] - 0.35)]) }
+        race.hears(move gaps)
+    }
+    assert (race.rivals[0].look[long] - 0.8).abs() < 0.02
+    assert (race.rivals[0].look[wave] - 0.35).abs() < 0.02
+    assert race.rivals[0].cost <= race.rivals[1].cost
+}
+
+test "a photo without a face is told apart" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        let nets = Nets { parts: seeing.Net.read(std.sys.Fs.read("web/parts.net")?)?, marks: seeing.Net.read(std.sys.Fs.read("web/landmarks.net")?)?, beard: seeing.Net.read(std.sys.Fs.read("web/beard.net")?)? }
+        provide { stage.Nowhere(said) } {
+            let workshop = Workshop.opens(mut easel, move nets)
+            let work = Likeness.starts(easel, grey_photo())
+            while work.state == .Busy { let _ = work.steps(mut easel, mut workshop) }
+            assert work.state == .Faceless
+        }
+    }
+}

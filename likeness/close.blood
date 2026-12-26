@@ -1,0 +1,68 @@
+namespace likeness
+
+const DIM: f32 = 0.004
+
+@derive(Copy, Eq) enum Matter { Dye, Beard, Arches, BrowDye }
+
+/// One matter of a look compared with the photo through a square of it, `size` pixels large.
+struct Close { matter: Matter, frame: Frame, size: u64, race: Race, masks: Vec<Sheet>, goal: Vec<f32> }
+
+/// What every step of brightness on the screen means as light.
+fn linears() -> Vec<f32> { [linear(i.to_f32() / 255.0) for i in 0..256] }
+
+/// The photo as if it had been painted: a square of it in bytes.
+fn Photo.shot(photo: Photo, frame: Frame, size: u64) -> Vec<u8> {
+    let (cut, shot) = (photo.cut(frame, size), Vec.with_capacity<u8>(size * size * 4))
+    for i in 0..size * size {
+        for k in 0..3 { shot.push((cut.data[i * 3 + k] * 255.0).round().clamp(0.0, 255.0).to_u8()) }
+        shot.push(255)
+    }
+    shot
+}
+
+fn sheet_of(shot: [u8], size: u64, values: [f32]) -> Sheet {
+    let made = blank(size, size, 3)
+    for i in 0..size * size {
+        for k in 0..3 { made.data[i * 3 + k] = values[shot[i * 4 + k]] }
+    }
+    made
+}
+
+fn shares_in(shot: [u8], size: u64) -> Sheet { Sheet { wide: size, high: size, deep: 1, data: [shot[i * 4 + 3].to_f32() / 255.0 for i in 0..size * size] } }
+
+fn over(sheet: Sheet, edge: f32) -> Sheet { sheet.turned({ v => if v > edge { 1.0 } else { 0.0 } }) }
+
+/// The log of the light of a shot.
+fn lights_in(shot: [u8], size: u64) -> Sheet { light_of(sheet_of(shot, size, linears())).turned({ v => (v + DIM).ln() }) }
+
+/// Paints heads that hardly differ from a look, all through the same square.
+fn Likeness.glances(likeness: Likeness, mut easel: faces.Easel, mut bench: faces.Bench, middle: [f32; 3], changes: [Vec<(str, f32)>], frame: Frame, size: u64, piece: faces.Piece = .All) -> Vec<Vec<u8>> needs { stage.Stage } {
+    let looks: Vec<Vec<f32>> = []
+    for change in changes {
+        let look = likeness.look.clone()
+        wears(easel.style, mut look, change)
+        looks.push(move look)
+    }
+    bench.shots(mut easel, looks, [], likeness.photo.view(likeness.shape.pose, middle, frame, size), size.to_u32(), piece)
+}
+
+fn Close.gap(close: Close, shot: [u8]) -> Vec<f32> {
+    match close.matter {
+        .Dye => close.dye_gap(shot)
+        .Beard => close.beard_gap(shot)
+        .Arches => close.arch_gap(shot)
+        .BrowDye => close.brow_gap(shot)
+    }
+}
+
+/// Goes on with one matter, about one sheet of pictures. Says whether it is settled.
+fn Likeness.closes(mut likeness: Likeness, mut easel: faces.Easel, mut bench: faces.Bench, middle: [f32; 3], piece: faces.Piece) -> bool needs { stage.Stage } {
+    let (frame, size) = (likeness.closer[0].frame, likeness.closer[0].size)
+    let most = (bench.wide / size.to_u32() * (bench.tall / size.to_u32())).to_u64()
+    let shots = bench.shots(mut easel, likeness.closer[0].race.asks(most), [], likeness.photo.view(likeness.shape.pose, middle, frame, size), size.to_u32(), piece)
+    let gaps = [likeness.closer[0].gap(shot) for shot in shots]
+    likeness.closer[0].race.hears(move gaps)
+    if !likeness.closer[0].race.is_over() { return false }
+    likeness.look = likeness.closer[0].race.rivals[0].look.clone()
+    true
+}

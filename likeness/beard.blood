@@ -1,0 +1,130 @@
+namespace likeness
+
+const BEARDS: u64 = 160
+const CLOSE: u64 = 224
+const SEEN_BY_NET: u64 = 56
+const FURRED: [str; 9] = ["beard_lip", "beard_chin", "beard_jaw", "beard_cheek", "beard_neck", "beard_long", "beard_lip_long", "beard_dark", "beard_red"]
+const GROWN: [(str, f32); 10] = [("beard_lip", 0.05), ("beard_chin", 0.05), ("beard_jaw", 0.012), ("beard_cheek", 0.012), ("beard_neck", 0.03), ("beard_long", 0.008), ("beard_side", 0.008), ("beard_lip_long", 0.008), ("beard_dark", 0.006), ("beard_red", 0.006)]
+const CLEAN: f32 = 0.070
+const FURRY: f32 = 0.090
+const FUR: u64 = 400
+
+fn Photo.chin_frame(photo: Photo) -> Frame { photo.frame(0.30, 0.42) }
+
+/// How rough the skin of the chin looks, from bare to hairy.
+fn Photo.fur(photo: Photo, mould: faces.Mould, points: [f32], pose: Pose, middle: [f32; 3]) -> f32 {
+    let frame = photo.frame(0.0, 0.56)
+    let cut = photo.cut(frame, FUR)
+    let tone = Sheet { wide: FUR, high: FUR, deep: 1, data: [((cut.data[i * 3] + cut.data[i * 3 + 1] + cut.data[i * 3 + 2]) / 3.0).max(DIM).pow(2.2) + DIM for i in 0..FUR * FUR] }.turned({ v => v.ln() })
+    let (fine, spots) = (tone.joined(tone.softened(3.0), { a, b => (a - b).abs() }), photo.lies(points, pose, middle, frame, FUR))
+    let (sum, count): (f32, f32) = (0.0, 0.0)
+    for i in 0..mould.count {
+        if mould.shares[i * 13 + 9] > 127 && is_in(mould, i, SKIN) && !is_in(mould, i, EARS) {
+            sum += fine.sampled(spots[i * 3] - 0.5, spots[i * 3 + 1] - 0.5, 0)
+            count += 1.0
+        }
+    }
+    ramp(CLEAN, FURRY, sum / count)
+}
+
+/// The lower half of the face the way the net of the beards wants to see it.
+fn Photo.chin(photo: Photo) -> Vec<f32> {
+    let frame = photo.chin_frame()
+    let (colour, face, hair, body) = (photo.cut(frame, CLOSE), photo.part(.Face, frame, CLOSE), photo.part(.Hair, frame, CLOSE), photo.part(.Body, frame, CLOSE))
+    let person = face.joined(hair, { a, b => a + b }).joined(body, { a, b => a + b }).softened(1.5)
+    let logs = colour.turned({ v => (v + 0.04).ln() })
+    let (cheeks, inner) = ([i for i in 0..CLOSE * (CLOSE / 4) if person.data[i] > 0.8], [i for i in 0..CLOSE * CLOSE if person.data[i] > 0.5])
+    let tone = [0.0f32, 0.0, 0.0]
+    for k in 0..3 {
+        if cheeks.len() > 50 { tone[k] = level([logs.data[i * 3 + k] for i in cheeks], 0.5) } else {
+            for i in inner { tone[k] += logs.data[i * 3 + k] / inner.len().to_f32() }
+        }
+    }
+    for i in 0..logs.data.len() { logs.data[i] -= tone[i % 3] }
+    let (light, inside) = (light_of(logs), person.spread(2, false).turned({ v => (v * 2.5 - 1.2).clamp(0.0, 1.0) }))
+    let sheets: Vec<Sheet> = [person.clone(), light.softened(1.5).joined(inside, { v, m => (v / 2.0).clamp(-1.0, 1.0) * m })]
+    for side in [0u64, 2] { sheets.push(logs.lone(side).joined(light, { a, b => a - b }).softened(2.5).joined(inside, { v, m => (v * 1.5).clamp(-1.0, 1.0) * m })) }
+    let way = threads(light.softened(1.0), inside, 3.0)
+    for sign in [(0u64, -1.0f32), (1, 1.0)] {
+        let sheet = blank(CLOSE, CLOSE, 1)
+        for i in 0..CLOSE * CLOSE { sheet.data[i] = way.data[i * 3 + sign.0] * sign.1 / (way.data[i * 3 + 2] + 0.0001) * inside.data[i] }
+        sheets.push(move sheet)
+    }
+    for widths in [(0.6f32, 1.8f32), (1.8, 5.0)] {
+        let busy = light.softened(widths.0).joined(light.softened(widths.1), { a, b => (a - b).clamp(-0.8, 0.8) }).joined(inside, { v, m => v * v * m })
+        sheets.push(busy.softened(4.0).turned({ v => (v.max(0.0).sqrt() * 3.0).clamp(0.0, 1.0) }))
+    }
+    let told = Vec.with_capacity<f32>(8 * SEEN_BY_NET * SEEN_BY_NET)
+    for sheet in sheets { told.append_copy(sheet.shrunk(CLOSE / SEEN_BY_NET).data) }
+    told
+}
+
+/// Whether the net has seen a beard at all.
+fn has_beard(told: Vec<f32>, fur: f32) -> bool { fur >= 0.4 && (told[0] * 0.75).max(told[1]).max(told[2]) >= 0.4 }
+
+fn beard_told(shot: [u8], weight: Sheet) -> Vec<f32> {
+    let logs = sheet_of(shot, BEARDS, [(i.to_f32() / 255.0 + 0.05).ln() for i in 0..256])
+    let light = light_of(logs)
+    let tint = blank(BEARDS, BEARDS, 2)
+    for i in 0..BEARDS * BEARDS {
+        tint.data[i * 2] = (logs.data[i * 3] - light.data[i]) * 1.5
+        tint.data[i * 2 + 1] = (logs.data[i * 3 + 2] - light.data[i]) * 1.5
+    }
+    let broad = light.softened(1.4)
+    let (busy, hue) = (light.joined(broad, { a, b => (a - b).clamp(-0.6, 0.6) }).turned({ v => v * v }).softened(2.8), tint.softened(2.1))
+    let told: Vec<f32> = []
+    let whole: f32 = 1.0
+    for y in 0..BEARDS / 4 {
+        for x in 0..BEARDS / 4 {
+            let at = (y * 4 + 2) * BEARDS + x * 4 + 2
+            let share = weight.data[at].sqrt()
+            whole += weight.data[at]
+            told.append_copy([broad.data[at] * 0.35 * share, hue.data[at * 2] * share, hue.data[at * 2 + 1] * share, (busy.data[at] + 0.0001).sqrt() * 2.4 * share])
+        }
+    }
+    [value / whole.sqrt() for value in told]
+}
+
+/// The beard. The masks: where the photo and the painted head both show the lower face, and where there is no skin.
+fn Close.beards(photo: Photo, style: faces.Style, look: Vec<f32>, told: Vec<f32>, shot: Vec<u8>) -> Close {
+    let frame = photo.chin_frame()
+    let (face, hair) = (photo.part(.Face, frame, BEARDS), photo.part(.Hair, frame, BEARDS))
+    let top = ((photo.y + 0.06 * photo.tall - frame.y) / frame.half * 0.5 + 0.5) * BEARDS.to_f32()
+    let inside = face.joined(hair, { a, b => ((a + b) * 2.0 - 1.0).clamp(0.0, 1.0) }).softened(1.4)
+    for i in 0..BEARDS * BEARDS { inside.data[i] *= (((i / BEARDS).to_f32() - top) / 8.0).clamp(0.0, 1.0) * if shot[i * 4 + 3] > 127 { 1.0 } else { 0.0 } }
+    let guess = look.clone()
+    for i in 0..FURRED.len() { guess[style.place(FURRED[i])] = told[i].clamp(0.0, 1.0) }
+    let (dark, red) = (style.place("beard_dark"), style.place("beard_red"))
+    guess[dark] = ((guess[dark] - look[style.place("hair_dark")]) / 0.8 + 0.5).clamp(0.0, 1.0)
+    guess[red] = ((guess[red] - look[style.place("hair_red")] - 0.06) / 1.2 + 0.5).clamp(0.0, 1.0)
+    for key in ["beard_lip", "beard_chin"] { guess[style.place(key)] = (guess[style.place(key)] * 2.0 - 0.55).clamp(guess[style.place(key)] * 0.6, 1.0) }
+    let looks: Vec<Vec<f32>> = []
+    for more in [0.0f32, 0.25] {
+        for long in [0.15f32, 0.30, 0.42, 0.54] {
+            for lip in [0.2f32, 0.45] {
+                for lighter in [0.0f32, 0.2] {
+                    let one = guess.clone()
+                    for key in ["beard_jaw", "beard_cheek", "beard_neck"] { one[style.place(key)] = (guess[style.place(key)] + more).clamp(0.0, 1.0) }
+                    wears(style, mut one, [("beard_long", long), ("beard_side", 0.5), ("beard_lip_long", lip), ("beard_dark", (guess[dark] - lighter).max(0.0))])
+                    looks.push(move one)
+                }
+            }
+        }
+    }
+    let rules = Rules.of(style, GROWN, 1.0, 0.08, 0.3)
+    let goal = beard_told(photo.shot(frame, BEARDS), inside)
+    Close { matter: .Beard, frame, size: BEARDS, race: Race.starts(looks, move rules, 0, 0.05), masks: [inside, face.turned({ v => 1.0 - v })], goal }
+}
+
+fn Close.beard_gap(close: Close, shot: [u8]) -> Vec<f32> {
+    let told = beard_told(shot, close.masks[0])
+    let (spilt, whole) = (shares_in(shot, BEARDS).times(close.masks[1]).softened(1.4), 1.0f32)
+    let gap = [told[i] - close.goal[i] for i in 0..told.len()]
+    for y in 0..BEARDS / 4 {
+        for x in 0..BEARDS / 4 { whole += close.masks[0].data[(y * 4 + 2) * BEARDS + x * 4 + 2] }
+    }
+    for y in 0..BEARDS / 4 {
+        for x in 0..BEARDS / 4 { gap.push(spilt.data[(y * 4 + 2) * BEARDS + x * 4 + 2] * 0.05 / whole.sqrt()) }
+    }
+    gap
+}

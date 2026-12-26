@@ -1,0 +1,76 @@
+namespace likeness
+
+const CHUNK: u64 = 512
+
+fn padded(count: u64, by: u64) -> u64 { (count + by - 1) / by * by }
+
+@inline(always)
+fn dot(a: [f32], b: [f32]) -> f32 {
+    let sum = seeing.all(0.0)
+    let whole = a.len() / 8 * 8
+    let at: u64 = 0
+    while at < whole {
+        sum = seeing.blend(std.simd.f32x8.load_slice(a, at), std.simd.f32x8.load_slice(b, at), sum)
+        at += 8
+    }
+    let rest = sum.reduce_add()
+    for i in whole..a.len() { rest += a[i] * b[i] }
+    rest
+}
+
+/// Two rows against four others, a chunk of them.
+@inline(always) @overflow(wrap)
+fn meets(rows: [f32], i: u64, j: u64, long: u64, from: u64, until: u64) -> [simd<f32, 8>; 8] {
+    let sums = [seeing.all(0.0); 8]
+    let (first, second) = (rows[i * long + from..i * long + until], rows[(i + 1) * long + from..(i + 1) * long + until])
+    let (a, b) = (rows[j * long + from..j * long + until], rows[(j + 1) * long + from..(j + 1) * long + until])
+    let (c, d) = (rows[(j + 2) * long + from..(j + 2) * long + until], rows[(j + 3) * long + from..(j + 3) * long + until])
+    let at: u64 = 0
+    while at + 8 <= until - from {
+        let (one, two) = (std.simd.f32x8.load_slice(first, at), std.simd.f32x8.load_slice(second, at))
+        let others = [std.simd.f32x8.load_slice(a, at), std.simd.f32x8.load_slice(b, at), std.simd.f32x8.load_slice(c, at), std.simd.f32x8.load_slice(d, at)]
+        for k in 0..4u64 {
+            sums[k] = seeing.blend(one, others[k], sums[k])
+            sums[k + 4] = seeing.blend(two, others[k], sums[k + 4])
+        }
+        at += 8
+    }
+    sums
+}
+
+/// Adds how every row goes together with every row before it. There are a multiple of four rows, each a multiple of eight long.
+fn adds_squares(rows: [f32], long: u64, mut sums: [f32], wide: u64) {
+    let count = rows.len() / long
+    let from: u64 = 0
+    while from < long {
+        let until = std.num.min(from + CHUNK, long)
+        for half in 0..count / 2 {
+            let i = half * 2
+            for quarter in 0..i / 4 + 1 {
+                let j = quarter * 4
+                let both = meets(rows, i, j, long, from, until)
+                for k in 0..4 {
+                    sums[i * wide + j + k] += both[k].reduce_add()
+                    sums[(i + 1) * wide + j + k] += both[k + 4].reduce_add()
+                }
+            }
+        }
+        from = until
+    }
+}
+
+/// Solves `count` equations whose matrix is even, of which only the lower half is read. The matrix is used up.
+fn solves(mut rows: [f32], count: u64, wide: u64, mut answer: [f32]) {
+    for i in 0..count {
+        for j in 0..i + 1 {
+            let sum = rows[i * wide + j] - dot(rows[i * wide..i * wide + j], rows[j * wide..j * wide + j])
+            rows[i * wide + j] = if i == j { sum.max(0.000000001).sqrt() } else { sum / rows[j * wide + j] }
+        }
+        answer[i] = (answer[i] - dot(rows[i * wide..i * wide + i], answer[0..i])) / rows[i * wide + i]
+    }
+    for back in 0..count {
+        let i = count - 1 - back
+        answer[i] /= rows[i * wide + i]
+        for j in 0..i { answer[j] -= rows[i * wide + j] * answer[i] }
+    }
+}

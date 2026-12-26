@@ -1,0 +1,69 @@
+namespace likeness
+
+const NOBODY: u32 = 4294967295
+
+/// Which triangle is seen in every pixel, and how much of each of its first two corners.
+struct Ground { wide: u64, high: u64, corners: Vec<u32>, faces: Vec<u32>, shares: Vec<f32>, near: Vec<f32> }
+
+/// Lays triangles on a picture. Every point has a place across and down and how near it is; the nearest triangle covers the others.
+fn lays(spots: [f32], move corners: Vec<u32>, wide: u64, high: u64) -> Ground {
+    let ground = Ground { wide, high, corners: [], faces: Vec.filled<u32>(wide * high, NOBODY), shares: Vec.filled<f32>(wide * high * 2, 0.0), near: Vec.filled<f32>(wide * high, 0.0) }
+    for face in 0..corners.len() / 3 {
+        let (a, b, c) = (corners[face * 3].to_u64() * 3, corners[face * 3 + 1].to_u64() * 3, corners[face * 3 + 2].to_u64() * 3)
+        let (ax, ay, bx, by, cx, cy) = (spots[a], spots[a + 1], spots[b], spots[b + 1], spots[c], spots[c + 1])
+        let whole = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        let (left, top) = ((ax.min(bx).min(cx) - 0.5).ceil().max(0.0), (ay.min(by).min(cy) - 0.5).ceil().max(0.0))
+        let (right, low) = ((ax.max(bx).max(cx) - 0.5).floor().min((wide - 1).to_f32()), (ay.max(by).max(cy) - 0.5).floor().min((high - 1).to_f32()))
+        if whole == 0.0 || right < left || low < top { continue }
+        for y in top.to_u64()..low.to_u64() + 1 {
+            let down = y.to_f32() + 0.5
+            for x in left.to_u64()..right.to_u64() + 1 {
+                let across = x.to_f32() + 0.5
+                let first = ((bx - across) * (cy - down) - (by - down) * (cx - across)) / whole
+                let second = ((cx - across) * (ay - down) - (cy - down) * (ax - across)) / whole
+                let third = 1.0 - first - second
+                if first < 0.0 || second < 0.0 || third < 0.0 { continue }
+                let (one, two) = (first * spots[a + 2], second * spots[b + 2])
+                let near = one + two + third * spots[c + 2]
+                let at = y * wide + x
+                if near <= ground.near[at] { continue }
+                ground.near[at] = near
+                ground.faces[at] = face.to_u32()
+                ground.shares[at * 2] = one / near
+                ground.shares[at * 2 + 1] = two / near
+            }
+        }
+    }
+    ground.corners = move corners
+    ground
+}
+
+/// The three corners seen in a pixel and how much of each.
+fn Ground.told(ground: Ground, at: u64) -> ([u64; 3], [f32; 3]) {
+    let (face, first, second) = (ground.faces[at].to_u64() * 3, ground.shares[at * 2], ground.shares[at * 2 + 1])
+    ([ground.corners[face].to_u64(), ground.corners[face + 1].to_u64(), ground.corners[face + 2].to_u64()], [first, second, 1.0 - first - second])
+}
+
+/// Spreads numbers known at the points, `deep` at each of `wide` a point starting with `from`, over the picture. Where nobody is seen it stays zero.
+fn Ground.spreads(ground: Ground, values: [f32], wide: u64, from: u64, deep: u64) -> Sheet {
+    let made = blank(ground.wide, ground.high, deep)
+    for at in 0..ground.faces.len() {
+        if ground.faces[at] == NOBODY { continue }
+        let (corners, shares) = ground.told(at)
+        for k in 0..deep { made.data[at * deep + k] = shares[0] * values[corners[0] * wide + from + k] + shares[1] * values[corners[1] * wide + from + k] + shares[2] * values[corners[2] * wide + from + k] }
+    }
+    made
+}
+
+/// The points of a head as the photo shows them in a square of `size` pixels, and how near they are.
+fn Photo.lies(photo: Photo, points: [f32], pose: Pose, middle: [f32; 3], frame: Frame, size: u64) -> Vec<f32> {
+    let longest = photo.wide.max(photo.high)
+    let scale = size.to_f32() / (2.0 * frame.half)
+    let (left, top) = (photo.wide / 2.0 - frame.x + frame.half, photo.high / 2.0 - frame.y + frame.half)
+    let spots = Vec.with_capacity<f32>(points.len())
+    for i in 0..points.len() / 3 {
+        let (x, y, deep) = pose.sees(middle, points[i * 3], points[i * 3 + 1], points[i * 3 + 2])
+        spots.append_copy([(x * longest + left) * scale, (y * longest + top) * scale, 1.0 / deep])
+    }
+    spots
+}
