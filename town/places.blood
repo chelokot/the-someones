@@ -25,12 +25,23 @@ pub struct Opportunity {
     pub shows_signs: bool
 }
 
+@derive(Copy)
+pub struct Guest {
+    pub who: Who
+    pub host: Who
+    pub spot: Spot
+    pub until: u64
+    pub welcomed: Fact
+    pub noticed: bool
+}
+
 pub struct Places {
     pub opportunities: Vec<Opportunity>
+    pub guests: Vec<Guest>
 }
 
 pub fn Places.new() -> Places {
-    Places { opportunities: [] }
+    Places { opportunities: [], guests: [] }
 }
 
 pub fn World.offer(mut w: World, move opp: Opportunity) -> u64 {
@@ -51,6 +62,11 @@ pub fn World.places_on_build(mut w: World, spot: Spot) {
     let owner = w.sites[spot.n].owner
     if w.sites[spot.n].style == 0 {
         w.sites[spot.n].style = if w.is_person(owner) { w.varied(w.souls[owner.n].taste) } else { 500 }
+    }
+    if w.sites[spot.n].dwelling && w.is_person(owner) {
+        w.norm(.At { spot }, .Quarrelled, 260 + w.souls[owner.n].nature.conscience / 5)
+        w.norm(.At { spot }, .Wrecked, 650)
+        if w.souls[owner.n].nature.temper < 600 { w.norm(.At { spot }, .Accused, 200) }
     }
     for i in 0..w.places.opportunities.len() {
         let only = w.places.opportunities[i].spot
@@ -238,7 +254,162 @@ pub fn World.can_use(w: World, who: Who, spot: Spot, opp: u64) -> bool {
     let only = w.places.opportunities[opp].spot
     if only.is_some() && only != .Some(spot) { return false }
     if w.sites[spot.n].sells && !w.open(spot) { return false }
+    if w.sites[spot.n].dwelling && !w.may_enter(who, spot) && w.host_at(spot).is_none() { return false }
     w.prop_stand_for(who, spot, opp, .None).is_some()
+}
+
+pub fn World.host_at(w: World, spot: Spot) -> Option<Who> {
+    let owner = w.sites[spot.n].owner
+    if w.is_person(owner) && w.souls[owner.n].at == spot && !w.souls[owner.n].asleep { return .Some(owner) }
+    for who in w.present(spot) {
+        if w.souls[who.n].home == spot && w.is_adult(who) { return .Some(who) }
+    }
+    for who in w.present(spot) {
+        if w.souls[who.n].home == spot { return .Some(who) }
+    }
+    .None
+}
+
+pub fn World.is_guest(w: World, who: Who, spot: Spot) -> bool {
+    for guest in w.places.guests {
+        if guest.who == who && guest.spot == spot && guest.until > w.now { return true }
+    }
+    false
+}
+
+pub fn World.may_enter(w: World, who: Who, spot: Spot) -> bool {
+    if !w.sites[spot.n].dwelling || !w.has(.Right) { return true }
+    if w.souls[who.n].home == spot { return true }
+    let owner = w.sites[spot.n].owner
+    if owner == who || w.is_person(owner) && w.family(who) == w.family(owner) { return true }
+    if w.may(who, spot, .Enter) || w.is_guest(who, spot) { return true }
+    false
+}
+
+pub fn World.can_visit_home(w: World, who: Who, spot: Spot) -> bool {
+    if !w.sites[spot.n].dwelling || spot == w.souls[who.n].home { return false }
+    if w.may_enter(who, spot) { return true }
+    let .Some(keeper) = w.host_at(spot) else { return false }
+    w.bond(who, keeper).warmth > 20 && !w.recalls(who, keeper, .Refused, 24)
+}
+
+pub fn World.crosses_door(mut w: World, who: Who, goal: Spot) -> bool {
+    if !w.sites[goal.n].dwelling || !w.has(.Right) { return true }
+    if w.may_enter(who, goal) { return true }
+    let act = w.souls[who.n].doing.act
+    if act is .Steal(_) | .Hurt(_) { return true }
+    let .Some(keeper) = w.host_at(goal) else { return false }
+    let bond = w.bond(keeper, who)
+    let angry = w.mood(keeper, .Anger, .Some(who))
+    let scared = w.mood(keeper, .Fear, .Some(who))
+    let shunned = w.scruple(keeper, .Welcomed, who, goal)
+    let mending = act is .Mend { .. }
+    if !mending && (bond.warmth < -90 || angry > 200 || scared > 180 || shunned > 200) {
+        if !w.recalls(who, keeper, .Refused, 12) {
+            let causes: Vec<Because> = []
+            because(mut causes, bond.because, .Relationship)
+            for feeling in w.souls[keeper.n].feelings {
+                if (feeling.mood == .Anger || feeling.mood == .Fear) && feeling.toward == .Some(who) {
+                    because(mut causes, .Some(feeling.because), .Emotion)
+                    break
+                }
+            }
+            if shunned > 200 {
+                for norm in w.norms {
+                    if norm.toward == .Some(who) && norm.because.is_some() {
+                        because(mut causes, norm.because, .Norm)
+                        break
+                    }
+                }
+            }
+            let refused = w.record(.Some(keeper), .Refused, .Some(who), .None, goal, move causes)
+            w.felt(refused)
+        }
+        return false
+    }
+    let recent = w.recently_welcomed(keeper, who, goal, 6)
+    let fact = if recent is .Some(old) {
+        old
+    } else {
+        let causes: Vec<Because> = []
+        because(mut causes, bond.because, .Relationship)
+        because(mut causes, w.souls[who.n].body_because[Need.Company.slot()], .Body)
+        let welcomed = w.record(.Some(keeper), .Welcomed, .Some(who), .None, goal, move causes)
+        w.felt(welcomed)
+        welcomed
+    }
+    w.places.guests.retain { g => g.who != who || g.spot != goal }
+    w.places.guests.push(Guest { who, host: keeper, spot: goal, until: w.now + 4 * HOUR, welcomed: fact, noticed: false })
+    true
+}
+
+priv fn World.recently_welcomed(w: World, keeper: Who, guest: Who, spot: Spot, hours: u64) -> Option<Fact> {
+    let i = w.deeds.len()
+    while i > 0 {
+        i -= 1
+        if w.deeds[i].at + hours * HOUR < w.now { return .None }
+        if w.deeds[i].verb == .Welcomed && w.deeds[i].who == .Some(keeper) && w.deeds[i].to == .Some(guest) && w.deeds[i].spot == spot { return .Some(Fact { n: i }) }
+    }
+    .None
+}
+
+pub fn World.can_entrust(w: World, who: Who, other: Who) -> bool {
+    let home = w.souls[who.n].home
+    w.is_person(other) && other != who && w.is_adult(who) && w.is_adult(other)
+        && w.family(other) != w.family(who) && w.sites[home.n].owner == who && !w.may(other, home, .Enter)
+}
+
+priv fn World.keys_given(w: World, spot: Spot) -> u64 {
+    let count: u64 = 0
+    for right in w.rights {
+        if right.spot == spot && right.power == .Enter { count += 1 }
+    }
+    count
+}
+
+pub fn World.entrusts(mut w: World, who: Who, friend: Who) {
+    if !w.can_entrust(who, friend) { return }
+    let home = w.souls[who.n].home
+    let causes: Vec<Because> = []
+    because(mut causes, w.bond(who, friend).because, .Relationship)
+    let entrusted = w.record(.Some(who), .Entrusted, .Some(friend), .None, home, move causes)
+    w.rights.push(Right { who: friend, spot: home, power: .Enter, because: .Some(entrusted) })
+    if w.has(.Sign) {
+        let key = w.sort("a house key")
+        let item = w.lay(key, friend, home, .None, 0, 0, 0, .Some(entrusted))
+        w.things[item.n].place = .Held { who: friend }
+    }
+    w.felt(entrusted)
+}
+
+pub fn World.pass_places(mut w: World) {
+    let now = w.now
+    let kept = [g for g in w.places.guests if g.until > now && w.is_person(g.who)]
+    w.places.guests = move kept
+    if w.hour() == 19 && w.has(.Right) {
+        let revoked: Vec<(Who, Who, Spot, Option<Fact>)> = []
+        for right in w.rights {
+            if right.power != .Enter { continue }
+            let owner = w.sites[right.spot.n].owner
+            if !w.is_person(owner) || !w.is_person(right.who) { continue }
+            let bond = w.bond(owner, right.who)
+            if bond.warmth < -100 || bond.trust < -80 {
+                revoked.push((owner, right.who, right.spot, right.because))
+            }
+        }
+        for pair in revoked {
+            w.rights.retain { r => !(r.who == pair.1 && r.spot == pair.2 && r.power == .Enter) }
+            let key = w.sort("a house key")
+            for thing in mut w.things {
+                if thing.kind == key && thing.place == (Whereabouts.Held { who: pair.1 }) && thing.because == pair.3 { thing.place = .Gone }
+            }
+            let causes: Vec<Because> = []
+            because(mut causes, w.bond(pair.0, pair.1).because, .Relationship)
+            because(mut causes, pair.3, .Right)
+            let forbade = w.record(.Some(pair.0), .Forbade, .Some(pair.1), .None, pair.2, move causes)
+            w.felt(forbade)
+        }
+    }
 }
 
 pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
@@ -260,7 +431,7 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
             let spot = Spot { n: i }
             if only.is_some() && only != .Some(spot) { continue }
             if w.sites[i].sells && !w.open(spot) { continue }
-            if w.sites[i].dwelling && spot != w.souls[who.n].home { continue }
+            if w.sites[i].dwelling && spot != w.souls[who.n].home && !w.can_visit_home(who, spot) { continue }
             if !w.site_has_prop(spot, w.places.opportunities[opp].model) { continue }
             if w.users_at(who, spot, opp) >= seats { continue }
             let partner = w.partner_at(who, spot, opp)
@@ -284,13 +455,47 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
                 if crowd > 0 { worth += std.num.min(company / 5 + warmth / crowd / 8, 50) }
             }
             worth -= w.sites[i].traits[Trait.Wet.slot()] / 3
-            if spot == w.souls[who.n].home { worth += 20 }
+            if spot == w.souls[who.n].home { worth += 20 } else if w.is_guest(who, spot) && w.souls[who.n].at == spot { worth += 30 }
             if recent_any { worth -= 80 }
             if w.recently_used(who, spot, kind, 8) { worth -= 180 } else if w.recently_used(who, spot, kind, 18) { worth -= 50 }
             worth = std.num.min(worth, 260)
             if worth > 35 {
                 best.weigh(.Use { spot, opp, with: partner }, worth + w.dice.range_i64(0, 65))
             }
+        }
+    }
+    w.choose_home_visits(who, mut best)
+    w.choose_keys(who, mut best)
+}
+
+priv fn World.choose_home_visits(mut w: World, who: Who, mut best: Best) {
+    if !w.has(.Place) { return }
+    let lonely = pressure(w.lack(who, .Company)) + pressure(w.lack(who, .Delight)) / 2
+    if lonely < 25 { return }
+    for i in 0..w.sites.len() {
+        let spot = Spot { n: i }
+        if !w.sites[i].dwelling || spot == w.souls[who.n].home { continue }
+        if !w.can_visit_home(who, spot) { continue }
+        let .Some(keeper) = w.host_at(spot) else { continue }
+        let warmth = w.bond(who, keeper).warmth
+        if warmth < 50 && !w.may(who, spot, .Enter) { continue }
+        if w.souls[who.n].at == spot { continue }
+        if w.recently_welcomed(keeper, who, spot, 12).is_some() { continue }
+        let fit = std.num.clamp(w.site_fit(who, spot), -180, 120) / 3
+        let worth = std.num.min(lonely + std.num.min(warmth / 4, 80) + fit + if w.may(who, spot, .Enter) { 25 } else { 0 }, 240)
+        if worth > 45 { best.weigh(.Visit { spot }, worth + w.dice.range_i64(0, 55)) }
+    }
+}
+
+priv fn World.choose_keys(mut w: World, who: Who, mut best: Best) {
+    if !w.has(.Right) || !w.is_adult(who) { return }
+    let home = w.souls[who.n].home
+    if w.sites[home.n].owner != who || w.keys_given(home) >= 2 { return }
+    for other in w.people() {
+        if !w.can_entrust(who, other) || w.souls[other.n].asleep { continue }
+        let bond = w.bond(who, other)
+        if bond.warmth >= 360 && bond.trust >= 240 && w.bond(other, who).warmth >= 200 {
+            best.weigh(.Entrust { who: other }, 170 + (bond.warmth - 360) / 3)
         }
     }
 }
