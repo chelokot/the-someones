@@ -9,17 +9,16 @@ const MINT: u32 = 0x49c79a
 const LAGOON: u32 = 0x4fb4ee
 const ROSE: u32 = 0xff86b8
 const LIME: u32 = 0xa9d13f
-const WILTED: u32 = 0x8b7a72
 const FAMILY_TONES: [u32; 7] = [0xff8a5b, 0x5bb8c9, 0xf2b63c, 0x9b87dd, 0x6fbf73, 0xe97aa3, 0x5e8fe0]
 
 const PAPER: f64 = 0.0
 const LETTER: f64 = 1.0
-const PETAL: f64 = 3.0
+const LOOP: f64 = 3.0
 const ARROW: f64 = 4.0
 const PICTURE: f64 = 6.0
 /// How much of its lean a piece of paper keeps.
 const LEAN: f64 = 0.25
-const INK_FAINT: u32 = 0x75668a
+const INK_FAINT: u32 = 0x62566f
 
 @derive(Copy) struct Shape { x: f64, y: f64, half_x: f64, half_y: f64, round: f64 = 0.0, kind: f64 = PAPER, turn: f64 = 0.0, color: u32 = WHITE, ink: f64 = 1.0, soft: f64 = 0.0, seed: f64 = 0.0, bold: f64 = 0.0, u: f64 = 0.0, v: f64 = 0.0, span: f64 = 0.0 }
 
@@ -62,7 +61,7 @@ fn Paper.puts(mut paper: Paper, shape: Shape) {
         let (x, y) = (corner.0 * (shape.half_x + edge), corner.1 * (shape.half_y + edge))
         for value in [shape.x + x * cos - y * sin, shape.y + x * sin + y * cos, x, y] { paper.places.push(value.to_f32()) }
         for value in [shape.half_x, shape.half_y, shape.round, shape.kind] { paper.shapes.push(value.to_f32()) }
-        for value in [shape.soft, shape.seed, shape.bold, paper.rem] { paper.extras.push(value.to_f32()) }
+        for value in [shape.soft, shape.seed, if shape.kind == LOOP { shape.span } else { shape.bold }, paper.rem] { paper.extras.push(value.to_f32()) }
         paper.prints.append_copy([(shape.u + (corner.0 * 0.5 + 0.5) * shape.span).to_f32(), (shape.v + if shape.kind == PICTURE { (0.5 - corner.1 * 0.5) * shape.span * shape.seed } else { (corner.1 * 0.5 + 0.5) * shape.span }).to_f32()])
         paper.tones.append_copy([(shape.color >> 16).to_u8(), ((shape.color >> 8) & 255).to_u8(), (shape.color & 255).to_u8(), (shape.ink * 255.0).round().to_u8()])
     }
@@ -158,7 +157,7 @@ fn Paper.shows_face(mut paper: Paper, who: town.Who, x: f64, y: f64, radius: f64
 }
 
 /// Prints everything on the screen. The pictures among it come from one sheet.
-fn Paper.lands(paper: Paper, pictures: u32) needs { stage.Stage } {
+fn Paper.lands(paper: Paper, pictures: u32, bright: f64) needs { stage.Stage } {
     stage.Stage.floats(paper.mesh, stage.POSITION, paper.places, 4)
     stage.Stage.floats(paper.mesh, stage.NORMAL, paper.shapes, 4)
     stage.Stage.floats(paper.mesh, stage.SKIN, paper.extras, 4)
@@ -167,6 +166,7 @@ fn Paper.lands(paper: Paper, pictures: u32) needs { stage.Stage } {
     stage.Stage.corners(paper.mesh, paper.corners)
     stage.Stage.uses(paper.program)
     numbers("uSize", pair(paper.width, paper.height), 2)
+    numbers("uBright", [bright.to_f32()], 1)
     stage.Stage.sees("uLetters", paper.letter_sheet, 0)
     stage.Stage.sees("uPictures", pictures, 1)
     stage.Stage.draws(paper.mesh, 0, paper.corners.len().to_u32(), 1, .Over)
@@ -179,6 +179,7 @@ in vec4 tone;
 in vec4 skin;
 in vec2 cloth;
 uniform vec2 uSize;
+uniform float uBright;
 out vec2 vAt;
 out vec2 vPrint;
 flat out vec4 vShape;
@@ -189,7 +190,7 @@ void main() {
   vPrint = cloth;
   vShape = normal;
   vExtra = skin;
-  vTone = tone;
+  vTone = vec4(tone.rgb * uBright, tone.a);
   gl_Position = vec4(position.x / uSize.x * 2.0 - 1.0, 1.0 - position.y / uSize.y * 2.0, 0.0, 1.0);
 }
 "
@@ -216,9 +217,8 @@ float cloud(vec2 p) {
 float edgeOf(vec2 at) {
   float rem = vExtra.w;
   if (vShape.w == 3.0) {
-    float up = clamp((vShape.y - at.y) / (2.0 * vShape.y), 0.0, 1.0);
-    float wide = vShape.x * pow(sin(3.14159 * pow(up, 0.72)), 0.8);
-    return max((abs(at.x) - wide) * 0.8, abs(at.y) - vShape.y);
+    float far = length(at), aside = abs(mod(atan(at.x, -at.y) - vExtra.y + 3.14159, 6.28319) - 3.14159);
+    return max(abs(far - vShape.x + vShape.z) - vShape.z, (aside - vExtra.z) * far);
   }
   if (vShape.w == 4.0) {
     vec2 p = vec2(at.x + vShape.x * 0.35, abs(at.y));
