@@ -1,6 +1,6 @@
 # The Someones
 
-![Choosing whose life to lead: Tomo stole bread from Kenji and owes Ada 40 coins](docs/yard.jpg)
+![Evening in the yard: Tomo goes home to bed, pays Boris for silence and owes Ada 40 coins](docs/yard.jpg)
 
 A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
@@ -26,9 +26,9 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 
 The server listens on your own computer only. To invite friends, put a tunnel or a proxy in front of it.
 
-![What Tomo can do about Kenji](docs/talk.jpg)
+![Kenji has it out with Tomo](docs/talk.jpg)
 
-![Choosing a haircut](docs/looks.jpg)
+![The table where looks are made](docs/looks.jpg)
 
 ## How it is built
 
