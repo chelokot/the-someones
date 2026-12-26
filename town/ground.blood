@@ -68,13 +68,14 @@ priv fn Lot.places(lot: Lot, p: Pos) -> Pos {
     Pos { x: lot.at.x + turned.x, z: lot.at.z + turned.z }
 }
 
+/// What the last search that came through a cell left there.
+@derive(Copy) struct Mark { round: u32, cost: u32, came: u32 }
+
 pub struct Ground {
     priv shut: Vec<bool>
     priv known: Map<(u64, u64), Vec<Pos>>
-    priv cost: Vec<u64>
-    priv came: Vec<u64>
-    priv seen: Vec<u64>
-    priv round: u64
+    priv marks: Vec<Mark>
+    priv round: u32
 }
 
 const CELLS: u64 = 102400
@@ -82,7 +83,7 @@ const CELLS: u64 = 102400
 pub fn Ground.new() -> Ground {
     Ground {
         shut: Vec.filled<bool>(CELLS, true), known: Map.new<(u64, u64), Vec<Pos>>(),
-        cost: Vec.filled<u64>(CELLS, 0), came: Vec.filled<u64>(CELLS, 0), seen: Vec.filled<u64>(CELLS, 0), round: 0,
+        marks: Vec.filled<Mark>(CELLS, Mark { round: 0, cost: 0, came: 0 }), round: 0,
     }
 }
 
@@ -124,7 +125,7 @@ priv fn Ground.shuts_pockets(mut g: Ground, door: Pos, middle: Pos, half: Pos) {
     let _ = g.searches(cell_of(door), inside_a_wall)
     for cell in 0..CELLS {
         let spot = middle_of(cell)
-        if (spot.x - middle.x).abs() < half.x && (spot.z - middle.z).abs() < half.z && g.seen[cell] != g.round { g.shut[cell] = true }
+        if (spot.x - middle.x).abs() < half.x && (spot.z - middle.z).abs() < half.z && g.marks[cell].round != g.round { g.shut[cell] = true }
     }
 }
 
@@ -244,15 +245,13 @@ priv fn Ground.searches(mut g: Ground, start: u64, end: u64) -> bool {
     g.round += 1
     let round = g.round
     let edge = std.BinaryHeap.new<u64>()
-    g.cost[start] = 0
-    g.came[start] = start
-    g.seen[start] = round
+    g.marks[start] = Mark { round, cost: 0, came: start.to_u32() }
     edge.push(std.u64.MAX - (guess(start, end) << 32 | start))
     while edge.pop() is .Some(key) {
         let cell = (std.u64.MAX - key) & 0xffffffff
         if cell == end { return true }
         let promised = (std.u64.MAX - key) >> 32
-        if promised > g.cost[cell] + guess(cell, end) { continue }
+        if promised > g.marks[cell].cost.to_u64() + guess(cell, end) { continue }
         let n = cell.to_i64()
         let col = n % COLS
         let row = n / COLS
@@ -263,11 +262,9 @@ priv fn Ground.searches(mut g: Ground, start: u64, end: u64) -> bool {
                 if g.shut[next] { continue }
                 let slanted = down != 0 && across != 0
                 if slanted && (g.shut[(n + across).to_u64()] || g.shut[(n + down * COLS).to_u64()]) { continue }
-                let cost = g.cost[cell] + if slanted { SLANTED } else { STRAIGHT }
-                if g.seen[next] == round && g.cost[next] <= cost { continue }
-                g.seen[next] = round
-                g.cost[next] = cost
-                g.came[next] = cell
+                let cost = g.marks[cell].cost.to_u64() + if slanted { SLANTED } else { STRAIGHT }
+                if g.marks[next].round == round && g.marks[next].cost.to_u64() <= cost { continue }
+                g.marks[next] = Mark { round, cost: cost.to_u32(), came: cell.to_u32() }
                 edge.push(std.u64.MAX - ((cost + guess(next, end)) << 32 | next))
             }
         }
@@ -279,7 +276,7 @@ priv fn Ground.straightened(g: Ground, start: u64, end: u64) -> Vec<Pos> {
     let cells: Vec<Pos> = [middle_of(end)]
     let cell = end
     while cell != start {
-        cell = g.came[cell]
+        cell = g.marks[cell].came.to_u64()
         cells.push(middle_of(cell))
     }
     let path: Vec<Pos> = [cells[cells.len() - 1]]
