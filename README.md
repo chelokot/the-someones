@@ -17,10 +17,9 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 ```
 
 - **Camera:** drag with the left button to move, with the right button to turn, scroll to come closer. WASD, Q and E do the same.
-- **Family:** everybody poses for a photo. Click a person to see their debts, secrets and loves, then live as them. Their family listens to you, the others live their own lives.
-- **Threads** tie the person you lead to those who matter most to them right now: who they owe, who knows their secret, who they love.
+- **People:** click anybody to see what they do, what they need and who matters to them: whom they owe, who knows their secret, whom they love. The first order you give makes their family yours, the others live their own lives.
 - **Order:** click a place or a neighbour to see what your person can do there. The right button walks there at once. With Shift the order waits its turn.
-- **Be someone:** `through their eyes` puts you behind their eyes. Mouse, WASD, a click on a person or a place, and Q to step out.
+- **Be someone:** `step in` puts you behind somebody's eyes. Mouse, WASD to run, a click on a person or a place, and Q to step out.
 - **Looks:** `looks` opens the table where a person is made: more than 300 sliders for the face, hair, beard, body and clothes, with haircuts, beards and strangers to start from. Give it a photo and the sliders move until the face matches. The photo stays on your computer and no pixel of it ends up on the face.
 - **News:** click a line to see why it happened.
 - **Time** is one for everybody.
@@ -69,7 +68,7 @@ blood build --release measure.main -o build/measure
 ## Players
 
 - **A family** is a group. A player is given a family and leads everybody in it. One player may lead several families, and several players may share one. The rest live on their own.
-- **The first family** a player takes freely, if nobody leads it. After that an admin gives them out.
+- **A free family** goes to whoever gives it an order first. The last free ones wait for those who are here and lead nobody yet, and an admin can always give a family to somebody else.
 - **Families grow:** whoever marries one of your people and moves in becomes yours, and so do the children. A grown child may leave for a free house, and that new family belongs to nobody.
 - **An order** is not a remote control. People take it seriously, but refuse what disgusts them, such as wrecking the home of a friend. Orders queue up, and an urgent one cancels the rest.
 - **Being someone** is full control. While you are inside, they do nothing on their own and nobody else can order them. Shame, quarrels and consequences stay.

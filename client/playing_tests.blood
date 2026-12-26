@@ -1,0 +1,42 @@
+namespace client
+
+test "somebody is picked at once, and the first word to a free family makes it mine" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = arrives()?
+            let l = guest.game.table.lobby
+            let Some(who) = guest.game.picked else { assert false; return }
+            assert Option<town.Who>.Some(who) == most_entangled(l.town, l.town.people())
+            assert mine_of(l, guest.game.me).is_empty()
+            let family = l.town.family(who).n
+            guest.touches("say enter ${who.n}")
+            assert std.sync.Shared.with_mutex(said, { mut box => box.clone() }) == ["claim $family", "enter ${who.n}"]
+            guest.game.hears(.Line { text: "60000 0 claim $family" })
+            guest.game.hears(.Line { text: "60000 0 enter ${who.n}" })
+            guest.waits(6)
+            assert guest.game.inside == .Some(who)
+            guest.touches("say out")
+            assert std.sync.Shared.with_mutex(said, { mut box => box[box.len() - 1].clone() }) == "out"
+        }
+    }
+}
+
+test "whoever lets go of everybody looks at the yard alone until they pick again" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = arrives()?
+            guest.game.hears(.Key { name: "Escape" })
+            guest.waits(3)
+            assert guest.game.picked.is_none()
+            let ada = soul_named(guest.game.table.lobby.town, "Ada")
+            guest.game.meets(ada)
+            guest.waits(3)
+            assert guest.game.picked == .Some(ada)
+            assert guest.game.paper.hits.any({ hit => hit.action == "say enter ${ada.n}" })
+        }
+    }
+}
