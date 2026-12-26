@@ -8,95 +8,9 @@ const WINDSCREEN: u32 = 0x35424c
 const PILLAR_BOX: u32 = 0xb8322a
 const OAK: u32 = 0xb98f63
 const SOIL: u32 = 0x5a4030
-const TREE_STEP: f64 = 8.6
-
-@derive(Copy) struct Kerb { x: f64, z: f64, turn: f64, long: f64 }
-
-const KERBS: [Kerb; 4] = [
-    Kerb { x: 0.0, z: -LANE_Z, turn: 0.0, long: EDGE_X },
-    Kerb { x: LANE_X, z: 0.0, turn: -PI / 2.0, long: EDGE_Z },
-    Kerb { x: 0.0, z: LANE_Z, turn: PI, long: EDGE_X },
-    Kerb { x: -LANE_X, z: 0.0, turn: PI / 2.0, long: EDGE_Z },
-]
-
-fn Mason.floor(mut m: Mason, x0: f64, x1: f64, z0: f64, z1: f64, y: f64, coat: Coat) {
-    if x1 - x0 < 0.01 || z1 - z0 < 0.01 { return }
-    m.level(x0, x1, y, z0, z1, coat)
-}
-
-fn Mason.lane(mut m: Mason, from: f64, to: f64, near: f64, far: f64) {
-    let half = ROAD / 2.0
-    m.floor(from, to, -half, half, ROAD_Y, Coat { color: ASPHALT_GREY, code: ASPHALT })
-    let paving = Coat { color: PAVING_STONE, code: PAVERS }
-    for (z0, z1) in [(half, half + near), (-half - far, -half)] { m.floor(from, to, z0, z1, WALK_Y, paving) }
-    for side in SIDES { m.quad(point(from, ROAD_Y, side * half), point(to, ROAD_Y, side * half), point(to, WALK_Y, side * half), point(from, WALK_Y, side * half), Coat { color: 0xa9a69e }) }
-}
-
-fn ground(mut dice: carving.Dice) -> Mesh {
-    let m = Mason.new(TOWN_UNIT)
-    for kerb in KERBS {
-        m.within(kerb.x, 0.0, kerb.z, kerb.turn) { mut m =>
-            let crossing = if kerb.long == EDGE_X { LANE_X } else { LANE_Z }
-            m.lane(-crossing + ROAD / 2.0, crossing - ROAD / 2.0, NEAR_WALK, FAR_WALK)
-            for side in SIDES {
-                let (a, b) = (side * (crossing + ROAD / 2.0), side * FAR)
-                m.lane(a.min(b), a.max(b), NEAR_WALK, FAR_WALK)
-            }
-        }
-    }
-    let half = ROAD / 2.0
-    for x in SIDES { for z in SIDES { m.within(x * LANE_X, 0.0, z * LANE_Z, 0.0) { mut m => m.floor(-half, half, -half, half, ROAD_Y, Coat { color: ASPHALT_GREY, code: ASPHALT }) } } }
-    for kerb in KERBS { m.within(kerb.x, 0.0, kerb.z, kerb.turn) { mut m => m.furnishes_street(kerb, mut dice) } }
-    m.mesh.settles()
-    m.mesh
-}
-
-pub fn tree_pits() -> Vec<(f64, f64)> {
-    let pits: Vec<(f64, f64)> = []
-    for kerb in KERBS {
-        let stand = place(kerb.x, 0.0, kerb.z, kerb.turn, 0.0)
-        for i in 0..(kerb.long * 2.0 / TREE_STEP).to_u64() {
-            let spot = stand.puts(point(TREE_STEP * (i.to_f64() + 0.7) - kerb.long, 0.0, ROAD / 2.0 + 0.85))
-            pits.push((spot.x, spot.z))
-        }
-    }
-    pits
-}
-
-fn Mason.furnishes_street(mut m: Mason, kerb: Kerb, mut dice: carving.Dice) {
-    let step = if kerb.long == EDGE_X { LAMP_STEP_X } else { LAMP_STEP_Z }
-    for side in SIDES {
-        for i in 0..6u64 {
-            let x = side * (i.to_f64() + 0.5) * step
-            if x.abs() > kerb.long + ARM + 9.0 { continue }
-            m.street_lamp(x, LAMP_LINE, PI)
-            m.street_lamp(x, -LAMP_LINE, 0.0)
-        }
-    }
-    for i in 0..(kerb.long * 2.0 / TREE_STEP).to_u64() {
-        let x = TREE_STEP * (i.to_f64() + 0.7) - kerb.long
-        m.box(x, WALK_Y - 0.04, ROAD / 2.0 + 0.85, 0.96, 0.05, 0.96, SOIL)
-        m.inner_walk(x + 1.6 + dice.roll() * 3.6, mut dice)
-    }
-    for side in SIDES {
-        let x = -kerb.long - if side < 0.0 { ARM } else { -4.6 }
-        let until = if side < 0.0 { kerb.long + ARM } else { kerb.long - 4.6 }
-        while x < until {
-            let is_crossing = x.abs() > kerb.long - 4.4 && x.abs() < kerb.long + 13.0
-            if !is_crossing && dice.roll() < 0.56 { m.car(x, side * (ROAD / 2.0 - 0.98), if side < 0.0 { 0.0 } else { PI }, mut dice) }
-            x += 4.7 + dice.roll() * 1.2
-        }
-    }
-    let x = 1.2 - kerb.long
-    while x < kerb.long - 1.4 {
-        m.outer_walk(x, mut dice)
-        x += 1.7 + dice.roll() * 1.7
-    }
-    for x in [-0.55f64, 0.12, 0.7] { m.garland(x * kerb.long) }
-}
 
 fn Mason.inner_walk(mut m: Mason, x: f64, mut dice: carving.Dice) {
-    let z = ROAD / 2.0 + 0.95
+    let z = 0.75
     match pick(mut dice, 7) {
         0 | 1 => m.bench(x, z + 0.2),
         2 => m.bicycle(x, z, dice.roll() * 0.3, CAR_PAINTS[pick(mut dice, 8)]),
@@ -108,19 +22,18 @@ fn Mason.inner_walk(mut m: Mason, x: f64, mut dice: carving.Dice) {
 }
 
 fn Mason.outer_walk(mut m: Mason, x: f64, mut dice: carving.Dice) {
-    let wall = -ROAD / 2.0 - FAR_WALK
     match pick(mut dice, 8) {
-        0 | 1 => m.cafe_table(x, wall + 0.85, mut dice),
-        2 => m.bicycle(x, wall + 0.42, 0.08, CAR_PAINTS[pick(mut dice, 8)]),
-        3 => m.within(x, WALK_Y, wall + 0.4, 0.0) { mut m => m.sandwich_board(CLOTHS[pick(mut dice, 6)]) },
-        4 | 5 => m.crates(x, wall + 0.36, mut dice),
-        6 => m.planter(x, wall + 0.42, mut dice),
-        _ => for i in 0..2u64 { m.within(x + i.to_f64() * 0.55, WALK_Y, wall + 0.34, 0.0) { mut m => m.potted(0.0, 0.0, 0.0, 0.5 + dice.roll() * 0.3) } },
+        0 | 1 => m.cafe_table(x, 0.85, mut dice),
+        2 => m.bicycle(x, 0.42, 0.08, CAR_PAINTS[pick(mut dice, 8)]),
+        3 => m.within(x, 0.0, 0.4, 0.0) { mut m => m.sandwich_board(CLOTHS[pick(mut dice, 6)]) },
+        4 | 5 => m.crates(x, 0.36, mut dice),
+        6 => m.planter(x, 0.42, mut dice),
+        _ => for i in 0..2u64 { m.within(x + i.to_f64() * 0.55, 0.0, 0.34, 0.0) { mut m => m.potted(0.0, 0.0, 0.0, 0.5 + dice.roll() * 0.3) } },
     }
 }
 
 fn Mason.bench(mut m: Mason, x: f64, z: f64) {
-    m.within(x, WALK_Y, z, PI) { mut m =>
+    m.within(x, 0.0, z, PI) { mut m =>
         for i in 0..3u64 { m.box(0.0, 0.43, -0.13 + i.to_f64() * 0.15, 1.6, 0.04, 0.12, OAK) }
         for i in 0..2u64 { m.box(0.0, 0.56 + i.to_f64() * 0.17, -0.24 - i.to_f64() * 0.04, 1.6, 0.12, 0.035, OAK) }
         for side in SIDES {
@@ -132,9 +45,9 @@ fn Mason.bench(mut m: Mason, x: f64, z: f64) {
 }
 
 fn Mason.litter_bin(mut m: Mason, x: f64, z: f64) {
-    m.tube(x, WALK_Y, z, 0.78, 0.2, 0.25, 8, 0x3d5a4c, false)
-    m.tube(x, WALK_Y + 0.78, z, 0.06, 0.28, 0.28, 8, IRON, false)
-    m.tube(x, WALK_Y + 0.8, z, 0.01, 0.24, 0.24, 8, RUBBER)
+    m.tube(x, 0.0, z, 0.78, 0.2, 0.25, 8, 0x3d5a4c, false)
+    m.tube(x, 0.78, z, 0.06, 0.28, 0.28, 8, IRON, false)
+    m.tube(x, 0.8, z, 0.01, 0.24, 0.24, 8, RUBBER)
 }
 
 fn Mason.hoop(mut m: Mason, x: f64, y: f64, radius: f64) {
@@ -151,7 +64,7 @@ fn Mason.hoop(mut m: Mason, x: f64, y: f64, radius: f64) {
 }
 
 fn Mason.bicycle(mut m: Mason, x: f64, z: f64, turn: f64, color: u32) {
-    m.leaning(x, WALK_Y, z, turn, -0.1) { mut m =>
+    m.leaning(x, 0.0, z, turn, -0.1) { mut m =>
         let (rear, crank, seat, head, front) = ((-0.5f64, 0.34f64), (-0.06f64, 0.3f64), (-0.2f64, 0.78f64), (0.34f64, 0.8f64), (0.52f64, 0.34f64))
         for hub in [rear, front] { m.hoop(hub.0, hub.1, 0.34) }
         for (a, b) in [(rear, crank), (crank, seat), (seat, rear), (seat, head), (crank, head), (head, front)] { m.beam(a, b, 0.035, 0.03, color, -0.015) }
@@ -162,7 +75,7 @@ fn Mason.bicycle(mut m: Mason, x: f64, z: f64, turn: f64, color: u32) {
 }
 
 fn Mason.street_lamp(mut m: Mason, x: f64, z: f64, turn: f64) {
-    m.within(x, WALK_Y, z, turn) { mut m =>
+    m.within(x, 0.0, z, turn) { mut m =>
         m.tube(0.0, 0.0, 0.0, 0.5, 0.11, 0.07, 6, IRON, false)
         m.tube(0.0, 0.5, 0.0, 2.55, 0.05, 0.035, 5, IRON, false)
         m.box(0.0, 2.7, 0.0, 0.5, 0.035, 0.035, IRON)
@@ -172,28 +85,8 @@ fn Mason.street_lamp(mut m: Mason, x: f64, z: f64, turn: f64) {
     }
 }
 
-fn Mason.garland(mut m: Mason, x: f64) {
-    let (from, to) = (point(x, 5.6, -ROAD / 2.0 - FAR_WALK), point(x, 4.4, ROAD / 2.0 + 0.45))
-    m.tube(x, WALK_Y, to.z, to.y - WALK_Y, 0.045, 0.035, 5, 0x4a3a2e, false)
-    let count = 18u64
-    for i in 0..count {
-        let spots = [
-            {
-                let share = (i + k).to_f64() / count.to_f64()
-                point(x, from.y + (to.y - from.y) * share - 3.4 * share * (1.0 - share), from.z + (to.z - from.z) * share)
-            }
-            for k in 0..2u64
-        ]
-        let (a, b) = (spots[0], spots[1])
-        let up = point(0.0, 0.014, 0.0)
-        m.lays([a, b, point(b.x, b.y + up.y, b.z), point(a.x, a.y + up.y, a.z)], Coat { color: 0x4a3a2e }, MIDWAY)
-        let middle = (a.z + b.z) / 2.0
-        if i % 3 == 2 { m.box(x, a.y - 0.1, middle, 0.09, 0.11, 0.09, LAMPLIGHT, LAMP) } else { m.lays([a, b, point(x + 0.05, a.y - 0.34, middle), point(x + 0.05, a.y - 0.34, middle)], Coat { color: HOLIDAY[i % 5] }, ALWAYS) }
-    }
-}
-
 fn Mason.poster_column(mut m: Mason, x: f64, z: f64, mut dice: carving.Dice) {
-    m.within(x, WALK_Y, z, 0.3) { mut m =>
+    m.within(x, 0.0, z, 0.3) { mut m =>
         m.tube(0.0, 0.0, 0.0, 0.3, 0.5, 0.48, 8, 0x3d5a4c, false)
         m.tube(0.0, 0.3, 0.0, 2.1, 0.45, 0.45, 8, 0xe4dac2, false)
         m.tube(0.0, 2.4, 0.0, 0.14, 0.58, 0.58, 8, 0x3d5a4c)
@@ -210,7 +103,7 @@ fn Mason.poster_column(mut m: Mason, x: f64, z: f64, mut dice: carving.Dice) {
 }
 
 fn Mason.pillar_box(mut m: Mason, x: f64, z: f64) {
-    m.within(x, WALK_Y, z, PI) { mut m =>
+    m.within(x, 0.0, z, PI) { mut m =>
         m.tube(0.0, 0.0, 0.0, 0.12, 0.25, 0.25, 8, RUBBER, false)
         m.tube(0.0, 0.12, 0.0, 1.15, 0.22, 0.22, 8, PILLAR_BOX, false)
         m.tube(0.0, 1.27, 0.0, 0.08, 0.27, 0.27, 8, PILLAR_BOX)
@@ -221,7 +114,7 @@ fn Mason.pillar_box(mut m: Mason, x: f64, z: f64) {
 }
 
 fn Mason.planter(mut m: Mason, x: f64, z: f64, mut dice: carving.Dice) {
-    m.within(x, WALK_Y, z, 0.0) { mut m =>
+    m.within(x, 0.0, z, 0.0) { mut m =>
         m.box(0.0, 0.0, 0.0, 1.3, 0.44, 0.52, if dice.roll() < 0.5 { 0xb3ada2 } else { 0x8a5a3c })
         let blooms = if dice.roll() < 0.5 { RED_BLOOMS } else { MIXED_BLOOMS }
         for i in 0..4u64 { m.tuft(-0.48 + i.to_f64() * 0.32, 0.42, 0.0, 0.2 + dice.roll() * 0.06, 0.34 + dice.roll() * 0.3, 0x5b8a3c) }
@@ -241,7 +134,7 @@ fn Mason.crates(mut m: Mason, x: f64, z: f64, mut dice: carving.Dice) {
     let goods: [u32; 6] = [0xd4443f, 0xe59a3c, 0x6f9a3f, 0xe6cf5a, 0x7a3f5e, 0xb8703c]
     for i in 0..3u64 {
         let high = if i == 1 { 0.62f64 } else { 0.34 + dice.roll() * 0.2 }
-        m.within(x + (i.to_f64() - 1.0) * 0.6, WALK_Y, z, dice.roll() * 0.16 - 0.08) { mut m =>
+        m.within(x + (i.to_f64() - 1.0) * 0.6, 0.0, z, dice.roll() * 0.16 - 0.08) { mut m =>
             m.box(0.0, 0.0, 0.0, 0.54, high, 0.42, OAK, PLANKS)
             let color = goods[pick(mut dice, 6)]
             for row in 0..3u64 { for column in 0..4u64 { m.box(-0.19 + column.to_f64() * 0.127, high - 0.03, -0.13 + row.to_f64() * 0.13, 0.1, 0.09 + dice.roll() * 0.04, 0.1, color) } }
@@ -253,7 +146,7 @@ fn Mason.cafe_table(mut m: Mason, x: f64, z: f64, mut dice: carving.Dice) {
     let color = CLOTHS[pick(mut dice, 6)]
     let chair = CHAIRS[pick(mut dice, 4)]
     let has_parasol = dice.roll() < 0.7
-    m.within(x, WALK_Y, z, 0.0) { mut m =>
+    m.within(x, 0.0, z, 0.0) { mut m =>
         m.tube(0.0, 0.0, 0.0, 0.05, 0.22, 0.2, 6, IRON)
         m.tube(0.0, 0.05, 0.0, 0.66, 0.03, 0.03, 5, IRON, false)
         m.tube(0.0, 0.71, 0.0, 0.04, 0.34, 0.34, 8, WHITE)
@@ -288,7 +181,7 @@ fn Mason.car(mut m: Mason, x: f64, z: f64, turn: f64, mut dice: carving.Dice) {
     let roof = if dice.roll() < 0.3 { WHITE } else { paint }
     let (high, tail, wide) = if is_van { (1.78f64, -1.78f64, 0.84f64) } else { (1.36f64 + dice.roll() * 0.1, -1.2f64 - dice.roll() * 0.4, 0.78f64) }
     let deck: [(f64, f64); 7] = [(-1.92, 0.5), (-1.84, 0.76), (-1.2, 0.86), (0.72, 0.86), (1.5, 0.76), (1.8, 0.66), (1.9, 0.46)]
-    m.within(x, ROAD_Y, z, turn) { mut m =>
+    m.within(x, 0.0, z, turn) { mut m =>
         let coat = Coat { color: paint }
         for i in 1..deck.len() {
             let ((a, low), (b, next)) = (deck[i - 1], deck[i])

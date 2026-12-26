@@ -1,10 +1,10 @@
 namespace town
 
 const CELL: i64 = 200
-const COLS: i64 = 260
-const ROWS: i64 = 200
-const WEST: i64 = -26000
-const NORTH: i64 = -20000
+const COLS: i64 = 320
+const ROWS: i64 = 320
+const WEST: i64 = -32000
+const NORTH: i64 = -32000
 const WALL: i64 = 100
 const CLEARANCE: i64 = 200
 const DOORWAY: i64 = 460
@@ -44,22 +44,6 @@ pub struct Prop { pub model: str, pub at: Pos, pub turn: i64, pub half: Pos }
 
 pub struct Plan { pub half: Pos, pub door: Pos, pub props: Vec<Prop>, pub stands: Vec<Stand> }
 
-@derive(Copy)
-pub struct Lot { pub at: Pos, pub turn: i64 }
-
-const LOTS: [Lot; 10] = [
-    Lot { at: Pos { x: 0, z: 0 }, turn: 0 },
-    Lot { at: Pos { x: -13500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: -4500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: 13500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: 4500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: 12500, z: 12500 }, turn: 2 },
-    Lot { at: Pos { x: -11500, z: 13000 }, turn: 2 },
-    Lot { at: Pos { x: 2000, z: 12500 }, turn: 2 },
-    Lot { at: Pos { x: -21500, z: 0 }, turn: 1 },
-    Lot { at: Pos { x: 21500, z: 0 }, turn: 3 },
-]
-
 pub fn Plan.new(width: i64, depth: i64, door: i64) -> Plan {
     Plan { half: Pos { x: width / 2, z: depth / 2 }, door: Pos { x: door, z: depth / 2 }, props: [], stands: [] }
 }
@@ -84,21 +68,22 @@ priv fn Lot.places(lot: Lot, p: Pos) -> Pos {
     Pos { x: lot.at.x + turned.x, z: lot.at.z + turned.z }
 }
 
+/// What the last search that came through a cell left there.
+@derive(Copy) struct Mark { round: u32, cost: u32, came: u32 }
+
 pub struct Ground {
     priv shut: Vec<bool>
     priv known: Map<(u64, u64), Vec<Pos>>
-    priv cost: Vec<u64>
-    priv came: Vec<u64>
-    priv seen: Vec<u64>
-    priv round: u64
+    priv marks: Vec<Mark>
+    priv round: u32
 }
 
-const CELLS: u64 = 52000
+const CELLS: u64 = 102400
 
 pub fn Ground.new() -> Ground {
     Ground {
-        shut: Vec.filled<bool>(CELLS, false), known: Map.new<(u64, u64), Vec<Pos>>(),
-        cost: Vec.filled<u64>(CELLS, 0), came: Vec.filled<u64>(CELLS, 0), seen: Vec.filled<u64>(CELLS, 0), round: 0,
+        shut: Vec.filled<bool>(CELLS, true), known: Map.new<(u64, u64), Vec<Pos>>(),
+        marks: Vec.filled<Mark>(CELLS, Mark { round: 0, cost: 0, came: 0 }), round: 0,
     }
 }
 
@@ -127,29 +112,35 @@ priv fn Ground.shuts(mut g: Ground, middle: Pos, half: Pos) {
     }
 }
 
+priv fn Ground.opens(mut g: Ground, middle: Pos, half: Pos) {
+    for cell in 0..CELLS {
+        let spot = middle_of(cell)
+        if (spot.x - middle.x).abs() <= half.x && (spot.z - middle.z).abs() <= half.z { g.shut[cell] = false }
+    }
+}
+
 /// Shuts the floor of a home that cannot be walked to from its door, or people would be sent there for ever.
 priv fn Ground.shuts_pockets(mut g: Ground, door: Pos, middle: Pos, half: Pos) {
     let inside_a_wall = cell_of(Pos { x: middle.x + half.x, z: middle.z + half.z })
     let _ = g.searches(cell_of(door), inside_a_wall)
     for cell in 0..CELLS {
         let spot = middle_of(cell)
-        if (spot.x - middle.x).abs() < half.x && (spot.z - middle.z).abs() < half.z && g.seen[cell] != g.round { g.shut[cell] = true }
+        if (spot.x - middle.x).abs() < half.x && (spot.z - middle.z).abs() < half.z && g.marks[cell].round != g.round { g.shut[cell] = true }
     }
 }
 
 pub fn World.lays_out(mut w: World, spot: Spot, move plan: Plan) {
-    let lot = LOTS[spot.n % LOTS.len()]
+    let lot = w.lot_for(spot)
     let door = lot.places(plan.door)
     let middle = lot.places(Pos { x: 0, z: 0 })
     let half = if lot.turn % 2 == 0 { plan.half } else { Pos { x: plan.half.z, z: plan.half.x } }
     if w.sites[spot.n].sheltered {
-        for side in [-1i64, 1] {
-            w.ground.shuts(Pos { x: middle.x, z: middle.z + side * half.z }, Pos { x: half.x + CLEARANCE, z: CLEARANCE })
-            w.ground.shuts(Pos { x: middle.x + side * half.x, z: middle.z }, Pos { x: CLEARANCE, z: half.z + CLEARANCE })
-        }
+        w.ground.opens(middle, Pos { x: half.x - CLEARANCE, z: half.z - CLEARANCE })
         for cell in 0..CELLS {
             if middle_of(cell).gap(door) < DOORWAY { w.ground.shut[cell] = false }
         }
+    } else {
+        for (at, reach) in OUTDOORS { w.ground.opens(at, reach) }
     }
     for prop in plan.props {
         let turn = (prop.turn + lot.turn) % 4
@@ -254,15 +245,13 @@ priv fn Ground.searches(mut g: Ground, start: u64, end: u64) -> bool {
     g.round += 1
     let round = g.round
     let edge = std.BinaryHeap.new<u64>()
-    g.cost[start] = 0
-    g.came[start] = start
-    g.seen[start] = round
+    g.marks[start] = Mark { round, cost: 0, came: start.to_u32() }
     edge.push(std.u64.MAX - (guess(start, end) << 32 | start))
     while edge.pop() is .Some(key) {
         let cell = (std.u64.MAX - key) & 0xffffffff
         if cell == end { return true }
         let promised = (std.u64.MAX - key) >> 32
-        if promised > g.cost[cell] + guess(cell, end) { continue }
+        if promised > g.marks[cell].cost.to_u64() + guess(cell, end) { continue }
         let n = cell.to_i64()
         let col = n % COLS
         let row = n / COLS
@@ -273,11 +262,9 @@ priv fn Ground.searches(mut g: Ground, start: u64, end: u64) -> bool {
                 if g.shut[next] { continue }
                 let slanted = down != 0 && across != 0
                 if slanted && (g.shut[(n + across).to_u64()] || g.shut[(n + down * COLS).to_u64()]) { continue }
-                let cost = g.cost[cell] + if slanted { SLANTED } else { STRAIGHT }
-                if g.seen[next] == round && g.cost[next] <= cost { continue }
-                g.seen[next] = round
-                g.cost[next] = cost
-                g.came[next] = cell
+                let cost = g.marks[cell].cost.to_u64() + if slanted { SLANTED } else { STRAIGHT }
+                if g.marks[next].round == round && g.marks[next].cost.to_u64() <= cost { continue }
+                g.marks[next] = Mark { round, cost: cost.to_u32(), came: cell.to_u32() }
                 edge.push(std.u64.MAX - ((cost + guess(next, end)) << 32 | next))
             }
         }
@@ -289,7 +276,7 @@ priv fn Ground.straightened(g: Ground, start: u64, end: u64) -> Vec<Pos> {
     let cells: Vec<Pos> = [middle_of(end)]
     let cell = end
     while cell != start {
-        cell = g.came[cell]
+        cell = g.marks[cell].came.to_u64()
         cells.push(middle_of(cell))
     }
     let path: Vec<Pos> = [cells[cells.len() - 1]]

@@ -6,7 +6,6 @@ const REVEAL: f64 = 0.2
 const TOWER_REACH: f64 = 1.95
 const TOUCHING: f64 = 0.3
 const PASSAGE: f64 = 4.6
-const HOUSE_DEPTH: f64 = 6.6
 
 @derive(Copy, Eq) pub enum Style { Terrace, Boulevard, Canal, Painted, Deco, Loft, Timber }
 
@@ -14,7 +13,11 @@ const HOUSE_DEPTH: f64 = 6.6
 
 @derive(Copy) struct Building { style: Style, seed: u64, w: f64, d: f64, floors: u64, wall: u8, roof: Roof, color: u32, sign: Option<u64> }
 
-@derive(Copy) struct Flank { gap: f64, height: f64 }
+/// Walls of two neighbours keep apart, so that each shades the other even when a house is lifted.
+const PARTY_GAP: f64 = 0.25
+
+/// What stands beside a house. A whole wall is there even where the neighbour hides it.
+@derive(Copy) struct Flank { gap: f64, height: f64, is_whole: bool = false }
 
 @derive(Copy) struct Lot { left: Flank, right: Flank }
 
@@ -85,12 +88,18 @@ fn turret_side(b: Building, lot: Lot) -> f64 {
     if lot.left.is_open() { -1.0 } else { 1.0 }
 }
 
-fn Mason.raises(mut m: Mason, move b: Building, lot: Lot) {
+/// The colour a house has after all its years.
+fn Building.weathered(b: Building, mut dice: carving.Dice) -> u32 {
+    let washes = washes_of(b.wall)
+    let wash = washes[pick(mut dice, washes.len())]
+    carving.blend(b.color, wash, 0.6 * dice.roll())
+}
+
+fn Mason.raises(mut m: Mason, move b: Building, lot: Lot, hollow: Option<Hollow> = .None) {
     m.dice = carving.Dice.new(b.seed)
     m.openings.clear()
     let look = b.style.look()
-    let wash = m.any(washes_of(b.wall))
-    b.color = carving.blend(b.color, wash, 0.6 * m.roll())
+    b.color = b.weathered(mut m.dice)
     let turret = turret_side(b, lot)
     let (shutter, cloth, sash) = (m.any(JOINERY), m.any(CLOTHS), m.any(look.sashes))
     let (joinery, top) = (b.joinery(), b.eaves())
@@ -100,8 +109,10 @@ fn Mason.raises(mut m: Mason, move b: Building, lot: Lot) {
     let w = house.b.w
     let wide = if turret == 0.0 { w } else { w - TOWER_REACH }
     let front = Front { w: wide, columns: std.num.max((wide / look.bay).round().to_u64(), 2), is_street: true }
-    m.raises_front(house, front)
-    m.raises_back(house)
+    if hollow is .Some(rooms) { m.raises_around(house, front, look.bay, rooms) } else {
+        m.raises_front(house, front)
+        m.raises_back(house)
+    }
     m.raises_flank(house, -1.0, lot.left, look.bay)
     m.raises_flank(house, 1.0, lot.right, look.bay)
     if turret != 0.0 { m.turret(house, turret) }
@@ -195,6 +206,7 @@ fn Mason.closed_wall(mut m: Mason, house: House, flank: Flank) {
     let (w, b, top) = (house.b.d, house.b, house.top)
     let wall = if b.wall == BRICK { Coat { color: b.color, code: BRICK } } else { Coat { color: FIREWALLS[0], code: BRICK } }
     if flank.touches() {
+        if flank.is_whole { m.sheet(-w / 2.0, w / 2.0, 0.0, top.min(flank.height), -PARTY_GAP, wall) }
         if flank.height >= top { return }
         m.sheet(-w / 2.0, w / 2.0, flank.height, top, 0.0, wall)
         if top - flank.height > 2.6 {
