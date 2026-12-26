@@ -1,0 +1,281 @@
+namespace nature
+
+const SOW_STEP: f64 = 0.5
+const DEW: [u32; 2] = [0x3f7034, 0x8fbb52]
+const CLOVER_LEAF: [u32; 2] = [0x2f6a38, 0x79b45c]
+const FERN_LEAF: [u32; 2] = [0x2c5a2c, 0x86b04a]
+const STRAW: [u32; 2] = [0x9a9450, 0xe2cf8e]
+const FALLEN: [u32; 6] = [0xb5642c, 0xd9a441, 0x8c4a26, 0xc98b3a, 0xa9a045, 0x7d5a34]
+
+pub const HERBS: [str; 11] = ["daisies", "clover", "dandelions", "fern", "dock", "bluebells", "oats", "fallen_leaves", "toadstools", "buttercups", "cornflowers"]
+const DAISIES: u64 = 0
+const CLOVER: u64 = 1
+const DANDELIONS: u64 = 2
+const FERN: u64 = 3
+const DOCK: u64 = 4
+const BLUEBELLS: u64 = 5
+const OATS: u64 = 6
+const FALLEN_LEAVES: u64 = 7
+const TOADSTOOLS: u64 = 8
+const BUTTERCUPS: u64 = 9
+const CORNFLOWERS: u64 = 10
+
+@derive(Copy) pub struct Sprout { pub herb: u64, pub x: f64, pub z: f64, pub turn: f64, pub scale: f64 }
+
+@derive(Copy) struct Head { petals: u64, reach: f64, wide: f64, cup: f64, low: u32, high: u32, heart: u32, heart_size: f64 }
+
+/// Small plants that grow among the grass. Far away only their blossoms and broadest leaves are drawn.
+pub fn herb(name: str) -> Option<Plant> {
+    .Some(match name {
+        "daisies" => blossoms(11, 9, 0.17, (0.07, 0.13), Head { petals: 10, reach: 0.021, wide: 0.0085, cup: 0.1, low: 0xe6d9d6, high: 0xfffdf4, heart: 0xf2b52c, heart_size: 0.0085 }, DEW),
+        "buttercups" => blossoms(12, 8, 0.16, (0.18, 0.34), Head { petals: 6, reach: 0.017, wide: 0.017, cup: 0.6, low: 0xd99a14, high: 0xffe048, heart: 0xc8a020, heart_size: 0.005 }, FERN_LEAF),
+        "cornflowers" => blossoms(13, 6, 0.15, (0.24, 0.42), Head { petals: 10, reach: 0.024, wide: 0.011, cup: 0.5, low: 0x3b3fa8, high: 0x7f9bf2, heart: 0x4a2f7d, heart_size: 0.008 }, GREY_LEAF),
+        "clover" => clover(),
+        "dandelions" => dandelions(),
+        "fern" => fern(),
+        "dock" => dock(),
+        "bluebells" => bluebells(),
+        "oats" => oats(),
+        "fallen_leaves" => fallen_leaves(),
+        "toadstools" => toadstools(),
+        _ => return .None,
+    }.grown())
+}
+
+fn Sculptor.stem(mut m: Sculptor, stalk: Stalk, wide: f64, color: u32) {
+    let aside = (-stalk.turn.sin() * wide, 0.0f64, stalk.turn.cos() * wide)
+    let normal = (stalk.turn.cos() * 0.6, 0.7f64, stalk.turn.sin() * 0.6)
+    let below: Option<(u32, u32)> = .None
+    for k in 0..3u64 {
+        let t = k.to_f64() / 2.0
+        let tone = blend(blend(color, 0x203018, 0.5), color, t)
+        let (left, right) = (m.vertex(along(stalk.at(t), aside, 1.0), normal, tone, t * 0.5), m.vertex(along(stalk.at(t), aside, -1.0), normal, tone, t * 0.5))
+        if below is .Some(last) { m.square(last.0, left, right, last.1) }
+        below = .Some((left, right))
+    }
+}
+
+/// A blossom of strips that cross in its heart, two petals to a strip.
+fn Sculptor.head(mut m: Sculptor, at: (f64, f64, f64), turn: f64, head: Head) {
+    let heart = m.vertex(along(at, UPWARD, -head.reach * head.cup * 0.4), UPWARD, head.low, 0.5)
+    for i in 0..head.petals {
+        let a = turn + i.to_f64() / head.petals.to_f64() * TAU
+        let (way, aside) = (round(a, 1.0), round(a + TAU / 4.0, 1.0))
+        let tip = along(along(at, way, head.reach), UPWARD, head.reach * head.cup)
+        let normal = unit((way.0 * 0.35, 1.0, way.2 * 0.35))
+        let (left, right) = (m.vertex(along(tip, aside, head.wide / 2.0), normal, head.high, 0.5), m.vertex(along(tip, aside, -head.wide / 2.0), normal, head.high, 0.5))
+        m.triangle(heart, left, right)
+    }
+    m.dome(along(at, UPWARD, head.reach * 0.06), (head.heart_size, head.heart_size * 0.6, head.heart_size), 1, 5, 0.0, 0.5, { up => blend(head.heart, 0xfff2b0, up * 0.3) }, { _ => 1.0 })
+}
+
+fn blossoms(seed: u64, count: u64, spread: f64, heights: (f64, f64), head: Head, tones: [u32; 2]) -> Seedling {
+    let s = Seedling.new()
+    s.trim.mound(Mound { leaves: count * 2, height: heights.0 * 0.6, spread: spread * 1.1, long: 0.05 + heights.0 * 0.3, wide: 0.022, tones })
+    for stalk in clump(seed, count, spread, 0.05, heights) {
+        s.trim.stem(stalk, 0.0014, blend(tones[0], tones[1], 0.6))
+        s.core.head(stalk.at(1.0), stalk.turn, head)
+    }
+    s
+}
+
+fn clover() -> Seedling {
+    let s = Seedling.new()
+    let stalks = clump(21, 44, 0.3, 0.03, (0.05, 0.1))
+    for i in 0..stalks.len() {
+        let at = stalks[i].at(1.0)
+        let size = 0.022 + 0.014 * golden_share(i)
+        for k in 0..3u64 {
+            let way = round(stalks[i].turn + k.to_f64() * TAU / 3.0 + i.to_f64(), 1.0)
+            let petal = Petal { long: size, wide: size * 1.05, low: CLOVER_LEAF[0], high: blend(CLOVER_LEAF[0], CLOVER_LEAF[1], 0.5 + 0.5 * golden_share(i * 3)), sway: 0.3 }
+            if i % 5 < 2 { s.core.leaf(at, way, UPWARD, unit((way.0 * 0.25, 1.0, way.2 * 0.25)), petal) } else { s.trim.leaf(at, way, UPWARD, unit((way.0 * 0.25, 1.0, way.2 * 0.25)), petal) }
+        }
+    }
+    for stalk in clump(22, 5, 0.22, 0.03, (0.1, 0.15)) {
+        s.trim.stem(stalk, 0.0014, 0x7fa85a)
+        s.core.dome(stalk.at(1.0), (0.013, 0.012, 0.013), 2, 6, -0.6, 0.4, { up => blend(0xb98a94, 0xfff4ee, up * 1.2) }, { way => 0.88 + 0.2 * (way.0 * 9.0).sin() * (way.2 * 9.0 + way.1 * 6.0).sin() })
+    }
+    s
+}
+
+fn dandelions() -> Seedling {
+    let s = Seedling.new()
+    for i in 0..11u64 {
+        let way = round(i.to_f64() * GOLDEN, 1.0)
+        let long = 0.11 + 0.06 * golden_share(i)
+        let normal = unit((way.0 * 0.4, 1.0, way.2 * 0.4))
+        let petal = Petal { long: long * 0.62, wide: 0.026, low: 0x3c6a30, high: 0x7ba649, sway: 0.12 }
+        let knee = along(along(carving.FLAT, way, long * 0.5), UPWARD, long * 0.3)
+        s.trim.leaf((way.0 * 0.01, 0.0, way.2 * 0.01), unit((way.0, 0.75, way.2)), UPWARD, normal, petal)
+        s.trim.leaf(knee, unit((way.0, -0.1, way.2)), UPWARD, normal, Petal { wide: 0.036, ..petal })
+    }
+    let stalks = clump(23, 4, 0.05, 0.06, (0.11, 0.2))
+    for i in 0..stalks.len() {
+        s.trim.stem(stalks[i], 0.002, 0x9bb06a)
+        let top = stalks[i].at(1.0)
+        if i == 3 {
+            s.core.dome(along(top, UPWARD, 0.012), (0.024, 0.024, 0.024), 3, 7, -1.0, 0.6, { up => blend(0xb9b6a4, 0xfbfaf2, up) }, { way => 0.92 + 0.1 * (way.0 * 14.0).sin() * (way.2 * 14.0).sin() })
+        } else {
+            let head = Head { petals: 11, reach: 0.022, wide: 0.01, cup: 0.12, low: 0xe08c12, high: 0xffd92e, heart: 0xf0a31a, heart_size: 0.004 }
+            s.core.head(top, stalks[i].turn, head)
+            s.core.head(along(top, UPWARD, 0.004), stalks[i].turn + 0.3, Head { reach: 0.014, cup: 0.5, ..head })
+        }
+    }
+    s
+}
+
+/// A leaf of a fern: pairs of feathers along an arch, longest in its lower third.
+fn Sculptor.frond(mut m: Sculptor, turn: f64, long: f64, lift: f64, pairs: u64) {
+    let way = round(turn, 1.0)
+    let aside = round(turn + TAU / 4.0, 1.0)
+    let spine: Vec<(f64, f64, f64)> = [along(along(carving.FLAT, way, long * (0.12 * t + 0.72 * t * t)), UPWARD, long * lift * (1.75 * t - 1.15 * t * t)) for t in [i.to_f64() / (pairs + 1).to_f64() for i in 0..=pairs + 1]]
+    m.tube([spine[0], spine[pairs / 3], spine[pairs * 2 / 3], spine[pairs]], [0.006, 0.005, 0.0035, 0.002], 3, { ring, _ => blend(0x5a4a26, FERN_LEAF[1], ring.to_f64() / 3.0) }, { ring => ring.to_f64() * 0.14 })
+    for i in 1..=pairs {
+        let t = i.to_f64() / (pairs + 1).to_f64()
+        let ahead = unit(along(spine[i + 1], spine[i - 1], -1.0))
+        let feather = long * 0.27 * ((t * 1.15 + 0.12).min(1.0) * carving.PI).sin().max(0.16)
+        let lying = unit(cross(ahead, aside))
+        let upper = if lying.1 < 0.0 { (-lying.0, -lying.1, -lying.2) } else { lying }
+        for side in [-1.0f64, 1.0] {
+            let out = unit(along(along((aside.0 * side, -0.16, aside.2 * side), ahead, 0.42), UPWARD, -0.1 * t))
+            let petal = Petal { long: feather, wide: long * 0.075, low: blend(FERN_LEAF[0], FERN_LEAF[1], 0.15 + t * 0.35), high: blend(FERN_LEAF[0], FERN_LEAF[1], 0.45 + t * 0.55), sway: 0.12 + 0.35 * t }
+            m.leaf(spine[i], out, upper, unit(along(upper, out, 0.3)), petal)
+        }
+    }
+}
+
+fn fern() -> Seedling {
+    let s = Seedling.new()
+    let dice = carving.Dice.new(31)
+    for i in 0..11u64 {
+        let (turn, long, lift) = (i.to_f64() * GOLDEN + dice.roll() * 0.3, mix(0.4, 0.62, dice.roll()), mix(0.5, 0.95, dice.roll()))
+        if i % 2 == 0 { s.core.frond(turn, long, lift, 11) } else { s.trim.frond(turn, long * 0.9, lift, 11) }
+    }
+    s
+}
+
+fn dock() -> Seedling {
+    let s = Seedling.new()
+    s.core.mound(Mound { leaves: 13, height: 0.16, spread: 0.13, long: 0.2, wide: 0.085, tones: [0x35682f, 0x86b355] })
+    for stalk in clump(33, 3, 0.05, 0.05, (0.24, 0.36)) {
+        s.trim.stem(stalk, 0.003, 0x8a8a4c)
+        s.trim.tube([stalk.at(t) for t in [0.6f64, 0.7, 0.9, 1.0]], [0.002, 0.008, 0.007, 0.001], 4, { ring, _ => blend(0x7a4a2c, 0xb98a52, ring.to_f64() / 3.0) }, { _ => 0.45 })
+    }
+    s
+}
+
+fn bluebells() -> Seedling {
+    let s = Seedling.new()
+    s.trim.tuft(14, 0.2, 0.006, 0.55, [0x2f5f34, 0x7fae58])
+    for stalk in clump(35, 7, 0.1, 0.09, (0.2, 0.31)) {
+        s.trim.stem(stalk, 0.002, 0x6f8a5c)
+        for k in 0..6u64 {
+            let t = 0.55 + k.to_f64() * 0.09
+            let way = round(stalk.turn + (k % 3).to_f64() * 0.9 - 0.9, 1.0)
+            let hang = along(along(stalk.at(t.min(1.0)), way, 0.016), UPWARD, -0.004)
+            s.core.dome(hang, (0.009, 0.015, 0.009), 1, 5, -0.95, 0.5, { up => blend(0x8f9bf0, 0x4a43b8, up) }, { _ => 1.0 })
+        }
+    }
+    s
+}
+
+fn oats() -> Seedling {
+    let s = Seedling.new()
+    s.trim.tuft(16, 0.34, 0.0045, 0.5, [0x587a34, 0xb9bd62])
+    for stalk in clump(37, 8, 0.09, 0.2, (0.46, 0.72)) {
+        s.core.stem(stalk, 0.0018, STRAW[0])
+        for k in 0..7u64 {
+            let t = 0.62 + k.to_f64() * 0.06
+            let way = round(stalk.turn + k.to_f64() * 2.2, 1.0)
+            let hang = along(stalk.at(t), way, 0.014)
+            s.core.leaf(hang, unit((way.0 * 0.5, -0.8, way.2 * 0.5)), way, unit((way.0, 0.6, way.2)), Petal { long: 0.034, wide: 0.012, low: STRAW[1], high: blend(STRAW[0], STRAW[1], 0.6), sway: 0.5 + 0.06 * k.to_f64() })
+        }
+    }
+    s
+}
+
+/// A leaf on the ground, folded along its rib.
+fn Sculptor.fallen(mut m: Sculptor, mut dice: carving.Dice) {
+    let turn = dice.roll() * TAU
+    let at = along(round(dice.roll() * TAU, 0.62 * dice.roll().sqrt()), UPWARD, 0.008 + 0.012 * dice.roll())
+    let (way, aside, size) = (round(turn, 1.0), round(turn + TAU / 4.0, 1.0), mix(0.026, 0.05, dice.roll()))
+    let tone = FALLEN[(dice.roll() * 6.0).to_u64()]
+    let curl = mix(0.1, 0.55, dice.roll())
+    for side in [-1.0f64, 1.0] {
+        let edge = along(along(at, aside, side * size * 0.56), UPWARD, size * curl)
+        let normal = unit((-aside.0 * side * curl, 1.0, -aside.2 * side * curl))
+        let root = m.vertex(along(at, way, -size), normal, blend(tone, 0x3a2416, 0.25), 0.0)
+        let wing = m.vertex(along(edge, way, -size * 0.15), normal, blend(tone, 0xf3d27c, 0.25), 0.0)
+        let tip = m.vertex(along(along(at, way, size), UPWARD, size * curl * 0.7), normal, tone, 0.0)
+        m.triangle(root, wing, tip)
+    }
+}
+
+fn fallen_leaves() -> Seedling {
+    let s = Seedling.new()
+    let dice = carving.Dice.new(39)
+    for _ in 0..9u64 {
+        s.core.fallen(mut dice)
+        s.trim.fallen(mut dice)
+    }
+    s
+}
+
+fn toadstools() -> Seedling {
+    let s = Seedling.new()
+    for (x, z, size) in [(0.0f64, 0.0f64, 1.0f64), (0.085, 0.04, 0.62), (-0.03, 0.09, 0.42)] {
+        s.core.tube([(x, -0.01, z), (x, 0.03 * size, z), (x + 0.004, 0.085 * size, z)], [0.017 * size, 0.012 * size, 0.01 * size], 7, { ring, _ => blend(0xb9a888, 0xf4ead6, ring.to_f64() / 2.0) }, { _ => 0.0 })
+        s.core.dome((x + 0.004, 0.074 * size, z), (0.05 * size, 0.036 * size, 0.05 * size), 4, 12, 0.0, 0.0, { up => blend(0x8e1d16, 0xd9402a, up) }, { _ => 1.0 })
+        for i in 0..9u64 {
+            let up = 0.35 + 0.6 * golden_share(i)
+            let way = along(round(i.to_f64() * GOLDEN, (1.0 - up * up).sqrt()), UPWARD, up)
+            s.trim.dome((x + 0.004 + way.0 * 0.05 * size, (0.074 + way.1 * 0.036) * size, z + way.2 * 0.05 * size), (0.006 * size, 0.003 * size, 0.006 * size), 1, 5, -0.2, 0.0, { _ => 0xfbf3e4 }, { _ => 1.0 })
+        }
+    }
+    s
+}
+
+fn chance(column: i64, row: i64, seed: i64) -> f64 {
+    let dice = carving.Dice.new(((column + 5000) * 7919 + (row + 5000) * 104729 + seed * 1299709).to_u64())
+    let _ = dice.roll()
+    dice.roll()
+}
+
+/// Slow hills between zero and one that tell where a kind of plant gathers.
+fn gathering(x: f64, z: f64, size: f64, seed: i64) -> f64 {
+    let (u, v) = (x / size, z / size)
+    let (column, row) = (u.floor().to_i64(), v.floor().to_i64())
+    let (across, down) = (std.f64.smoothstep(0.0, 1.0, u - u.floor()), std.f64.smoothstep(0.0, 1.0, v - v.floor()))
+    mix(mix(chance(column, row, seed), chance(column + 1, row, seed), across), mix(chance(column, row + 1, seed), chance(column + 1, row + 1, seed), across), down)
+}
+
+fn herb_for(turf: Turf, paved: f64, x: f64, z: f64, roll: f64) -> Option<(u64, f64)> {
+    if paved > -0.12 { return if roll < turf.leaves * 0.24 { .Some((FALLEN_LEAVES, 1.0)) } else { .None } }
+    if turf.tall < 0.3 { return .None }
+    if turf.leaves > 0.25 {
+        let near = turf.leaves
+        return if roll < 0.2 * near { .Some((FALLEN_LEAVES, 1.0)) } else if roll < 0.2 * near + 0.1 { .Some((FERN, 1.0)) } else if roll < 0.55 && gathering(x, z, 2.2, 5) > 0.62 { .Some((BLUEBELLS, 1.0)) } else if roll > 0.985 { .Some((TOADSTOOLS, 1.2)) } else if roll > 0.93 { .Some((DOCK, 0.9)) } else { .None }
+    }
+    if turf.shag > 0.42 {
+        let flowers = gathering(x, z, 3.0, 7)
+        return if roll < 0.16 { .Some((OATS, 1.0)) } else if roll < 0.5 && flowers > 0.6 { .Some((BUTTERCUPS, 1.0)) } else if roll < 0.44 && flowers < 0.36 { .Some((CORNFLOWERS, 1.0)) } else if roll > 0.95 { .Some((FERN, 0.8)) } else if roll > 0.9 { .Some((DOCK, 1.1)) } else { .None }
+    }
+    if roll < 0.62 && gathering(x, z, 2.6, 1) > 0.66 { return .Some((DAISIES, 1.0)) }
+    if roll > 0.3 && gathering(x, z, 2.1, 2) > 0.72 { return .Some((CLOVER, 1.1)) }
+    if roll > 0.985 { .Some((DANDELIONS, 1.0)) } else if roll < 0.012 { .Some((DAISIES, 0.8)) } else { .None }
+}
+
+/// What grows where in the grass of a lawn. The same lawn always grows the same herbs.
+pub fn Lawn.sprouts(lawn: Lawn) -> Vec<Sprout> {
+    let sprouts: Vec<Sprout> = []
+    let dice = carving.Dice.new(808)
+    let rows = (TURF_SIZE.to_f64() / FINE / SOW_STEP).to_u64()
+    for i in 0..rows * rows {
+        let x = lawn.low.0 + ((i % rows).to_f64() + dice.roll()) * SOW_STEP
+        let z = lawn.low.1 + ((i / rows).to_f64() + dice.roll()) * SOW_STEP
+        let (roll, turn, size) = (dice.roll(), dice.roll() * TAU, mix(0.75, 1.3, dice.roll()))
+        let (turf, paved) = lawn.turf_at(x, z)
+        if herb_for(turf, paved, x, z, roll) is .Some((herb, scale)) { sprouts.push(Sprout { herb, x, z, turn, scale: scale * size }) }
+    }
+    sprouts
+}

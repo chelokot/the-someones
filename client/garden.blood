@@ -13,6 +13,10 @@ const CLIMBERS: [str; 3] = ["climbing_rose", "ivy", "wild_grape"]
 const PIT_TREES: [str; 4] = ["linden", "robinia", "street_tree", "maple"]
 const SHADED_WITHIN: f64 = 38.0
 const TREE_BED: f64 = 1.25
+const PLOT: f64 = 4.0
+const HERBS_FULL_WITHIN: f64 = 7.0
+const HERBS_SEEN: f64 = 95.0
+const HERBS_END: f64 = 46.0
 
 struct Grown { name: str, mesh: Mesh, corners: Vec<u32>, reach: f64, tall: f64 }
 
@@ -20,8 +24,10 @@ struct Grown { name: str, mesh: Mesh, corners: Vec<u32>, reach: f64, tall: f64 }
 
 struct Garden {
     plants: u32, plant_shade: u32, grass: u32, ground: u32,
-    kinds: Vec<Grown>, stands: Vec<Stand>, lawn: nature.Lawn, tufts: Vec<Mesh>, earth: Mesh, leaves: u32, turf: u32, tiles: u32,
+    kinds: Vec<Grown>, stands: Vec<Stand>, plots: Vec<Plot>, lawn: nature.Lawn, tufts: Vec<Mesh>, earth: Mesh, leaves: u32, turf: u32, tiles: u32,
 }
+
+struct Plot { middle: Point, herbs: Vec<Stand> }
 
 struct Nursery { kinds: Vec<Grown>, stands: Vec<Stand>, dice: carving.Dice }
 
@@ -30,21 +36,41 @@ fn Nursery.kind_of(n: Nursery, name: str) -> Option<u64> {
     .None
 }
 
+fn Nursery.raises(mut n: Nursery, name: str, plant: nature.Plant) -> u64 needs { stage.Stage } {
+    if n.kind_of(name) is .Some(kind) { return kind }
+    let model = plant.model
+    let id = stage.Stage.mesh()
+    stage.Stage.shorts(id, stage.POSITION, model.position, 4)
+    stage.Stage.signs(id, stage.NORMAL, model.normal, 4)
+    stage.Stage.bytes(id, stage.TONE, model.tone, 4, true)
+    stage.Stage.corners(id, model.index)
+    let reach = model.low.0.abs().max(model.high.0).hypot(model.low.2.abs().max(model.high.2))
+    n.kinds.push(Grown {
+        name: name.clone(), mesh: Mesh { id, corners: model.index.len().to_u32() }, corners: [plant.corners[i].to_u32() for i in 0..3],
+        reach, tall: model.high.1,
+    })
+    n.kinds.len() - 1
+}
+
+/// Herbs of the lawn, by the plot they grow in.
+fn Nursery.herbs(mut n: Nursery, lawn: nature.Lawn) -> Vec<Plot> needs { stage.Stage } {
+    let kinds: Vec<u64> = []
+    for name in nature.HERBS { if nature.herb(name) is .Some(plant) { kinds.push(n.raises(name, plant)) } }
+    let across = (LAWN_HALF * 2.0 / PLOT).to_u64()
+    let plots: Vec<Plot> = [
+        Plot { middle: point(((i % across).to_f64() + 0.5) * PLOT - LAWN_HALF, 0.0, ((i / across).to_f64() + 0.5) * PLOT - LAWN_HALF), herbs: [] }
+        for i in 0..across * across
+    ]
+    for sprout in lawn.sprouts() {
+        let plot = ((sprout.z + LAWN_HALF) / PLOT).to_u64() * across + ((sprout.x + LAWN_HALF) / PLOT).to_u64()
+        plots[plot].herbs.push(Stand { kind: kinds[sprout.herb], at: point(sprout.x, 0.0, sprout.z), turn: sprout.turn, scale: sprout.scale, seed: n.dice.roll(), cover: .None })
+    }
+    plots
+}
+
 fn Nursery.sows(mut n: Nursery, name: str, plant: nature.Plant, at: Point, turn: f64, scale: f64) needs { stage.Stage } {
     let model = plant.model
-    if n.kind_of(name).is_none() {
-        let id = stage.Stage.mesh()
-        stage.Stage.shorts(id, stage.POSITION, model.position, 4)
-        stage.Stage.signs(id, stage.NORMAL, model.normal, 4)
-        stage.Stage.bytes(id, stage.TONE, model.tone, 4, true)
-        stage.Stage.corners(id, model.index)
-        let reach = model.low.0.abs().max(model.high.0).hypot(model.low.2.abs().max(model.high.2))
-        n.kinds.push(Grown {
-            name: name.clone(), mesh: Mesh { id, corners: model.index.len().to_u32() }, corners: [plant.corners[i].to_u32() for i in 0..3],
-            reach, tall: model.high.1,
-        })
-    }
-    let .Some(kind) = n.kind_of(name) else { return }
+    let kind = n.raises(name, plant)
     let cover = if model.high.1 > 2.5 && at.x.abs() < LAWN_HALF { Option<nature.Cover>.Some(nature.Cover.of(model, (at.x, at.y, at.z), turn, scale)) } else { Option<nature.Cover>.None }
     n.stands.push(Stand { kind, at, turn, scale, seed: n.dice.roll(), cover })
 }
@@ -184,20 +210,20 @@ fn Garden.new(w: town.World, sheet: Mesh) -> Garden needs { stage.Stage } {
     let pages = nature.ground_tiles()
     for page in 0..pages.len() { stage.Stage.pours(tiles, page.to_u32(), pages[page]) }
     for album in [turf, tiles] { stage.Stage.shrinks(album) }
+    let plots = n.herbs(lawn)
     let earth = Heap.new(WILD_UNIT)
     earth.quad([point(-127.0, 0.0, 127.0), point(127.0, 0.0, 127.0), point(127.0, 0.0, -127.0), point(-127.0, 0.0, -127.0)], Paint { color: 0xffffff })
     Garden {
         plants: stage.Stage.program(plant_vertex(false), plant_fragment()), plant_shade: stage.Stage.program(plant_vertex(true), plant_shade_fragment()),
         grass: stage.Stage.program(grass_vertex(), grass_fragment()), ground: stage.Stage.program(thing_vertex(), ground_fragment()),
-        kinds: n.kinds, stands: n.stands, tufts: [tuft_mesh(1), tuft_mesh(2), tuft_mesh(3)], earth: earth.lands(), leaves, turf, tiles, lawn,
+        kinds: n.kinds, stands: n.stands, plots, tufts: [tuft_mesh(1), tuft_mesh(2), tuft_mesh(3)], earth: earth.lands(), leaves, turf, tiles, lawn,
     }
 }
 
-fn Garden.shows(garden: Garden, standing: Vec<(f64, u64)>, level: f64 -> u64, fades: Stand -> (f64, f64)) needs { stage.Stage } {
+fn Garden.shows(garden: Garden, standing: Vec<(f64, Stand)>, level: f64 -> u64, fades: Stand -> (f64, f64)) needs { stage.Stage } {
     let groups: Vec<Vec<f32>> = [[] for _ in 0..garden.kinds.len() * 3]
     let turns: Vec<Vec<f32>> = [[] for _ in 0..garden.kinds.len() * 3]
-    for (away, i) in standing {
-        let stand = garden.stands[i]
+    for (away, stand) in standing {
         let group = stand.kind * 3 + level(away)
         let (crown, trunk) = fades(stand)
         groups[group].append_copy([stand.at.x.to_f32(), stand.at.y.to_f32(), stand.at.z.to_f32(), stand.scale.to_f32()])
@@ -221,22 +247,37 @@ fn Garden.casts(garden: Garden, view: Vec<f32>, sun: Point) needs { stage.Stage 
     numbers("uTime", [0.0], 1)
     numbers("uFocus", [0.0, -500.0, 0.0], 3)
     stage.Stage.sees("uLeafCards", garden.leaves, 6)
-    let standing: Vec<(f64, u64)> = [(0.0, i) for i in 0..garden.stands.len() if garden.stands[i].at.size() < SHADED_WITHIN]
+    let standing: Vec<(f64, Stand)> = [(0.0, stand) for stand in garden.stands if stand.at.size() < SHADED_WITHIN]
     garden.shows(standing, { _ => 2 }, { _ => (0.0, 0.0) })
+}
+
+/// Herbs shrink into the ground where they would be too small to see.
+fn Garden.herbs_near(garden: Garden, lens: Lens) -> Vec<(f64, Stand)> {
+    let nearer = TALL / lens.tall
+    let standing: Vec<(f64, Stand)> = []
+    for plot in garden.plots {
+        if plot.middle.minus(lens.eye).size() / nearer > HERBS_END + PLOT || !lens.catches(plot.middle, PLOT * 0.8) { continue }
+        for herb in plot.herbs {
+            let kind = garden.kinds[herb.kind]
+            let away = herb.at.minus(lens.eye).size() / nearer
+            let end = (HERBS_SEEN * (kind.reach + kind.tall) * herb.scale).min(HERBS_END)
+            if away < end { standing.push((away, Stand { scale: herb.scale * (1.0 + away * 0.012) * (1.0 - std.f64.smoothstep(0.8, 1.0, away / end)), ..herb })) }
+        }
+    }
+    standing
 }
 
 fn Garden.draws(garden: Garden, art: Art, scene: Scene, shot: Shot, folk: Folk) needs { stage.Stage } {
     let eye = shot.lens.eye
     let focus = shot.watched ?? point(0.0, -500.0, 0.0)
     let walkers = folk.walkers(shot.watched ?? eye)
-    let standing: Vec<(f64, u64)> = []
-    for i in 0..garden.stands.len() {
-        let stand = garden.stands[i]
+    let standing: Vec<(f64, Stand)> = []
+    for stand in garden.stands {
         let kind = garden.kinds[stand.kind]
         let half = kind.tall * stand.scale / 2.0
-        if shot.lens.catches(stand.at.plus(point(0.0, half, 0.0)), half.hypot(kind.reach * stand.scale) + 0.4) { standing.push((stand.at.minus(eye).size(), i)) }
+        if shot.lens.catches(stand.at.plus(point(0.0, half, 0.0)), half.hypot(kind.reach * stand.scale) + 0.4) { standing.push((stand.at.minus(eye).size(), stand)) }
     }
-    standing.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => nearer(a.0, b.0) }
+    standing.sort_by { (a: (f64, Stand), b: (f64, Stand)) -> std.Ordering => nearer(a.0, b.0) }
     stage.Stage.begins("plants")
     stage.Stage.uses(garden.plants)
     art.lights(scene, shot)
@@ -246,6 +287,8 @@ fn Garden.draws(garden: Garden, art: Art, scene: Scene, shot: Shot, folk: Folk) 
     garden.shows(standing, { away => if away < nature.NEAR { 0 } else if away < nature.MIDDLE { 1 } else { 2 } }, { stand =>
         if stand.cover is .Some(cover) && shot.watched.is_some() { cover.fades((eye.x, eye.y, eye.z), (focus.x, focus.y + 0.9, focus.z)) } else { (0.0, 0.0) }
     })
+    stage.Stage.begins("herbs")
+    garden.shows(garden.herbs_near(shot.lens), { away => if away < HERBS_FULL_WITHIN { 0 } else { 2 } }, { _ => (0.0, 0.0) })
 
     stage.Stage.begins("grass")
     stage.Stage.uses(garden.grass)
