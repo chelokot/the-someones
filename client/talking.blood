@@ -6,16 +6,29 @@ const GIFT: i64 = 20
 struct Choice { words: str, hint: str, action: str, tone: u32 }
 
 fn choice_of(w: town.World, who: town.Who, command: town.Command) -> Choice {
-    let words = match command {
-        .Make(spot) => match w.craft_at(who, spot) { .Some(craft) => "make $craft", .None => ordered(w, command) },
-        .Tend(spot) => match w.plant_at(who, spot, false) { .Some(plant) => "tend $plant", .None => ordered(w, command) },
-        .Harvest(spot) => match w.plant_at(who, spot, true) { .Some(crop) => "harvest $crop", .None => ordered(w, command) },
-        .Gift(other) => match w.gift_for(who, other, false) { .Some(thing) => "give ${name_of(w, other)} $thing", .None => ordered(w, command) },
-        .Lend(other) => match w.gift_for(who, other, true) { .Some(thing) => "lend ${name_of(w, other)} $thing", .None => ordered(w, command) },
-        .Return(other) => match w.return_for(who, other) { .Some(thing) => "return $thing to ${name_of(w, other)}", .None => ordered(w, command) },
-        _ => ordered(w, command),
+    let (words, hint) = match w.way_to(who, command) {
+        .Some(.Make { craft, .. }) => ("make ${w.craft_name(w.souls[who.n].crafts[craft])}", ""),
+        .Some(.Tend { item }) => ("tend ${w.sorts[w.things[item.n].kind.n].name}", ""),
+        .Some(.Harvest { item }) => match w.sorts[w.things[item.n].kind.n].form {
+            .Plant { crop, .. } => ("harvest ${w.sorts[crop.n].name}", ""),
+            _ => (ordered(w, command), ""),
+        },
+        .Some(.MendThing { item, .. }) => ("mend ${w.sorts[w.things[item.n].kind.n].name}", ""),
+        .Some(.GiveThing { item, to, lend }) => {
+            let name = w.sorts[w.things[item.n].kind.n].name
+            if lend { ("lend ${name_of(w, to)} $name", "lend your $name for a few days") } else { ("give ${name_of(w, to)} $name", "a gift of $name") }
+        },
+        .Some(.Return { vow }) => match w.promises[vow.n].duty {
+            .Return { item } => {
+                let name = w.sorts[w.things[item.n].kind.n].name
+                let to = name_of(w, w.promises[vow.n].to)
+                ("return $name to $to", "give back $to's $name")
+            },
+            _ => (ordered(w, command), ""),
+        },
+        _ => (ordered(w, command), hint_of(w, who, command)),
     }
-    Choice { words, hint: hint_of(w, who, command), action: "order ${command_words(command)}", tone: tone_of_wish(command) }
+    Choice { words, hint, action: "order ${command_words(command)}", tone: tone_of_wish(command) }
 }
 
 fn tone_of_wish(command: town.Command) -> u32 {
@@ -33,13 +46,10 @@ fn hint_of(w: town.World, who: town.Who, command: town.Command) -> str {
         .Talk(_) => "trade the news of the yard",
         .Court(other) => if w.spouse(other) is .Some(mate) && mate != who { "${name_of(w, mate)} would not like it" } else { "${name_of(w, other)} ${warmth_words(w, other, who)}" },
         .Give(_) => "$GIFT of your ${w.souls[who.n].purse} coins",
-        .Gift(other) => match w.gift_for(who, other, false) { .Some(thing) => "a gift of $thing", .None => "" },
-        .Lend(other) => match w.gift_for(who, other, true) { .Some(thing) => "lend your $thing for a few days", .None => "" },
-        .Return(other) => match w.return_for(who, other) { .Some(thing) => "give back ${name_of(w, other)}'s $thing", .None => "" },
         .Teach(other) => match w.lesson_for(who, other) { .Some(craft) => craft, .None => "" },
         .Accuse(other) => match w.charge_against(who, other) { .Some(fact) => "you know that ${w.tells_to(fact, .Some(who))}", .None => "" },
         .Wreck(_) => "better if nobody sees you",
-        .Rest | .Eat | .Work | .Go(_) | .Walk(_) | .Steal(_) | .Mend(_) | .Play(_) | .Make(_) | .Tend(_) | .Harvest(_) => "",
+        .Rest | .Eat | .Work | .Go(_) | .Walk(_) | .Steal(_) | .Mend(_) | .Play(_) | .Make(_) | .Tend(_) | .Harvest(_) | .Gift(_) | .Lend(_) | .Return(_) => "",
     }
 }
 
