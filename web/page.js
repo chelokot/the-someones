@@ -1,6 +1,8 @@
 const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost"]
 const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed", "place", "self", "cell"]
 const SAMPLES = 4
+const FILES = ["bodies.bin", "faces.bin", "landmarks.net", "parts.net", "beard.net"]
+const LARGEST_PICTURE = 1600
 
 const canvas = document.querySelector("canvas")
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" })
@@ -8,6 +10,8 @@ if (!gl?.getExtension("EXT_color_buffer_float")) {
   document.querySelector("p").textContent = "This browser cannot draw the yard: it has no WebGL 2 with floating point colours."
   throw Error("no WebGL 2")
 }
+
+gl.getExtension("KHR_parallel_shader_compile")
 
 const things = [null]
 const keep = (thing) => things.push(thing) - 1
@@ -25,8 +29,14 @@ function shader(kind, source) {
   const made = gl.createShader(kind)
   gl.shaderSource(made, source)
   gl.compileShader(made)
-  if (!gl.getShaderParameter(made, gl.COMPILE_STATUS)) throw Error(`${gl.getShaderInfoLog(made)}\n${source.split("\n").map((row, i) => `${i + 1} ${row}`).join("\n")}`)
   return made
+}
+
+function proves({ made, shaders }) {
+  if (gl.getProgramParameter(made, gl.LINK_STATUS)) return
+  const wrong = shaders.find((one) => !gl.getShaderParameter(one, gl.COMPILE_STATUS))
+  if (!wrong) throw Error(gl.getProgramInfoLog(made))
+  throw Error(`${gl.getShaderInfoLog(wrong)}\n${gl.getShaderSource(wrong).split("\n").map((row, i) => `${i + 1} ${row}`).join("\n")}`)
 }
 
 function attribute(mesh, place, data, size, kind, isShare, use = gl.STATIC_DRAW) {
@@ -53,12 +63,27 @@ function framebuffer(attachments) {
   return frame
 }
 
-function layer(point, format, width, height) {
+function layer(point, format, width, height, samples = SAMPLES) {
   const made = gl.createRenderbuffer()
   gl.bindRenderbuffer(gl.RENDERBUFFER, made)
-  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, SAMPLES, format, width, height)
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
   gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, made)
   return made
+}
+
+function pair(own, formats, filter, width, height) {
+  const parts = formats.map((format) => texture(format, width, height, filter))
+  const print = framebuffer(parts.map((part, i) => [gl.COLOR_ATTACHMENT0 + i, part]))
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
+  const id = keep({ frame: print, ...own, print, parts, width, height, isPair: true })
+  parts.forEach(keep)
+  return id
+}
+
+function turnsBack(id, layer) {
+  const { frame, print = frame } = things[id]
+  gl.bindFramebuffer(gl.FRAMEBUFFER, print)
+  gl.readBuffer(gl.COLOR_ATTACHMENT0 + layer)
 }
 
 function placeOf(name) {
@@ -69,15 +94,16 @@ function placeOf(name) {
 const page = {
   page_program(vertex, vertexLength, fragment, fragmentLength) {
     const made = gl.createProgram()
-    gl.attachShader(made, shader(gl.VERTEX_SHADER, text(vertex, vertexLength)))
-    gl.attachShader(made, shader(gl.FRAGMENT_SHADER, text(fragment, fragmentLength)))
+    const shaders = [shader(gl.VERTEX_SHADER, text(vertex, vertexLength)), shader(gl.FRAGMENT_SHADER, text(fragment, fragmentLength))]
+    shaders.forEach((one) => gl.attachShader(made, one))
     PLACES.forEach((name, place) => gl.bindAttribLocation(made, place, name))
     gl.linkProgram(made)
-    if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(made))
-    return keep({ made, places: new Map() })
+    return keep({ made, shaders, places: new Map() })
   },
   page_uses(id) {
     program = things[id]
+    if (!program.isProven) proves(program)
+    program.isProven = true
     gl.useProgram(program.made)
   },
   page_numbers(name, nameLength, at, count, size) {
@@ -89,7 +115,7 @@ const page = {
   page_whole: (name, nameLength, value) => gl.uniform1i(placeOf(text(name, nameLength)), value),
   page_sees(name, nameLength, id, unit) {
     gl.activeTexture(gl.TEXTURE0 + unit)
-    gl.bindTexture(things[id].kind, things[id].made)
+    gl.bindTexture(things[id]?.kind ?? gl.TEXTURE_2D, things[id]?.made ?? null)
     gl.uniform1i(placeOf(text(name, nameLength)), unit)
   },
   page_mesh: () => keep({ array: gl.createVertexArray(), buffers: [], corners: gl.createBuffer() }),
@@ -112,6 +138,12 @@ const page = {
     gl.depthMask(!blend)
     gl.bindVertexArray(things[mesh].array)
     gl.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4, times)
+  },
+  page_strips(corners, times) {
+    gl.disable(gl.BLEND)
+    gl.depthMask(true)
+    gl.bindVertexArray(null)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, corners, times)
   },
   page_picture(width, height, layers, at, count) {
     const made = gl.createTexture()
@@ -137,6 +169,17 @@ const page = {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE)
     return keep({ ...deep, frame: framebuffer([[gl.DEPTH_ATTACHMENT, deep]]), width: size, height: size, isShade: true })
   },
+  page_deep(size) {
+    const deep = texture(gl.DEPTH_COMPONENT24, size, size, gl.NEAREST)
+    return keep({ ...deep, frame: framebuffer([[gl.DEPTH_ATTACHMENT, deep]]), width: size, height: size, parts: [deep] })
+  },
+  page_study(width, height, samples) {
+    const frame = framebuffer([])
+    const layers = [layer(gl.COLOR_ATTACHMENT0, gl.RGBA16F, width, height, samples), layer(gl.COLOR_ATTACHMENT1, gl.RGBA8, width, height, samples), layer(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24, width, height, samples)]
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
+    return pair({ frame, layers }, [gl.RGBA16F, gl.RGBA8], gl.LINEAR, width, height)
+  },
+  page_loom: (width, height) => pair({}, [gl.RGBA32F, gl.RGBA32F], gl.NEAREST, width, height),
   page_film(width, height) {
     const frame = framebuffer([])
     const layers = [layer(gl.COLOR_ATTACHMENT0, gl.RGBA16F, width, height), layer(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24, width, height)]
@@ -174,6 +217,12 @@ const page = {
     gl.disable(gl.DEPTH_TEST)
     gl.viewport(0, 0, size, size)
   },
+  page_pours(id, leaf, at, count) {
+    const { made, kind, size } = things[id]
+    gl.bindTexture(kind, made)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texSubImage3D(kind, 0, 0, 0, leaf, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, view(Uint8Array, at, count))
+  },
   page_shrinks(id) {
     const { made, kind } = things[id]
     gl.bindTexture(kind, made)
@@ -187,12 +236,32 @@ const page = {
     gl.enable(gl.SCISSOR_TEST)
     gl.scissor(x, y, width, height)
   },
+  page_tiles(id, x, y, width, height) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, things[id].frame)
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthMask(true)
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(x, y, width, height)
+    gl.viewport(x, y, width, height)
+  },
   page_develops(id) {
-    const { frame, print, width, height } = things[id]
+    const { frame, print, width, height, isPair } = things[id]
     gl.disable(gl.SCISSOR_TEST)
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, print)
-    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+    for (const points of isPair ? [[gl.COLOR_ATTACHMENT0], [gl.NONE, gl.COLOR_ATTACHMENT1]] : [[gl.COLOR_ATTACHMENT0]]) {
+      gl.readBuffer(points.at(-1))
+      gl.drawBuffers(points)
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, isPair ? gl.COLOR_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+    }
+  },
+  page_reads(id, layer, width, height, at, count) {
+    turnsBack(id, layer)
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, view(Uint8Array, at, count))
+  },
+  page_measures(id, layer, width, height, at, count) {
+    turnsBack(id, layer)
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, view(Float32Array, at, count))
   },
   page_burns(id) {
     const { frame, print, layers = [], parts } = things[id]
@@ -232,6 +301,11 @@ const page = {
     if (document.pointerLockElement) document.exitPointerLock()
     canvas.style.cursor = hand === 1 ? "pointer" : ""
   },
+  page_asks_picture() {
+    const chooser = Object.assign(document.createElement("input"), { type: "file", accept: "image/*" })
+    chooser.addEventListener("change", () => showPicture(chooser.files[0]))
+    chooser.click()
+  },
 }
 
 function handOver(bytes, use) {
@@ -245,6 +319,22 @@ function handOver(bytes, use) {
 
 function tell(event, a = 0, b = 0, c = 0, words = "") {
   handOver(writer.encode(words), (at, count) => blood.happens(yard, EVENTS.indexOf(event), a, b, c, at, count))
+}
+
+async function showPicture(file) {
+  const picture = await createImageBitmap(file)
+  const share = Math.min(1, LARGEST_PICTURE / Math.max(picture.width, picture.height))
+  const [width, height] = [Math.round(picture.width * share), Math.round(picture.height * share)]
+  const paper = new OffscreenCanvas(width, height).getContext("2d")
+  paper.drawImage(picture, 0, 0, width, height)
+  handOver(paper.getImageData(0, 0, width, height).data, (at, count) => blood.shows(yard, width, height, at, count))
+}
+
+async function bringFiles() {
+  for (const file of coming) {
+    const [name, bytes] = await file
+    handOver(writer.encode(name), (nameAt, nameCount) => handOver(bytes, (at, count) => blood.brings(yard, nameAt, nameCount, at, count)))
+  }
 }
 
 function fit() {
@@ -276,6 +366,12 @@ function watchHands() {
     event.preventDefault()
     tell("wheel", event.deltaY)
   }, { passive: false })
+  canvas.addEventListener("dragover", (event) => event.preventDefault())
+  canvas.addEventListener("drop", (event) => {
+    event.preventDefault()
+    const file = event.dataTransfer.files[0]
+    if (file) showPicture(file)
+  })
   addEventListener("keydown", (event) => {
     if (!event.repeat || event.code === "Backspace") tell("key", 0, 0, 0, event.code)
     if (event.key.length < 3 && !event.ctrlKey && !event.metaKey) tell("type", 0, 0, 0, event.key)
@@ -283,6 +379,7 @@ function watchHands() {
   addEventListener("keyup", ({ code }) => tell("unkey", 0, 0, 0, code))
 }
 
+const coming = FILES.map(async (name) => [name, new Uint8Array(await (await fetch(name)).arrayBuffer())])
 const [{ instance }, letters] = await Promise.all([
   WebAssembly.instantiateStreaming(fetch("game.wasm"), { env: page }),
   fetch("letters.ttf").then((answer) => answer.arrayBuffer()),
@@ -294,3 +391,4 @@ yard = handOver(new Uint8Array(letters), (at, count) => handOver(name, (nameAt, 
 fit()
 watchHands()
 requestAnimationFrame(frame)
+await bringFiles()
