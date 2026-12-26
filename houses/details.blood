@@ -1,0 +1,152 @@
+namespace houses
+
+const COURSE: f64 = 0.24
+const TILE_THICK: f64 = 0.022
+const SLAT: f64 = 0.052
+const STILE: f64 = 0.055
+const GOLDEN: f64 = 2.399963
+const LEAF_GREENS: [u32; 4] = [0x4f7d3a, 0x62913f, 0x3f6b34, 0x7aa34c]
+const FOOTING: [(f64, f64); 6] = [(0.0, 0.05), (0.15, 0.05), (0.165, 0.042), (0.18, 0.04), (0.2, 0.012), (0.2, 0.0)]
+const GUTTER: [(f64, f64); 6] = [(0.0, 0.0), (-0.05, 0.008), (-0.08, 0.05), (-0.07, 0.1), (-0.02, 0.125), (0.0, 0.125)]
+const RIDGE: [(f64, f64); 5] = [(-0.13, -0.06), (-0.08, 0.03), (0.0, 0.065), (0.08, 0.03), (0.13, -0.06)]
+
+fn Point.plus(a: Point, b: Point) -> Point { point(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+fn Point.times(a: Point, by: f64) -> Point { point(a.x * by, a.y * by, a.z * by) }
+
+fn Point.toward(a: Point, b: Point, share: f64) -> Point { a.plus(b.minus(a).times(share)) }
+
+fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// A slope covered in rows of tiles, each row lying over the one below it.
+fn Mason.tiles(mut m: Mason, spots: [Point; 4], color: u32) {
+    let first: u64 = 0
+    for i in 1..4u64 { if spots[i].y + spots[(i + 1) % 4].y < spots[first].y + spots[(first + 1) % 4].y - LINE { first = i } }
+    let (a, b, c, d) = (spots[first], spots[(first + 1) % 4], spots[(first + 2) % 4], spots[(first + 3) % 4])
+    let along = b.minus(a).times(1.0 / b.minus(a).size())
+    let face = b.minus(a).cross(d.minus(a))
+    let up = face.times(TILE_THICK / face.size() * if face.y < 0.0 { -1.0 } else { 1.0 })
+    let long = c.toward(d, 0.5).minus(a.toward(b, 0.5)).size()
+    let rows = (long / COURSE).round().max(1.0)
+    let coat = Coat { color, code: TILED }
+    for i in 0..rows.to_u64() {
+        let (low, high) = (i.to_f64() / rows, (i + 1).to_f64() / rows)
+        let foot = [a.toward(d, low), b.toward(c, low)]
+        let head = [b.toward(c, high), a.toward(d, high)]
+        let (y0, y1) = (i.to_f64() * COURSE, (i + 1).to_f64() * COURSE)
+        let (left, right) = ((foot[0].minus(a).dot(along), y0), (foot[1].minus(a).dot(along), y0))
+        m.spreads([foot[0].plus(up), foot[1].plus(up), head[0], head[1]], [left, right, (head[0].minus(a).dot(along), y1), (head[1].minus(a).dot(along), y1)], (long, long), coat, ALWAYS)
+        m.spreads([foot[0], foot[1], foot[1].plus(up), foot[0].plus(up)], [left, right, right, left], (long, long), coat, ALWAYS)
+    }
+}
+
+/// Round tiles along the top of a roof that runs away from the front.
+fn Mason.ridge(mut m: Mason, y: f64, front: f64, back: f64, color: u32) {
+    let count = ((front - back) / 0.34).round()
+    let pace = (front - back) / count
+    for i in 0..count.to_u64() {
+        let (near, far) = (front - i.to_f64() * pace, front - (i + 1).to_f64() * pace - 0.02)
+        let coat = Coat { color: carving.blend(color, 0x2a1c18, m.roll() * 0.3) }
+        for k in 1..RIDGE.len() {
+            let ((ax, ay), (bx, by)) = (RIDGE[k - 1], RIDGE[k])
+            m.lays([point(ax * 1.12, y + ay + 0.012, near), point(bx * 1.12, y + by + 0.012, near), point(bx, y + by, far), point(ax, y + ay, far)], coat, ALWAYS)
+        }
+    }
+}
+
+/// A gutter under the eaves on one side of a roof that runs away from the front.
+fn Mason.gutter(mut m: Mason, side: f64, x: f64, y: f64, front: f64, back: f64, color: u32) {
+    for k in 1..GUTTER.len() {
+        let ((low, near), (high, far)) = (GUTTER[k - 1], GUTTER[k])
+        m.lays([point(x + side * near, y + low, front), point(x + side * near, y + low, back), point(x + side * far, y + high, back), point(x + side * far, y + high, front)], Coat { color }, ALWAYS)
+    }
+    for z in [front, back] { m.lays([point(x, y - 0.075, z), point(x + side * 0.1, y - 0.07, z), point(x + side * 0.125, y, z), point(x, y, z)], Coat { color }, ALWAYS) }
+}
+
+/// A leaf or a petal: it grows out of `root`, bends down at the end.
+fn Mason.leaf(mut m: Mason, root: Point, turn: f64, lift: f64, long: f64, wide: f64, color: u32) {
+    let out = point(turn.sin() * lift.cos(), lift.sin(), turn.cos() * lift.cos())
+    let across = point(turn.cos() * wide / 2.0, 0.0, -turn.sin() * wide / 2.0)
+    let belly = root.plus(out.times(long * 0.55))
+    m.lays([root, belly.minus(across), root.plus(out.times(long)).plus(point(0.0, -long * 0.22, 0.0)), belly.plus(across)], Coat { color }, ALWAYS)
+}
+
+/// A planted box on two brackets under a window: leaves over the rim, round heads of small flowers.
+fn Mason.window_box(mut m: Mason, x: f64, y: f64, out: f64, w: f64, blooms: [u32; 3]) {
+    let (front, rim, wood) = (out + 0.2, y + 0.17, 0x7a4f36u32)
+    m.box(x, y, out + 0.1, w, 0.17, 0.2, wood)
+    m.box(x, rim - 0.03, out + 0.1, w + 0.03, 0.035, 0.23, carving.blend(wood, 0xffffff, 0.08))
+    for side in SIDES { m.bracket(x + side * (w / 2.0 - 0.12), y, front - 0.03, 0.16, 0.03, IRON) }
+    let count = (w / 0.008).to_u64()
+    for i in 0..count {
+        let (at, deep, turn) = (x + (m.roll() - 0.5) * w, m.roll(), (m.roll() - 0.5) * 2.6)
+        let lift = 1.15 * m.roll() - 0.7 * deep
+        m.leaf(point(at, rim - 0.01 + 0.13 * m.roll() * (1.0 - deep * 0.6), out + 0.04 + deep * 0.17), turn, lift, 0.09 + 0.05 * m.roll(), 0.075, LEAF_GREENS[i % 4])
+    }
+    let heads = (w / 0.105).to_u64()
+    for i in 0..heads {
+        let at = point(x + ((i.to_f64() + 0.5) / heads.to_f64() - 0.5) * (w - 0.06), rim + 0.13 + 0.09 * m.roll(), out + 0.06 + 0.15 * m.roll())
+        let color = m.any(blooms)
+        for k in 0..11u64 {
+            let lift = 1.5 - k.to_f64() * 0.17
+            m.leaf(at, k.to_f64() * GOLDEN, lift, 0.046, 0.044, carving.blend(color, if k % 3 == 0 { 0xffffff } else { 0x401018 }, 0.1 + 0.02 * k.to_f64()))
+        }
+    }
+}
+
+/// A shutter leaf with two fields of slats in a frame, `x` is its middle.
+fn Mason.louvres(mut m: Mason, x: f64, y: f64, w: f64, h: f64, color: u32) {
+    let (deep, inner) = (0.036f64, w - STILE * 2.0)
+    m.relief(x, y, w, h, 0.008, carving.blend(color, 0x000000, 0.3))
+    for side in SIDES { m.relief(x + side * (w - STILE) / 2.0, y, STILE, h, deep, color) }
+    let rails = [(0.0f64, 0.1f64), (h * 0.46, 0.07), (h - 0.075, 0.075)]
+    for (low, tall) in rails { m.relief(x, y + low, inner, tall, deep, color) }
+    for i in 1..rails.len() {
+        let (from, to) = (y + rails[i - 1].0 + rails[i - 1].1, y + rails[i].0)
+        let count = ((to - from) / SLAT).round()
+        let pace = (to - from) / count
+        for k in 0..count.to_u64() {
+            let low = from + k.to_f64() * pace
+            let (x0, x1) = (x - inner / 2.0, x + inner / 2.0)
+            m.lays([point(x0, low + 0.006, 0.032), point(x1, low + 0.006, 0.032), point(x1, low + pace, 0.01), point(x0, low + pace, 0.01)], Coat { color }, ALWAYS)
+            m.lays([point(x0, low, 0.026), point(x1, low, 0.026), point(x1, low + 0.006, 0.032), point(x0, low + 0.006, 0.032)], Coat { color }, ALWAYS)
+        }
+    }
+}
+
+/// A curved bracket: it holds what reaches `out` from the wall at the height `top`.
+fn Mason.bracket(mut m: Mason, x: f64, top: f64, out: f64, drop: f64, wide: f64, color: u32) {
+    let coat = Coat { color }
+    let steps: u64 = 8
+    let curve: Vec<Point> = [point(0.0, top, out)]
+    for i in 0..=steps {
+        let turn = i.to_f64() / steps.to_f64() * PI / 2.0
+        curve.push(point(0.0, top - 0.05 - drop * (1.0 - turn.cos()), out * (1.0 - turn.sin() * 0.94)))
+    }
+    for i in 1..curve.len() {
+        let (a, b) = (curve[i - 1], curve[i])
+        m.lays([point(x - wide / 2.0, b.y, b.z), point(x + wide / 2.0, b.y, b.z), point(x + wide / 2.0, a.y, a.z), point(x - wide / 2.0, a.y, a.z)], coat, ALWAYS)
+        for side in SIDES {
+            let to = x + side * wide / 2.0
+            m.lays([point(to, a.y, a.z), point(to, b.y, b.z), point(to, b.y, 0.0), point(to, a.y, 0.0)], coat, ALWAYS)
+        }
+    }
+}
+
+/// The stretches of a wall between its doors.
+fn between_doors(holes: [Opening], x0: f64, x1: f64, apart: f64) -> Vec<(f64, f64)> {
+    let stretches: Vec<(f64, f64)> = []
+    let from = x0
+    for door in holes {
+        if door.y > 0.0 { continue }
+        stretches.push((from, door.x - door.w / 2.0 - apart))
+        from = door.x + door.w / 2.0 + apart
+    }
+    stretches.push((from, x1))
+    stretches
+}
+
+/// Puts a carved thing where the mason stands.
+fn Mason.puts(mut m: Mason, name: str, x: f64, y: f64, z: f64) {
+    if carving.model(name) is .Some(model) { m.mesh.takes(model, Place { at: m.place.puts(point(x, y, z)), ..m.place }, m.side) }
+}
