@@ -1,0 +1,121 @@
+namespace faces
+
+pub const NAMED: u64 = 39
+pub const FINE: u64 = 56
+pub const ACTS: u64 = 60
+pub const PULLS: u64 = 126
+/// How many ways there are to bend a head: named sliders, fine ones, acts of the face, pulls at single spots.
+pub const WAYS: u64 = NAMED + FINE + ACTS + PULLS
+const LIVELY: u64 = 3
+const COATS: [str; 3] = ["faces", "faces 1", "faces 2"]
+const REACH: f32 = 0.5
+const STEPS: f32 = 5000.0
+const LEAP: i8 = -127
+const LEFT_EYE: u32 = 1
+const RIGHT_EYE: u32 = 2
+const EYES: u32 = 4
+
+@derive(Copy) struct Coat { start: u32, corners: u32 }
+
+struct Collar { fixed: Vec<f32>, corners: Vec<u32>, shares: Vec<f32>, rings: Vec<f32>, faces: Vec<u32> }
+
+struct Hull { points: Vec<u32>, near: Vec<u32>, shares: Vec<f32> }
+
+struct Jaw { upper: Vec<u32>, solved: Vec<f32>, lower: Vec<u32>, seam: Vec<u32>, bite: Vec<u32> }
+
+/// The one head every face is made of, and all the ways it bends.
+pub struct Mould {
+    count: u64
+    rest: Vec<f32>
+    corners: Vec<u32>
+    coats: Vec<Coat>
+    groups: Vec<u32>
+    mirror: Vec<u32>
+    steps: Vec<i16>
+    scales: Vec<f32>
+    /// The sliders with a name of their own: the first `NAMED` ways and the last `PULLS`.
+    pub names: Vec<str>
+    leans: Vec<f32>
+    shares: Vec<u8>
+    lines: Vec<f32>
+    /// How much of a point goes along when the head turns on the neck.
+    nod: Vec<u8>
+    collar: Collar
+    hull: Hull
+    jaw: Jaw
+    lids: Vec<Vec<u32>>
+    pub marks: Vec<u32>
+    pub kept_marks: Vec<u32>
+}
+
+fn grown(parents: Vec<u32>, small: Vec<i8>, leaps: Vec<i16>) -> Vec<i16> {
+    let points = parents.len()
+    let steps = Vec.filled<i16>(small.len(), 0)
+    let leap: u64 = 0
+    for field in 0..small.len() / points / 3 {
+        let start = field * points * 3
+        for i in 0..points {
+            let (at, parent) = (start + i * 3, start + parents[i].to_u64() * 3)
+            for k in 0..3 {
+                let step = small[at + k].to_i16()
+                if small[at + k] == LEAP {
+                    step = leaps[leap]
+                    leap += 1
+                }
+                steps[at + k] = if at == parent { step } else { steps[parent + k] + step }
+            }
+        }
+    }
+    steps
+}
+
+fn Mould.read(mut chest: Chest) -> Mould fails { Rubbish } {
+    let rest = [short.to_f32() / 32767.0 * REACH for short in chest.shorts("rest")?]
+    let corners: Vec<u32> = []
+    let coats: Vec<Coat> = []
+    for name in COATS {
+        let faces = chest.words(name)?
+        coats.push(Coat { start: corners.len().to_u32(), corners: faces.len().to_u32() })
+        corners.append_copy(faces)
+    }
+    let names = std.text.from_utf8(chest.takes("names")?) catch { _ => fail Rubbish {} }
+    Mould {
+        count: rest.len() / 3, rest, corners, coats, groups: chest.words("groups")?, mirror: chest.counts("mirror")?,
+        steps: grown(chest.words("parent")?, chest.signs("steps")?, chest.shorts("leaps")?), scales: [scale / STEPS for scale in chest.floats("scales")?],
+        names: names.split("\n"), leans: chest.floats("leans")?, shares: chest.takes("shares")?, lines: chest.floats("lines")?, nod: chest.takes("nod")?,
+        collar: Collar {
+            fixed: chest.floats("bust")?, corners: chest.words("bust corners")?, shares: chest.floats("bust shares")?,
+            rings: chest.floats("bust rings")?, faces: chest.words("bust faces")?,
+        },
+        hull: Hull { points: chest.words("shell hull")?, near: chest.words("shell near")?, shares: chest.shares("shell shares")? },
+        jaw: Jaw { upper: chest.words("jaw upper")?, solved: chest.floats("jaw solved")?, lower: chest.words("jaw lower")?, seam: chest.words("seam")?, bite: chest.words("bite")? },
+        lids: [chest.words("lid upper")?, chest.words("lid lower")?, chest.words("lid upper mirrored")?, chest.words("lid lower mirrored")?],
+        marks: chest.words("marks")?, kept_marks: chest.words("marks kept")?,
+    }
+}
+
+fn Mould.field(mould: Mould, way: u64) -> [i16] from { mould } { mould.steps.view_of()[way * mould.count * 3..(way + 1) * mould.count * 3] }
+
+/// Adds one way, as strong as `share`, to the points it moves.
+fn Mould.bends(mould: Mould, way: u64, share: f32, mut points: [f32]) {
+    let steps = mould.field(way)
+    let scale = share * mould.scales[way]
+    let times = std.simd.f32x8.splat(scale)
+    let at: u64 = 0
+    while at + 8 <= points.len() {
+        let moved = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(steps, at)).to_f32() * times
+        (std.simd.f32x8.load_slice(points, at) + moved).store_slice(mut points, at)
+        at += 8
+    }
+    for i in at..points.len() { points[i] += steps[i].to_f32() * scale }
+}
+
+/// Where one way moves the points in `which`, in metres.
+pub fn Mould.moves(mould: Mould, way: u64, which: [u32]) -> Vec<f32> {
+    let steps = mould.field(way)
+    let moved = Vec.with_capacity<f32>(which.len() * 3)
+    for i in which {
+        for k in 0..3 { moved.push(steps[i.to_u64() * 3 + k].to_f32() * mould.scales[way]) }
+    }
+    moved
+}

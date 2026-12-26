@@ -1,0 +1,53 @@
+namespace faces
+
+const NEAR: f32 = 0.1
+const FAR: f32 = 6.0
+
+@derive(Copy) pub struct Spot { pub x: f32, pub y: f32, pub z: f32 }
+
+/// From where a head is looked at: two matrices, column by column, and how much of the world one pixel covers at arm's length.
+pub struct View { pub eye: Spot, pub place: Vec<f32>, pub lens: Vec<f32>, pub pixel: f32 }
+
+pub fn spot_at(x: f32, y: f32, z: f32) -> Spot { Spot { x, y, z } }
+
+fn Spot.plus(a: Spot, b: Spot) -> Spot { spot_at(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+fn Spot.minus(a: Spot, b: Spot) -> Spot { spot_at(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+fn Spot.times(a: Spot, by: f32) -> Spot { spot_at(a.x * by, a.y * by, a.z * by) }
+
+fn Spot.dot(a: Spot, b: Spot) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn Spot.over(a: Spot, b: Spot) -> Spot { spot_at(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+fn Spot.unit(a: Spot) -> Spot { a.times(1.0 / a.dot(a).sqrt()) }
+
+fn Spot.list(a: Spot) -> Vec<f32> { [a.x, a.y, a.z] }
+
+fn columns(rows: [[f32; 4]; 4]) -> Vec<f32> { std.Vec.from_fn(16) { i => rows[i % 4][i / 4] } }
+
+pub fn looking(eye: Spot, at: Spot) -> Vec<f32> {
+    let ahead = at.minus(eye).unit()
+    let aside = ahead.over(if ahead.y.abs() > 0.98 { spot_at(0.0, 0.0, 1.0) } else { spot_at(0.0, 1.0, 0.0) }).unit()
+    let up = aside.over(ahead)
+    columns([[aside.x, aside.y, aside.z, -aside.dot(eye)], [up.x, up.y, up.z, -up.dot(eye)], [-ahead.x, -ahead.y, -ahead.z, ahead.dot(eye)], [0.0, 0.0, 0.0, 1.0]])
+}
+
+/// A lens that sees `tall` up and down at the distance of one, moved aside by `shift` of the half of the picture.
+pub fn lens(wide: f32, tall: f32, shift: (f32, f32)) -> Vec<f32> {
+    columns([[1.0 / wide, 0.0, shift.0, 0.0], [0.0, 1.0 / tall, shift.1, 0.0], [0.0, 0.0, -(FAR + NEAR) / (FAR - NEAR), -2.0 * FAR * NEAR / (FAR - NEAR)], [0.0, 0.0, -1.0, 0.0]])
+}
+
+/// A direction of the world as a head that stands there sees it.
+fn homeward(head: Vec<f32>, way: Spot) -> Spot {
+    let size = head[0] * head[0] + head[1] * head[1] + head[2] * head[2]
+    spot_at((head[0] * way.x + head[1] * way.y + head[2] * way.z) / size, (head[4] * way.x + head[5] * way.y + head[6] * way.z) / size, (head[8] * way.x + head[9] * way.y + head[10] * way.z) / size)
+}
+
+fn boxed(half: f32) -> Vec<f32> { columns([[1.0 / half, 0.0, 0.0, 0.0], [0.0, 1.0 / half, 0.0, 0.0], [0.0, 0.0, -2.0, -1.0], [0.0, 0.0, 0.0, 1.0]]) }
+
+fn unmoved() -> Vec<f32> { columns([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]) }
+
+pub fn times(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    std.Vec.from_fn(16) { i => a[i % 4] * b[i / 4 * 4] + a[i % 4 + 4] * b[i / 4 * 4 + 1] + a[i % 4 + 8] * b[i / 4 * 4 + 2] + a[i % 4 + 12] * b[i / 4 * 4 + 3] }
+}

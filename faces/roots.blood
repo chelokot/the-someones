@@ -1,0 +1,94 @@
+namespace faces
+
+const ROW: u64 = 128
+const KNOTS: u64 = 32
+const KINDS: u64 = 5
+const FEW_GUIDES: u64 = 800
+const ALL_GUIDES: u64 = 2400
+const LASHES: u64 = 3
+
+/// Where every hair of the head, the beard, the brows and the lashes grows.
+struct Roots { corners: Vec<u32>, shares: Vec<f32>, fixed: Vec<f32>, chance: Vec<f32> }
+
+struct Hairs { led: Roots, kinds: Vec<u8>, spans: Vec<u32>, crowd: Roots, near: Vec<Vec<u32>>, near_shares: Vec<Vec<f32>> }
+
+/// How many hairs of each kind a head gets. Guides lead the hair of the head: 800 or 2400 of them.
+@derive(Copy) pub struct Thickness { pub has_many_guides: bool, pub hairs: u64, pub beard: u64, pub brows: u64, pub steps: u64, pub stride: u64 }
+
+struct Planting { thickness: Thickness, chosen: Vec<u32>, rows: u64, spans: Vec<(u64, u64)>, led: Vec<u32>, crowd: Vec<u32> }
+
+fn Roots.read(mut chest: Chest, name: str) -> Roots fails { Rubbish } {
+    Roots { corners: chest.words("$name corners")?, shares: chest.shares("$name weights")?, fixed: chest.floats("$name fixed")?, chance: chest.floats("$name chance")? }
+}
+
+fn Hairs.read(mut chest: Chest) -> Hairs fails { Rubbish } {
+    Hairs {
+        led: Roots.read(mut chest, "led")?, kinds: chest.takes("kinds")?, spans: chest.counts("spans")?, crowd: Roots.read(mut chest, "crowd")?,
+        near: [chest.words("near $FEW_GUIDES")?, chest.words("near $ALL_GUIDES")?], near_shares: [chest.shares("near shares $FEW_GUIDES")?, chest.shares("near shares $ALL_GUIDES")?],
+    }
+}
+
+fn lands(rows: Vec<f32>) -> u32 needs { stage.Stage } {
+    let table = stage.Stage.table()
+    refills(table, rows)
+    table
+}
+
+fn refills(table: u32, rows: Vec<f32>) needs { stage.Stage } {
+    let full = rows.clone()
+    while full.len() % (ROW * 4) != 0 { full.push(0.0) }
+    stage.Stage.table_rows(table, ROW.to_u32(), full)
+}
+
+/// Fewer hairs have to be wider to cover as much.
+fn wider(whole: f32, count: f32) -> f32 {
+    let share = whole / count.max(1.0)
+    share.pow(if share > 1.0 { 0.85 } else { 0.6 })
+}
+
+fn Hairs.plants(hairs: Hairs, thickness: Thickness) -> Planting needs { stage.Stage } {
+    let guides = if thickness.has_many_guides { ALL_GUIDES } else { FEW_GUIDES }
+    let chosen: Vec<u32> = []
+    let spans: Vec<(u64, u64)> = []
+    for kind in 0..KINDS {
+        let count = match kind { 0 => guides, 1 => thickness.beard, 2 => thickness.brows, _ => hairs.spans[kind * 2 + 1].to_u64() }
+        spans.push((chosen.len(), count))
+        for i in 0..count { chosen.push(hairs.spans[kind * 2] + i.to_u32()) }
+        while chosen.len() % ROW != 0 { chosen.push(hairs.spans[kind * 2]) }
+    }
+    let led: Vec<Vec<f32>> = [[], [], []]
+    for i in chosen {
+        for sheet in 0..3 {
+            for k in 0..4 {
+                let value = hairs.led.fixed[i.to_u64() * 12 + sheet * 4 + k]
+                led[sheet].push(if sheet == 1 && k == 2 && hairs.kinds[i] == 1 { value - ALL_GUIDES.to_f32() + spans[1].0.to_f32() } else { value })
+            }
+        }
+    }
+    let which: u64 = if thickness.has_many_guides { 1 } else { 0 }
+    let crowd: Vec<Vec<f32>> = [[], [], [], []]
+    for i in 0..thickness.hairs {
+        for sheet in 0..3 {
+            for k in 0..4 { crowd[sheet].push(if sheet == 1 && k == 3 { hairs.near[which][i * 3].to_f32() } else { hairs.crowd.fixed[i * 12 + sheet * 4 + k] }) }
+        }
+        crowd[3].append_copy([hairs.near[which][i * 3 + 1].to_f32(), hairs.near[which][i * 3 + 2].to_f32(), hairs.near_shares[which][i * 2], hairs.near_shares[which][i * 2 + 1]])
+    }
+    Planting {
+        thickness, rows: chosen.len() / ROW, chosen, spans, led: [lands(rows) for rows in led], crowd: [lands(rows) for rows in crowd],
+    }
+}
+
+fn Thickness.widths(thickness: Thickness, share: f32) -> Vec<f32> {
+    [wider(60000.0, thickness.hairs.to_f32() * share), wider(12000.0, thickness.beard.to_f32() * share), wider(6000.0, thickness.brows.to_f32())]
+}
+
+fn Roots.spot(roots: Roots, i: u64, points: [f32]) -> Spot {
+    let (first, second) = (roots.shares[i * 2], roots.shares[i * 2 + 1])
+    let shares = [first, second, 1.0 - first - second]
+    let sum: [f32; 3] = [0.0; 3]
+    for corner in 0..3 {
+        let at = roots.corners[i * 3 + corner].to_u64() * 3
+        for k in 0..3 { sum[k] += shares[corner] * points[at + k] }
+    }
+    spot_at(sum[0], sum[1], sum[2])
+}

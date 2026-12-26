@@ -1,0 +1,158 @@
+namespace faces
+
+/// The letters that write down what people look like.
+pub const LETTERS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+const FINEST: f32 = 4095.0
+const FURTHEST_WAY: f32 = 16.0
+const VARIED: f32 = 0.62
+const VARIED_TONE: f32 = 0.55
+const GROWN_UP: f32 = 17.0
+const ELDER: f32 = 48.0
+
+/// Which way each trait pulls the shape of the head, in spreads of its slider.
+const SLIM: str = "Cheeks: Full=-0.7 Jaw: Width=-0.4 Head: Width=-0.3"
+const WOMANLY: str = "Brows: Ridge=-1.1 Brows: Height=0.6 Jaw: Width=-0.9 Jaw: Chin wide=-0.8 Jaw: Chin long=-0.6 Nose: Width=-0.6 Nose: Length=-0.5 Forehead: Slope=0.4 Cheeks: Full=0.2 Mouth: Upper lip=0.6 Mouth: Lower lip=0.5 Jaw: Neck=-1.2 Eyes: Open=0.5 Head: Width=-0.3 Nose: Tip up=0.4"
+const MANLY: str = "Brows: Ridge=0.7 Brows: Height=-0.4 Jaw: Width=0.6 Jaw: Chin wide=0.5 Jaw: Chin long=0.4 Nose: Length=0.2 Jaw: Neck=0.7 Eyes: Open=-0.2"
+const CHILDISH: str = "Jaw: Chin long=-1.3 Nose: Length=-1.5 Nose: Reach=-0.8 Nose: Bridge height=-1.1 Eyes: Open=1.2 Jaw: Width=-0.8 Cheeks: Full=1.0 Brows: Ridge=-1.3 Jaw: Neck=-1.8 Forehead: Height=0.8 Mouth: Width=-0.6"
+const AGED: str = "Cheeks: Full=-0.7 Ears: Size=0.7 Eyes: Bags=0.8 Eyes: Open=-0.3 Mouth: Upper lip=-0.6 Mouth: Corners up=-0.4"
+const WOMENS_CUTS: [str; 14] = ["Bob", "Shoulder waves", "Long straight", "Long waves", "Long curls", "Half up", "Ponytail", "Bun", "Braid", "Swept curls", "Pinned curls", "Curtains", "Fringe", "Afro"]
+const MENS_CUTS: [str; 14] = ["Side part", "Crew cut", "Quiff", "Messy", "Curly", "Swept short", "Textured crop", "Side swept", "Short fringe", "Slicked back", "Short coils", "Balding", "Brushed up", "Collar length"]
+const CHILDRENS_CUTS: [str; 4] = ["Fringe", "Messy", "Curly", "Layered"]
+
+/// All that makes one person look like themselves. Sliders only: how the head bends, where the eyes look, what they wear on it, the tones of the skin.
+@derive(Eq) pub struct Features { pub ways: Vec<f32>, pub gaze: (f32, f32), pub look: Vec<f32>, pub tone: Vec<f32> }
+
+/// Who a face is thought up for.
+@derive(Copy) pub struct Birth { pub seed: u64, pub is_woman: bool, pub years: u64, pub melanin: f32 }
+
+pub fn Features.usual(easel: Easel) -> Features { Features { ways: Vec.filled<f32>(WAYS, 0.0), gaze: (0.0, 0.0), look: easel.style.usual(), tone: Vec.filled<f32>(TONES, 0.0) } }
+
+fn Mould.pulls(mould: Mould, traits: str, share: f32, mut ways: Vec<f32>) {
+    let rest = traits.clone()
+    while !rest.is_empty() {
+        let middle = rest.find("=") catch { _ => return }
+        let end = rest.find_from(" ", middle) catch { _ => rest.len() }
+        for i in 0..NAMED {
+            if mould.names[i] == rest[0..middle] { ways[i] += number(rest[middle + 1..end]) * share }
+        }
+        rest = if end == rest.len() { "" } else { rest[end + 1..rest.len()].clone() }
+    }
+}
+
+/// Chance values for the named sliders that go together the way they do on real heads.
+fn Mould.strays(mould: Mould, mut dice: std.rand.Rng) -> Vec<f32> {
+    let low = Vec.filled<f32>(NAMED * NAMED, 0.0)
+    for i in 0..NAMED {
+        for j in 0..i + 1 {
+            let sum = mould.leans[i * NAMED + j]
+            for k in 0..j { sum -= low[i * NAMED + k] * low[j * NAMED + k] }
+            low[i * NAMED + j] = if i == j { sum.max(0.000001).sqrt() } else { sum / low[j * NAMED + j] }
+        }
+    }
+    let values = [dice.normal_f32() for _ in 0..NAMED]
+    for back in 0..NAMED {
+        let i = NAMED - 1 - back
+        for k in i + 1..NAMED { values[i] -= low[k * NAMED + i] * values[k] }
+        values[i] /= low[i * NAMED + i]
+    }
+    values
+}
+
+/// A face nobody has seen yet. The same birth always gives the same face.
+pub fn Features.born(easel: Easel, birth: Birth) -> Features {
+    let dice = std.rand.seeded(birth.seed)
+    let face = Features.usual(easel)
+    let strays = easel.mould.strays(mut dice)
+    for i in 0..NAMED { face.ways[i] = (strays[i] * VARIED).clamp(-1.6, 1.6) }
+    for i in NAMED..NAMED + FINE { face.ways[i] = (dice.normal_f32() * VARIED).clamp(-1.4, 1.4) }
+    for i in 0..TONES { face.tone[i] = dice.normal_f32() * VARIED_TONE }
+    easel.mould.pulls(SLIM, 1.0, mut face.ways)
+    easel.mould.pulls(if birth.is_woman { WOMANLY } else { MANLY }, 1.0, mut face.ways)
+    let style = easel.style
+    let is_child = birth.years.to_f32() < GROWN_UP
+    let cut = if is_child && !birth.is_woman { CHILDRENS_CUTS[dice.below(4)] } else if birth.is_woman { WOMENS_CUTS[dice.below(14)] } else { MENS_CUTS[dice.below(14)] }
+    if style.haircut(cut) is .Some(preset) { style.wears(preset, mut face.look) }
+    let sets = [
+        ("melanin", birth.melanin), ("blood", dice.range_f32(0.3, 0.5)), ("warm", dice.range_f32(0.35, 0.6)), ("rugged", if birth.is_woman { 0.1 } else { 0.75 }), ("pattern", dice.unit_f32()),
+        ("iris_dark", if birth.melanin > 0.35 { dice.range_f32(0.75, 1.0) } else { dice.unit_f32() }), ("iris_hue", dice.unit_f32()), ("lashes", if birth.is_woman { 0.75 } else { 0.35 }),
+        ("hair_dark", if birth.melanin > 0.35 { dice.range_f32(0.85, 0.98) } else { dice.range_f32(0.35, 0.9) }), ("hair_red", dice.range_f32(0.05, 0.4)),
+        ("brow_thick", if birth.is_woman { dice.range_f32(0.25, 0.5) } else { dice.range_f32(0.45, 0.8) }), ("brow_arch", if birth.is_woman { dice.range_f32(0.4, 0.75) } else { dice.range_f32(0.2, 0.5) }),
+        ("freckles", if dice.unit_f32() < 0.2 { dice.range_f32(0.3, 0.8) } else { 0.0 }), ("line_front", dice.range_f32(0.35, 0.55)),
+        ("back_bright", 0.7), ("back_hue", 0.47), ("back_vivid", 0.32), ("contrast", 0.36),
+    ]
+    for i in 0..sets.len() { face.look[style.place(sets[i].0)] = sets[i].1 }
+    if !birth.is_woman && !is_child && dice.unit_f32() < 0.45 {
+        style.wears(style.beards[1 + dice.below(5)], mut face.look)
+    }
+    face
+}
+
+/// Something of the one, something of the other and a little of one's own.
+pub fn Features.child(easel: Easel, mother: Features, father: Features, birth: Birth) -> Features {
+    let own = Features.born(easel, birth)
+    let dice = std.rand.seeded(birth.seed + 1)
+    let ways = [mix_of(if dice.unit_f32() < 0.5 { mother.ways[i] } else { father.ways[i] }, own.ways[i], 0.3) for i in 0..NAMED + FINE]
+    ways.append_copy(Vec.filled<f32>(ACTS + PULLS, 0.0))
+    let tone = [mix_of((mother.tone[i] + father.tone[i]) / 2.0, own.tone[i], 0.3) for i in 0..TONES]
+    let look = own.look.clone()
+    for key in ["melanin", "blood", "warm", "iris_dark", "iris_hue", "hair_dark", "hair_red", "brow_arch", "brow_slant"] {
+        let place = easel.style.place(key)
+        look[place] = if key == "melanin" { (mother.look[place] + father.look[place]) / 2.0 } else if dice.unit_f32() < 0.5 { mother.look[place] } else { father.look[place] }
+    }
+    Features { ways, gaze: (0.0, 0.0), look, tone }
+}
+
+fn mix_of(a: f32, b: f32, share: f32) -> f32 { a + (b - a) * share }
+
+/// The same person at another age: a round small face at first, lines and grey hair at last.
+pub fn Features.aged(face: Features, easel: Easel, years: f32) -> Features {
+    let older = Features { ways: face.ways.clone(), gaze: face.gaze, look: face.look.clone(), tone: face.tone.clone() }
+    let (young, old) = (((GROWN_UP - years) / 13.0).clamp(0.0, 1.0), ((years - ELDER) / 30.0).clamp(0.0, 1.0))
+    if young > 0.0 { easel.mould.pulls(CHILDISH, young, mut older.ways) }
+    if old > 0.0 { easel.mould.pulls(AGED, old, mut older.ways) }
+    for change in [("age", old * 0.75), ("hair_grey", old * 1.1), ("fold_brow", old * 0.5), ("fold_eyes", old * 0.6), ("fold_smile", old * 0.45), ("fold_bags", old * 0.4)] {
+        let place = easel.style.place(change.0)
+        older.look[place] = (older.look[place] + change.1).min(1.0)
+    }
+    if young > 0.0 {
+        older.look[easel.style.place("age")] = 0.0
+        older.look[easel.style.place("rugged")] = 0.1
+    }
+    older
+}
+
+fn writes(mut code: str, value: f32, most: f32) {
+    let step = ((value / most * 0.5 + 0.5).clamp(0.0, 1.0) * FINEST).round().to_u64()
+    for digit in [step / 64, step % 64] { code.push(LETTERS[digit..digit + 1]) }
+}
+
+/// A face as a short word that can be saved and sent.
+pub fn Features.encode(face: Features) -> str {
+    let code = ""
+    for way in face.ways { writes(mut code, way, FURTHEST_WAY) }
+    for turn in [face.gaze.0, face.gaze.1] { writes(mut code, turn, 1.0) }
+    for value in face.look { writes(mut code, value * 2.0 - 1.0, 1.0) }
+    for tone in face.tone { writes(mut code, tone, FURTHEST_WAY) }
+    code
+}
+
+/// How many letters a face takes.
+pub fn Easel.code_size(easel: Easel) -> u64 { (WAYS + 2 + easel.style.knobs.len() + TONES) * 2 }
+
+pub fn Features.decode(easel: Easel, code: str) -> Features fails { Rubbish } {
+    let knobs = easel.style.knobs.len()
+    if code.len() != easel.code_size() { fail Rubbish {} }
+    let bytes = std.bytes.of_str(code)
+    let digits = Vec.filled<u64>(128, 0)
+    for i in 0..LETTERS.len() { digits[LETTERS.byte(i)] = i + 1 }
+    let values: Vec<f32> = []
+    for i in 0..code.len() / 2 {
+        let (high, low) = (bytes[i * 2], bytes[i * 2 + 1])
+        if high > 127 || low > 127 || digits[high] == 0 || digits[low] == 0 { fail Rubbish {} }
+        values.push(((digits[high] - 1) * 64 + digits[low] - 1).to_f32() / FINEST * 2.0 - 1.0)
+    }
+    Features {
+        ways: [value * FURTHEST_WAY for value in values.slice(0, WAYS)], gaze: (values[WAYS], values[WAYS + 1]),
+        look: [value * 0.5 + 0.5 for value in values.slice(WAYS + 2, WAYS + 2 + knobs)], tone: [value * FURTHEST_WAY for value in values.slice(WAYS + 2 + knobs, values.len())],
+    }
+}

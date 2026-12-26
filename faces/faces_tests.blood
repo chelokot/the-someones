@@ -1,0 +1,71 @@
+namespace faces
+
+fn easel_in_the_dark() -> Easel needs { std.sys.Fs } fails { std.sys.IoError, Rubbish } {
+    let said = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move said)
+    provide { stage.Nowhere(said) } { Easel.read(std.sys.Fs.read("web/faces.bin")?, "")? }
+}
+
+fn furthest(a: Vec<f32>, b: Vec<f32>) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..a.len() { most = std.f32.max(most, (a[i] - b[i]).abs()) }
+    most
+}
+
+test "a face survives being written down" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let face = Features.born(easel, Birth { seed: 7, is_woman: true, years: 30, melanin: 0.4 })
+        let again = Features.decode(easel, face.encode()) catch { _ => Features.usual(easel) }
+        assert furthest(face.look, again.look) < 0.001
+        assert furthest(face.ways, again.ways) < 0.01
+        assert again.encode() == face.encode()
+    }
+}
+
+test "rubbish is no face" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let code = Features.usual(easel).encode()
+        for broken in ["", "0", code[0..code.len() - 1].clone(), "$code!", "${code}00"] { assert (try Features.decode(easel, broken)).is_err() }
+    }
+}
+
+test "the same birth gives the same face, another one a different face" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let birth = Birth { seed: 3, is_woman: false, years: 40, melanin: 0.2 }
+        assert Features.born(easel, birth) == Features.born(easel, birth)
+        assert furthest(Features.born(easel, birth).ways, Features.born(easel, Birth { seed: 4, ..birth }).ways) > 0.5
+    }
+}
+
+test "every haircut and beard sets only sliders that exist, within their reach" {
+    let style = Style.new()
+    for preset in style.haircuts {
+        assert !preset.name.is_empty()
+        for value in preset.values { assert style.knobs[value.0].part != "" && value.1 >= 0.0 && value.1 <= 1.0 }
+    }
+    for rows in [HAIRCUTS, BEARDS] {
+        for row in rows.split("\n") {
+        for word in row.split("|")[1].split(" ") { assert style.knobs.any({ knob => knob.key == word.split("=")[0] }) }
+        }
+    }
+    for cut in WOMENS_CUTS { assert style.haircut(cut).is_some() }
+    for cut in MENS_CUTS { assert style.haircut(cut).is_some() }
+    for cut in CHILDRENS_CUTS { assert style.haircut(cut).is_some() }
+}
+
+test "a head stays the size of a head whatever the sliders say" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        for seed in 0..12u64 {
+            let face = Features.born(easel, Birth { seed, is_woman: seed % 2 == 0, years: 8 + seed * 6, melanin: 0.3 }).aged(easel, (8 + seed * 6).to_f32())
+            let cast = easel.mould.casts(easel.mould.bent(face.ways, face.gaze))
+            for i in 0..cast.points.len() / 3 {
+                let spot = spot_at(cast.points[i * 3], cast.points[i * 3 + 1], cast.points[i * 3 + 2])
+                assert spot.x.abs() < 0.32 && spot.y > -0.1 && spot.y < 0.5 && spot.z.abs() < 0.25
+            }
+        }
+    }
+}

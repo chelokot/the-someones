@@ -1,0 +1,128 @@
+namespace faces
+
+const COMB_TURNS: u64 = 32
+const HAIRY: str = "Hairline|Hair here|Hair length|Hair direction|Hair volume|Locks|Waves|Tied hair"
+const COMB_RISES: u64 = 16
+const COMB_SOFT: f32 = 0.16
+const COMB_CALM: f32 = 0.04
+
+/// What a slider of a look is about.
+pub struct Knob { pub part: str, pub title: str, pub key: str, pub usual: f32 }
+
+/// A named set of values for some of the sliders.
+pub struct Preset { pub name: str, pub values: Vec<(u64, f32)> }
+
+struct Comb { name: str, at: (f32, f32, f32), is_forward: bool, is_back: bool }
+
+/// All the sliders of a look, the ready haircuts and beards.
+pub struct Style { pub knobs: Vec<Knob>, pub haircuts: Vec<Preset>, pub beards: Vec<Preset>, places: Map<str, u64>, named: u64, field: Vec<f32> }
+
+fn number(word: str) -> f32 { (std.num.parse_f64(word) ?? 0.0).to_f32() }
+
+fn combs() -> Vec<Comb> {
+    let all: Vec<Comb> = []
+    for row in COMBS.split("\n") {
+        let words = row.split("|")
+        all.push(Comb { name: words[0].clone(), at: (number(words[1]), number(words[2]), number(words[3])), is_forward: words[4] == "1", is_back: words[5] == "1" })
+    }
+    all
+}
+
+fn presets(places: Map<str, u64>, rows: str) -> Vec<Preset> {
+    let all: Vec<Preset> = []
+    for row in rows.split("\n") {
+        let halves = row.split("|")
+        let values: Vec<(u64, f32)> = []
+        for word in halves[1].split(" ") {
+            let sides = word.split("=")
+            values.push((places.lookup(sides[0]) ?? 0, number(sides[1])))
+        }
+        all.push(Preset { name: halves[0].clone(), values })
+    }
+    all
+}
+
+/// What each comb slider does to every direction of the head: where the hair leans, how much longer and how much higher it gets.
+fn comb_field(combs: Vec<Comb>) -> Vec<f32> {
+    let cells = COMB_TURNS * COMB_RISES
+    let field = Vec.filled<f32>(combs.len() * 4 * cells * 2 * 4, 0.0)
+    for cell in 0..cells {
+        let turn = ((cell % COMB_TURNS).to_f32() + 0.5) / COMB_TURNS.to_f32() * std.f32.TAU - std.f32.PI
+        let rise = ((cell / COMB_TURNS).to_f32() + 0.5) / COMB_RISES.to_f32() * std.f32.PI
+        let way = (turn.sin() * rise.sin(), rise.cos(), turn.cos() * rise.sin())
+        let pulls = [((-size_of(minus(way, comb.at)) * size_of(minus(way, comb.at))) / COMB_SOFT).exp() for comb in combs]
+        let sum = COMB_CALM
+        for pull in pulls { sum += pull }
+        for i in 0..combs.len() {
+            let (pull, row) = (pulls[i] / sum, (i * 4) * cells * 8)
+            field[row + cell * 4 + if combs[i].is_forward { 2 } else { 0 }] = pull
+            field[row + cells * 8 + cell * 4 + if combs[i].is_back { 2 } else { 1 }] = -pull
+            field[row + 2 * cells * 8 + (cells + cell) * 4] = pull
+            field[row + 3 * cells * 8 + (cells + cell) * 4 + 1] = pull
+        }
+    }
+    field
+}
+
+pub fn Style.new() -> Style {
+    let knobs: Vec<Knob> = []
+    for row in KNOBS.split("\n") {
+        let words = row.split("|")
+        knobs.push(Knob { part: words[0].clone(), title: words[1].clone(), key: words[2].clone(), usual: number(words[3]) })
+    }
+    let named = knobs.len()
+    let all = combs()
+    for i in 0..all.len() {
+        for way in [("side", if all[i].is_forward { "forward" } else { "sideways" }), ("down", if all[i].is_back { "back" } else { "down" }), ("long", "longer"), ("lift", "lifted")] {
+            knobs.push(Knob { part: "Hair here", title: "${all[i].name}, ${way.1}", key: "here_${i}_${way.0}", usual: 0.5 })
+        }
+    }
+    let places = Map.new<str, u64>()
+    for i in 0..knobs.len() { places.insert(knobs[i].key.clone(), i) }
+    Style { knobs, haircuts: presets(places, HAIRCUTS), beards: presets(places, BEARDS), places, named, field: comb_field(all) }
+}
+
+/// The place of a slider among the values of a look, by its key.
+pub fn Style.place(style: Style, key: str) -> u64 { style.places.lookup(key) ?? 0 }
+
+pub fn Style.usual(style: Style) -> Vec<f32> { [knob.usual for knob in style.knobs] }
+
+pub fn Style.haircut(style: Style, name: str) -> Option<view Preset> from { style } {
+    for i in 0..style.haircuts.len() {
+        if style.haircuts[i].name == name { return style.haircuts.get_view(i) }
+    }
+    .None
+}
+
+/// Puts on a ready haircut or beard: whatever it does not name in the parts it is about rests, colours stay.
+pub fn Style.wears(style: Style, preset: Preset, mut look: Vec<f32>) {
+    let hairy = HAIRY.split("|")
+    let is_beard = preset.values.any({ value => style.knobs[value.0].part == "Beard" })
+    for i in 0..look.len() {
+        let part = style.knobs[i].part
+        let is_about = if is_beard { part == "Beard" && !["beard_dark", "beard_red"].any({ key => key == style.knobs[i].key }) } else { hairy.contains(part) }
+        if is_about { look[i] = style.knobs[i].usual }
+    }
+    for value in preset.values { look[value.0] = value.1 }
+}
+
+/// How the hair is combed around the head, as the texels of a table.
+fn Style.combed(style: Style, look: [f32]) -> Vec<f32> {
+    let long = COMB_TURNS * COMB_RISES * 8
+    let sum = Vec.filled<f32>(long, 0.0)
+    for i in style.named..style.knobs.len() {
+        let pull = look[i] * 2.0 - 1.0
+        if pull == 0.0 { continue }
+        let row = (i - style.named) * long
+        for k in 0..long { sum[k] += pull * style.field[row + k] }
+    }
+    sum
+}
+
+fn Style.header(style: Style) -> str {
+    let rows: Vec<str> = ["#version 300 es", "precision highp float;", "precision highp int;", "precision highp sampler2D;", "uniform vec4 look[${(style.named + 3) / 4}];"]
+    for i in 0..style.named { rows.push("#define ${style.knobs[i].key} look[${i / 4}].${["x", "y", "z", "w"][i % 4]}") }
+    for size in [("COMB_TURNS", COMB_TURNS), ("COMB_RISES", COMB_RISES),("ROW", ROW), ("TURNS", TURNS), ("RISES", RISES), ("SPOTS_WIDE", SPOTS_WIDE)] { rows.push("#define ${size.0} ${size.1}") }
+    rows.push("#define TONES_WIDE $TONES_WIDE.\n#define TONES_TALL $TONES_TALL.\n")
+    std.text.join(rows, "\n")
+}

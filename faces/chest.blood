@@ -1,0 +1,51 @@
+namespace faces
+
+const MARK: u32 = 1162035526
+const MOST_BLOCKS: u64 = 65536
+
+/// The file is not a chest of faces, or it is damaged.
+@derive(Copy, Eq, Show) pub struct Rubbish {}
+
+/// Named arrays, as `tools/bake.py` packs them.
+struct Chest { parts: Map<str, Vec<u8>> }
+
+fn Chest.open(file: [u8]) -> Chest fails { Rubbish } {
+    let reader = std.bytes.Reader.new(file)
+    if (reader.u32_le() ?? fail Rubbish {}) != MARK { fail Rubbish {} }
+    let parts = Map.new<str, Vec<u8>>()
+    for _ in 0..(reader.u32_le() ?? fail Rubbish {}) {
+        let name = std.text.from_utf8_slice(reader.take((reader.u16_le() ?? fail Rubbish {}).to_u64()) ?? fail Rubbish {}) catch { _ => fail Rubbish {} }
+        let (size, packed) = ((reader.u32_le() ?? fail Rubbish {}).to_u64(), (reader.u32_le() ?? fail Rubbish {}).to_u64())
+        let data = reader.take(packed) ?? fail Rubbish {}
+        let part = if name.starts_with("skin ") { data.to_vec() } else { std.compress.deflate.inflate_into_exact(data, size, MOST_BLOCKS) catch { _ => fail Rubbish {} } }
+        parts.insert(move name, move part)
+    }
+    Chest { parts }
+}
+
+fn Chest.takes(mut chest: Chest, name: str) -> Vec<u8> fails { Rubbish } { chest.parts.remove(name) ?? fail Rubbish {} }
+
+fn Chest.shorts(mut chest: Chest, name: str) -> Vec<i16> fails { Rubbish } {
+    let bytes = chest.takes(name)?
+    [std.bytes.load_i16_le(bytes, i * 2) for i in 0..bytes.len() / 2]
+}
+
+fn Chest.words(mut chest: Chest, name: str) -> Vec<u32> fails { Rubbish } {
+    let bytes = chest.takes(name)?
+    [std.bytes.load_u16_le(bytes, i * 2).to_u32() for i in 0..bytes.len() / 2]
+}
+
+fn Chest.counts(mut chest: Chest, name: str) -> Vec<u32> fails { Rubbish } {
+    let bytes = chest.takes(name)?
+    [std.bytes.load_u32_le(bytes, i * 4) for i in 0..bytes.len() / 4]
+}
+
+fn Chest.floats(mut chest: Chest, name: str) -> Vec<f32> fails { Rubbish } {
+    let bytes = chest.takes(name)?
+    [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..bytes.len() / 4]
+}
+
+fn Chest.signs(mut chest: Chest, name: str) -> Vec<i8> fails { Rubbish } { [byte.to_i8() for byte in chest.takes(name)?] }
+
+/// Shares of one, kept as 16-bit numbers.
+fn Chest.shares(mut chest: Chest, name: str) -> Vec<f32> fails { Rubbish } { [word.to_f32() / 65535.0 for word in chest.words(name)?] }

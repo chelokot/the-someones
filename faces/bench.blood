@@ -1,0 +1,121 @@
+namespace faces
+
+const POOL: u64 = 4
+/// A pixel that shows this many metres of a head hides the finest triangles.
+const ROUGH_PIXEL: f32 = 0.0015
+
+/// A push at the skin: how its slope leans aside and how much darker its colours get.
+@derive(Copy) pub struct Stir { pub bend: [f32; 3] = [0.0; 3], pub dye: [f32; 3] = [0.0; 3] }
+
+/// A part of a head that a pixel can show.
+@derive(Copy) pub enum Piece { Hair, Beard, Brows, All }
+
+/// Paints one head in many looks as small pictures on one sheet, so that all of them are read at once.
+pub struct Bench { pub sitter: Sitter, care: Care, wide: u32, tall: u32, study: u32, sheet: u32, shade_size: u32, shaded: Vec<f32>, shades: Vec<bool> }
+
+pub fn Bench.new(easel: Easel, move sitter: Sitter, care: Care, wide: u32, tall: u32, samples: u32, shade_size: u32) -> Bench needs { stage.Stage } {
+    let shades = [["sun_turn", "sun_high"].any({ key => key == knob.key }) || GROWS_BY.any({ kind => kind.0.contains(knob.part) }) for knob in easel.style.knobs]
+    let sheet = if care == .Draft { stage.Stage.sheet(wide / POOL.to_u32(), tall / POOL.to_u32()) } else { stage.Stage.panorama(wide, tall) }
+    Bench { sitter, care, wide, tall, study: stage.Stage.study(wide, tall, samples), sheet, shade_size, shaded: [], shades }
+}
+
+fn Bench.is_shaded(bench: Bench, look: Vec<f32>) -> bool {
+    if bench.shaded.is_empty() || bench.sitter.grown.is_empty() { return false }
+    for i in 0..look.len() {
+        if bench.shades[i] && bench.shaded[i] != look[i] { return false }
+    }
+    true
+}
+
+/// Where the picture `i` lies on a sheet `wide` pixels wide.
+fn tile(i: u64, wide: u32, size: u32) -> (u32, u32) { (i.to_u32() % (wide / size) * size, i.to_u32() / (wide / size) * size) }
+
+/// Paints looks side by side, each `size` pixels large, as many as there is room for.
+fn Bench.lays(mut bench: Bench, mut easel: Easel, looks: [Vec<f32>], stirs: [Stir], view: View, size: u32) needs { stage.Stage } {
+    let brushes = easel.brushes(bench.care)
+    if bench.care == .Draft { stage.Stage.opens(bench.study, 0.0, 0.5, 0.5) } else { stage.Stage.opens(bench.study, 0.0, 0.0, 0.0) }
+    for i in 0..looks.len() {
+        bench.sitter.look = looks[i].clone()
+        let (x, y) = tile(i, bench.wide, size)
+        let (is_shaded, scene) = (bench.is_shaded(looks[i]), Scene { corner: [x.to_f32(), y.to_f32()], ..easel.scene(bench.sitter, view, Mien {}, 1.0) })
+        easel.grows(mut bench.sitter, bench.care)
+        if !is_shaded && bench.care != .Draft {
+            easel.casts_shade(mut bench.sitter, scene, bench.care, bench.shade_size)
+            bench.shaded = looks[i].clone()
+        }
+        stage.Stage.tiles(bench.study, x, y, size, size)
+        if bench.care != .Draft {
+            stage.Stage.uses(easel.back)
+            easel.knobs(looks[i])
+            stage.Stage.strips(3, 1)
+        }
+        stage.Stage.uses(easel.brushes[brushes].1.body)
+        let stir = if stirs.is_empty() { Stir {} } else { stirs[i] }
+        numbers("uBend", stir.bend.to_vec(), 3)
+        numbers("uDye", stir.dye.to_vec(), 3)
+        easel.draws(bench.sitter, scene, brushes, if bench.care == .Draft { easel.mould.coats.len() - 1 } else if view.pixel * view.eye.dot(view.eye).sqrt() > ROUGH_PIXEL { 1 } else { 0 })
+    }
+    stage.Stage.develops(bench.study)
+}
+
+/// Cuts a picture out of a sheet: `deep` numbers a pixel.
+fn cut_out<T: std.Copy>(sheet: Vec<T>, wide: u32, x: u32, y: u32, size: u32) -> Vec<T> {
+    let long = (size * 4).to_u64()
+    let shot = Vec.with_capacity<T>(long * size.to_u64())
+    for row in 0..size {
+        let from = (((y + row) * wide + x) * 4).to_u64()
+        shot.append_copy(sheet.slice(from, from + long))
+    }
+    shot
+}
+
+/// Paints all the looks and gives back the pixels of each, the lowest row of the view first: red, green, blue and how much of the pixel is the piece asked for.
+pub fn Bench.shots(mut bench: Bench, mut easel: Easel, looks: Vec<Vec<f32>>, stirs: Vec<Stir>, view: View, size: u32, piece: Piece = .All) -> Vec<Vec<u8>> needs { stage.Stage } {
+    let part = match piece { .Hair => [1.0f32, 0.0, 0.0, 0.0], .Beard => [0.0f32, 1.0, 0.0, 0.0], .Brows => [0.0f32, 0.0, 1.0, 0.0], .All => [0.0f32, 0.0, 0.0, 1.0] }
+    let (across, most) = (bench.wide / size, (bench.wide / size * (bench.tall / size)).to_u64())
+    let (shots, start): (Vec<Vec<u8>>, u64) = ([], 0)
+    while start < looks.len() {
+        let end = std.num.min(start + most, looks.len())
+        bench.lays(mut easel, looks.view_of()[start..end], if stirs.is_empty() { stirs.view_of() } else { stirs.view_of()[start..end] }, view, size)
+        stage.Stage.opens(bench.sheet, 0.0, 0.0, 0.0)
+        stage.Stage.uses(easel.contact)
+        sees([("tSeen", bench.study + 1), ("tParts", bench.study + 2)])
+        numbers("uPart", part.to_vec(), 4)
+        for i in start..end {
+            let (x, y) = tile(i - start, bench.wide, size)
+            stage.Stage.tiles(bench.sheet, x, y, size, size)
+            easel.tells_taste(looks[i])
+            stage.Stage.strips(3, 1)
+        }
+        let pixels = stage.Stage.reads(bench.sheet, 0, bench.wide, ((end - start).to_u32() + across - 1) / across * size)
+        for i in start..end {
+            let (x, y) = tile(i - start, bench.wide, size)
+            shots.push(cut_out(pixels, bench.wide, x, y, size))
+        }
+        start = end
+    }
+    shots
+}
+
+/// Sketches the hair of all the looks. A cell of each sketch, a few pixels large, tells how much of it is hair and which way the hair goes there: twice the angle, as two numbers around zero, times that share.
+pub fn Bench.sketches(mut bench: Bench, mut easel: Easel, looks: Vec<Vec<f32>>, view: View, size: u32) -> Vec<Vec<f32>> needs { stage.Stage } {
+    let (cells, wide) = (size / POOL.to_u32(), bench.wide / POOL.to_u32())
+    let (across, most) = (bench.wide / size, (bench.wide / size * (bench.tall / size)).to_u64())
+    let (shots, start): (Vec<Vec<f32>>, u64) = ([], 0)
+    while start < looks.len() {
+        let end = std.num.min(start + most, looks.len())
+        bench.lays(mut easel, looks.view_of()[start..end], [], view, size)
+        let tall = ((end - start).to_u32() + across - 1) / across * cells
+        stage.Stage.patches(bench.sheet, 0, 0, wide, tall)
+        stage.Stage.uses(easel.pooled)
+        stage.Stage.sees("tSeen", bench.study + 1, 0)
+        stage.Stage.strips(3, 1)
+        let values = stage.Stage.measures(bench.sheet, 0, wide, tall)
+        for i in 0..end - start {
+            let (x, y) = tile(i, wide, cells)
+            shots.push(cut_out(values, wide, x, y, cells))
+        }
+        start = end
+    }
+    shots
+}
