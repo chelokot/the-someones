@@ -16,6 +16,8 @@ const OWN_SHADE_SIZE: u32 = 512
 const FINE_SHARE: f64 = 0.3
 const FEWEST_STEPS: u64 = 5
 const CAST_SHARE: f64 = 0.3
+/// How far the upper lashes turn down while the eyes shut.
+const LASHES_FALL: f32 = 1.0
 
 /// How well a head is painted: the best, quickly, only where the hair is and which way it goes, or by the light of a place outside the studio.
 @derive(Copy, Eq) pub enum Care { Fine, Quick, Draft, Outside }
@@ -30,6 +32,9 @@ pub struct Easel {
     pub style: Style
     hairs: Hairs
     tones: Tones
+    muscles: Muscles
+    pulling: u32
+    puller: u32
     skins: Vec<Vec<u8>>
     album: u32
     head: u32
@@ -59,21 +64,22 @@ pub struct Sitter {
     shade: u32
     shade_size: u32
     grown: Vec<f32>
+    /// The muscles as they were pulled last, and the picture of where they took every point.
+    mien: Option<Mien>
+    pulled: u32
 }
-
-/// What a face does right now: how shut the eyes are, how open the mouth is, how much it smiles, where it looks.
-@derive(Copy) pub struct Mien { pub blink: f32 = 0.0, pub speech: f32 = 0.0, pub smile: f32 = 0.0, pub aside: f32 = 0.0, pub up: f32 = 0.0 }
 
 pub fn Easel.read(file: [u8], outside: str) -> Easel needs { stage.Stage } fails { Rubbish } {
     let chest = Chest.open(file)?
     let mould = Mould.read(mut chest)?
     let style = Style.new()
     let head = mould.lands()
+    let muscles = Muscles.read(mut chest, mould, style)?
     Easel {
         head, hairs: Hairs.read(mut chest)?, tones: Tones { usual: chest.floats("tone usual")?, scales: chest.floats("tone scales")?, ways: chest.signs("tone ways")? },
         skins: [chest.takes("skin ${if i < 10 { "0" } else { "" }}$i")? for i in 0..SKINS], album: stage.Stage.album(SKIN_SIZE, SKINS.to_u32(), .Pages), plantings: [], brushes: [],
         back: stage.Stage.program(SQUARE, "${style.header()}$COMMON$BACK"), film: stage.Stage.program(SQUARE, "$FILMED$FILM"),
-        contact: stage.Stage.program(SQUARE, "$FILMED$CONTACT"), pooled: stage.Stage.program(SQUARE, POOLED.replace("POOL", "$POOL")), mould, style, outside: outside.clone(),
+        contact: stage.Stage.program(SQUARE, "$FILMED$CONTACT"), pooled: stage.Stage.program(SQUARE, POOLED.replace("POOL", "$POOL")), pulling: mould.lands_muscles(muscles), puller: stage.Stage.program(SQUARE, "${style.header()}$PULLED"), muscles, mould, style, outside: outside.clone(),
     }
 }
 
@@ -111,7 +117,6 @@ fn Mould.lands(mould: Mould) -> u32 needs { stage.Stage } {
     stage.Stage.floats(mesh, 3, scalp_more, 3)
     stage.Stage.bytes(mesh, 4, beard, 4, true)
     stage.Stage.floats(mesh, 5, beard_more, 3)
-    for i in 0..LIVELY { stage.Stage.shorts(mesh, 6 + i.to_u32(), mould.field(WAYS + i), 3) }
     stage.Stage.corners(mesh, mould.corners)
     mesh
 }
@@ -169,7 +174,7 @@ fn spots_of(cast: Cast) -> Vec<f32> {
 pub fn Easel.sits(easel: Easel, move cast: Cast, look: Vec<f32>, tone: [f32], planting: u64) -> Sitter needs { stage.Stage } {
     let sitter = Sitter {
         cast, look: look.clone(), planting, spots: stage.Stage.table(), place: stage.Stage.table(), normal: stage.Stage.table(), hairs: stage.Stage.table(), shell: stage.Stage.table(), combs: stage.Stage.table(),
-        tone: stage.Stage.table(), loom: stage.Stage.loom((ROW * KNOTS).to_u32(), easel.plantings[planting].rows.to_u32()), collar: stage.Stage.mesh(), shade: 0, shade_size: 0, grown: [],
+        tone: stage.Stage.table(), loom: stage.Stage.loom((ROW * KNOTS).to_u32(), easel.plantings[planting].rows.to_u32()), collar: stage.Stage.mesh(), shade: 0, shade_size: 0, grown: [], mien: .None, pulled: stage.Stage.loom(SPOTS_WIDE.to_u32(), easel.mould.rows().to_u32()),
     }
     stage.Stage.floats(sitter.collar, 2, easel.mould.collar.rings, 2)
     stage.Stage.corners(sitter.collar, easel.mould.collar.faces)
@@ -201,6 +206,7 @@ fn Easel.shapes(easel: Easel, mut sitter: Sitter) needs { stage.Stage } {
     stage.Stage.floats(sitter.collar, 0, sitter.cast.collar, 3)
     stage.Stage.floats(sitter.collar, 1, sitter.cast.collar_normals, 3)
     sitter.grown.clear()
+    sitter.mien = .None
 }
 
 pub fn Easel.reshapes(easel: Easel, mut sitter: Sitter, move cast: Cast) needs { stage.Stage } {
@@ -290,7 +296,7 @@ fn Outing.scene(outing: Outing, has_own_shade: bool) -> Scene {
 }
 
 fn Easel.tells(easel: Easel, sitter: Sitter, scene: Scene) needs { stage.Stage } {
-    easel.knobs(sitter.look)
+    easel.knobs(easel.muscles.folded(sitter.look, scene.mien))
     numbers("uView", scene.view.place, 16)
     numbers("uProject", scene.view.lens, 16)
     numbers("uEye", scene.view.eye.list(), 3)
@@ -312,14 +318,15 @@ fn Easel.tells_skin(easel: Easel, sitter: Sitter, scene: Scene) needs { stage.St
     let mien = scene.mien
     numbers("uJaw", sitter.cast.jaw, 4)
     numbers("uBalls", sitter.cast.balls, 3)
-    numbers("uLids", sitter.cast.lids, 1)
-    numbers("uGap", [sitter.cast.gap], 1)
-    let sizes = [easel.mould.scales[WAYS + i] * 32767.0 for i in 0..LIVELY]
-    numbers("uLively", [mien.blink * sizes[0], mien.speech * sizes[1], mien.smile * sizes[2]], 3)
+    let (lids, gap) = easel.muscles.measured(sitter.cast, easel.muscles.fitted(sitter.cast, mien))
+    numbers("uLids", lids, 1)
+    numbers("uGap", [gap], 1)
     numbers("uGaze", [mien.aside, mien.up], 2)
     numbers("uNeckMoves", scene.neck.moves.to_vec(), 4)
     numbers("uNeck", [scene.neck.girth, scene.neck.rise], 2)
     stage.Stage.sees("tSpots", sitter.spots, 0)
+    stage.Stage.sees("tPulled", sitter.pulled + 1, 4)
+    stage.Stage.sees("tTurned", sitter.pulled + 2, 5)
 }
 
 fn Easel.draws_hairs(easel: Easel, sitter: Sitter, scene: Scene, lock: u32, strand: u32, kinds: [u64]) needs { stage.Stage } {
@@ -340,7 +347,8 @@ fn Easel.draws_hairs(easel: Easel, sitter: Sitter, scene: Scene, lock: u32, stra
     stage.Stage.uses(strand)
     easel.tells(sitter, scene)
     numbers("uStride", [planting.thickness.stride.to_f32()], 1)
-    sees([("tPlace", sitter.place), ("tNormal", sitter.normal), ("tZones", planting.led[0]), ("tMore", planting.led[1]), ("tRest", planting.led[2]), ("tPaths", sitter.loom + 1), ("tShade", sitter.shade)])
+    numbers("uShut", [scene.mien.left[0] * LASHES_FALL, scene.mien.right[0] * LASHES_FALL], 2)
+    sees([("tPlace", sitter.place), ("tNormal", sitter.normal), ("tZones", planting.led[0]), ("tMore", planting.led[1]), ("tRest", planting.led[2]), ("tPaths", sitter.loom + 1), ("tShade", sitter.shade), ("tHeld", planting.held), ("tPulled", sitter.pulled + 1)])
     let knots = (KNOTS - 2) / planting.thickness.stride + 2
     for kind in kinds {
         if kind == 1 && is_bare { continue }
@@ -384,6 +392,7 @@ fn Easel.scene(easel: Easel, sitter: Sitter, view: View, mien: Mien, share: f64)
 /// Paints the head into a study, by the light of its own look, with a share of all its hairs.
 pub fn Easel.paints(mut easel: Easel, mut sitter: Sitter, study: u32, view: View, mien: Mien, care: Care, shade: u32, share: f64) needs { stage.Stage } {
     easel.grows(mut sitter, care)
+    easel.pulls(mut sitter, mien)
     let scene = easel.scene(sitter, view, mien, share)
     easel.casts_shade(mut sitter, scene, care, shade)
     let which = easel.brushes(care)
@@ -422,8 +431,11 @@ pub fn Easel.lights(mut easel: Easel, does: || -> ()) needs { stage.Stage } {
     }
 }
 
-/// Lets the hair of a head outside grow into its look. Has to happen before any picture is opened for it.
-pub fn Easel.readies(mut easel: Easel, mut sitter: Sitter) needs { stage.Stage } { easel.grows(mut sitter, .Outside) }
+/// Lets the hair of a head outside grow into its look, and the face take on its mien. Has to happen before any picture is opened for it.
+pub fn Easel.readies(mut easel: Easel, mut sitter: Sitter, mien: Mien) needs { stage.Stage } {
+    easel.grows(mut sitter, .Outside)
+    easel.pulls(mut sitter, mien)
+}
 
 /// Finds out what of a head outside lies in its own shade. Worth it only close by.
 pub fn Easel.shades(mut easel: Easel, mut sitter: Sitter, outing: Outing) needs { stage.Stage } {

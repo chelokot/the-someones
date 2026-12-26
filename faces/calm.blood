@@ -1,0 +1,81 @@
+namespace faces
+
+const FIRST_ACT: u64 = NAMED + FINE
+const FIRST_PULL: u64 = FIRST_ACT + ACTS
+const WIDEST_CLOSED: (f32, f32) = (0.002, 0.008)
+/// How much of the usual opening of the eyes a face has at least when nothing pulls at it.
+const LEAST_OPEN: f32 = 0.74
+const CORNER_AT: (f32, f32, f32) = (0.03, 0.233, 0.014)
+/// The sliders that a smile in a photo pulls along, and how much of each is the smile and not the person.
+const SMILED_WAYS: [(str, f32); 8] = [("Mouth: Width", 0.4), ("Mouth: Corners up", 0.6), ("Cheeks: Full", 0.3), ("Mouth: Corner", 0.8), ("Mouth: Beside", 0.7), ("Cheeks: Apple", 0.7), ("Cheeks: Fold", 0.8), ("Eyes: Bag", 0.6)]
+const SMILED_FOLDS: [(str, f32); 4] = [("fold_smile", 0.85), ("fold_cheek", 0.9), ("fold_eyes", 0.85), ("fold_bags", 0.6)]
+
+fn far_between(points: [f32], a: u64, b: u64) -> f32 { size_of(minus(spot(points, a), spot(points, b))) }
+
+fn with_acts(ways: Vec<f32>, share: f32) -> Vec<f32> {
+    let own = ways.clone()
+    for way in FIRST_ACT..FIRST_PULL { own[way] *= share }
+    own
+}
+
+/// How much a face smiles through the acts of a photo: 0 is not at all, 1 is broadly.
+pub fn Mould.smiles(mould: Mould, ways: Vec<f32>) -> f32 {
+    let (left, right) = (0u64, 0u64)
+    for mark in mould.marks {
+        let i = mark.to_u64()
+        let (x, y, _) = spot(mould.rest, i)
+        if x.abs() < CORNER_AT.0 && (y - CORNER_AT.1).abs() < CORNER_AT.2 {
+            if left == 0 || x < mould.rest[left * 3] { left = i }
+            if right == 0 || x > mould.rest[right * 3] { right = i }
+        }
+    }
+    let (after, before) = (mould.bent(ways, (0.0, 0.0)), mould.bent(with_acts(ways, 0.0), (0.0, 0.0)))
+    let raised = (after[left * 3 + 1] - before[left * 3 + 1] + after[right * 3 + 1] - before[right * 3 + 1]) / 2.0
+    ((far_between(after, left, right) / far_between(before, left, right) - 1.03) / 0.14).clamp(0.0, 1.0) * (raised / 0.003).clamp(0.0, 1.0).sqrt()
+}
+
+/// What share of the lashes is seen while the eyes are as open as here.
+pub fn Cast.shows_lashes(cast: Cast) -> f32 {
+    let open = opening(cast.lids)
+    0.3 + 0.7 * (((open[0] + open[1]) / 2.0 - WIDEST_CLOSED.0) / (WIDEST_CLOSED.1 - WIDEST_CLOSED.0)).clamp(0.0, 1.0)
+}
+
+fn Easel.opens(easel: Easel, ways: Vec<f32>) -> f32 {
+    let points = easel.mould.bent(ways, (0.0, 0.0))
+    let open = opening(easel.mould.opens_lids(points, easel.mould.balls_of(points)))
+    open[0].min(open[1])
+}
+
+/// Lets go of the lids until the eyes are open the way awake eyes are.
+fn Easel.wakes(easel: Easel, mut ways: Vec<f32>) {
+    let least = easel.muscles.open[0] * LEAST_OPEN
+    let is_lid = [way >= FIRST_PULL && easel.mould.names[way - FIRST_PULL + NAMED].starts_with("Eyelids: ") for way in 0..WAYS]
+    for step in 0..2 {
+        let now = easel.opens(ways)
+        if now >= least { return }
+        let other = ways.clone()
+        for way in 0..WAYS { if step == 0 && is_lid[way] { other[way] = 0.0 } else if step == 1 && way < NAMED && easel.mould.names[way] == "Eyes: Open" { other[way] += 1.0 } }
+        let gain = easel.opens(other) - now
+        if gain <= 0.0 { continue }
+        let share = ((least - now) / gain).min(if step == 0 { 1.0 } else { 3.0 })
+        for way in 0..WAYS { ways[way] += (other[way] - ways[way]) * share }
+    }
+}
+
+/// The person without what their face was doing in a photo. The acts and the gaze go, and with them whatever a smile or shut eyes left in the other sliders.
+pub fn Features.calm(face: Features, easel: Easel) -> Features {
+    let calm = Features { ways: with_acts(face.ways, 0.0), gaze: (0.0, 0.0), look: face.look.clone(), tone: face.tone.clone() }
+    if calm.ways == face.ways { return calm }
+    let smile = easel.mould.smiles(face.ways)
+    for way in 0..WAYS {
+        if way >= NAMED && way < FIRST_PULL { continue }
+        let name = easel.mould.names[if way < NAMED { way } else { way - FIRST_PULL + NAMED }]
+        for smiled in SMILED_WAYS { if name.starts_with(smiled.0) && (way >= NAMED || calm.ways[way] > 0.0) { calm.ways[way] *= 1.0 - smiled.1 * smile } }
+    }
+    for fold in SMILED_FOLDS { calm.look[easel.style.place(fold.0)] *= 1.0 - fold.1 * smile }
+    let lashes = easel.style.place("lashes")
+    calm.look[lashes] = (calm.look[lashes] / easel.mould.casts(easel.mould.bent(face.ways, face.gaze)).shows_lashes()).min(1.0)
+    calm.look[easel.style.place("teeth_apart")] = easel.style.knobs[easel.style.place("teeth_apart")].usual
+    easel.wakes(mut calm.ways)
+    calm
+}

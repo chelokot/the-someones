@@ -1,0 +1,127 @@
+namespace faces
+
+/// The muscles that move a face, each on the left and on the right of the person. The order is that of `tools/muscles.py`.
+pub const MUSCLES: [str; 20] = [
+    "blink", "wide", "squint", "brow_in", "brow_out", "brow_down", "cheek", "sneer", "smile", "frown", "jaw", "pucker", "stretch", "upper", "lower", "press", "pout", "puff", "aside", "flare",
+]
+const FINEST_TURN: f32 = 127.0
+const LID_HEIGHTS: u64 = LID_KNOTS * 4
+const MIDDLE_KNOT: u64 = LID_KNOTS / 2
+const LEAST_PULL: f32 = 0.004
+/// The lines of a face that a muscle draws while it is pulled, and how deep.
+const FOLDS: [(str, str, f32); 8] = [
+    ("brow_in", "fold_brow", 0.55), ("brow_out", "fold_brow", 0.65), ("brow_down", "fold_frown", 0.95), ("squint", "fold_eyes", 0.35), ("cheek", "fold_eyes", 0.5), ("smile", "fold_smile", 0.55), ("sneer", "fold_smile", 0.5), ("pout", "fold_chin", 0.7),
+]
+
+/// What a face does right now: how hard every muscle pulls on the left and on the right, and where the eyes look. A resting face does nothing.
+@derive(Copy, Eq) pub struct Mien { pub left: [f32; 20] = [0.0; 20], pub right: [f32; 20] = [0.0; 20], pub aside: f32 = 0.0, pub up: f32 = 0.0 }
+
+/// What every muscle does to the skin, and to the few things that are measured on it.
+struct Muscles { turns: Vec<i8>, turn_scales: Vec<f32>, lids: Vec<f32>, gaps: Vec<f32>, open: [f32; 2], folds: Vec<(u64, u64, f32)> }
+
+fn muscle(name: str) -> u64 {
+    for i in 0..MUSCLES.len() { if MUSCLES[i] == name { return i } }
+    0
+}
+
+fn Muscles.read(mut chest: Chest, mould: Mould, style: Style) -> Muscles fails { Rubbish } {
+    let balls = mould.balls_of(mould.rest)
+    let (rest, lids, gaps): (Vec<f32>, Vec<f32>, Vec<f32>) = (mould.opens_lids(mould.rest, balls), [], [])
+    for i in 0..MUSCLES.len() {
+        let pulled = mould.rest.clone()
+        mould.bends(WAYS + i, 1.0, mut pulled)
+        let heights = mould.opens_lids(pulled, balls)
+        for k in 0..LID_HEIGHTS { lids.push(heights[k] - rest[k]) }
+        gaps.push(mould.gap_of(pulled) - mould.gap_of(mould.rest))
+    }
+    Muscles {
+        turns: chest.signs("turns")?, turn_scales: chest.floats("turn scales")?, lids, gaps, open: opening(rest),
+        folds: [(muscle(fold.0), style.place(fold.1), fold.2) for fold in FOLDS],
+    }
+}
+
+/// How far the lids of both eyes stand apart in the middle.
+fn opening(lids: Vec<f32>) -> [f32; 2] { [lids[MIDDLE_KNOT] - lids[LID_KNOTS + MIDDLE_KNOT], lids[LID_KNOTS * 2 + MIDDLE_KNOT] - lids[LID_KNOTS * 3 + MIDDLE_KNOT]] }
+
+/// The table of all muscles: where each one takes every point, and in the fourth number how it turns the skin there.
+fn Mould.lands_muscles(mould: Mould, muscles: Muscles) -> u32 needs { stage.Stage } {
+    let (table, room) = (stage.Stage.table(), mould.rows() * SPOTS_WIDE)
+    let texels = Vec.with_capacity<f32>(room * MUSCLES.len() * 4)
+    for i in 0..MUSCLES.len() {
+        let (steps, scale) = (mould.field(WAYS + i), mould.scales[WAYS + i])
+        for n in 0..mould.count {
+            let packed: f32 = 0.0
+            for k in 0..3 {
+                texels.push(steps[n * 3 + k].to_f32() * scale)
+                packed = packed * 256.0 + muscles.turns[(i * mould.count + n) * 3 + k].to_f32() + 128.0
+            }
+            texels.push(packed)
+        }
+        for _ in mould.count..room { texels.append_copy([0.0, 0.0, 0.0, 0.0]) }
+    }
+    stage.Stage.table_rows(table, SPOTS_WIDE.to_u32(), texels)
+    table
+}
+
+fn Mould.rows(mould: Mould) -> u64 { (mould.count + SPOTS_WIDE - 1) / SPOTS_WIDE }
+
+/// A mien as this very head can make it: whoever has large eyes has a longer way to shut them.
+fn Muscles.fitted(muscles: Muscles, cast: Cast, mien: Mien) -> Mien {
+    let own = opening(cast.lids)
+    Mien { left: with_blink(mien.left, own[0] / muscles.open[0]), right: with_blink(mien.right, own[1] / muscles.open[1]), ..mien }
+}
+
+fn with_blink(pulls: [f32; 20], times: f32) -> [f32; 20] {
+    let own = pulls
+    own[0] *= times.clamp(0.2, 1.8)
+    own
+}
+
+/// Where the lids stand and how far the lips are apart while the muscles pull.
+fn Muscles.measured(muscles: Muscles, cast: Cast, mien: Mien) -> (Vec<f32>, f32) {
+    let (lids, gap) = (cast.lids.clone(), cast.gap)
+    for i in 0..MUSCLES.len() {
+        for k in 0..LID_HEIGHTS { lids[k] += muscles.lids[i * LID_HEIGHTS + k] * if k < LID_HEIGHTS / 2 { mien.left[i] } else { mien.right[i] } }
+        gap += muscles.gaps[i] * (mien.left[i] + mien.right[i]) / 2.0
+    }
+    (lids, gap)
+}
+
+/// The look of a face with the lines that its muscles draw.
+fn Muscles.folded(muscles: Muscles, look: Vec<f32>, mien: Mien) -> Vec<f32> {
+    let folded = look.clone()
+    for fold in muscles.folds { folded[fold.1] = (folded[fold.1] + ((mien.left[fold.0] + mien.right[fold.0]) / 2.0).max(0.0) * fold.2).min(1.3) }
+    folded
+}
+
+/// Pulls the muscles of a head, once for everything that is painted of it. Has to happen before any picture is opened for it.
+fn Easel.pulls(easel: Easel, mut sitter: Sitter, mien: Mien) needs { stage.Stage } {
+    if sitter.mien == .Some(mien) { return }
+    sitter.mien = .Some(mien)
+    let own = easel.muscles.fitted(sitter.cast, mien)
+    let pulls: Vec<f32> = []
+    for i in 0..MUSCLES.len() {
+        if own.left[i].abs() + own.right[i].abs() > LEAST_PULL { pulls.append_copy([(i * easel.mould.rows()).to_f32(), own.left[i], own.right[i], easel.muscles.turn_scales[i] / FINEST_TURN]) }
+    }
+    let count = pulls.len() / 4
+    while pulls.len() < MUSCLES.len() * 4 { pulls.push(0.0) }
+    stage.Stage.patches(sitter.pulled, 0, 0, SPOTS_WIDE.to_u32(), easel.mould.rows().to_u32())
+    stage.Stage.uses(easel.puller)
+    numbers("uPulls", pulls, 4)
+    numbers("uCount", [count.to_f32()], 1)
+    sees([("tMuscles", easel.pulling), ("tSpots", sitter.spots)])
+    stage.Stage.strips(3, 1)
+}
+
+const PULLED: str = "uniform sampler2D tMuscles, tSpots; uniform vec4 uPulls[20]; uniform float uCount;
+layout(location = 0) out vec4 color; layout(location = 1) out vec4 extra;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy); int texel = (at.y * SPOTS_WIDE + at.x) * 2;
+  float left = smoothstep(-.009, .009, texelFetch(tSpots, ivec2(texel % SPOTS_WIDE, texel / SPOTS_WIDE), 0).x); vec3 moved = vec3(0.), turned = vec3(0.);
+  for (int i = 0; i < int(uCount + .5); i++) {
+    vec4 pull = uPulls[i], told = texelFetch(tMuscles, ivec2(at.x, at.y + int(pull.x + .5)), 0); float share = mix(pull.z, pull.y, left);
+    moved += told.xyz * share; turned += (floor(mod(told.w / vec3(65536., 256., 1.), 256.)) - 128.) * share * pull.w;
+  }
+  color = vec4(moved, 0.); extra = vec4(turned, 0.);
+}
+"

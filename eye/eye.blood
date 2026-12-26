@@ -32,7 +32,7 @@ fn wakes_the_card() -> bool needs { Egl } {
     Egl.makes_current(display, 0, 0, context) != 0
 }
 
-struct Wish { seed: u64 = 5, clock: u64 = 463000, width: u32 = 1600, height: u32 = 900, out: str = "look.png", letters: str = "web/letters.ttf", face: str = "", photo: str = "", turn: f64 = 0.35, events: Vec<str> = [] }
+struct Wish { seed: u64 = 5, clock: u64 = 463000, width: u32 = 1600, height: u32 = 900, out: str = "look.png", letters: str = "web/letters.ttf", face: str = "", photo: str = "", turn: f64 = 0.35, miens: Vec<str> = [], is_calm: bool = false, events: Vec<str> = [] }
 
 fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
     let w = Wish {}
@@ -48,12 +48,30 @@ fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
             "face" => w.face = parts[1].clone(),
             "photo" => w.photo = parts[1].clone(),
             "turn" => w.turn = std.num.parse_f64(parts[1])?,
+            "calm" => w.is_calm = parts[1] == "1",
+            "miens" => w.miens = parts[1].split(","),
             "letters" => w.letters = parts[1].clone(),
             "do" => w.events = parts[1].split(","),
             _ => fail std.Malformed { at: 0 },
         }
     }
     w
+}
+
+/// A mien told as muscles and how hard they pull, such as `smile:0.8+blink-left:1`.
+fn mien_of(words: str) -> faces.Mien fails { std.Malformed } {
+    let mien = faces.Mien {}
+    for word in words.split("+") {
+        let parts = word.split(":")
+        if parts.len() != 2 { fail std.Malformed { at: 0 } }
+        let (names, pull) = (parts[0].split("-"), std.num.parse_f64(parts[1])?.to_f32())
+        for i in 0..faces.MUSCLES.len() {
+            if faces.MUSCLES[i] != names[0] { continue }
+            if names.len() == 1 || names[1] == "left" { mien.left[i] = pull }
+            if names.len() == 1 || names[1] == "right" { mien.right[i] = pull }
+        }
+    }
+    mien
 }
 
 fn event_of(words: str) -> stage.Event needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError, image.Error } {
@@ -105,7 +123,7 @@ fn resembles(w: Wish, mut easel: faces.Easel) -> faces.Features needs { stage.St
 }
 
 /// A haircut by its name on the usual head, or somebody saved in a file: the ways, the look, the tones and the gaze, one after another.
-fn paints_face(w: Wish) needs { stage.Stage, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, faces.Rubbish, seeing.Rubbish, image.Error } {
+fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, faces.Rubbish, seeing.Rubbish, image.Error } {
     let started = std.sys.Clock.now()
     let easel = faces.Easel.read(std.sys.Fs.read("web/faces.bin")?, "")?
     std.sys.Stdio.eprintln("read ${(std.sys.Clock.now() - started) / 1000000}")
@@ -121,15 +139,19 @@ fn paints_face(w: Wish) needs { stage.Stage, std.sys.Fs, std.sys.Clock, std.sys.
         let tones = faces.WAYS + face.look.len()
         face = faces.Features { ways: all.slice(0, faces.WAYS), look: all.slice(faces.WAYS, tones), tone: all.slice(tones, all.len() - 2), gaze: (all[all.len() - 2], all[all.len() - 1]) }
     }
+    if w.is_calm { face = face.calm(easel) }
     let sitter = easel.sits(easel.mould.casts(easel.mould.bent(face.ways, face.gaze)), face.look, face.tone, planting)
     let study = stage.Stage.study(w.width, w.height, 4)
     let (turn, high, far, tall) = (w.turn.to_f32(), 0.03f32, 1.25f32, 0.165f32 / 1.25)
     let at = faces.spot_at(0.0, 0.285, 0.02)
     let eye = faces.spot_at(at.x + turn.sin() * high.cos() * far, at.y + high.sin() * far, at.z + turn.cos() * high.cos() * far)
     let view = faces.View { eye, place: faces.looking(eye, at), lens: faces.lens(tall * w.width.to_f32() / w.height.to_f32(), tall, (0.0, 0.0)), pixel: 2.0 * tall / w.height.to_f32() }
-    easel.paints(mut sitter, study, view, faces.Mien {}, .Fine, 1024, 1.0)
-    stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
-    easel.prints(study, face.look)
+    for i in 0..std.num.max(w.miens.len(), 1) {
+        easel.paints(mut sitter, study, view, if w.miens.is_empty() { faces.Mien {} } else { mien_of(w.miens[i])? }, .Fine, 1024, 1.0)
+        stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
+        easel.prints(study, face.look)
+        std.sys.Fs.write(if w.miens.is_empty() { w.out } else { "${w.out}.$i.png" }, image.png_encode(image.Image { w: w.width, h: w.height, pixels: glass.photographs(w.width, w.height) })?)?
+    }
     std.sys.Stdio.eprintln("painted ${(std.sys.Clock.now() - started) / 1000000}")
 }
 
@@ -152,7 +174,6 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, image.
         defer std.sync.Shared.release_mutex(move post)
         if !w.face.is_empty() || !w.photo.is_empty() {
             provide { glass.Letterbox(post), glass.Glass(shelves) } { paints_face(w)? }
-            std.sys.Fs.write(w.out, image.png_encode(image.Image { w: w.width, h: w.height, pixels: glass.photographs(w.width, w.height) })?)?
             return 0
         }
         provide { glass.Letterbox(post), glass.Glass(shelves) } {
