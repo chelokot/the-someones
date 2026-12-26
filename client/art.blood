@@ -3,6 +3,8 @@ namespace client
 const SHADE_SIZE: u32 = 4096
 const FOLK_SHADE_SIZE: u32 = 2048
 const ABOVE_SIZE: u32 = 256
+const SKY_PARTS: u64 = 40
+const GOLDEN: f64 = 2.399963
 const LAMP_TILE: u32 = 512
 const LAMPS_ACROSS: u32 = 5
 const LAMP_WIDE: f64 = 3.0
@@ -21,7 +23,7 @@ struct Shot { sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>, low: Vec
 
 struct Art {
     things: u32, folk: u32, thing_shade: u32, folk_shade: u32, podium: u32, airs: u32, settles: u32, shrinks: u32, widens: u32, develops: u32, opening: u32,
-    no_shade: u32, shade: u32, moving_shade: u32, lamp_shade: u32, moving_lamp_shade: u32, above: u32, canopy: u32, open: u32, table: u32, patterns: u32, faces: u32,
+    no_shade: u32, shade: u32, moving_shade: u32, lamp_shade: u32, moving_lamp_shade: u32, above: u32, open: u32, table: u32, patterns: u32, faces: u32,
     film: Option<Film>, shaded: Option<u64>, is_above_known: bool, turn: u64,
 }
 
@@ -39,9 +41,9 @@ fn Art.new() -> Art needs { stage.Stage } {
         podium: stage.Stage.program(FLAT_VERTEX, podium_fragment()), airs: stage.Stage.program(FLAT_VERTEX, AIR_FRAGMENT), settles: stage.Stage.program(FLAT_VERTEX, settle_fragment()),
         shrinks: stage.Stage.program(FLAT_VERTEX, SMALLER_FRAGMENT), widens: stage.Stage.program(FLAT_VERTEX, WIDER_FRAGMENT),
         develops: stage.Stage.program(FLAT_VERTEX, develop_fragment()),
-        opening: stage.Stage.program(FLAT_VERTEX, OPEN_FRAGMENT), no_shade, shade: stage.Stage.shade(SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE),
+        opening: stage.Stage.program(FLAT_VERTEX, HEAVEN_FRAGMENT), no_shade, shade: stage.Stage.shade(SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE),
         lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS), moving_lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS),
-        above: stage.Stage.shade(ABOVE_SIZE), canopy: stage.Stage.shade(ABOVE_SIZE), open: stage.Stage.sheet(ABOVE_SIZE, ABOVE_SIZE), table: stage.Stage.table(),
+        above: stage.Stage.shade(ABOVE_SIZE), open: stage.Stage.sheet(ABOVE_SIZE * 3, ABOVE_SIZE), table: stage.Stage.table(),
         patterns: stage.Stage.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
         faces: stage.Stage.sheet(side, side), film: .None, shaded: .None, is_above_known: false, turn: 0,
     }
@@ -82,17 +84,19 @@ fn places(at: Point, scale: f64) needs { stage.Stage } { numbers("uPlace", [at.x
 
 @derive(Copy) struct Marks { picked: Option<town.Who>, inside: Option<town.Who> }
 
-fn sun_lens(sky: Sky) -> Vec<f32> {
-    Lens.new(point(0.0, 0.0, 0.0), sky.sun.x.atan2(sky.sun.z), sky.sun.y.asin(), SHADE_REACH, SHADE_REACH).flat_matrix(SHADE_DEEP)
+/// What the sun would see from this side.
+fn shade_lens(way: Point) -> Vec<f32> {
+    Lens.new(point(0.0, 0.0, 0.0), way.x.atan2(way.z), way.y.asin(), SHADE_REACH, SHADE_REACH).flat_matrix(SHADE_DEEP)
 }
 
 fn from_above() -> Vec<f32> { rows_of([[1.0 / UNIT, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0 / UNIT, 0.0], [0.0, -1.0 / 12.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]) }
 
 fn Shot.new(camera: Camera, watched: Option<Point>, moment: u64, seconds: f64) -> Shot {
     let sky = Sky.at(moment - moment % SUN_WAITS)
+    sky.exposure *= 1.0 + camera.shelter * (1.0 - sky.night) * 0.7
     let lens = camera.lens()
     Shot {
-        sky, lens, view: lens.matrix(), sun_view: sun_lens(sky), low: camera.lowers(), seconds, watched, is_inside: camera.has_roofs(), is_alone: false, flash: 0.0,
+        sky, lens, view: lens.matrix(), sun_view: shade_lens(sky.sun), low: camera.lowers(), seconds, watched, is_inside: camera.has_roofs(), is_alone: false, flash: 0.0,
         hour: (moment % town.DAY).to_f64() / town.HOUR.to_f64(),
     }
 }
@@ -123,12 +127,21 @@ fn Scene.under(scene: Scene, lamp: u64, target: u32) -> Vec<f32> needs { stage.S
 fn Art.looks_up(mut art: Art, scene: Scene) needs { stage.Stage } {
     art.is_above_known = true
     art.casts(scene, art.above, from_above(), false)
-    art.casts(scene, art.canopy, from_above(), false)
-    scene.garden.casts(from_above(), point(0.0, 1.0, 0.0))
     stage.Stage.opens(art.open, 0.0, 0.0, 0.0)
-    stage.Stage.uses(art.opening)
-    stage.Stage.sees("uAbove", art.canopy, 0)
-    scene.sheet.draws()
+    for part in 0..SKY_PARTS {
+        let high = (part.to_f64() + 0.5) / SKY_PARTS.to_f64()
+        let way = heading(part.to_f64() * GOLDEN).times((1.0 - high * high).sqrt()).plus(point(0.0, high, 0.0))
+        let view = shade_lens(way)
+        art.casts(scene, art.moving_shade, view, true)
+        scene.garden.casts(view, way)
+        stage.Stage.patches(art.open, 0, 0, ABOVE_SIZE * 3, ABOVE_SIZE)
+        stage.Stage.uses(art.opening)
+        stage.Stage.sees("uShade", art.moving_shade, 0)
+        numbers("uSunView", view, 16)
+        numbers("uSun", way.floats(), 3)
+        numbers("uPart", [(1.0 / SKY_PARTS.to_f64()).to_f32()], 1)
+        stage.Stage.draws(scene.sheet.id, 0, scene.sheet.corners, 1, .Add)
+    }
     stage.Stage.opens(art.lamp_shade, 0.0, 0.0, 0.0)
     for lamp in 0..LAMPS { if scene.lamps[lamp * 4 + 3] > 0.0 { art.throws(scene, scene.under(lamp, art.lamp_shade)) } }
 }
