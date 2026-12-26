@@ -200,10 +200,10 @@ const page = {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
     return keep({ ...color, frame: framebuffer([[gl.COLOR_ATTACHMENT0, color]]), width, height, parts: [color] })
   },
-  page_album(size, pages, isBlock) {
+  page_album(size, pages, isBlock, repeats) {
     const made = gl.createTexture()
     const kind = isBlock ? gl.TEXTURE_3D : gl.TEXTURE_2D_ARRAY
-    const wrap = isBlock ? gl.REPEAT : gl.CLAMP_TO_EDGE
+    const wrap = repeats ? gl.REPEAT : gl.CLAMP_TO_EDGE
     gl.bindTexture(kind, made)
     gl.texStorage3D(kind, isBlock ? 1 : Math.log2(size) + 1, gl.RGBA8, size, size, pages)
     for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, isBlock ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, wrap], [gl.TEXTURE_WRAP_T, wrap], [gl.TEXTURE_WRAP_R, wrap]]) gl.texParameteri(kind, name, value)

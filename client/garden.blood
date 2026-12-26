@@ -3,14 +3,16 @@ namespace client
 const HEDGE_STEP: f64 = 1.7
 const HEDGE_SCALE: f64 = 1.12
 const LAWN_HALF: f64 = 32.0
-const YARD_TURF: nature.Turf = nature.Turf { tall: 0.4, shag: 0.06, bloom: 0.55 }
-const MEADOW_TURF: nature.Turf = nature.Turf { tall: 0.8, shag: 0.7, bloom: 1.0 }
+const MOWN: nature.Turf = nature.Turf { tall: 1.0, shag: 0.08 }
+const WILD: nature.Turf = nature.Turf { tall: 1.0, shag: 0.85 }
+const SHADED: nature.Turf = nature.Turf { tall: 0.62, shag: 0.45, leaves: 0.8 }
 const BARE: nature.Turf = nature.Turf { tall: 0.0 }
 const BELT: [str; 12] = ["oak_a", "birch", "maple", "pine_a", "cherry", "linden", "birch_gold", "oak_b", "robinia", "pine_b", "willow", "poplar"]
 const PORCH: [str; 6] = ["box_ball", "topiary", "hydrangea", "box_cone", "bush_a", "dogwood"]
 const CLIMBERS: [str; 3] = ["climbing_rose", "ivy", "wild_grape"]
 const PIT_TREES: [str; 4] = ["linden", "robinia", "street_tree", "maple"]
 const SHADED_WITHIN: f64 = 38.0
+const TREE_BED: f64 = 1.25
 
 struct Grown { name: str, mesh: Mesh, corners: Vec<u32>, reach: f64, tall: f64 }
 
@@ -18,7 +20,7 @@ struct Grown { name: str, mesh: Mesh, corners: Vec<u32>, reach: f64, tall: f64 }
 
 struct Garden {
     plants: u32, plant_shade: u32, grass: u32, ground: u32,
-    kinds: Vec<Grown>, stands: Vec<Stand>, lawn: nature.Lawn, tufts: Vec<Mesh>, earth: Mesh, leaves: u32, turf: u32,
+    kinds: Vec<Grown>, stands: Vec<Stand>, lawn: nature.Lawn, tufts: Vec<Mesh>, earth: Mesh, leaves: u32, turf: u32, tiles: u32,
 }
 
 struct Nursery { kinds: Vec<Grown>, stands: Vec<Stand>, dice: carving.Dice }
@@ -116,23 +118,25 @@ fn Nursery.dresses(mut n: Nursery, site: town.Site, order: u64) needs { stage.St
 
 fn place_of(p: Point) -> (f64, f64) { (p.x, p.z) }
 
-fn lawn_of(w: town.World) -> nature.Lawn {
-    let lawn = nature.Lawn.new((-LAWN_HALF, -LAWN_HALF), LAWN_HALF * 2.0, BARE)
-    lawn.field((0.0, 0.0), (LAWN_HALF, 26.0), MEADOW_TURF)
-    lawn.field((0.0, 0.0), (YARD.x, YARD.z), YARD_TURF)
-    for i in 0..14u64 {
-        let spot = heading(i.to_f64() * 1.7).times(9.0 + (i * 7 % 13).to_f64())
-        lawn.disc((spot.x, spot.z * 0.8), 0.8, 2.2, nature.Turf { tall: 0.62, shag: 0.5, bloom: 1.0 })
+fn lawn_of(w: town.World, trees: Vec<(Point, f64)>) -> nature.Lawn {
+    let lawn = nature.Lawn.new((-LAWN_HALF, -LAWN_HALF), BARE)
+    lawn.field((0.0, 0.0), (LAWN_HALF, 26.0), 0.0, WILD)
+    lawn.field((0.0, 0.0), (YARD.x - 1.5, YARD.z - 1.5), 2.4, MOWN)
+    for i in 0..9u64 {
+        let spot = heading(i.to_f64() * 2.4).times(8.0 + (i * 7 % 13).to_f64())
+        lawn.disc((spot.x, spot.z * 0.8), 0.7, 2.6, nature.Turf { tall: 1.0, shag: 0.6 })
     }
+    for (foot, reach) in trees { lawn.disc(place_of(foot), reach * 0.55, reach * 0.9, SHADED) }
+    lawn.plaza((0.0, 0.0), TREE_BED, RING)
     for site in w.sites {
         if !site.sheltered { continue }
-        let half = metres(site.half)
-        lawn.field(place_of(metres(site.middle)), (half.x + 0.14, half.z + 0.14), BARE)
+        let (middle, half) = (place_of(metres(site.middle)), metres(site.half))
+        lawn.field(middle, (half.x + 0.45, half.z + 0.45), 0.6, WILD)
+        lawn.field(middle, (half.x + 0.12, half.z + 0.12), 0.0, BARE)
         let door = metres(site.door)
-        lawn.path(place_of(door), place_of(door.unit().times(RING - 0.3)), PATH * 2.0 - 0.1)
+        lawn.path(place_of(door), place_of(door.unit().times(RING - 0.3)), PATH * 2.0)
     }
-    lawn.disc((0.0, 0.0), RING - 0.05, 0.0, BARE)
-    lawn.disc((0.0, 0.0), 1.0, 0.2, nature.Turf { tall: 0.35, bloom: 0.4 })
+    lawn.settles()
     lawn
 }
 
@@ -172,15 +176,20 @@ fn Garden.new(w: town.World, sheet: Mesh) -> Garden needs { stage.Stage } {
         sheet.draws()
     }
     stage.Stage.shrinks(leaves)
-    let lawn = lawn_of(w)
+    let trees = [(stand.at, n.kinds[stand.kind].reach * stand.scale) for stand in n.stands if n.kinds[stand.kind].tall > 2.5]
+    let lawn = lawn_of(w, trees)
+    let turf = stage.Stage.album(nature.TURF_SIZE.to_u32(), 1, .Pages)
+    stage.Stage.pours(turf, 0, lawn.mask)
+    let tiles = stage.Stage.album(nature.TILE_SIZE.to_u32(), nature.TILE_PAGES.to_u32(), .Tiles)
+    let pages = nature.ground_tiles()
+    for page in 0..pages.len() { stage.Stage.pours(tiles, page.to_u32(), pages[page]) }
+    for album in [turf, tiles] { stage.Stage.shrinks(album) }
     let earth = Heap.new(WILD_UNIT)
     earth.quad([point(-127.0, 0.0, 127.0), point(127.0, 0.0, 127.0), point(127.0, 0.0, -127.0), point(-127.0, 0.0, -127.0)], Paint { color: 0xffffff })
-    let texels = lawn.texels().to_u32()
     Garden {
         plants: stage.Stage.program(plant_vertex(false), plant_fragment()), plant_shade: stage.Stage.program(plant_vertex(true), plant_shade_fragment()),
         grass: stage.Stage.program(grass_vertex(), grass_fragment()), ground: stage.Stage.program(thing_vertex(), ground_fragment()),
-        kinds: n.kinds, stands: n.stands, tufts: [tuft_mesh(1), tuft_mesh(2), tuft_mesh(3)], earth: earth.lands(), leaves,
-        turf: stage.Stage.picture(texels, texels, nature.MASK_LAYERS.to_u32(), lawn.mask), lawn,
+        kinds: n.kinds, stands: n.stands, tufts: [tuft_mesh(1), tuft_mesh(2), tuft_mesh(3)], earth: earth.lands(), leaves, turf, tiles, lawn,
     }
 }
 
@@ -242,9 +251,8 @@ fn Garden.draws(garden: Garden, art: Art, scene: Scene, shot: Shot, folk: Folk) 
     stage.Stage.uses(garden.grass)
     art.lights(scene, shot)
     numbers("uWalkers", walkers, 4)
-    numbers("uTurfArea", garden.lawn.area(), 4)
-    stage.Stage.sees("uTurf", garden.turf, 6)
-    for swath in garden.lawn.swaths((eye.x, eye.y, eye.z), { low, high =>
+    garden.shows_turf(shot)
+    for swath in garden.lawn.swaths((eye.x, eye.y, eye.z), TALL / shot.lens.tall, { low, high =>
         let half = point(high.0 - low.0, high.1 - low.1, high.2 - low.2).times(0.5)
         shot.lens.catches(point(low.0, low.1, low.2).plus(half), half.size())
     }) {
@@ -257,10 +265,16 @@ fn Garden.draws(garden: Garden, art: Art, scene: Scene, shot: Shot, folk: Folk) 
     stage.Stage.begins("ground")
     stage.Stage.uses(garden.ground)
     art.lights(scene, shot)
-    numbers("uTurfArea", garden.lawn.area(), 4)
-    stage.Stage.sees("uTurf", garden.turf, 6)
+    garden.shows_turf(shot)
     places(point(0.0, 0.0, 0.0), WILD_UNIT)
     garden.earth.draws()
+}
+
+fn Garden.shows_turf(garden: Garden, shot: Shot) needs { stage.Stage } {
+    numbers("uTurfArea", garden.lawn.area(), 4)
+    numbers("uNearer", [(TALL / shot.lens.tall).to_f32()], 1)
+    stage.Stage.sees("uTurf", garden.turf, 6)
+    stage.Stage.sees("uTiles", garden.tiles, 2)
 }
 
 const THERE: str = "uniform highp sampler2DShadow uShade;
@@ -333,18 +347,19 @@ fn grass_vertex() -> str {
 ${carving.vertex_glsl()}
 ${nature.walkers_glsl()}
 ${nature.noise_glsl()}
-${nature.lawn_glsl().split("vec3 lawnGround")[0]}
+${nature.turf_glsl()}
 ${nature.grass_vertex_glsl()}
 in vec2 cell;
 uniform vec3 uEye;
 uniform float uTime;
+uniform float uNearer;
 uniform highp sampler2D uOpen;
 $VIEW
 $THERE
 void main() {
   vec3 spot;
   vec3 facing;
-  growBlade(cell, 0.0, uEye, uTime, spot, facing);
+  growBlade(cell, uEye, uNearer, uTime, spot, facing);
   lands(spot, facing);
   vLit = litThere(uSunView * vec4(spot + vec3(0.0, 0.03, 0.0), 1.0));
   vBlade.a *= mix(0.4, 1.0, textureLod(uOpen, spot.xz / 64.0 + 0.5, 0.0).x);
@@ -356,13 +371,13 @@ fn grass_fragment() -> str {
     "$VERSION
 $LIGHT
 centroid in vec4 vBlade;
-centroid in vec3 vBloom;
 centroid in float vLit;
-${nature.grass_light_glsl()}
+${nature.noise_glsl()}
+${nature.turf_glsl()}
 void main() {
   vec3 normal = normalize(vNormal);
   vec3 lamps = lampsAt(vSpot, normal);
-  ends(litBlade(vBlade, vBloom, normal, normalize(uEye - vSpot), uSun, uSunTone * vLit, uSkyTone + lamps, uEarthTone + lamps), vBlade.rgb * uSkyTone * vBlade.a);
+  ends(litBlade(vBlade.rgb, vBlade.a, 0.9, normal, normalize(uEye - vSpot), uSun, uSunTone * vLit, uSkyTone + lamps, uEarthTone + lamps), vBlade.rgb * uSkyTone * vBlade.a);
 }
 "
 }
@@ -370,15 +385,15 @@ void main() {
 fn ground_fragment() -> str {
     "$VERSION
 $LIGHT
+uniform float uNearer;
 ${nature.noise_glsl()}
-${nature.lawn_glsl()}
-uniform sampler2DArray uTurf;
-uniform vec4 uTurfArea;
+${nature.turf_glsl()}
+${nature.ground_glsl()}
 void main() {
-  vec2 place = (vSpot.xz - uTurfArea.xy) * uTurfArea.zw;
-  float mown = place == clamp(place, 0.0, 1.0) ? texture(uTurf, vec3(place, 0.0)).r : 1.0;
-  vec3 soil = vec3(0.16, 0.105, 0.065) * (0.75 + 0.5 * softNoise(vSpot.xz * 9.0));
-  shine(mix(soil, lawnGround(vSpot.xz, distance(uEye, vSpot)), smoothstep(0.02, 0.25, mown)), 0.95, vec3(0.0));
+  Floor ground = floorAt(vSpot.xz, distance(uEye, vSpot) / uNearer);
+  float open = ground.open * mix(0.25, 1.0, skySeen(vSpot, vec3(0.0, 1.0, 0.0)).x);
+  vec3 lamps = lampsAt(vSpot, ground.normal);
+  ends(litBlade(ground.tone, open, ground.through, ground.normal, normalize(uEye - vSpot), uSun, uSunTone * sunlit(vSunSpot.xyz), uSkyTone + lamps, uEarthTone + lamps), ground.tone * uSkyTone * open);
 }
 "
 }
