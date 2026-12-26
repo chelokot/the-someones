@@ -13,6 +13,9 @@ const LAMP_WIDE: f64 = 3.0
 const BULB: f64 = 0.35
 const SHADE_REACH: f64 = 37.0
 const SHADE_DEEP: f64 = 70.0
+const FAR_SHADE_SIZE: u32 = 3072
+const FAR_SHADE_REACH: f64 = 170.0
+const FAR_SHADE_DEEP: f64 = 260.0
 const SUN_WAITS: u64 = 4 * town.MINUTE
 const FACES: u64 = 16
 const MOVERS: u64 = 12
@@ -27,7 +30,7 @@ struct Shot { sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>, low: Vec
 
 struct Art {
     things: u32, folk: u32, thing_shade: u32, folk_shade: u32, podium: u32, airs: u32, settles: u32, shrinks: u32, widens: u32, develops: u32, opening: u32,
-    no_shade: u32, shade: u32, moving_shade: u32, lamp_shade: u32, moving_lamp_shade: u32, above: u32, open: u32, table: u32, patterns: u32, faces: u32,
+    no_shade: u32, shade: u32, far_shade: u32, moving_shade: u32, lamp_shade: u32, moving_lamp_shade: u32, above: u32, open: u32, table: u32, patterns: u32, faces: u32,
     film: Option<Film>, shaded: Option<u64>, is_above_known: bool, turn: u64, stood: Vec<(town.Who, Point)>,
 }
 
@@ -45,7 +48,7 @@ fn Art.new() -> Art needs { stage.Stage } {
         podium: stage.Stage.program(FLAT_VERTEX, podium_fragment()), airs: stage.Stage.program(FLAT_VERTEX, AIR_FRAGMENT), settles: stage.Stage.program(FLAT_VERTEX, settle_fragment()),
         shrinks: stage.Stage.program(FLAT_VERTEX, SMALLER_FRAGMENT), widens: stage.Stage.program(FLAT_VERTEX, WIDER_FRAGMENT),
         develops: stage.Stage.program(FLAT_VERTEX, develop_fragment()),
-        opening: stage.Stage.program(FLAT_VERTEX, HEAVEN_FRAGMENT), no_shade, shade: stage.Stage.shade(SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE),
+        opening: stage.Stage.program(FLAT_VERTEX, HEAVEN_FRAGMENT), no_shade, shade: stage.Stage.shade(SHADE_SIZE), far_shade: stage.Stage.shade(FAR_SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE),
         lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS), moving_lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS),
         above: stage.Stage.shade(ABOVE_SIZE), open: stage.Stage.sheet(ABOVE_SIZE * 3, ABOVE_SIZE), table: stage.Stage.table(),
         patterns: stage.Stage.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
@@ -91,6 +94,11 @@ fn places(at: Point, scale: f64) needs { stage.Stage } { numbers("uPlace", [at.x
 /// What the sun would see from this side.
 fn shade_lens(way: Point) -> Vec<f32> {
     Lens.new(point(0.0, 0.0, 0.0), way.x.atan2(way.z), way.y.asin(), SHADE_REACH, SHADE_REACH).flat_matrix(SHADE_DEEP)
+}
+
+/// The same for the streets around.
+fn far_shade_lens(way: Point) -> Vec<f32> {
+    Lens.new(point(0.0, 0.0, 0.0), way.x.atan2(way.z), way.y.asin(), FAR_SHADE_REACH, FAR_SHADE_REACH).flat_matrix(FAR_SHADE_DEEP)
 }
 
 fn from_above() -> Vec<f32> { rows_of([[1.0 / UNIT, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0 / UNIT, 0.0], [0.0, -1.0 / 12.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]) }
@@ -203,7 +211,10 @@ fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<W
     if art.shaded != .Some(moment / SUN_WAITS) {
         stage.Stage.begins("shadows")
         art.shaded = .Some(moment / SUN_WAITS)
+        art.casts(scene, art.far_shade, far_shade_lens(shot.sky.sun), true)
+        scene.street.casts_around()
         art.casts(scene, art.shade, shot.sun_view, true)
+        scene.street.casts_around()
         scene.garden.casts(shot.sun_view, shot.sky.sun)
     }
     stage.Stage.begins("folk shadows")
@@ -350,6 +361,7 @@ fn Art.lights(art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
     numbers("uView", shot.view, 16)
     numbers("uSunView", shot.sun_view, 16)
     numbers("uLow", shot.low, 4)
+    numbers("uBare", scene.street.bareness(), 1)
     numbers("uEye", shot.lens.eye.floats(), 3)
     numbers("uSun", shot.sky.sun.floats(), 3)
     art.lights_all(scene, shot, [0, 3, 4, 5, 7])

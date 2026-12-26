@@ -1,10 +1,10 @@
 namespace town
 
 const CELL: i64 = 200
-const COLS: i64 = 260
-const ROWS: i64 = 200
-const WEST: i64 = -26000
-const NORTH: i64 = -20000
+const COLS: i64 = 320
+const ROWS: i64 = 320
+const WEST: i64 = -32000
+const NORTH: i64 = -32000
 const WALL: i64 = 100
 const CLEARANCE: i64 = 200
 const DOORWAY: i64 = 460
@@ -44,22 +44,6 @@ pub struct Prop { pub model: str, pub at: Pos, pub turn: i64, pub half: Pos }
 
 pub struct Plan { pub half: Pos, pub door: Pos, pub props: Vec<Prop>, pub stands: Vec<Stand> }
 
-@derive(Copy)
-pub struct Lot { pub at: Pos, pub turn: i64 }
-
-const LOTS: [Lot; 10] = [
-    Lot { at: Pos { x: 0, z: 0 }, turn: 0 },
-    Lot { at: Pos { x: -13500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: -4500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: 13500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: 4500, z: -12500 }, turn: 0 },
-    Lot { at: Pos { x: 12500, z: 12500 }, turn: 2 },
-    Lot { at: Pos { x: -11500, z: 13000 }, turn: 2 },
-    Lot { at: Pos { x: 2000, z: 12500 }, turn: 2 },
-    Lot { at: Pos { x: -21500, z: 0 }, turn: 1 },
-    Lot { at: Pos { x: 21500, z: 0 }, turn: 3 },
-]
-
 pub fn Plan.new(width: i64, depth: i64, door: i64) -> Plan {
     Plan { half: Pos { x: width / 2, z: depth / 2 }, door: Pos { x: door, z: depth / 2 }, props: [], stands: [] }
 }
@@ -93,11 +77,11 @@ pub struct Ground {
     priv round: u64
 }
 
-const CELLS: u64 = 52000
+const CELLS: u64 = 102400
 
 pub fn Ground.new() -> Ground {
     Ground {
-        shut: Vec.filled<bool>(CELLS, false), known: Map.new<(u64, u64), Vec<Pos>>(),
+        shut: Vec.filled<bool>(CELLS, true), known: Map.new<(u64, u64), Vec<Pos>>(),
         cost: Vec.filled<u64>(CELLS, 0), came: Vec.filled<u64>(CELLS, 0), seen: Vec.filled<u64>(CELLS, 0), round: 0,
     }
 }
@@ -127,6 +111,13 @@ priv fn Ground.shuts(mut g: Ground, middle: Pos, half: Pos) {
     }
 }
 
+priv fn Ground.opens(mut g: Ground, middle: Pos, half: Pos) {
+    for cell in 0..CELLS {
+        let spot = middle_of(cell)
+        if (spot.x - middle.x).abs() <= half.x && (spot.z - middle.z).abs() <= half.z { g.shut[cell] = false }
+    }
+}
+
 /// Shuts the floor of a home that cannot be walked to from its door, or people would be sent there for ever.
 priv fn Ground.shuts_pockets(mut g: Ground, door: Pos, middle: Pos, half: Pos) {
     let inside_a_wall = cell_of(Pos { x: middle.x + half.x, z: middle.z + half.z })
@@ -138,18 +129,17 @@ priv fn Ground.shuts_pockets(mut g: Ground, door: Pos, middle: Pos, half: Pos) {
 }
 
 pub fn World.lays_out(mut w: World, spot: Spot, move plan: Plan) {
-    let lot = LOTS[spot.n % LOTS.len()]
+    let lot = w.lot_for(spot)
     let door = lot.places(plan.door)
     let middle = lot.places(Pos { x: 0, z: 0 })
     let half = if lot.turn % 2 == 0 { plan.half } else { Pos { x: plan.half.z, z: plan.half.x } }
     if w.sites[spot.n].sheltered {
-        for side in [-1i64, 1] {
-            w.ground.shuts(Pos { x: middle.x, z: middle.z + side * half.z }, Pos { x: half.x + CLEARANCE, z: CLEARANCE })
-            w.ground.shuts(Pos { x: middle.x + side * half.x, z: middle.z }, Pos { x: CLEARANCE, z: half.z + CLEARANCE })
-        }
+        w.ground.opens(middle, Pos { x: half.x - CLEARANCE, z: half.z - CLEARANCE })
         for cell in 0..CELLS {
             if middle_of(cell).gap(door) < DOORWAY { w.ground.shut[cell] = false }
         }
+    } else {
+        for (at, reach) in OUTDOORS { w.ground.opens(at, reach) }
     }
     for prop in plan.props {
         let turn = (prop.turn + lot.turn) % 4

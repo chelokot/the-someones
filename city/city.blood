@@ -1,0 +1,170 @@
+namespace city
+
+/// A place in the city: metres east and south of the tree in our yard.
+@derive(Copy) pub struct Spot { pub x: f64, pub z: f64 }
+
+pub fn Spot.away(a: Spot, b: Spot) -> f64 { (a.x - b.x).hypot(a.z - b.z) }
+
+pub fn Spot.toward(a: Spot, b: Spot, share: f64) -> Spot { Spot { x: a.x + (b.x - a.x) * share, z: a.z + (b.z - a.z) * share } }
+
+/// Flat ground cut into triangles.
+pub struct Surface { pub corners: Vec<Spot>, pub index: Vec<u32> }
+
+/// Everything flat in one part of the city.
+pub struct Floor { pub road: Surface, pub walks: Surface, pub lawns: Surface, pub squares: Surface, pub gravel: Surface }
+
+@derive(Copy) pub struct Edge { pub a: Spot, pub b: Spot }
+
+pub fn Edge.long(edge: Edge) -> f64 { edge.a.away(edge.b) }
+
+pub fn Edge.middle(edge: Edge) -> Spot { edge.a.toward(edge.b, 0.5) }
+
+/// How far an edge is turned from one that runs to the east.
+pub fn Edge.turn(edge: Edge) -> f64 { (edge.a.z - edge.b.z).atan2(edge.b.x - edge.a.x) }
+
+@derive(Copy, Eq) pub enum Use { Homes, Works, School, Public }
+
+/// What stands beside a house: how far away it is, and how many floors it has.
+@derive(Copy) pub struct Side { pub gap: f64, pub floors: u64 }
+
+/// A house with its front, which runs from left to right for whoever looks at it from the street.
+@derive(Copy) pub struct House { pub front: Edge, pub deep: f64, pub floors: u64, pub era: u64, pub use_: Use, pub has_shop: bool, pub left: Side, pub right: Side }
+
+/// A building everybody knows by name, with its outline and the courts inside it.
+pub struct Landmark { pub name: str, pub floors: u64, pub rings: Vec<Vec<Spot>>, pub top: Surface }
+
+@derive(Copy) pub struct Tree { pub at: Spot, pub reach: f64 }
+
+@derive(Copy, Eq) pub enum Way { Tram, Viaduct, Rail, Street, Bridge }
+
+pub struct Line { pub way: Way, pub width: f64, pub points: Vec<Spot> }
+
+pub fn Line.edges(line: Line) -> Vec<Edge> { [Edge { a: line.points[i - 1], b: line.points[i] } for i in 1..line.points.len()] }
+
+pub fn Line.covers(line: Line, spot: Spot) -> bool {
+    for edge in line.edges() {
+        let (dx, dz) = (edge.b.x - edge.a.x, edge.b.z - edge.a.z)
+        let share = (((spot.x - edge.a.x) * dx + (spot.z - edge.a.z) * dz) / (dx * dx + dz * dz).max(0.0001)).max(0.0).min(1.0)
+        if spot.away(edge.a.toward(edge.b, share)) < line.width / 2.0 { return true }
+    }
+    false
+}
+
+pub struct City {
+    pub near: Floor
+    pub far: Floor
+    pub water: Surface
+    pub kerbs: Vec<Edge>
+    pub quays: Vec<Edge>
+    pub houses: Vec<House>
+    pub landmarks: Vec<Landmark>
+    pub trees: Vec<Tree>
+    pub lines: Vec<Line>
+}
+
+struct Pages { data: Vec<u8>, at: u64 }
+
+fn Pages.number(mut pages: Pages) -> i64 {
+    pages.at += 4
+    std.bytes.load_i32_le(pages.data, pages.at - 4).to_i64()
+}
+
+fn Pages.count(mut pages: Pages) -> u64 { pages.number().to_u64() }
+
+fn Pages.metres(mut pages: Pages) -> f64 { pages.number().to_f64() / 100.0 }
+
+fn Pages.spot(mut pages: Pages) -> Spot {
+    let x = pages.metres()
+    Spot { x, z: pages.metres() }
+}
+
+fn Pages.spots(mut pages: Pages, count: u64) -> Vec<Spot> {
+    let spots: Vec<Spot> = []
+    for _ in 0..count { spots.push(pages.spot()) }
+    spots
+}
+
+fn Pages.surface(mut pages: Pages) -> Surface {
+    let corners = pages.count()
+    let index = pages.count()
+    let made = Surface { corners: pages.spots(corners), index: [] }
+    for _ in 0..index { made.index.push(pages.number().to_u32()) }
+    made
+}
+
+fn Pages.floor(mut pages: Pages) -> Floor {
+    let road = pages.surface()
+    let walks = pages.surface()
+    let lawns = pages.surface()
+    let squares = pages.surface()
+    Floor { road, walks, lawns, squares, gravel: pages.surface() }
+}
+
+fn Pages.edges(mut pages: Pages) -> Vec<Edge> {
+    let edges: Vec<Edge> = []
+    for _ in 0..pages.count() {
+        let a = pages.spot()
+        edges.push(Edge { a, b: pages.spot() })
+    }
+    edges
+}
+
+fn Pages.side(mut pages: Pages) -> Side {
+    let gap = pages.metres()
+    Side { gap, floors: pages.count() }
+}
+
+fn Pages.house(mut pages: Pages) -> House {
+    let a = pages.spot()
+    let b = pages.spot()
+    let deep = pages.metres()
+    let floors = pages.count()
+    let era = pages.count()
+    let use_: Use = match pages.count() { 0 => .Homes, 1 => .Works, 2 => .School, _ => .Public }
+    let has_shop = pages.count() == 1
+    let left = pages.side()
+    House { front: Edge { a, b }, deep, floors, era, use_, has_shop, left, right: pages.side() }
+}
+
+pub fn City.read(move data: Vec<u8>) -> City fails { std.Malformed } {
+    let pages = Pages { data, at: 0 }
+    let near = pages.floor()
+    let far = pages.floor()
+    let water = pages.surface()
+    let kerbs = pages.edges()
+    let quays = pages.edges()
+    let houses: Vec<House> = []
+    for _ in 0..pages.count() { houses.push(pages.house()) }
+    let marks: Vec<(u64, Landmark)> = []
+    for _ in 0..pages.count() {
+        let name = pages.count()
+        let floors = pages.count()
+        let rings: Vec<Vec<Spot>> = []
+        for _ in 0..pages.count() {
+            let corners = pages.count()
+            rings.push(pages.spots(corners))
+        }
+        marks.push((name, Landmark { name: "", floors, rings, top: pages.surface() }))
+    }
+    let names: Vec<str> = []
+    for _ in 0..pages.count() {
+        let long = pages.count()
+        pages.at += long
+        names.push(std.bytes.to_str(pages.data.view_of()[pages.at - long..pages.at])?)
+    }
+    let landmarks: Vec<Landmark> = []
+    for (name, mark) in marks { landmarks.push(Landmark { name: names[name].clone(), ..mark }) }
+    let trees: Vec<Tree> = []
+    for _ in 0..pages.count() {
+        let at = pages.spot()
+        trees.push(Tree { at, reach: pages.metres() })
+    }
+    let lines: Vec<Line> = []
+    for _ in 0..pages.count() {
+        let way: Way = match pages.count() { 0 => .Tram, 1 => .Viaduct, 2 => .Rail, 3 => .Street, _ => .Bridge }
+        let width = pages.metres()
+        let points = pages.count()
+        lines.push(Line { way, width, points: pages.spots(points) })
+    }
+    City { near, far, water, kerbs, quays, houses, landmarks, trees, lines }
+}

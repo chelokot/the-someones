@@ -38,7 +38,12 @@ fn Mason.raises_backdrop(mut m: Mason, b: Building) {
     let ridge = eaves + d * 0.52
     m.walls(-half, half, -d, 0.0, 0.0, eaves, .Some(front), blank, .Some(front))
     m.box(0.0, eaves - 0.2, -deep, w, 0.3, d + 0.5, TRIM)
-    if b.roof == .Mansard {
+    if b.roof is .Flat | .Crown {
+        ridge = eaves + 0.6
+        m.level(-half, half, eaves + 0.11, -d, 0.0, Coat { color: 0x6d6963, code: GRAVEL })
+        for z in [-0.12f64, 0.12 - d] { m.box(0.0, eaves, z, w, 0.6, 0.24, b.color, b.wall) }
+        for side in SIDES { m.box(side * (half - 0.12), eaves, -deep, 0.24, 0.6, d, b.color, b.wall) }
+    } else if b.roof == .Mansard {
         ridge = eaves + 3.6
         m.lofts(-deep, [Tier { half, deep, y: eaves }, Tier { half: half - 0.8, deep: deep - 0.9, y: eaves + 2.5 }, Tier { half: half - 2.2, deep: 0.0, y: ridge }], roof, roof)
         m.small_dormers(w, eaves + 0.3, roof)
@@ -59,5 +64,60 @@ fn Mason.raises_backdrop(mut m: Mason, b: Building) {
     for side in SIDES {
         if side < 0.0 && !has_two { continue }
         m.box(side * (half - 0.7), eaves, -d * 0.62, 0.7, ridge - eaves + 0.6 + dice.roll(), 1.1 + dice.roll() * 0.8, FIREWALLS[0], BRICK)
+    }
+}
+
+/// A house so far away that only its shape and its windows are left.
+fn Mason.raises_shape(mut m: Mason, b: Building, use_: city.Use) {
+    let (half, d, eaves) = (b.w / 2.0, b.d, b.floors.to_f64() * STOREY + 0.6)
+    let coat = if use_ == .Homes { Coat { color: b.color, code: b.wall + WINDOWED } } else { Coat { color: 0xb3a593, code: BRICK + WINDOWED } }
+    let walls: [(Point, Point); 4] = [
+        (point(-half, 0.0, 0.0), point(half, 0.0, 0.0)), (point(half, 0.0, 0.0), point(half, 0.0, -d)),
+        (point(half, 0.0, -d), point(-half, 0.0, -d)), (point(-half, 0.0, -d), point(-half, 0.0, 0.0)),
+    ]
+    for (from, to) in walls { m.rises(from, to, 0.0, eaves, coat) }
+    let slate = Coat { color: if b.roof == .Mansard || use_ != .Homes { SLATES[b.seed % 3] } else { ROOF_TILES[b.seed % 3] }, code: SLATE }
+    match b.roof {
+        .Flat | .Crown => m.level(-half, half, eaves, -d, 0.0, Coat { color: 0x6d6963, code: GRAVEL }),
+        .Mansard => m.lofts(-d / 2.0, [Tier { half, deep: d / 2.0, y: eaves }, Tier { half: half - 0.8, deep: d / 2.0 - 1.2, y: eaves + 2.6 }, Tier { half: half - 2.2, deep: 0.0, y: eaves + 3.7 }], slate, slate),
+        .Gable | .Step | .Bell => m.lofts(-d / 2.0, [Tier { half, deep: d / 2.0, y: eaves }, Tier { half: 0.0, deep: d / 2.0, y: eaves + b.w * 0.5 }], coat, slate),
+    }
+}
+
+fn Mason.rises(mut m: Mason, from: Point, to: Point, low: f64, high: f64, coat: Coat) {
+    m.quad(point(from.x, low, from.z), point(to.x, low, to.z), point(to.x, high, to.z), point(from.x, high, from.z), coat)
+}
+
+/// How a building everybody knows rises over its roof: a tower as wide and as high as this, and a spire on top of it.
+fn tower_of(mark: city.Landmark) -> Option<(f64, f64, f64)> {
+    match mark.name {
+        "Minster" => .Some((9.0, 40.0, 26.0)),
+        "St Elmo's" => .Some((5.6, 24.0, 15.0)),
+        "Town Hall" => .Some((7.0, 38.0, 12.0)),
+        "University" | "Central Station" => .Some((5.0, 26.0, 7.0)),
+        "Lighthouse" => .Some((5.0, 26.0, 4.0)),
+        _ => .None,
+    }
+}
+
+fn Mason.raises_landmark(mut m: Mason, mark: city.Landmark) {
+    let (high, wall) = (mark.floors.to_f64() * 3.4, Coat { color: 0xcfc3ae, code: STONE + WINDOWED })
+    let (x, z) = (0.0f64, 0.0f64)
+    for ring in mark.rings {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+            m.rises(point(a.x, 0.0, a.z), point(b.x, 0.0, b.z), 0.0, high, wall)
+        }
+    }
+    m.surface(mark.top, high, Coat { color: SLATE_BLUE, code: SLATE })
+    let .Some((wide, tall, spire)) = tower_of(mark) else { return }
+    for corner in mark.rings[0] {
+        x += corner.x / mark.rings[0].len().to_f64()
+        z += corner.z / mark.rings[0].len().to_f64()
+    }
+    m.within(x, 0.0, z, 0.0) { mut m =>
+        let copper = Coat { color: 0x5c7f74 }
+        m.box(0.0, 0.0, 0.0, wide, tall, wide, wall.color, STONE)
+        m.lofts(0.0, [Tier { half: wide / 2.0 + 0.3, deep: wide / 2.0 + 0.3, y: tall }, Tier { half: 0.0, deep: 0.0, y: tall + spire }], copper, copper)
     }
 }

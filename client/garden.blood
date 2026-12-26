@@ -1,15 +1,13 @@
 namespace client
 
-const HEDGE_STEP: f64 = 1.7
-const HEDGE_SCALE: f64 = 1.12
 const LAWN_HALF: f64 = 32.0
 const MOWN: nature.Turf = nature.Turf { tall: 1.0, shag: 0.08 }
 const WILD: nature.Turf = nature.Turf { tall: 1.0, shag: 0.85 }
 const SHADED: nature.Turf = nature.Turf { tall: 0.62, shag: 0.45, leaves: 0.8 }
 const BARE: nature.Turf = nature.Turf { tall: 0.0 }
-const BELT: [str; 12] = ["oak_a", "birch", "maple", "pine_a", "cherry", "linden", "birch_gold", "oak_b", "robinia", "pine_b", "willow", "poplar"]
 const PORCH: [str; 6] = ["box_ball", "topiary", "hydrangea", "box_cone", "bush_a", "dogwood"]
-const CLIMBERS: [str; 3] = ["climbing_rose", "ivy", "wild_grape"]
+/// The trees of the yard besides the old one in its middle.
+const CORNER_TREES: [(str, f64, f64); 4] = [("birch", -17.2, 5.2), ("cherry", 16.4, 8.8), ("birch_gold", 17.0, -10.8), ("linden", -16.6, -11.4)]
 const PIT_TREES: [str; 4] = ["linden", "robinia", "street_tree", "maple"]
 const SHADED_WITHIN: f64 = 38.0
 const TREE_BED: f64 = 1.25
@@ -84,38 +82,6 @@ fn Nursery.plants(mut n: Nursery, name: str, at: Point, turn: f64, scale: f64) n
     n.sows(name, plant, at, turn, scale)
 }
 
-fn Nursery.hedge(mut n: Nursery, from: Point, to: Point) needs { stage.Stage } {
-    let way = to.minus(from)
-    let count = (way.size() / HEDGE_STEP).round().to_u64()
-    for i in 0..count {
-        let flip = if n.dice.roll() > 0.5 { PI } else { 0.0 }
-        n.plants("hedge", from.toward(to, (i.to_f64() + 0.5) / count.to_f64()), -way.z.atan2(way.x) + flip, HEDGE_SCALE)
-    }
-}
-
-fn Nursery.belt(mut n: Nursery) needs { stage.Stage } {
-    let sides: [(Point, Point, u64); 4] = [
-        (point(-29.0, 0.0, -23.2), point(29.0, 0.0, -23.2), 9), (point(29.2, 0.0, -20.0), point(29.2, 0.0, 20.0), 6),
-        (point(29.0, 0.0, 23.2), point(-29.0, 0.0, 23.2), 8), (point(-29.2, 0.0, 20.0), point(-29.2, 0.0, -20.0), 6),
-    ]
-    let count = 0u64
-    for (from, to, trees) in sides {
-        let way = to.minus(from).unit()
-        for i in 0..trees {
-            let name = BELT[count * 5 % BELT.len()]
-            let spot = from.toward(to, (i.to_f64() + 0.2 + n.dice.roll() * 0.6) / trees.to_f64()).plus(point(way.z, 0.0, -way.x).times((n.dice.roll() - 0.5) * 1.8))
-            let age = 0.85 + n.dice.roll() * 0.6
-            n.plants(name, spot, n.dice.roll() * PI * 2.0, age)
-            count += 1
-            for _ in 0..2 {
-                let bush = PORCH[2 + (n.dice.roll() * 4.0).to_u64()]
-                let aside = heading(n.dice.roll() * PI * 2.0).times(1.2 + n.dice.roll())
-                if bush != "box_cone" { n.plants(bush, spot.plus(aside), n.dice.roll() * PI * 2.0, 0.9 + n.dice.roll() * 0.5) }
-            }
-        }
-    }
-}
-
 fn Nursery.dresses(mut n: Nursery, site: town.Site, order: u64) needs { stage.Stage } {
     let middle = metres(site.middle)
     let half = metres(site.half)
@@ -134,20 +100,19 @@ fn Nursery.dresses(mut n: Nursery, site: town.Site, order: u64) needs { stage.St
                 let bed = nature.flower_bed(((to - from) / 2.0, 0.42), order + 3)
                 n.sows("bed$order", bed, middle.plus(out.times(deep + 0.62)).plus(along.times((from + to) / 2.0)), turn, 1.0)
             }
-        } else if (code + order) % 2 == 0 {
-            n.plants(CLIMBERS[order % 3], middle.plus(out.times(deep + 0.12)), turn, 0.8)
         }
-        let corner = middle.plus(out.times(deep + 0.5)).plus(along.times(wide + 0.45))
-        n.plants(PORCH[(order + code) % 6], corner, n.dice.roll() * PI, 0.8 + n.dice.roll() * 0.25)
     }
 }
+
+/// Where the way from the street comes out into the yard.
+fn to_gate() -> (f64, f64) { ((town.GATE.0 + town.GATE.1).to_f64() / 2000.0, -YARD.z) }
 
 fn place_of(p: Point) -> (f64, f64) { (p.x, p.z) }
 
 fn lawn_of(w: town.World, trees: Vec<(Point, f64)>) -> nature.Lawn {
     let lawn = nature.Lawn.new((-LAWN_HALF, -LAWN_HALF), BARE)
-    lawn.field((0.0, 0.0), (LAWN_HALF, 26.0), 0.0, WILD)
-    lawn.field((0.0, 0.0), (YARD.x - 2.0, YARD.z - 2.0), 2.4, MOWN)
+    lawn.field((0.0, 0.0), (YARD.x, YARD.z), 0.0, WILD)
+    lawn.field((0.0, 0.0), (YARD.x - 1.4, YARD.z - 1.4), 1.2, MOWN)
     for i in 0..9u64 {
         let spot = heading(i.to_f64() * 2.4).times(8.0 + (i * 7 % 13).to_f64())
         lawn.disc((spot.x, spot.z * 0.8), 0.7, 2.6, nature.Turf { tall: 1.0, shag: 0.6 })
@@ -155,13 +120,13 @@ fn lawn_of(w: town.World, trees: Vec<(Point, f64)>) -> nature.Lawn {
     for (foot, reach) in trees { lawn.disc(place_of(foot), reach * 0.55, reach * 0.9, SHADED) }
     lawn.plaza((0.0, 0.0), TREE_BED, RING)
     for site in w.sites {
-        if !site.sheltered { continue }
-        let (middle, half) = (place_of(metres(site.middle)), metres(site.half))
-        lawn.field(middle, (half.x + 0.45, half.z + 0.45), 0.6, WILD)
-        lawn.field(middle, (half.x + 0.12, half.z + 0.12), 0.0, BARE)
+        if !site.dwelling { continue }
         let door = metres(site.door)
         lawn.path(place_of(door), place_of(door.unit().times(RING - 0.3)), PATH * 2.0)
     }
+    let gate = to_gate()
+    lawn.path(gate, (gate.0, gate.1 + 4.0), PATH * 3.0)
+    lawn.path((gate.0, gate.1 + 3.0), place_of(point(gate.0, 0.0, gate.1 + 3.0).unit().times(RING - 0.3)), PATH * 2.0)
     lawn.settles()
     lawn
 }
@@ -185,14 +150,9 @@ fn Garden.new(w: town.World, sheet: Mesh) -> Garden needs { stage.Stage } {
         }
         for prop in site.props { if prop.model == "tree" { n.plants("grand_oak", metres(prop.at), 0.6, 1.0) } }
     }
-    let corners = [point(-YARD.x, 0.0, YARD.z), point(YARD.x, 0.0, YARD.z), point(YARD.x, 0.0, -YARD.z), point(-YARD.x, 0.0, -YARD.z)]
-    for i in 0..4 { n.hedge(corners[i], corners[(i + 1) % 4]) }
-    n.belt()
-    let pits = houses.tree_pits()
-    for i in 0..pits.len() {
-        let at = point(pits[i].0, 0.1, pits[i].1)
-        n.plants("tree_pit", at, 0.0, 1.1)
-        n.plants(PIT_TREES[i % 4], at, n.dice.roll() * PI * 2.0, if i % 4 == 2 { 1.35 } else { 1.0 })
+    for i in 0..CORNER_TREES.len() {
+        let (name, x, z) = CORNER_TREES[i]
+        n.plants(name, point(x, 0.0, z), i.to_f64() * 1.7, 0.8 + i.to_f64() * 0.06)
     }
     let leaves = stage.Stage.album(nature.LEAF_CARD_SIZE.to_u32(), nature.LEAF_CARD_LAYERS.to_u32(), .Pages)
     stage.Stage.uses(stage.Stage.program(FLAT_VERTEX, nature.leaf_card_fragment()))
@@ -211,13 +171,26 @@ fn Garden.new(w: town.World, sheet: Mesh) -> Garden needs { stage.Stage } {
     for page in 0..pages.len() { stage.Stage.pours(tiles, page.to_u32(), pages[page]) }
     for album in [turf, tiles] { stage.Stage.shrinks(album) }
     let plots = n.herbs(lawn)
-    let earth = Heap.new(WILD_UNIT)
-    earth.quad([point(-127.0, 0.0, 127.0), point(127.0, 0.0, 127.0), point(127.0, 0.0, -127.0), point(-127.0, 0.0, -127.0)], Paint { color: 0xffffff })
+    let earth = Heap.new(UNIT)
+    earth.quad([point(-YARD.x, 0.0, YARD.z), point(YARD.x, 0.0, YARD.z), point(YARD.x, 0.0, -YARD.z), point(-YARD.x, 0.0, -YARD.z)], Paint { color: 0xffffff })
     Garden {
         plants: stage.Stage.program(plant_vertex(false), plant_fragment()), plant_shade: stage.Stage.program(plant_vertex(true), plant_shade_fragment()),
         grass: stage.Stage.program(grass_vertex(), grass_fragment()), ground: stage.Stage.program(thing_vertex(), ground_fragment()),
         kinds: n.kinds, stands: n.stands, plots, tufts: [tuft_mesh(steps) for steps in 1..5u64], earth: earth.lands(), leaves, turf, tiles, lawn,
     }
+}
+
+/// Plants the trees of the streets around, each in its own square of earth.
+fn Garden.grows(mut garden: Garden, map: city.City) needs { stage.Stage } {
+    let n = Nursery { kinds: std.mem.replace(mut garden.kinds, []), stands: std.mem.replace(mut garden.stands, []), dice: carving.Dice.new(43) }
+    let trees = houses.planted(map)
+    for i in 0..trees.len() {
+        let at = point(trees[i].at.x, 0.0, trees[i].at.z)
+        n.plants("tree_pit", at, 0.0, 1.1)
+        n.plants(PIT_TREES[i % 4], at, n.dice.roll() * PI * 2.0, 0.9 + n.dice.roll() * 0.4)
+    }
+    garden.kinds = n.kinds
+    garden.stands = n.stands
 }
 
 fn Garden.shows(garden: Garden, standing: Vec<(f64, Stand)>, level: f64 -> u64, fades: Stand -> (f64, f64)) needs { stage.Stage } {
@@ -309,7 +282,7 @@ fn Garden.draws(garden: Garden, art: Art, scene: Scene, shot: Shot, folk: Folk) 
     stage.Stage.uses(garden.ground)
     art.lights(scene, shot)
     garden.shows_turf(shot)
-    places(point(0.0, 0.0, 0.0), WILD_UNIT)
+    places(point(0.0, 0.0, 0.0), UNIT)
     garden.earth.draws()
 }
 

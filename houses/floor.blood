@@ -1,0 +1,180 @@
+namespace houses
+
+const LAWN: u32 = 0x4d6a2f
+const FOLIAGE: [u32; 4] = [0x5d8038, 0x6d9040, 0x4c7034, 0x82974a]
+const SEA: u32 = 0x3f6470
+const QUAY: u32 = 0x8f8b83
+const BALLAST: u32 = 0x8a8178
+/// Without edges of its own: whatever reads how far it is to the end of a slab finds none.
+const ENDLESS: (f64, f64) = (3.9, 3.9)
+const LAMP_STEP: f64 = 25.0
+const FURNISHED_WITHIN: f64 = 62.0
+const JUNCTION: f64 = 4.5
+/// Trees further away than this are lost in the haze.
+const WOODS_WITHIN: f64 = 900.0
+const PLANTED_WITHIN: f64 = 75.0
+const DASH: f64 = 3.4
+
+fn Mason.surface(mut m: Mason, flat: city.Surface, y: f64, coat: Coat) {
+    for i in 0..flat.index.len() / 3 {
+        let spots = [flat.corners[flat.index[i * 3 + k].to_u64()] for k in 0..3u64]
+        let (a, b, c) = (point(spots[0].x, y, spots[0].z), point(spots[1].x, y, spots[1].z), point(spots[2].x, y, spots[2].z))
+        m.spreads([a, b, c, c], [(0.0, 0.0); 4], ENDLESS, coat, ALWAYS)
+    }
+}
+
+fn Mason.lays_floor(mut m: Mason, floor: city.Floor) {
+    m.surface(floor.road, ROAD_Y, Coat { color: ASPHALT_GREY, code: ASPHALT })
+    m.surface(floor.walks, 0.0, Coat { color: PAVING_STONE, code: PAVERS })
+    m.surface(floor.squares, 0.0, Coat { color: 0xc9bda9, code: PAVERS })
+    m.surface(floor.lawns, 0.0, Coat { color: LAWN, code: MEADOW })
+    m.surface(floor.gravel, 0.0, Coat { color: 0xb9ae9a, code: GRAVEL })
+}
+
+/// Along the edge from its start, with the pavement ahead and the road behind.
+fn along(edge: city.Edge) -> Place { place(edge.a.x, 0.0, edge.a.z, edge.turn(), 0.0) }
+
+fn Place.finds(p: Place, x: f64, z: f64) -> city.Spot {
+    let spot = p.puts(point(x, 0.0, z))
+    city.Spot { x: spot.x, z: spot.z }
+}
+
+fn lamps_along(c: city.City) -> Vec<(f64, f64)> {
+    let lamps: Vec<(f64, f64)> = []
+    for edge in c.kerbs {
+        let count = ((edge.long() - JUNCTION) / LAMP_STEP).ceil().max(0.0)
+        for i in 0..count.to_u64() {
+            let spot = along(edge).finds((i.to_f64() + 0.5) * edge.long() / count, 0.45)
+            lamps.push((spot.x, spot.z))
+        }
+    }
+    lamps
+}
+
+fn Mason.furnishes_kerb(mut m: Mason, edge: city.Edge, trees: Vec<city.Spot>, mut dice: carving.Dice) {
+    let long = edge.long()
+    m.place = along(edge)
+    let x = JUNCTION + 2.0
+    while x < long - JUNCTION - 2.0 {
+        if dice.roll() < 0.6 { m.car(x, -0.98, if dice.roll() < 0.93 { PI } else { 0.0 }, mut dice) }
+        x += 4.9 + dice.roll() * 1.3
+    }
+    x = 2.5 + dice.roll() * 3.0
+    while x < long - 2.5 {
+        let spot = along(edge).finds(x, 0.75)
+        if [tree for tree in trees if tree.away(spot) < 1.7].is_empty() && (x / LAMP_STEP).fract() > 0.06 { m.inner_walk(x, mut dice) }
+        x += 4.0 + dice.roll() * 7.0
+    }
+}
+
+fn Mason.marks_middle(mut m: Mason, line: city.Line, crossings: Vec<city.Line>) {
+    for edge in line.edges() {
+        for k in 0..(edge.long() / DASH).to_u64() {
+            let at = along(edge).finds((k.to_f64() + 0.5) * DASH, 0.0)
+            if [1u64 for other in crossings if other.covers(at)].len() > 1 { continue }
+            m.place = Place { at: point(at.x, 0.0, at.z), ..along(edge) }
+            m.lays([point(-0.8, ROAD_Y + 0.012, 0.06), point(0.8, ROAD_Y + 0.012, 0.06), point(0.8, ROAD_Y + 0.012, -0.06), point(-0.8, ROAD_Y + 0.012, -0.06)], Coat { color: 0xd9d6cc }, ALWAYS)
+        }
+    }
+}
+
+/// Something long that follows a line: `wide` across, from `low` to `high`, `aside` from its middle.
+fn Mason.runs_along(mut m: Mason, line: city.Line, aside: f64, wide: f64, low: f64, high: f64, coat: Coat) {
+    for edge in line.edges() {
+        m.place = along(edge)
+        m.box(edge.long() / 2.0, low, aside, edge.long() + wide * 0.3, high - low, wide, coat.color, coat.code)
+    }
+}
+
+fn Mason.raises_viaduct(mut m: Mason, line: city.Line) {
+    let brick = Coat { color: 0x9a6350, code: BRICK }
+    m.runs_along(line, 0.0, 9.4, 6.4, 7.6, brick)
+    for side in SIDES { m.runs_along(line, side * 4.5, 0.4, 7.6, 8.5, brick) }
+    for edge in line.edges() {
+        let count = (edge.long() / 11.0).ceil()
+        m.place = along(edge)
+        for k in 0..count.to_u64() {
+            let x = (k.to_f64() + 0.5) * edge.long() / count
+            m.box(x, 0.0, 0.0, 2.4, 5.0, 8.8, brick.color, brick.code)
+            m.box(x, 5.0, 0.0, 4.4, 0.8, 8.8, brick.color, brick.code)
+            m.box(x, 5.8, 0.0, 6.8, 0.6, 8.8, brick.color, brick.code)
+        }
+    }
+}
+
+fn is_planted(tree: city.Tree) -> bool { from_block(tree.at) < PLANTED_WITHIN }
+
+/// The trees near our block, which are worth every leaf.
+pub fn planted(c: city.City) -> Vec<city.Tree> { [tree for tree in c.trees if is_planted(tree)] }
+
+fn Mason.crown(mut m: Mason, tall: f64, reach: f64, color: u32, sides: u64) {
+    let tiers = [(tall * 0.24, reach * 0.5), (tall * 0.5, reach), (tall * 0.8, reach * 0.72), (tall, 0.0)]
+    for i in 1..tiers.len() {
+        for k in 0..sides {
+            let spots = [
+                { let turn = (k + step).to_f64() * PI * 2.0 / sides.to_f64(); let (y, r) = tiers[tier]; point(turn.cos() * r, y, -turn.sin() * r) }
+                for (tier, step) in [(i - 1, 0u64), (i - 1, 1), (i, 1), (i, 0)]
+            ]
+            m.lays([spots[0], spots[1], spots[2], spots[3]], Coat { color, code: LEAVES }, ALWAYS)
+        }
+    }
+}
+
+/// Everything near underfoot and along the kerbs.
+fn near_ground(c: city.City, lamps: Vec<(f64, f64)>, mut dice: carving.Dice) -> Mesh {
+    let m = Mason.new(NEAR_UNIT)
+    m.lays_floor(c.near)
+    for edge in c.kerbs {
+        m.place = along(edge)
+        let long = edge.long()
+        m.quad(point(0.0, ROAD_Y, 0.0), point(long, ROAD_Y, 0.0), point(long, 0.012, 0.0), point(0.0, 0.012, 0.0), Coat { color: 0xa9a69e })
+        m.lays([point(0.0, 0.012, 0.16), point(long, 0.012, 0.16), point(long, 0.012, 0.0), point(0.0, 0.012, 0.0)], Coat { color: 0xb5b2a9 }, ALWAYS)
+    }
+    let streets = [city.Line { way: line.way, width: line.width, points: line.points.clone() } for line in c.lines if line.way == .Street]
+    for line in c.lines {
+        match line.way {
+            .Street => if line.width > 9.0 { m.marks_middle(line, streets) },
+            .Tram => for side in [-2.2f64, -0.75, 0.75, 2.2] { m.runs_near(line, side) },
+            .Viaduct | .Rail | .Bridge => {}
+        }
+    }
+    let trees = [tree.at for tree in planted(c)]
+    for edge in c.kerbs { if from_block(edge.middle()) < FURNISHED_WITHIN { m.furnishes_kerb(edge, trees, mut dice) } }
+    m.place = place(0.0, 0.0, 0.0, 0.0, 0.0)
+    for (x, z) in lamps { m.street_lamp(x, z, 0.0) }
+    for tree in trees { m.box(tree.x, -0.04, tree.z, 1.1, 0.055, 1.1, SOIL) }
+    m.mesh.settles()
+    m.mesh
+}
+
+fn Mason.runs_near(mut m: Mason, line: city.Line, aside: f64) {
+    for edge in line.edges() {
+        if from_block(edge.middle()) - edge.long() / 2.0 > PLAIN_WITHIN || edge.long() > NEAR_UNIT { continue }
+        m.place = along(edge)
+        m.level(0.0, edge.long(), ROAD_Y + 0.008, aside - 0.05, aside + 0.05, Coat { color: 0x4a4d52 })
+    }
+}
+
+/// Everything flat that is too far away to walk on, the water and what crosses it.
+fn far_ground(c: city.City) -> Mesh {
+    let m = Mason.new(CITY_UNIT)
+    m.lays_floor(c.far)
+    m.surface(c.water, WATER_Y, Coat { color: SEA, code: WATER })
+    for edge in c.quays {
+        m.place = along(edge)
+        m.sheet(0.0, edge.long(), WATER_Y - 0.3, 0.02, 0.0, Coat { color: QUAY, code: STONE })
+    }
+    for line in c.lines {
+        match line.way {
+            .Viaduct => m.raises_viaduct(line),
+            .Rail => m.runs_along(line, 0.0, 9.0, -0.2, 0.3, Coat { color: BALLAST, code: GRAVEL }),
+            .Bridge => {
+                m.runs_along(line, 0.0, 20.0, -0.9, -0.05, Coat { color: ASPHALT_GREY, code: ASPHALT })
+                for side in SIDES { m.runs_along(line, side * 10.0, 0.5, -1.0, 1.1, Coat { color: 0xb9b2a5, code: STONE }) }
+            }
+            .Tram | .Street => {}
+        }
+    }
+    m.mesh.settles()
+    m.mesh
+}

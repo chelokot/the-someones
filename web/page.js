@@ -1,6 +1,6 @@
 const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost"]
 const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed", "place", "self", "cell"]
-const FILES = ["bodies.bin", "faces.bin", "landmarks.net", "parts.net", "beard.net"]
+const FILES = ["city.bin", "bodies.bin", "faces.bin", "landmarks.net", "parts.net", "beard.net"]
 const LARGEST_PICTURE = 1600
 
 const canvas = document.querySelector("canvas")
