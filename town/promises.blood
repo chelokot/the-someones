@@ -1,0 +1,254 @@
+namespace town
+
+const GRACE: u64 = 90 * MINUTE
+const LATE: u64 = 25 * MINUTE
+const EARLY: u64 = 45 * MINUTE
+
+@derive(Copy)
+priv struct Pledge { spot: Spot, due: u64, grace: u64, base: i64, ready: bool }
+
+priv fn pledge_of(w: World, vow: Vow) -> Option<Pledge> {
+    let v = w.promises[vow.n]
+    match v.duty {
+        .Meet { spot, .. } => .Some(Pledge { spot, due: v.due, grace: GRACE, base: if w.now >= v.due { 390 } else { 330 }, ready: w.now + EARLY >= v.due && w.now <= v.due + GRACE }),
+        .Help { spot } => .Some(Pledge { spot, due: v.due, grace: 0, base: 240, ready: w.is_person(v.to) && !w.souls[v.to.n].asleep }),
+        .Bring { kind } => .Some(Pledge { spot: if w.is_person(v.to) { w.souls[v.to.n].home } else { w.yard }, due: v.due, grace: 0, base: 270, ready: w.is_person(v.to) && !w.souls[v.to.n].asleep && item_for(w, v.from, { k => k == kind }, false).is_some() }),
+        .Work { .. } | .Pay { .. } | .Silence { .. } | .Marriage => .None,
+    }
+}
+
+pub fn World.promise_friend(mut w: World, from: Who, to: Who, duty: Duty, every: u64, only: Condition, because: Option<Fact>) -> Vow {
+    let due = match duty {
+        .Meet { at, .. } => if every > 0 { let t = w.day() * DAY + at % DAY; if t >= w.now { t } else { t + DAY } } else { at },
+        .Help { .. } | .Bring { .. } => w.now + if every > 0 { every } else { DAY },
+        _ => return w.promise(from, to, duty, every, only, because),
+    }
+    let fresh = Promise { from, to, duty, every, due, only, live: w.has(.Promise), kept: 0, broken: 0, done: false, because }
+    for i in 0..w.promises.len() {
+        let old = w.promises[i]
+        if !old.live && (old.duty is .Meet { .. } | .Help { .. } | .Bring { .. }) && !w.souls.any({ s => s.alive && s.doing.act is .Keep(v) && v.n == i }) {
+            w.promises[i] = fresh
+            return Vow { n: i }
+        }
+    }
+    w.promises.push(fresh)
+    Vow { n: w.promises.len() - 1 }
+}
+
+pub fn World.circle(mut w: World, name: str, move members: Vec<Who>) -> Who {
+    let group = w.settle_as(name, w.yard, w.souls[if members.is_empty() { EVERYONE } else { members[0] }.n].nature)
+    w.souls[group.n].members = move members
+    group
+}
+
+priv fn shares_circle(w: World, a: Who, b: Who) -> bool {
+    w.souls.any({ s => s.alive && !s.members.is_empty() && !s.name.starts_with("the family of ") && s.members.contains(a) && s.members.contains(b) })
+}
+
+priv fn same_meet(v: Promise, who: Who, spot: Spot, due: u64) -> bool {
+    v.live && !v.done && v.from == who && v.duty is .Meet { spot: s, .. } && s == spot && (if v.due >= due { v.due - due } else { due - v.due }) <= HOUR
+}
+
+priv fn has_meet_with(w: World, a: Who, b: Who) -> bool {
+    w.promises.any({ v => v.live && !v.done && v.duty is .Meet { .. } && (v.from == a && v.to == b || v.from == b && v.to == a) })
+}
+
+priv fn finish_pledge(mut w: World, vow: Vow) {
+    w.promises[vow.n].done = true
+    w.promises[vow.n].kept += 1
+    if w.promises[vow.n].every == 0 { w.promises[vow.n].live = false }
+}
+
+priv fn choose_pledge(mut w: World, who: Who, floor: i64) -> Option<(Act, i64)> {
+    let best_act: Option<Act> = .None
+    let best_worth: i64 = floor
+    let (dil, joy, sick) = (w.souls[who.n].nature.diligence, std.num.min(w.mood(who, .Joy, .None), 300), pressure(w.lack(who, .Health)))
+    for i in 0..w.promises.len() {
+        let v = w.promises[i]
+        if !v.live || v.done || v.from != who { continue }
+        let .Some(p) = pledge_of(w, Vow { n: i }) else { continue }
+        if !p.ready { continue }
+        let warmth = if v.to == EVERYONE { 220 } else { std.num.clamp(w.bond(who, v.to).warmth, -200, 400) }
+        let worth = p.base + dil / 5 + warmth / 4 + (if v.duty is .Meet { .. } { joy / 5 - sick } else if v.duty is .Help { .. } { -sick } else { 0 })
+        if worth <= best_worth || v.duty is .Meet { .. } && dil < 450 && w.now < v.due + 10 * MINUTE && w.chance((450 - dil) / 3) { continue }
+        best_act = .Some(.Keep { vow: Vow { n: i } })
+        best_worth = worth
+    }
+    match best_act { .Some(act) => .Some((act, best_worth)), .None => .None }
+}
+
+pub fn World.pass_friend_promise(mut w: World, vow: Vow) {
+    let .Some(p) = pledge_of(w, vow) else { return }
+    if w.now < p.due + p.grace { return }
+    let deal = w.promises[vow.n]
+    w.promises[vow.n].done = false
+    if deal.every > 0 { w.promises[vow.n].due = deal.due + deal.every } else { w.promises[vow.n].live = false }
+    if deal.done { return }
+    w.promises[vow.n].broken += 1
+    if deal.every > 0 && w.promises[vow.n].broken > deal.kept + 3 { w.promises[vow.n].live = false }
+    let partner: Option<Who> = if deal.to != EVERYONE {
+        .Some(deal.to)
+    } else if w.recent_deed(3 * HOUR, { d => d.spot == p.spot && (d.verb is .Met | .Celebrated) && d.who is .Some(o) && o != deal.from }) is .Some(hit) {
+        w.deeds[hit.n].who
+    } else { .None }
+    let .Some(other) = partner else { return }
+    if !w.is_person(other) || other == deal.from { return }
+    let causes: Vec<Because> = []
+    because(mut causes, deal.because, .Promise)
+    let excused = add_excuses(w, deal.from, mut causes)
+    let missed = w.record(.Some(deal.from), .Missed, .Some(other), .None, p.spot, move causes)
+    w.felt(missed)
+    if excused || w.souls[deal.from.n].nature.conscience > 450 { w.desire(deal.from, .Peace { who: other }, 220, missed) }
+}
+
+priv fn add_excuses(w: World, who: Who, mut causes: Vec<Because>) -> bool {
+    let before = causes.len()
+    let home = w.souls[who.n].home
+    if w.lack(who, .Health) > 260 { because(mut causes, w.souls[who.n].body_because[Need.Health.slot()], .Body) }
+    if w.souls[who.n].doing.act is .Work(shift) { because(mut causes, w.promises[shift.n].because, .Promise) }
+    if w.souls[who.n].traits[Trait.Wet.slot()] > 260 { because(mut causes, w.souls[who.n].traits_because[Trait.Wet.slot()], .Property) }
+    if w.sites[home.n].traits[Trait.Broken.slot()] > 300 { because(mut causes, w.sites[home.n].traits_because[Trait.Broken.slot()], .Property) }
+    for f in w.souls[who.n].feelings {
+        if f.mood == .Grief && f.strength > 160 { because(mut causes, .Some(f.because), .Emotion); break }
+    }
+    causes.len() > before || w.lack(who, .Health) > 260 || w.souls[who.n].doing.act is .Work(_)
+}
+
+pub fn World.pick_meeting(w: World, who: Who, other: Who) -> (Spot, u64) {
+    let at = (w.day() + 1) * DAY + 11 * HOUR
+    for h in std.num.max(w.hour() + 2, 10)..=20u64 {
+        if !w.promises.any({ v => v.live && (v.from == who || v.from == other) && v.duty is .Work { from, to, .. } && h >= from && h < to }) { at = w.day() * DAY + h * HOUR; break }
+    }
+    let h = at % DAY / HOUR
+    let spot = w.yard
+    if w.has(.Right) {
+        for i in 0..w.sites.len() {
+            let s = w.sites[i]
+            if s.sells && h >= s.opens && h < s.closes && (w.may(who, Spot { n: i }, .Rule) || w.may(other, Spot { n: i }, .Rule) || w.sites[w.yard.n].traits[Trait.Wet.slot()] > 200) {
+                spot = Spot { n: i }
+                break
+            }
+        }
+    }
+    (spot, at)
+}
+
+priv fn next_guest(w: World, host: Who, fact: Fact) -> Option<(Who, Spot, u64)> {
+    let existing: Option<(Spot, u64)> = .None
+    let invited: Vec<Who> = []
+    for v in w.promises {
+        if !v.live || v.done || v.to != host { continue }
+        if v.duty is .Meet { spot, .. } && v.because is .Some(inv) && (inv == fact || w.deeds[inv.n].because.any({ c => c.fact == fact })) {
+            existing = .Some((spot, v.due))
+            invited.push(v.from)
+        }
+    }
+    if invited.len() >= 3 { return .None }
+    let best: Option<Who> = .None
+    let most: i64 = 40
+    for i in 0..w.souls.len() {
+        let other = Who { n: i }
+        if !w.is_person(other) || other == host || w.years(other) < TODDLER || w.souls[i].asleep || invited.contains(other) { continue }
+        let warmth = w.bond(host, other).warmth
+        if warmth > most && !w.recalls(host, other, .Refused, 24) { best = .Some(other); most = warmth }
+    }
+    let .Some(guest) = best else { return .None }
+    let (spot, at) = existing ?? w.pick_meeting(host, guest)
+    .Some((guest, spot, at))
+}
+
+pub fn World.invites(mut w: World, who: Who, other: Who, spot: Spot, at: u64) {
+    let occasion: Option<Fact> = .None
+    for d in w.souls[who.n].desires {
+        if d.want is .Share { fact } { occasion = .Some(fact); break }
+    }
+    let here = w.souls[who.n].at
+    if w.bond(other, who).warmth < (if occasion.is_some() { -120 } else { -60 }) || w.lack(other, .Health) >= 650 {
+        let causes: Vec<Because> = []
+        because(mut causes, w.bond(other, who).because, .Relationship)
+        w.felt(w.record(.Some(other), .Refused, .Some(who), .None, here, move causes))
+        w.souls[who.n].desires.retain { d => d.want != (Want.See { who: other }) }
+        return
+    }
+    let causes: Vec<Because> = []
+    if occasion is .Some(fact) {
+        causes.push(Because { fact, through: .Emotion })
+        if w.honour(fact) > 0 { causes.push(Because { fact, through: .Norm }) }
+    }
+    desire_causes(w, who, { want => want is .Share { .. } || want == (Want.See { who: other }) || want == (Want.Glad { who: other }) }, mut causes)
+    because(mut causes, w.bond(who, other).because, .Relationship)
+    let invited = w.record(.Some(who), .Invited, .Some(other), .None, here, move causes)
+    let _ = w.promise_friend(other, who, .Meet { spot, at }, 0, .UntilKept, .Some(invited))
+    if !w.promises.any({ v => same_meet(v, who, spot, at) }) { let _ = w.promise_friend(who, other, .Meet { spot, at }, 0, .UntilKept, .Some(invited)) }
+    w.felt(invited)
+    w.souls[who.n].desires.retain { d => d.want != (Want.See { who: other }) }
+    if occasion is .Some(fact) && next_guest(w, who, fact).is_none() { w.souls[who.n].desires.retain { d => d.want != (Want.Share { fact }) } }
+}
+
+pub fn World.keeps(mut w: World, who: Who, vow: Vow) {
+    let deal = w.promises[vow.n]
+    if !deal.live || deal.done { return }
+    match deal.duty {
+        .Meet { spot, .. } => {
+            if w.souls[who.n].at != spot { return }
+            let companions = [o for o in w.present(spot) if o != who && (deal.to == o || w.promises.any({ v => same_meet(v, o, spot, deal.due) }) || shares_circle(w, who, o))]
+            if companions.is_empty() { w.small_talk(who); return }
+            let partner = if deal.to != EVERYONE && companions.contains(deal.to) { deal.to } else { companions[0] }
+            let occasion = occasion_of(w, deal.because)
+            let is_party = occasion is .Some(f) && w.recent_deed(12 * HOUR, { d => d.verb == .Celebrated && (d.spot == spot && d.at + 4 * HOUR >= w.now || d.because.any({ b => b.fact == f })) }).is_none()
+            let causes: Vec<Because> = []
+            because(mut causes, deal.because, .Promise)
+            if occasion is .Some(f) {
+                causes.push(Because { fact: f, through: .Emotion })
+                if w.honour(f) > 0 { causes.push(Because { fact: f, through: .Norm }) }
+            }
+            because(mut causes, w.bond(who, partner).because, .Relationship)
+            finish_pledge(mut w, vow)
+            for i in 0..w.promises.len() {
+                let v = w.promises[i]
+                if (companions.contains(v.from) || v.from == deal.to) && same_meet(v, v.from, spot, deal.due) { finish_pledge(mut w, Vow { n: i }) }
+            }
+            let done = w.record(.Some(who), if is_party { .Celebrated } else { .Met }, .Some(partner), .None, spot, move causes)
+            let trust: i64 = if w.now > deal.due + LATE { 35 } else { 70 }
+            let joy: i64 = if is_party { 190 } else { 80 }
+            w.strain(who, .Company, if is_party { -260 } else { -190 }, .None)
+            w.strain(who, .Delight, if is_party { -220 } else { -120 }, .None)
+            w.feel(who, .Joy, joy, .Some(partner), done)
+            for o in companions {
+                w.strain(o, .Company, if is_party { -240 } else { -170 }, .None)
+                w.strain(o, .Delight, if is_party { -200 } else { -110 }, .None)
+                befriends(mut w, who, o, if is_party { 36 } else { 22 }, trust, done)
+                befriends(mut w, o, who, if is_party { 36 } else { 22 }, trust, done)
+                w.feel(o, .Joy, joy, .Some(who), done)
+            }
+            w.felt(done)
+            w.gossips(who, partner)
+            w.gossips(partner, who)
+        },
+        .Help { .. } => { finish_pledge(mut w, vow); helps_with(mut w, who, deal.to, .Some(vow)) },
+        .Bring { kind } => {
+            let .Some(item) = item_for(w, who, { k => k == kind }, false) else { return }
+            let causes: Vec<Because> = []
+            because(mut causes, deal.because, .Promise)
+            because(mut causes, w.bond(who, deal.to).because, .Relationship)
+            finish_pledge(mut w, vow)
+            hands_gift(mut w, who, deal.to, item, move causes, 70, 130)
+        },
+        .Work { .. } | .Pay { .. } | .Silence { .. } | .Marriage => {}
+    }
+}
+
+priv fn occasion_of(w: World, start: Option<Fact>) -> Option<Fact> {
+    let .Some(fact) = start else { return .None }
+    if w.deeds[fact.n].verb is .Turned | .Married | .Born | .Recovered | .Mastered { return .Some(fact) }
+    for c in w.deeds[fact.n].because {
+        if c.through == .Emotion || w.deeds[c.fact.n].verb is .Turned | .Married | .Born | .Recovered | .Mastered { return .Some(c.fact) }
+    }
+    .None
+}
+
+pub fn World.meet_lasts(mut w: World, vow: Vow) -> u64 {
+    let due = w.promises[vow.n].due
+    if w.now < due + 20 * MINUTE { std.num.clamp((due + 25 * MINUTE - w.now).to_i64(), (15 * MINUTE).to_i64(), (45 * MINUTE).to_i64()).to_u64() }
+    else { w.dice.range_i64((18 * MINUTE).to_i64(), (32 * MINUTE).to_i64()).to_u64() }
+}
