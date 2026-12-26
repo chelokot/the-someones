@@ -5,23 +5,23 @@ struct Piece { model: str, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, turn: f64 =
 const WOOD: u32 = 0x8a5f3c
 const TIMBER: u32 = 0x5b3a26
 const CRATE: u32 = 0xb08a5a
+const COUNTER_STEP: i64 = 1200
 
 fn pieces_of(model: str) -> Vec<Piece> {
     match model {
-        "double_bed" => [Piece { model: "double_bed", z: -1.03 }],
-        "bed" => [Piece { model: "bed", z: -1.0 }],
-        "kitchen" => [
-            Piece { model: "kitchen_counter", x: -0.9, z: -0.3 }, Piece { model: "kitchen_sink", x: -0.05, z: -0.3 },
-            Piece { model: "cooker", x: 0.8, z: -0.3 }, Piece { model: "kettle", x: 0.68, y: 0.92, z: -0.1 },
-        ],
-        "fridge" => [Piece { model: "fridge", z: -0.33 }],
-        "wardrobe" => [Piece { model: "wardrobe", z: -0.28 }],
-        "table" => [Piece { model: "table" }],
-        "chair" => [Piece { model: "chair" }],
-        "sofa" => [Piece { model: "sofa", scale: 1.18 }],
+        "double_bed" | "bed" => [Piece { model: model.clone(), z: -1.03 }],
+        "counter" => [Piece { model: "kitchen_counter", z: -0.3 }],
+        "counter_doors" => [Piece { model: "kitchen_doors", z: -0.3 }],
+        "sink" => [Piece { model: "kitchen_sink", z: -0.3 }],
+        "stove" => [Piece { model: "cooker", z: -0.3 }],
+        "fridge" => [Piece { model: model.clone(), z: -0.33 }],
+        "wardrobe" | "desk" => [Piece { model: model.clone(), z: -0.3 }],
+        "nightstand" => [Piece { model: model.clone(), z: -0.2 }],
+        "dresser" => [Piece { model: model.clone(), z: -0.23 }],
+        "bookshelf" => [Piece { model: model.clone(), z: -0.17 }],
         "lamp" => [Piece { model: "floor_lamp" }],
-        "plant" => [Piece { model: "small_plant", scale: 0.85 }],
-        "rug" => [Piece { model: "rug" }],
+        "plant" => [Piece { model: "small_plant" }],
+        "chair" | "sofa" | "armchair" | "rug" | "coffee_table" | "table" => [Piece { model: model.clone() }],
         "bench" => [Piece { model: "bench" }],
         "street_lamp" => [Piece { model: "street_lamp" }],
         "planter" => [Piece { model: "window_box", y: 0.03, scale: 1.12 }],
@@ -30,7 +30,7 @@ fn pieces_of(model: str) -> Vec<Piece> {
             Piece { model: "noodle_table", x: -0.45 }, Piece { model: "noodle_boiler", x: -0.85, y: 0.86 }, Piece { model: "broth_pot", x: 0.05, y: 0.86 },
             Piece { model: "steel_bench", x: 0.95, scale: 0.94 }, Piece { model: "bowl_shelf", y: 1.55, z: -0.12 },
         ],
-        "sink" => [Piece { model: "steel_bench" }, Piece { model: "bowl_shelf", y: 1.55, z: -0.12 }],
+        "ramen_sink" => [Piece { model: "steel_bench" }, Piece { model: "bowl_shelf", y: 1.55, z: -0.12 }],
         "ramen_counter" => [
             Piece { model: "ramen_bar", x: -2.28 }, Piece { model: "ramen_bar", x: -0.76 }, Piece { model: "ramen_bar", x: 0.76 }, Piece { model: "ramen_bar", x: 2.28 },
             Piece { model: "lantern_red", x: -2.4, y: 2.6 }, Piece { model: "lantern_red", x: -0.8, y: 2.6 }, Piece { model: "lantern_red", x: 0.8, y: 2.6 },
@@ -54,18 +54,20 @@ fn rest_height(model: str) -> Option<f64> {
 }
 
 fn lamp_height(model: str) -> Option<(f64, f64)> {
-    match model { "lamp" => .Some((1.5, 2.6)), "street_lamp" => .Some((3.2, 11.0)), "ramen_counter" => .Some((2.1, 5.0)), "shop_counter" => .Some((2.2, 3.4)), _ => .None }
+    match model { "lamp" => .Some((1.5, 2.2)), "table" => .Some((1.76, 2.6)), "nightstand" => .Some((0.84, 0.7)), "desk" => .Some((1.05, 0.8)), "street_lamp" => .Some((3.2, 11.0)), "ramen_counter" => .Some((2.1, 5.0)), "shop_counter" => .Some((2.2, 3.4)), _ => .None }
 }
 
-struct Shed { known: Map<str, carving.Model> }
+struct Shed { known: Map<(str, u64), carving.Model>, taste: u64 }
 
-fn Shed.puts(mut shed: Shed, mut heap: Heap, piece: Piece, at: Point, turn: f64) {
-    if !shed.known.contains(piece.model) {
-        let .Some(model) = carving.model(piece.model) else { return }
-        shed.known.insert(piece.model.clone(), move model)
+/// Puts a thing where it stands. `side` is the wall that takes it along when the walls go down, or 0.
+fn Shed.puts(mut shed: Shed, mut heap: Heap, piece: Piece, at: Point, turn: f64, side: i16) {
+    let name = (piece.model.clone(), shed.taste)
+    if !shed.known.contains(name) {
+        let .Some(model) = carving.model_for(piece.model, carving.taste(shed.taste)) else { return }
+        shed.known.insert(name.clone(), move model)
     }
-    let .Some(model) = shed.known.get_view(piece.model) else { return }
-    heap.stands(model, at.plus(turned(point(piece.x, piece.y, piece.z), turn)), turn + piece.turn, piece.scale)
+    let .Some(model) = shed.known.get_view(name) else { return }
+    heap.stands(model, at.plus(turned(point(piece.x, piece.y, piece.z), turn)), turn + piece.turn, piece.scale, side)
 }
 
 fn turned(p: Point, turn: f64) -> Point { point(p.x * turn.cos() + p.z * turn.sin(), p.y, p.z * turn.cos() - p.x * turn.sin()) }
@@ -73,8 +75,10 @@ fn turned(p: Point, turn: f64) -> Point { point(p.x * turn.cos() + p.z * turn.si
 fn Shed.furnishes(mut shed: Shed, mut heap: Heap, prop: town.Prop) {
     let at = metres(prop.at)
     let turn = prop.turn.to_f64() * PI / 2.0
-    let pieces = pieces_of(prop.model)
-    for piece in pieces { shed.puts(mut heap, piece, at, turn) }
+    let is_other = prop.model == "counter" && (prop.at.x + prop.at.z) / COUNTER_STEP % 2 == 0
+    let pieces = pieces_of(if is_other { "counter_doors" } else { prop.model })
+    for piece in pieces { shed.puts(mut heap, piece, at, turn, 0) }
+    if prop.model == "table" { shed.puts(mut heap, Piece { model: "pendant", y: 2.6 }, at, turn, CEILING_SIDE) }
     match prop.model {
         "tree" => {}
         "notice_board" => for side in [-0.6f64, 0.6] { heap.post(at.plus(turned(point(side, 0.0, 0.0), turn)), 2.2, 0.05) },

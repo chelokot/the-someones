@@ -10,10 +10,9 @@ const FLOOR_Y: f64 = 0.015
 const ABOVE_CUT: i16 = 4
 const WALL_TOP: u32 = 0x5a4639
 const CEILING: u32 = 0xf2ead9
-const PICTURES: [u32; 6] = [0x5f8a86, 0xc9a35a, 0xb8604a, 0x54708a, 0x7f9a5a, 0x8a5a78]
 const STREET_ORDER: [Style; 7] = [.Painted, .Canal, .Boulevard, .Timber, .Deco, .Terrace, .Loft]
 
-pub struct Homes { pub walls: Mesh, pub roofs: Mesh, pub glass: Mesh }
+pub struct Homes { pub walls: Mesh, pub roofs: Mesh, pub glass: Mesh, pub inside: Vec<Wall> }
 
 @derive(Copy, Eq) enum Trade { Noodles, Remedies }
 
@@ -41,7 +40,7 @@ pub struct Homes { pub walls: Mesh, pub roofs: Mesh, pub glass: Mesh }
 
 @derive(Copy) struct Room { wide: f64, deep: f64, door: f64, turn: u64, at: Point }
 
-struct Site { walls: Mason, roofs: Mason, glass: Mason, dice: carving.Dice }
+struct Site { walls: Mason, roofs: Mason, glass: Mason, dice: carving.Dice, inside: Vec<Wall> }
 
 fn Site.picks(mut s: Site, colors: [u32]) -> u32 { colors[pick(mut s.dice, colors.len())] }
 
@@ -300,7 +299,7 @@ fn Mason.porch(mut m: Mason, door: Opening, f: Finish) {
     } }
 }
 
-fn Mason.lines_inside(mut m: Mason, half: f64, holes: [Opening], f: Finish, mut dice: carving.Dice) {
+fn Mason.lines_inside(mut m: Mason, half: f64, holes: [Opening], f: Finish) {
     m.within(0.0, 0.0, -HALF_WALL, PI) { mut m =>
         let inner = half - HALF_WALL
         let from = -inner
@@ -314,15 +313,6 @@ fn Mason.lines_inside(mut m: Mason, half: f64, holes: [Opening], f: Finish, mut 
         m.level(-inner, inner, 0.13, 0.0, 0.02, Coat { color: f.skirting })
         m.high { mut m =>
             m.relief(0.0, WALL_TALL - 0.1, inner * 2.0, 0.1, 0.05, f.skirting)
-            if doors.is_empty() {
-                let (w, h) = (0.4 + dice.roll() * 0.3, 0.36 + dice.roll() * 0.24)
-                m.relief(0.0, 1.42, w, h, 0.03, 0x4a3426)
-                m.relief(0.0, 1.46, w - 0.08, h - 0.08, 0.034, 0xf3ecdc)
-                let color = pick(mut dice, 6)
-                m.relief(0.0, 1.52, w - 0.2, h - 0.2, 0.038, carving.blend(PICTURES[color], 0xfff4e0, 0.45))
-                m.relief(0.0, 1.52, w - 0.2, (h - 0.2) * 0.45, 0.04, PICTURES[(color + 2) % 6])
-                m.relief(w * 0.12, 1.42 + h * 0.6, 0.06, 0.06, 0.041, PICTURES[1])
-            }
         }
     }
 }
@@ -366,7 +356,8 @@ fn Site.lays_floor(mut s: Site, room: Room, f: Finish) {
     s.walls.level(-room.wide, room.wide, FLOOR_Y, -room.deep, room.deep, f.floor)
 }
 
-fn Site.builds_home(mut s: Site, room: Room, style: Style, seed: u64) {
+fn Site.builds_home(mut s: Site, n: u64, site: town.Site, style: Style, seed: u64) {
+    let room = room_of(site)
     s.dice = carving.Dice.new(seed * 131 + 17)
     let f = s.finish(style, seed)
     s.lays_floor(room, f)
@@ -374,7 +365,9 @@ fn Site.builds_home(mut s: Site, room: Room, style: Style, seed: u64) {
         let (at, code, half) = room.place(side)
         s.stands(at, code)
         let spots: Vec<f64> = if side == 0 { [if room.door > 0.0 { -half * 0.5 } else { half * 0.5 }] } else { [-half * 0.5, half * 0.5] }
-        let holes = [f.light.at(x) for x in spots]
+        let hidden = room.hidden(site.props, side, LOW_SILL)
+        if side == 0 { hidden.push((room.door - DOOR_HALF - 0.2, room.door + DOOR_HALF + 0.2)) }
+        let holes = fitted(f.light, spots, half, hidden)
         for hole in holes {
             s.window(hole, f)
             s.walls.dresses_window(hole, f, style)
@@ -386,7 +379,8 @@ fn Site.builds_home(mut s: Site, room: Room, style: Style, seed: u64) {
             holes.push(door)
         }
         s.walls.dresses_wall(half, holes, f, style, side == 0)
-        s.walls.lines_inside(half, holes, f, mut s.dice)
+        s.walls.lines_inside(half, holes, f)
+        s.inside.push(room.wall(n, site.props, side, holes))
         s.raises_wall(half, holes, f)
     }
     s.covers(room, f, style, seed)
@@ -458,7 +452,8 @@ fn Mason.roofed(mut m: Mason, w: f64, d: f64, f: Finish, style: Style) {
     }
 }
 
-fn Site.builds_shop(mut s: Site, room: Room, trade: Trade, seed: u64) {
+fn Site.builds_shop(mut s: Site, n: u64, site: town.Site, trade: Trade, seed: u64) {
+    let room = room_of(site)
     s.dice = carving.Dice.new(seed * 131 + 17)
     let f = trade.finish()
     let style: Style = if trade == .Remedies { .Boulevard } else { .Loft }
@@ -477,7 +472,7 @@ fn Site.builds_shop(mut s: Site, room: Room, trade: Trade, seed: u64) {
             lit.light = wide
             for i in 0..count.to_u64() { holes.push(wide.at(from + (i.to_f64() + 0.5) * bay)) }
         } else {
-            for x in [-half * 0.5, half * 0.5] { holes.push(f.light.at(x)) }
+            holes = fitted(f.light, [-half * 0.5, half * 0.5], half, room.hidden(site.props, side, LOW_SILL))
         }
         for hole in holes {
             s.window(hole, lit)
@@ -489,7 +484,8 @@ fn Site.builds_shop(mut s: Site, room: Room, trade: Trade, seed: u64) {
             s.walls.fronts_shop(half, holes, door, f, trade)
             holes.push(door)
         }
-        s.walls.lines_inside(half, holes, f, mut s.dice)
+        s.walls.lines_inside(half, holes, f)
+        s.inside.push(room.wall(n, site.props, side, holes))
         s.raises_wall(half, holes, f)
     }
     s.covers(room, f, style, seed)
@@ -535,20 +531,21 @@ fn Mason.fronts_shop(mut m: Mason, half: f64, holes: [Opening], door: Opening, f
 }
 
 pub fn homes(w: town.World) -> Homes {
-    let s = Site { walls: Mason.new(HOME_UNIT), roofs: Mason.new(HOME_UNIT), glass: Mason.new(HOME_UNIT), dice: carving.Dice.new(1) }
+    let s = Site { walls: Mason.new(HOME_UNIT), roofs: Mason.new(HOME_UNIT), glass: Mason.new(HOME_UNIT), dice: carving.Dice.new(1), inside: [] }
     let (homes, shops) = (0u64, 0u64)
-    for site in w.sites {
+    for n in 0..w.sites.len() {
+        let site = w.sites[n]
         if !site.sheltered { continue }
         if site.dwelling {
-            s.builds_home(room_of(site), STREET_ORDER[homes % 7], homes + homes / 7)
+            s.builds_home(n, site, STREET_ORDER[homes % 7], homes + homes / 7)
             homes += 1
         } else {
-            s.builds_shop(room_of(site), if site.name.contains("ramen") { .Noodles } else { .Remedies }, shops)
+            s.builds_shop(n, site, if site.name.contains("ramen") { .Noodles } else { .Remedies }, shops)
             shops += 1
         }
     }
     s.walls.mesh.settles()
     s.roofs.mesh.settles()
     s.glass.mesh.settles()
-    Homes { walls: s.walls.mesh, roofs: s.roofs.mesh, glass: s.glass.mesh }
+    Homes { walls: s.walls.mesh, roofs: s.roofs.mesh, glass: s.glass.mesh, inside: s.inside }
 }

@@ -1,0 +1,55 @@
+namespace town
+
+fn plain() -> Nature { Nature { temper: 500, honesty: 500, conscience: 500, diligence: 500, openness: 500 } }
+
+fn settled() -> World {
+    let w = World.new(1)
+    for name in ["Ann", "Bo", "Cy", "Di", "Ed"] { let _ = w.settle(name, plain()) }
+    w
+}
+
+/// The room from above: what is shut, where people stand and where they get there from.
+fn drawn(w: World, site: Site) -> str {
+    let text = "\n${site.name}\n"
+    let row = site.middle.z - site.half.z
+    while row <= site.middle.z + site.half.z {
+        let col = site.middle.x - site.half.x
+        while col <= site.middle.x + site.half.x {
+            let cell = cell_of(Pos { x: col, z: row })
+            text.push(if [s for s in site.stands if cell_of(s.from) == cell].len() > 0 { "o" } else if [s for s in site.stands if cell_of(s.at) == cell].len() > 0 { "x" } else if w.ground.shut[cell] { "#" } else { "." })
+            col += CELL
+        }
+        text.push("\n")
+        row += CELL
+    }
+    text
+}
+
+test "from the door of every home there is a way to every place in it" {
+    let w = settled()
+    let lost: Vec<str> = []
+    for site in w.sites {
+        if !site.sheltered { continue }
+        let before = lost.len()
+        for stand in site.stands {
+            if !w.ground.is_open(stand.from) || w.ground.route(site.door, stand.from).is_none() { lost.push("${site.name}: ${stand.use_} ${stand.from}") }
+        }
+        if lost.len() > before { lost.push(drawn(w, site)) }
+    }
+    assert std.text.join(lost, "\n") == ""
+}
+
+test "homes differ, yet none of them lacks a bed, a seat, a kitchen or room to stand" {
+    let w = settled()
+    let rooms: Vec<str> = []
+    for site in w.sites {
+        if !site.dwelling || !site.sheltered { continue }
+        for (use_, least) in [(Use.Bed, 3u64), (.Seat, 6), (.Floor, 4)] { assert [s for s in site.stands if s.use_ == use_].len() >= least }
+        let models = [prop.model.clone() for prop in site.props]
+        assert [1 for model in ["stove", "sink", "fridge", "table", "wardrobe"] if !models.contains(model)].is_empty()
+        let room = std.text.join(["${prop.model} ${prop.at.x - site.middle.x} ${prop.at.z - site.middle.z}" for prop in site.props], ",")
+        assert !rooms.contains(room)
+        rooms.push(room)
+    }
+    assert rooms.len() == 5
+}

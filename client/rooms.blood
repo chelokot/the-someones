@@ -1,0 +1,53 @@
+namespace client
+
+const EYE_LEVEL: f64 = 1.52
+const BREATH: f64 = 0.16
+const UNIT_HALF: f64 = 0.3
+const CEILING_SIDE: i16 = 9
+const HANGINGS: [(str, f64); 6] = [("picture_wide", 0.96), ("wall_shelf", 0.94), ("gallery", 1.06), ("wall_clock", 0.36), ("picture_tall", 0.54), ("picture_wide", 0.96)]
+
+fn on_wall(wall: houses.Wall, x: f64, y: f64) -> Point { point(wall.at.0, y, wall.at.1).plus(turned(point(x, 0.0, 0.0), wall.turn)) }
+
+/// Doors, boards and the hood over a kitchen, wherever there is no window.
+fn Shed.hangs_kitchen(mut shed: Shed, mut heap: Heap, mut wall: houses.Wall, props: Vec<town.Prop>) {
+    for prop in props {
+        if prop.model != "counter" && prop.model != "sink" && prop.model != "stove" || around(wall.turn, prop.turn.to_f64() * PI / 2.0).abs() > 0.1 { continue }
+        let from = metres(prop.at).minus(point(wall.at.0, 0.0, wall.at.1))
+        let x = turned(from, -wall.turn).x
+        let is_stove = prop.model == "stove"
+        if !is_stove && !wall.is_free(x, UNIT_HALF - 0.02) { continue }
+        shed.puts(mut heap, Piece { model: if is_stove { "hood" } else { "cupboard" } }, on_wall(wall, x, 0.0), wall.turn, wall.side)
+        wall.taken.push((x - UNIT_HALF, x + UNIT_HALF))
+    }
+}
+
+/// What somebody hung on the walls: the largest first, each where most room is left.
+fn Shed.hangs(mut shed: Shed, mut heap: Heap, mut walls: Vec<houses.Wall>, first: u64) {
+    for i in 0..HANGINGS.len() {
+        let (model, wide) = HANGINGS[(i + first) % HANGINGS.len()]
+        let best: u64 = 0
+        for n in 1..walls.len() { if walls[n].widest().1 > walls[best].widest().1 { best = n } }
+        let (x, long) = walls[best].widest()
+        if long < wide + BREATH * 2.0 { continue }
+        shed.puts(mut heap, Piece { model: model.clone() }, on_wall(walls[best], x, EYE_LEVEL), walls[best].turn, walls[best].side)
+        walls[best].taken.push((x - wide / 2.0 - BREATH, x + wide / 2.0 + BREATH))
+    }
+}
+
+fn Shed.dresses(mut shed: Shed, mut heap: Heap, w: town.World, walls: Vec<houses.Wall>) -> Vec<Cluster> {
+    let clusters: Vec<Cluster> = []
+    for n in 0..walls.len() / 4 {
+        let site = w.sites[walls[n * 4].site]
+        if !site.dwelling { continue }
+        shed.taste = walls[n * 4].site
+        let from = heap.corners.len()
+        let room = [wall.clone() for wall in walls[n * 4..n * 4 + 4]]
+        for wall in mut room {
+            for window in wall.windows { heap.stands(carving.curtains(window.w, window.h, carving.taste(shed.taste), shed.taste + 3), on_wall(wall, window.x, window.sill), wall.turn, 1.0, wall.side) }
+            shed.hangs_kitchen(mut heap, mut wall, site.props)
+        }
+        shed.hangs(mut heap, mut room, n)
+        clusters.push(heap.cluster(from))
+    }
+    clusters
+}

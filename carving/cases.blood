@@ -1,0 +1,227 @@
+namespace carving
+
+const WARDROBE_TALL: f64 = 2.04
+
+fn Carver.pull(mut a: Carver, at: (f64, f64, f64), is_upright: bool) {
+    let metal = a.taste.metal
+    match a.taste.form {
+        .Slender => {
+            let (x, z) = if is_upright { (0.0f64, 0.055f64) } else { (0.055f64, 0.0f64) }
+            a.tube([(at.0 - x, at.1 - 0.022, at.2 - z), (at.0 + x, at.1 - 0.022, at.2 + z)], 0.0045, metal, 10, look: .Gloss)
+            for side in SIDES { a.tube([(at.0 + side * x * 0.75, at.1, at.2 + side * z * 0.75), (at.0 + side * x * 0.75, at.1 - 0.022, at.2 + side * z * 0.75)], 0.0036, metal, 8, look: .Gloss) }
+        },
+        _ => a.lathe([(0.011, 0.0), (0.0115, 0.003), (0.0055, 0.007), (0.006, 0.014), (0.0145, 0.022), (0.0155, 0.028), (0.0, 0.034)], at, metal, 16, turn: (UP, 0.0, 0.0), look: .Gloss, smooth: .Some(50.0)),
+    }
+}
+
+/// The front of a door or of a drawer in the plane `y`, the way the taste of the home wants it.
+fn Carver.front(mut a: Carver, size: (f64, f64), at: (f64, f64, f64), color: u32, look: Look) {
+    let ((wide, tall), (x, y, z)) = (size, at)
+    match a.taste.form {
+        .Slender => a.box((wide - 0.004, 0.02, tall - 0.004), (x, y - 0.01, z), color, bevel: 0.004, look: look),
+        .Rustic => {
+            let rail = 0.062f64.min(tall * 0.24).min(wide * 0.2)
+            a.box((wide - rail, 0.01, tall - rail), (x, y - 0.006, z), blend(color, INK, 0.05), look: look)
+            for side in SIDES {
+                a.box((rail, 0.021, tall - 0.004), (x + side * (wide - rail - 0.004) / 2.0, y - 0.0105, z), color, bevel: 0.003, look: look)
+                a.box((wide - rail * 2.0 - 0.004, 0.0205, rail), (x, y - 0.01, z + side * (tall - rail - 0.004) / 2.0), color, bevel: 0.003, look: look)
+            }
+        },
+        .Stately => {
+            a.box((wide - 0.004, 0.017, tall - 0.004), (x, y - 0.0085, z), color, bevel: 0.004, look: look)
+            a.at((x, y - 0.017, z), FLAT) { mut a =>
+                a.mitred_frame((wide - 0.07, tall - 0.06), 0.016, 0.008, color)
+                a.box(((wide - 0.13).max(0.02), 0.012, (tall - 0.12).max(0.02)), FLAT, blend(color, WHITE, 0.05), bevel: 0.0055, look: look)
+            }
+        },
+    }
+}
+
+fn Carver.drawer(mut a: Carver, size: (f64, f64), at: (f64, f64, f64), color: u32, look: Look) {
+    a.front(size, at, color, look)
+    let pulls: Vec<f64> = if size.0 > 0.62 { [-size.0 * 0.28, size.0 * 0.28] } else { [0.0] }
+    for x in pulls { a.pull((at.0 + x, at.1 - 0.02, at.2), false) }
+}
+
+/// The box of a piece of furniture with its back on the wall: sides, top, bottom and a dark inside.
+fn Carver.carcass(mut a: Carver, wide: f64, deep: f64, low: f64, high: f64, color: u32, look: Look) {
+    for x in SIDES { a.box((0.022, deep, high - low), (x * (wide / 2.0 - 0.011), -deep / 2.0, (low + high) / 2.0), color, bevel: 0.003, look: look) }
+    for z in [low + 0.011, high - 0.011] { a.box((wide - 0.04, deep - 0.004, 0.022), (0.0, -deep / 2.0, z), color, bevel: 0.002, look: look) }
+    a.box((wide - 0.04, 0.012, high - low - 0.04), (0.0, -0.008, (low + high) / 2.0), blend(color, INK, 0.3), look: look)
+}
+
+fn Carver.feet(mut a: Carver, wide: f64, deep: f64, tall: f64) {
+    let t = a.taste
+    match t.form {
+        .Slender => for x in SIDES { for y in SIDES { a.lathe([(0.01, 0.0), (0.012, 0.004), (0.022, tall)], (x * (wide / 2.0 - 0.07), -deep / 2.0 + y * (deep / 2.0 - 0.06), 0.0), t.dark, 14, turn: (y * -0.12, x * 0.12, 0.0), look: .Of(.Oak)) } },
+        .Rustic => for x in SIDES { for y in SIDES { a.timber((0.055, 0.055, tall), (x * (wide / 2.0 - 0.03), -deep / 2.0 + y * (deep / 2.0 - 0.03), tall / 2.0), t.wood, 0.008) } },
+        .Stately => {
+            a.timber((wide + 0.02, deep + 0.012, tall * 0.8), (0.0, -deep / 2.0, tall * 0.4), t.wood, 0.008)
+            a.timber((wide + 0.032, deep + 0.02, 0.018), (0.0, -deep / 2.0, tall * 0.84), t.wood, 0.008)
+        },
+    }
+}
+
+fn Carver.tabletop(mut a: Carver, wide: f64, deep: f64, z: f64) {
+    let lip: f64 = if a.taste.form == .Stately { 0.018 } else { 0.01 }
+    a.timber((wide + lip * 2.0, deep + lip, 0.026), (0.0, -(deep + lip) / 2.0, z + 0.013), a.taste.wood, 0.01)
+}
+
+fn Carver.nightstand(mut a: Carver) {
+    let t = a.taste
+    a.feet(0.44, 0.38, 0.12)
+    a.carcass(0.44, 0.38, 0.12, 0.52, t.wood, .Of(.Oak))
+    a.drawer((0.392, 0.16), (0.0, -0.372, 0.42), t.wood, .Of(.Oak))
+    a.timber((0.4, 0.36, 0.016), (0.0, -0.19, 0.33), t.wood)
+    a.tabletop(0.44, 0.38, 0.52)
+    a.stack_of_books((-0.02, -0.2, 0.144), 4)
+    a.table_lamp((-0.06, -0.15, 0.546))
+    a.alarm((0.14, -0.27, 0.546))
+    a.lying((0.17, 0.12, 0.022), (0.05, -0.3, 0.558), a.any(SPINES), (0.0, 0.0, 0.4))
+}
+
+fn Carver.wardrobe(mut a: Carver) {
+    let t = a.taste
+    let (wide, deep, tall) = (1.02f64, 0.56f64, WARDROBE_TALL)
+    let is_painted = t.form == .Rustic
+    let (color, look): (u32, Look) = if is_painted { (blend(t.front, CREAM, 0.35), .Of(.Lacquer)) } else { (t.wood, .Of(.Oak)) }
+    a.feet(wide, deep, 0.12)
+    a.carcass(wide, deep, 0.12, tall, color, look)
+    let low: f64 = if t.form == .Slender { 0.14 } else { 0.42 }
+    for x in SIDES {
+        a.front((wide / 2.0 - 0.018, tall - low - 0.03), (x * (wide / 4.0 - 0.006), -deep + 0.006, (tall + low) / 2.0), color, look)
+        a.pull((x * 0.035, -deep - 0.014, 1.02), true)
+        for z in [0.5f64, 1.8] { a.cylinder(0.006, 0.06, (x * (wide / 2.0 - 0.006), -deep - 0.002, z), t.metal, 8, look: .Gloss) }
+    }
+    if low > 0.2 { a.drawer((wide - 0.05, 0.24), (0.0, -deep + 0.006, 0.28), color, look) }
+    for (z, out, thick) in [(tall, 0.012f64, 0.022f64), (tall + 0.022, 0.032, 0.026), (tall + 0.048, 0.05, 0.02)] {
+        if t.form == .Slender && out > 0.02 { continue }
+        a.box((wide + out * 2.0, deep + out, thick), (0.0, -(deep + out) / 2.0, z + thick / 2.0), color, bevel: 0.008, look: look)
+    }
+    let top = tall + if t.form == .Slender { 0.022f64 } else { 0.068 }
+    a.basket((0.42, 0.34, 0.2), (-0.24, -0.29, top), 0xc09a64)
+    a.folded((0.34, 0.28, 0.055), (0.24, -0.28, top), [t.quilt, t.linen, t.accent], .Of(.Wool))
+}
+
+fn Carver.dresser(mut a: Carver) {
+    let t = a.taste
+    let (wide, deep, tall) = (1.0f64, 0.43f64, 0.8f64)
+    a.feet(wide, deep, 0.13)
+    a.carcass(wide, deep, 0.13, tall, t.wood, .Of(.Oak))
+    for row in 0..3u64 {
+        let z = 0.255 + row.to_f64() * 0.214
+        if row < 2 { a.drawer((wide - 0.052, 0.206), (0.0, -deep + 0.006, z), t.wood, .Of(.Oak)) } else { for x in SIDES { a.drawer((wide / 2.0 - 0.03, 0.206), (x * (wide / 4.0 - 0.006), -deep + 0.006, z), t.wood, .Of(.Oak)) } }
+    }
+    a.tabletop(wide, deep, tall)
+    let top = tall + 0.026
+    a.box((0.56, 0.3, 0.004), (0.02, -0.22, top + 0.002), t.linen, bevel: 0.001, look: .Of(.Linen))
+    a.portrait((-0.34, -0.16, top), (0.15, 0.2), 0.3)
+    a.portrait((-0.2, -0.1, top), (0.12, 0.16), -0.1)
+    a.bouquet((0.08, -0.18, top + 0.004), [0xd98a96u32, 0xf0dcd0, 0xc0566a])
+    a.radio((0.33, -0.18, top), -0.2)
+    a.candle((-0.08, -0.32, top + 0.004))
+}
+
+fn Carver.bookshelf(mut a: Carver) {
+    let t = a.taste
+    let (wide, deep, tall) = (0.92f64, 0.31f64, 2.0f64)
+    a.feet(wide, deep, 0.09)
+    a.carcass(wide, deep, 0.09, tall, t.wood, .Of(.Oak))
+    if t.form == .Stately { a.timber((wide + 0.06, deep + 0.03, 0.05), (0.0, -(deep + 0.03) / 2.0, tall + 0.025), t.wood, 0.018) }
+    for row in 0..5u64 {
+        let z = 0.112 + row.to_f64() * 0.378
+        if row > 0 { a.timber((wide - 0.045, deep - 0.012, 0.022), (0.0, -deep / 2.0, z - 0.011), t.wood, 0.003) }
+        match row {
+            1 | 4 => {
+                a.books(-0.43, 0.08, -0.17, z, 0.27)
+                a.stack_of_books((0.2, -0.17, z), 3)
+                if row == 1 { a.basket((0.2, 0.22, 0.16), (0.33, -0.16, z), 0xb98f58) } else { a.dish((0.34, -0.16, z), 0.08, t.glaze) }
+            },
+            2 => {
+                a.portrait((-0.32, -0.2, z), (0.16, 0.21), 0.2)
+                a.bouquet((-0.12, -0.17, z), [0xe0b84cu32, 0xd9793c])
+                a.books(0.02, 0.43, -0.17, z, 0.26)
+            },
+            _ => a.books(-0.43, 0.43, -0.17, z, 0.29),
+        }
+    }
+}
+
+fn Carver.desk(mut a: Carver) {
+    let t = a.taste
+    a.at((0.36, -0.02, 0.0), FLAT) { mut a =>
+        a.carcass(0.42, 0.52, 0.06, 0.72, t.wood, .Of(.Oak))
+        for row in 0..3u64 { a.drawer((0.375, 0.2), (0.0, -0.514, 0.175 + row.to_f64() * 0.212), t.wood, .Of(.Oak)) }
+    }
+    for y in [-0.05f64, -0.52] { a.timber((0.055, 0.055, 0.72), (-0.54, y, 0.36), t.wood, 0.008) }
+    a.timber((1.1, 0.03, 0.09), (0.0, -0.05, 0.67), t.wood)
+    a.timber((1.24, 0.6, 0.032), (0.0, -0.29, 0.736), t.wood, 0.01)
+    let top: f64 = 0.752
+    a.table_lamp((-0.44, -0.16, top))
+    a.radio((0.38, -0.15, top), -0.25)
+    a.stack_of_books((0.02, -0.12, top), 3)
+    for (x, y, turn, color) in [(-0.1f64, -0.38f64, 0.12f64, PAPER), (-0.06, -0.4, -0.05, 0xffffff), (0.0, -0.36, 0.3, 0xcfdbe0)] { a.box((0.21, 0.297, 0.0015), (x, y, top + 0.001 + turn.abs() * 0.004), color, turn: (0.0, 0.0, turn)) }
+    a.tube([(0.02, -0.46, top + 0.006), (0.13, -0.4, top + 0.006)], 0.0035, 0xc8522f, 6)
+    a.mug((0.26, -0.42, top), t.glaze)
+    a.box((0.3, 0.17, 0.12), (-0.28, -0.3, 0.06), 0xa8392c, bevel: 0.012, look: .Of(.Lacquer))
+    a.tube(curved([(-0.38, -0.3, 0.12), (-0.38, -0.3, 0.17), (-0.18, -0.3, 0.17), (-0.18, -0.3, 0.12)], 4), 0.007, STEEL, 8, look: .Chrome)
+}
+
+fn Carver.table(mut a: Carver) {
+    let t = a.taste
+    let (wide, deep, tall) = (1.2f64, 0.8f64, 0.75f64)
+    match t.form {
+        .Rustic => {
+            along(5, deep) { y, _ => a.timber((wide - 0.18, deep / 5.0 - 0.003, 0.036), (0.0, y, tall - 0.018), t.wood, 0.004) }
+            for x in SIDES { a.timber((0.09, deep, 0.038), (x * (wide / 2.0 - 0.045), 0.0, tall - 0.018), t.wood, 0.008) }
+            for x in SIDES { for y in SIDES {
+                let at = (x * (wide / 2.0 - 0.1), y * (deep / 2.0 - 0.09))
+                a.lathe([(0.026, 0.0), (0.03, 0.03), (0.024, 0.05), (0.036, 0.2), (0.041, 0.42), (0.028, 0.52), (0.038, 0.545), (0.03, 0.56)], (at.0, at.1, 0.0), t.wood, 20, look: .Of(.Oak), smooth: .Some(60.0))
+                a.timber((0.075, 0.075, 0.16), (at.0, at.1, tall - 0.116), t.wood, 0.006)
+            } }
+            for y in SIDES { a.timber((wide - 0.24, 0.022, 0.1), (0.0, y * (deep / 2.0 - 0.09), tall - 0.088), t.wood) }
+            for x in SIDES { a.timber((0.022, deep - 0.24, 0.1), (x * (wide / 2.0 - 0.1), 0.0, tall - 0.088), t.wood) }
+        },
+        .Slender => {
+            let edge = [(x, y) for (x, y, _) in hoop(FLAT, (wide, deep), 0.42, 48)[0..48]]
+            a.plate(edge, 0.03, (0.0, 0.0, tall - 0.03), t.wood, bevel: 0.009, look: .Of(.Oak), smooth: .Some(50.0))
+            for x in SIDES { for y in SIDES { a.lathe([(0.012, 0.0), (0.014, 0.004), (0.028, tall - 0.03)], (x * (wide / 2.0 - 0.1), y * (deep / 2.0 - 0.08), 0.0), t.dark, 16, turn: (y * -0.1, x * 0.1, 0.0), look: .Of(.Oak)) } }
+            for y in SIDES { a.timber((wide - 0.42, 0.022, 0.06), (0.0, y * (deep / 2.0 - 0.16), tall - 0.06), t.dark) }
+        },
+        .Stately => {
+            let edge = [(x, y) for (x, y, _) in hoop(FLAT, (wide, deep), 0.7, 48)[0..48]]
+            a.plate(edge, 0.034, (0.0, 0.0, tall - 0.034), t.wood, bevel: 0.011, look: .Of(.Oak), smooth: .Some(50.0))
+            for x in SIDES {
+                a.lathe([(0.035, 0.08), (0.05, 0.12), (0.034, 0.17), (0.055, 0.3), (0.05, 0.42), (0.03, 0.5), (0.052, 0.54), (0.052, 0.72)], (x * 0.3, 0.0, 0.0), t.wood, 24, look: .Of(.Oak), smooth: .Some(60.0))
+                for y in SIDES { a.tube(curved([(x * 0.3, y * 0.02, 0.14), (x * 0.3, y * 0.16, 0.13), (x * 0.3, y * 0.28, 0.05), (x * 0.3, y * 0.33, 0.02)], 4), 0.022, t.wood, 12, look: .Of(.Oak)) }
+                a.timber((0.09, 0.5, 0.03), (x * 0.3, 0.0, tall - 0.05), t.wood)
+            }
+            a.tube([(-0.3, 0.0, 0.2), (0.3, 0.0, 0.2)], 0.018, t.wood, 12, look: .Of(.Oak))
+        },
+    }
+    a.box((0.34, 1.0 * deep + 0.24, 0.003), (0.0, 0.0, tall + 0.0015), t.linen, bevel: 0.001, look: .Of(.Linen))
+    for y in SIDES { a.box((0.34, 0.003, 0.13), (0.0, y * (deep / 2.0 + 0.004), tall - 0.063), t.linen, look: .Of(.Linen)) }
+    if t.form == .Slender { a.bouquet((0.02, 0.05, tall + 0.003), [0xf0e8d8u32, 0xe0a83c, 0xd9793c]) } else { a.fruit((0.0, 0.06, tall + 0.003)) }
+    a.saucer((-0.4, 0.02, tall), 0.12, t.glaze)
+    a.saucer((-0.4, 0.02, tall + 0.012), 0.085, CREAM)
+    a.mug((-0.24, 0.2, tall), t.glaze)
+    a.mug((0.36, -0.12, tall), blend(t.glaze, CREAM, 0.6))
+    a.lying((0.2, 0.14, 0.024), (0.38, 0.12, tall + 0.012), a.any(SPINES), (0.0, 0.0, 0.5))
+}
+
+fn Carver.coffee_table(mut a: Carver) {
+    let t = a.taste
+    let (wide, deep, tall) = (1.0f64, 0.52f64, 0.42f64)
+    let round: f64 = if t.form == .Slender { 0.62 } else { 0.24 }
+    let edge = [(x, y) for (x, y, _) in hoop(FLAT, (wide, deep), round, 48)[0..48]]
+    a.plate(edge, 0.032, (0.0, 0.0, tall - 0.032), t.wood, bevel: 0.01, look: .Of(.Oak), smooth: .Some(50.0))
+    a.at((0.0, deep / 2.0 - 0.03, 0.0), FLAT) { mut a => a.feet(wide - 0.1, deep - 0.06, tall - 0.03) }
+    a.timber((wide - 0.2, deep - 0.14, 0.018), (0.0, 0.0, 0.14), t.wood)
+    a.stack_of_books((-0.22, 0.02, 0.15), 4)
+    a.basket((0.3, 0.24, 0.13), (0.2, 0.0, 0.15), 0xb98f58)
+    a.box((0.3, 0.2, 0.012), (0.02, 0.02, tall + 0.006), t.dark, bevel: 0.004, look: .Of(.Oak))
+    a.candle((-0.05, 0.05, tall + 0.012))
+    a.dish((0.08, 0.0, tall + 0.012), 0.06, t.glaze)
+    a.mug((-0.26, -0.1, tall), t.enamel)
+    a.stack_of_books((0.32, 0.06, tall), 2)
+}
