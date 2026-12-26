@@ -1,0 +1,98 @@
+namespace town
+
+@derive(Copy)
+pub struct Guest { pub who: Who, pub host: Who, pub spot: Spot, pub until: u64, pub welcomed: Fact }
+
+pub fn World.door_porch(w: World, spot: Spot) -> Pos {
+    let site = w.sites[spot.n]
+    if !site.sheltered { return site.door }
+    let (dx, dz) = (site.door.x - site.middle.x, site.door.z - site.middle.z)
+    let out = if dz.abs() >= site.half.z - 50 { Pos { x: site.door.x, z: site.door.z + if dz > 0 { 360 } else { -360 } } }
+        else { Pos { x: site.door.x + if dx > 0 { 360 } else { -360 }, z: site.door.z } }
+    if w.ground.is_open(out) && !w.is_in_a_wall(out) { out } else { site.door }
+}
+
+pub fn World.host_at(w: World, spot: Spot) -> Option<Who> {
+    let owner = w.sites[spot.n].owner
+    if w.is_person(owner) && w.souls[owner.n].at == spot && !w.souls[owner.n].asleep { return .Some(owner) }
+    let fallback: Option<Who> = .None
+    for who in w.present(spot) {
+        if w.souls[who.n].home == spot { if w.is_adult(who) { return .Some(who) } else if fallback.is_none() { fallback = .Some(who) } }
+    }
+    fallback
+}
+
+pub fn World.is_guest(w: World, who: Who, spot: Spot) -> bool { w.places.guests.any({ g => g.who == who && g.spot == spot && g.until > w.now }) }
+pub fn World.keys_given(w: World, spot: Spot) -> u64 { w.rights.count({ r => r.spot == spot && r.power == .Enter }) }
+
+pub fn World.may_enter(w: World, who: Who, spot: Spot) -> bool {
+    let owner = w.sites[spot.n].owner
+    !w.sites[spot.n].dwelling || !w.has(.Right) || w.souls[who.n].home == spot || owner == who
+        || w.is_person(owner) && w.family(who) == w.family(owner) || w.may(who, spot, .Enter) || w.is_guest(who, spot)
+}
+
+pub fn World.can_visit_home(w: World, who: Who, spot: Spot) -> bool {
+    w.sites[spot.n].dwelling && spot != w.souls[who.n].home
+        && (w.may_enter(who, spot) || match w.host_at(spot) { .Some(k) => w.bond(who, k).warmth > 20 && !w.recalls(who, k, .Refused, 24), .None => false })
+}
+
+pub fn World.crosses_door(mut w: World, who: Who, goal: Spot) -> bool {
+    if !w.sites[goal.n].dwelling || !w.has(.Right) || w.may_enter(who, goal) || w.souls[who.n].doing.act is .Steal(_) | .Hurt(_) { return true }
+    let .Some(keeper) = w.host_at(goal) else { return false }
+    let (bond, shunned) = (w.bond(keeper, who), w.scruple(keeper, .Welcomed, who, goal))
+    if !(w.souls[who.n].doing.act is .Mend { .. }) && (bond.warmth < -90 || w.mood(keeper, .Anger, .Some(who)) > 200 || w.mood(keeper, .Fear, .Some(who)) > 180 || shunned > 200) {
+        if !w.recalls(who, keeper, .Refused, 12) {
+            let causes: Vec<Because> = []
+            because(mut causes, bond.because, .Relationship)
+            for f in w.souls[keeper.n].feelings { if (f.mood == .Anger || f.mood == .Fear) && f.toward == .Some(who) { because(mut causes, .Some(f.because), .Emotion); break } }
+            if shunned > 200 { for norm in w.norms { if norm.toward == .Some(who) && norm.because.is_some() { because(mut causes, norm.because, .Norm); break } } }
+            w.felt(w.record(.Some(keeper), .Refused, .Some(who), .None, goal, move causes))
+        }
+        return false
+    }
+    let fact = match w.recent(48, { d => d.verb == .Welcomed && d.who == .Some(keeper) && d.to == .Some(who) && d.spot == goal }) {
+        .Some(old) => old,
+        .None => {
+            let causes: Vec<Because> = []
+            because(mut causes, bond.because, .Relationship); because(mut causes, w.souls[who.n].body_because[Need.Company.slot()], .Body)
+            because(mut causes, w.notice_read(who, .Invite { home: goal }), .Sign)
+            let welcomed = w.record(.Some(keeper), .Welcomed, .Some(who), .None, goal, move causes)
+            w.tie(who, keeper, 24, 16, welcomed); w.tie(keeper, who, 18, 12, welcomed); w.feel(who, .Joy, 65, .Some(keeper), welcomed)
+            welcomed
+        }
+    }
+    w.places.guests.retain { g => g.who != who || g.spot != goal }
+    w.places.guests.push(Guest { who, host: keeper, spot: goal, until: w.now + 4 * HOUR, welcomed: fact })
+    true
+}
+
+pub fn World.can_entrust(w: World, who: Who, other: Who) -> bool {
+    let home = w.souls[who.n].home
+    w.is_person(other) && other != who && w.is_adult(who) && w.is_adult(other) && w.family(other) != w.family(who) && w.sites[home.n].owner == who && !w.may(other, home, .Enter)
+}
+
+pub fn World.entrusts(mut w: World, who: Who, friend: Who) {
+    if !w.can_entrust(who, friend) { return }
+    let home = w.souls[who.n].home
+    let causes: Vec<Because> = []
+    because(mut causes, w.bond(who, friend).because, .Relationship)
+    let entrusted = w.record(.Some(who), .Entrusted, .Some(friend), .None, home, move causes)
+    w.rights.push(Right { who: friend, spot: home, power: .Enter, because: .Some(entrusted) })
+    if w.has(.Sign) { let item = w.lay(w.sort("a house key"), friend, home, .None, 0, 0, 0, .Some(entrusted)); w.things[item.n].place = .Held { who: friend } }
+    w.felt(entrusted)
+}
+
+pub fn World.pass_doors(mut w: World) {
+    let now = w.now
+    w.places.guests = [g for g in w.places.guests if g.until > now && w.is_person(g.who)]
+    if w.hour() != 19 || !w.has(.Right) { return }
+    let revoked = [(w.sites[r.spot.n].owner, r.who, r.spot, r.because) for r in w.rights if r.power == .Enter && w.is_person(w.sites[r.spot.n].owner) && w.is_person(r.who) && (w.bond(w.sites[r.spot.n].owner, r.who).warmth < -100 || w.bond(w.sites[r.spot.n].owner, r.who).trust < -80)]
+    for pair in revoked {
+        w.rights.retain { r => !(r.who == pair.1 && r.spot == pair.2 && r.power == .Enter) }
+        let key = w.sort("a house key")
+        for thing in mut w.things { if thing.kind == key && thing.place == (Whereabouts.Held { who: pair.1 }) && thing.because == pair.3 { thing.place = .Gone } }
+        let causes: Vec<Because> = []
+        because(mut causes, w.bond(pair.0, pair.1).because, .Relationship); because(mut causes, pair.3, .Right)
+        w.felt(w.record(.Some(pair.0), .Forbade, .Some(pair.1), .None, pair.2, move causes))
+    }
+}

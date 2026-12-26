@@ -1,0 +1,159 @@
+namespace town
+
+@derive(Copy, Eq, Show)
+pub enum NoticeTag { Note, Invite { home: Spot }, Lesson { teacher: Who, recipe: u64 }, LostFound { owner: Who, at: Spot, item_kind: Kind }, Closed { shop: Spot } }
+
+@derive(Copy)
+pub struct Card { pub tag: NoticeTag, pub about: Option<Fact>, pub says: Option<(Claim, i64)>, pub cheers: Option<(Who, i64, i64)>, pub own_cheers: Option<(Who, Who, i64, i64)> }
+pub struct Notice { pub spot: Spot, pub by: Who, pub card: Card, pub posted: Fact, pub until: u64, pub readers: Vec<Who> }
+pub struct Draft { pub card: Card, pub label: str, pub to: Option<Who>, pub causes: Vec<Because> }
+
+pub fn World.board_stand(w: World, who: Who, spot: Spot) -> Option<(Spot, u64)> {
+    for i in 0..w.places.opportunities.len() { if w.places.opportunities[i].shows_signs && w.site_has_prop(spot, w.places.opportunities[i].model) { return w.prop_stand_for(who, spot, i) } }
+    .None
+}
+
+pub fn World.unread_notices(w: World, who: Who, spot: Spot) -> u64 {
+    if !w.has(.Sign) || !w.places.signs_open { return 0 }
+    w.places.notices.count({ n => n.spot == spot && n.until > w.now && n.by != who && !n.readers.contains(who) })
+}
+
+pub fn World.notice_read(w: World, who: Who, tag: NoticeTag) -> Option<Fact> {
+    if !w.places.signs_open || !w.has(.Sign) { return .None }
+    for n in w.places.notices { if n.until > w.now && n.card.tag == tag && n.readers.contains(who) { return .Some(n.posted) } }
+    .None
+}
+
+pub fn World.sought_lesson(w: World, pupil: Who, teacher: Who, recipe: u64) -> Option<Fact> { w.notice_read(pupil, .Lesson { teacher, recipe }) }
+pub fn World.knows_closed(w: World, who: Who, spot: Spot) -> bool { w.notice_read(who, .Closed { shop: spot }).is_some() }
+pub fn World.can_post(w: World, who: Who, spot: Spot) -> bool { w.places.signs_open && w.has(.Sign) && w.is_adult(who) && spot.n < w.sites.len() && w.site_has_prop(spot, "notice_board") && w.draft_notice(who).is_some() }
+
+pub fn World.sees_closed_sign(mut w: World, who: Who, spot: Spot) -> bool {
+    if !w.places.signs_open || !w.has(.Sign) { return false }
+    let found = false
+    for i in 0..w.places.notices.len() {
+        if w.places.notices[i].until > w.now && w.places.notices[i].card.tag == (NoticeTag.Closed { shop: spot }) {
+            found = true; if !w.places.notices[i].readers.contains(who) { w.read_one_notice(who, i) }
+        }
+    }
+    found
+}
+
+priv fn World.has_notice(w: World, tag: NoticeTag, about: Option<Fact>, claim: Option<Claim>) -> bool {
+    w.places.notices.any({ n => n.until > w.now && (tag != .Note && n.card.tag == tag || about.is_some() && n.card.about == about || claim.is_some() && match n.card.says { .Some(s) => Option.Some(s.0) == claim, .None => false }) })
+}
+
+/// Each notice kind in one place: when it is worth posting, what it says, and what reading it does.
+pub fn World.draft_notice(w: World, who: Who) -> Option<Draft> {
+    for thing in w.things {
+        let .Lying(at) = thing.place else { continue }
+        let owner = thing.owner
+        let tag = NoticeTag.LostFound { owner, at, item_kind: thing.kind }
+        if owner == who || !w.is_person(owner) || at == w.souls[owner.n].home || w.sites[at.n].owner == owner || !w.sorts[thing.kind.n].name.starts_with("a forgotten ") || w.has_notice(tag, .None, .None) { continue }
+        let causes: Vec<Because> = []; because(mut causes, thing.because, .Sign)
+        return .Some(Draft { card: Card { tag, about: .None, says: .None, cheers: .Some((who, 10, 0)), own_cheers: .Some((owner, who, 35, 120)) }, label: "lost and found", to: .Some(owner), causes })
+    }
+    let i = w.deeds.len()
+    while i > 0 && w.deeds[i - 1].at + DAY > w.now {
+        i -= 1; let d = w.deeds[i]; let fact = Fact { n: i }
+        if d.at > 0 && d.to == .Some(who) && d.who is .Some(h) && h != who && w.is_person(h) && d.verb.kindness() >= 160 && w.bond(who, h).warmth > 80 && !w.has_notice(.Note, .Some(fact), .None) {
+            return .Some(Draft { card: Card { tag: .Note, about: .Some(fact), says: .None, cheers: .Some((h, 18, 40)), own_cheers: .Some((h, who, 20, 90)) }, label: "thanks", to: .Some(h), causes: [Because { fact, through: .Relationship }] })
+        }
+    }
+    let home = w.souls[who.n].home
+    let grime = w.sites[home.n].traits[Trait.Dirty.slot()] + w.sites[home.n].traits[Trait.Mouldy.slot()] + w.sites[home.n].traits[Trait.Broken.slot()]
+    if w.sites[home.n].owner == who && w.lack(who, .Company) + w.lack(who, .Delight) > 160 && grime < 260 && !w.has_notice(.Invite { home }, .None, .None) {
+        let causes: Vec<Because> = []; because(mut causes, w.latest(.Cleaned, home, 96), .Place); because(mut causes, w.souls[who.n].body_because[Need.Company.slot()], .Body)
+        return .Some(Draft { card: Card { tag: .Invite { home }, about: .None, says: .None, cheers: .Some((who, 8, 50)), own_cheers: .None }, label: "an invitation", to: .None, causes })
+    }
+    if w.has(.Skill) && w.has(.Inheritance) {
+        for craft in w.souls[who.n].crafts {
+            let tag = NoticeTag.Lesson { teacher: who, recipe: craft.recipe }
+            if craft.skill < 380 || w.recipes[craft.recipe].outcome is .Goods { .. } | .Plays { .. } || w.has_notice(tag, .None, .None) { continue }
+            let eager = false
+            for n in 1..w.souls.len() { let o = Who { n }; if o != who && w.is_person(o) && !w.crafty(o, craft.recipe) && w.bond(who, o).warmth > -50 { eager = true; break } }
+            if eager {
+                let causes: Vec<Because> = []; because(mut causes, craft.because, .Skill)
+                return .Some(Draft { card: Card { tag, about: .None, says: .None, cheers: .Some((who, 10, 45)), own_cheers: .None }, label: "a lesson offer", to: .None, causes })
+            }
+        }
+    }
+    if w.souls[who.n].nature.openness > 360 {
+        let (best, most): (Option<Belief>, i64) = (.None, 170)
+        for b in w.souls[who.n].beliefs {
+            let .Did { who: doer, fact } = b.claim else { continue }
+            let harm = w.deeds[fact.n].verb.harm()
+            if doer != who && w.now - b.at <= DAY * 2 && !w.sworn(who, fact) && b.weight > most && !(harm > 0 && harm < 400) && !w.has_notice(.Note, .None, .Some(b.claim)) { best = .Some(b); most = b.weight }
+        }
+        if best is .Some(b) && b.claim is .Did { who: doer, .. } {
+            return .Some(Draft { card: Card { tag: .Note, about: .None, says: .Some((b.claim, 520)), cheers: .None, own_cheers: .None }, label: "news", to: .Some(doer), causes: [Because { fact: b.because, through: .Knowledge }] })
+        }
+    }
+    .None
+}
+
+pub fn World.posts_notice(mut w: World, who: Who, spot: Spot) {
+    if !w.places.signs_open || !w.has(.Sign) { return }
+    let .Some(draft) = w.draft_notice(who) else { return }
+    let posted = w.record(.Some(who), .Posted, draft.to, .Some(w.sort(draft.label)), spot, move draft.causes)
+    let card = w.sort("a posted notice"); w.lasts(card, 36)
+    let item = w.lay(card, who, spot, .None, 0, 0, 0, .Some(posted))
+    if draft.card.says is .Some(s) { w.things[item.n].says = .Some(s.0) }
+    w.places.notices.push(Notice { spot, by: who, card: draft.card, posted, until: w.now + 36 * HOUR, readers: [who] })
+    w.reads_signs(who, spot, FULL)
+}
+
+pub fn World.reads_signs(mut w: World, who: Who, spot: Spot, chance: i64) {
+    if !w.places.signs_open || !w.has(.Sign) || !w.is_person(who) { return }
+    for i in 0..w.places.notices.len() {
+        let n = w.places.notices[i]
+        if n.spot == spot && n.until > w.now && n.by != who && !n.readers.contains(who) && (chance >= FULL || w.chance(chance)) { w.read_one_notice(who, i) }
+    }
+}
+
+priv fn World.read_one_notice(mut w: World, reader: Who, idx: u64) {
+    let (spot, by, card, posted) = (w.places.notices[idx].spot, w.places.notices[idx].by, w.places.notices[idx].card, w.places.notices[idx].posted)
+    w.places.notices[idx].readers.push(reader)
+    let read = w.record(.Some(reader), .Read, .Some(by), w.deeds[posted.n].kind, spot, [Because { fact: posted, through: .Sign }])
+    if card.says is .Some(s) { w.learn(reader, s.0, s.1, .Some(by), read) }
+    if card.tag is .LostFound { owner, at, item_kind } && reader == owner {
+        for thing in mut w.things { if thing.owner == owner && thing.kind == item_kind && thing.place == (Whereabouts.Lying { spot: at }) { thing.place = .Gone; break } }
+        w.places.notices[idx].until = w.now
+    }
+    if card.own_cheers is .Some(o) && reader == o.0 {
+        w.tie(reader, o.1, o.2, o.2 * 3 / 4, read); if o.3 > 0 { w.feel(reader, .Joy, o.3, .Some(o.1), read) }
+    } else if card.cheers is .Some(c) && reader != c.0 {
+        let ok = match card.tag { .Lesson { recipe, .. } => !w.crafty(reader, recipe) && w.bond(reader, c.0).warmth > -100, .Invite { .. } => w.bond(reader, c.0).warmth > -80, _ => true }
+        if ok { w.tie(reader, c.0, c.1, c.1 * 3 / 4, read); if c.2 > 0 { w.feel(reader, .Joy, c.2, .Some(c.0), read) } }
+    }
+}
+
+pub fn World.pass_board_signs(mut w: World) {
+    if !w.places.signs_open || !w.has(.Sign) { return }
+    let now = w.now; w.places.notices.retain { n => n.until > now }
+    for i in 0..w.sites.len() {
+        let (spot, owner) = (Spot { n: i }, w.sites[i].owner)
+        if !w.sites[i].sells || !w.is_person(owner) { continue }
+        let ill = w.lack(owner, .Health) > 350 || w.souls[owner.n].traits[Trait.Contagious.slot()] > 300
+        let helper = match w.server(spot) { .Some(s) => s != owner, .None => false }
+        let tag = NoticeTag.Closed { shop: spot }
+        let has_closed = w.has_notice(tag, .None, .None)
+        if ill && !helper && !has_closed && w.open(spot) && w.latest(.Posted, spot, 24).is_none() {
+            let reason = if w.souls[owner.n].traits_because[Trait.Contagious.slot()].is_some() { w.souls[owner.n].traits_because[Trait.Contagious.slot()] }
+                else if w.souls[owner.n].body_because[Need.Health.slot()].is_some() { w.souls[owner.n].body_because[Need.Health.slot()] } else { w.latest(.Caught, w.souls[owner.n].home, 72) }
+            if reason is .Some(ill_fact) {
+                let posted = w.record(.Some(owner), .Posted, .None, .Some(w.sort("a closed sign")), spot, [Because { fact: ill_fact, through: .Body }])
+                w.places.notices.push(Notice { spot, by: owner, card: Card { tag, about: .None, says: .Some((.Did { who: owner, fact: ill_fact }, 880)), cheers: .None, own_cheers: .None }, posted, until: w.now + 36 * HOUR, readers: [owner] })
+            }
+        } else if (!ill || helper) && has_closed { w.places.notices.retain { n => n.card.tag != tag } }
+    }
+    let spots: Vec<Spot> = []; for n in w.places.notices { if !spots.contains(n.spot) { spots.push(n.spot) } }
+    for spot in spots { for who in w.present(spot) { w.reads_signs(who, spot, 260) } }
+}
+
+pub fn World.maybe_forgets_item(mut w: World, who: Who, spot: Spot, deed: Fact) {
+    if !w.places.signs_open || !w.has(.Sign) || spot == w.souls[who.n].home || w.lack(who, .Rest) < 320 || !w.chance(110) { return }
+    let items: [str; 3] = ["a forgotten umbrella", "a forgotten scarf", "a forgotten cap"]
+    let kind = w.sort(items[w.dice.below(items.len())]); w.lasts(kind, 48)
+    if !w.things.any({ t => t.owner == who && t.kind == kind && t.place is .Lying(_) }) { let _ = w.lay(kind, who, spot, .None, 0, 0, 0, .Some(deed)) }
+}
