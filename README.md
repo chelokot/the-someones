@@ -68,7 +68,7 @@ blood build --release measure.main -o build/measure
 ## Players
 
 - **A family** is a group. A player is given a family and leads everybody in it. One player may lead several families, and several players may share one. The rest live on their own.
-- **A free family** goes to whoever gives it an order first. The last free ones wait for those who are here and lead nobody yet, and an admin can always give a family to somebody else.
+- **A free family** goes to whoever gives it an order first. The last free ones wait for those who are here and lead nobody yet. If none is free, a newcomer joins a family whose players are away. An admin can always give a family to somebody else.
 - **Families grow:** whoever marries one of your people and moves in becomes yours, and so do the children. A grown child may leave for a free house, and that new family belongs to nobody.
 - **An order** is not a remote control. People take it seriously, but refuse what disgusts them, such as wrecking the home of a friend. Orders queue up, and an urgent one cancels the rest.
 - **Being someone** is full control. While you are inside, they do nothing on their own and nobody else can order them. Shame, quarrels and consequences stay.

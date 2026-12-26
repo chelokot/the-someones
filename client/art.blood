@@ -5,6 +5,8 @@ const FOLK_SHADE_SIZE: u32 = 2048
 const ABOVE_SIZE: u32 = 256
 const SKY_PARTS: u64 = 40
 const GOLDEN: f64 = 2.399963
+/// The smallest picture whose every glow still has a point.
+const LEAST: u32 = 64
 const LAMP_TILE: u32 = 512
 const LAMPS_ACROSS: u32 = 5
 const LAMP_WIDE: f64 = 3.0
@@ -51,8 +53,8 @@ fn Art.new() -> Art needs { stage.Stage } {
 
 /// Makes room for pictures of this size, whose every frame is drawn at a share of it.
 fn Art.fits(mut art: Art, width: f64, height: f64, share: f64) needs { stage.Stage } {
-    let (wide, tall) = (width.to_u32(), height.to_u32())
-    let (less_wide, less_tall) = ((width * share).to_u32() / 2 * 2, (height * share).to_u32() / 2 * 2)
+    let (wide, tall) = (std.num.max(width.to_u32(), LEAST), std.num.max(height.to_u32(), LEAST))
+    let (less_wide, less_tall) = ((wide.to_f64() * share).to_u32() / 2 * 2, (tall.to_f64() * share).to_u32() / 2 * 2)
     let (seen, air) = (stage.Stage.film(less_wide, less_tall), stage.Stage.sheet(less_wide / 2, less_tall / 2))
     let (inner, full) = ((less_wide.to_f64(), less_tall.to_f64()), (wide.to_f64(), tall.to_f64()))
     if art.film.take() is .Some(old) {
@@ -65,7 +67,7 @@ fn Art.fits(mut art: Art, width: f64, height: f64, share: f64) needs { stage.Sta
         for target in old.gleams { stage.Stage.burns(target) }
     }
     art.film = .Some(Film {
-        seen, air, pasts: [stage.Stage.sheet(wide, tall), stage.Stage.sheet(wide, tall)], gleams: [stage.Stage.sheet(std.num.max(wide >> (2 + k), 1), std.num.max(tall >> (2 + k), 1)) for k in 0..GLEAMS.to_u32()],
+        seen, air, pasts: [stage.Stage.sheet(wide, tall), stage.Stage.sheet(wide, tall)], gleams: [stage.Stage.sheet(wide >> (2 + k), tall >> (2 + k)) for k in 0..GLEAMS.to_u32()],
         width: inner.0, height: inner.1, full, before: .None,
     })
 }
@@ -162,6 +164,8 @@ fn Art.casts_folk(art: Art, folk: Folk, sun_view: Vec<f32>) needs { stage.Stage 
 /// Everybody who stands near a lamp is in its way.
 fn Art.casts_under_lamps(art: Art, folk: Folk, scene: Scene) needs { stage.Stage } {
     stage.Stage.opens(art.moving_lamp_shade, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.folk_shade)
+    stage.Stage.sees("uBones", art.table, 1)
     for lamp in 0..LAMPS {
         let (x, z) = (scene.lamps[lamp * 4].to_f64(), scene.lamps[lamp * 4 + 2].to_f64())
         let near = [i for i in 0..folk.bodies.len() if (folk.bodies[i].at.x - x).hypot(folk.bodies[i].at.z - z) < LAMP_REACH]
@@ -202,13 +206,13 @@ fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<W
     }
     stage.Stage.begins("folk shadows")
     art.casts_folk(folk, shot.sun_view)
-    if shot.sky.night > 0.0 { art.casts_under_lamps(folk, scene) }
     stage.Stage.begins("head shadows")
     if made.take() is .Some(room) {
         room.casts(mut folk, seen)
         room.shades(mut folk, seen)
         made = .Some(room)
     }
+    if shot.sky.night > 0.0 { art.casts_under_lamps(folk, scene) }
     stage.Stage.begins("clouds")
     scene.heavens.drifts(shot, scene.sheet)
 

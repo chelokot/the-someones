@@ -26,9 +26,11 @@ fn happened(l: Lobby, verb: town.Verb, who: town.Who) -> u64 {
 test "only the player who holds a family commands it" {
     let (l, ann) = party(1)
     let mika = named(l, "Mika")
+    l.grant(HOST, HOST, l.town.family(mika)) catch { _ => assert false }
     assert (try l.orders(ann, mika, .Rest, .Now)) == .Err(Denied.NoRight)
     assert (try l.grant(ann, ann, l.town.family(mika))) == .Err(Denied.NoRight)
     l.grant(HOST, ann, l.town.family(mika))?
+    l.withdraw(HOST, HOST, l.town.family(mika))?
     l.orders(ann, mika, .Rest, .Now)?
     assert (try l.orders(HOST, mika, .Rest, .Now)) == .Err(Denied.NoRight)
 }
@@ -163,12 +165,29 @@ test "one may lead many families, but the last free one waits for whoever has no
     let families = l.town.families()
     for i in 0..families.len() - 1 { assert (try l.claims(HOST, families[i])).is_ok() }
     let last = families[families.len() - 1]
-    assert (try l.claims(HOST, last)) == .Err(Denied.AlreadySo)
+    assert (try l.claims(HOST, last)) == .Err(Denied.NoRight)
     l.leaves(ann)
     assert l.may_claim(HOST, last)
     l.returns(ann)
-    assert (try l.claims(ann, last)).is_ok()
-    assert (try l.claims(ann, families[0])) == .Err(Denied.AlreadySo)
+    let who = [who for who in l.town.people() if l.town.family(who) == last][0]
+    assert (try l.orders(ann, who, .Rest, .Now)).is_ok()
+    assert l.controls(ann, who)
+    assert (try l.claims(ann, families[0])) == .Err(Denied.NoRight)
+}
+
+test "whoever comes to a yard whose every family is led joins one whose players are away" {
+    let (l, ann) = party(1)
+    l.leaves(ann)
+    for family in l.town.families() { l.grants.push((HOST, family)) }
+    l.returns(ann)
+    let family = l.town.families()[0]
+    assert (try l.claims(ann, family)) == .Err(Denied.NoRight)
+    l.leaves(HOST)
+    assert (try l.claims(ann, family)).is_ok()
+    l.returns(HOST)
+    assert l.grants.contains((HOST, family)) && l.grants.contains((ann, family))
+    l.council.seats[HOST.n].role = .Guest
+    assert !l.may_claim(HOST, family)
 }
 
 test "a body led from the inside runs, and neither getting in nor out moves it from its place" {

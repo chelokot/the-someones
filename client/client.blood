@@ -7,8 +7,9 @@ const ARM: f64 = 1.6
 const STRIDE: f64 = 0.2
 const AHEAD: u64 = 44
 const STEPS_EVERY: f64 = 900.0
-/// How far a runner still gets before word of a stop arrives.
-const GLIDE: f64 = 0.5
+const ANSWERS_IN: f64 = 2500.0
+/// How long word of a step or a stop is under way, in seconds.
+const WORD_TAKES: f64 = 0.12
 const BEGINS_FROM: f64 = 19.0
 const LONGEST_NAME: u64 = 24
 const ROWS_IN_SIGHT: f64 = 66.0
@@ -35,6 +36,8 @@ pub struct Client {
     picked: Option<town.Who>
     is_following: bool
     is_free: bool
+    /// Since when somebody is waited for to let the player in.
+    enters_at: Option<f64>
     inside: Option<town.Who>
     keys: Vec<str>
     pressed: Option<u32>
@@ -60,7 +63,7 @@ pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
     Client {
         table, me: lobby.HOST, name: name.clone(), is_known: !name.is_empty(), is_here: false, later: [], heard: 0.0, clock: SHOWROOM_FROM.to_f64(), drawn: 0.0,
         art: Art.new(), paper: Paper.new(letters), scene, folk: Folk { bodies: [], rows: [] }, camera: Camera.new(), screen: Screen.new(),
-        picked: .None, is_following: false, is_free: false, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0, kit: .None, easel: .None, room: .None, studio: .None, nets: Map.new<str, seeing.Net>(),
+        picked: .None, is_following: false, is_free: false, enters_at: .None, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0, kit: .None, easel: .None, room: .None, studio: .None, nets: Map.new<str, seeing.Net>(),
     }
 }
 
@@ -89,7 +92,10 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         .Type { text } => {
             if !c.is_known && c.name.len() + text.len() <= LONGEST_NAME { c.name.push(text) }
         }
-        .Lost => { c.screen.hail = "The yard is out of reach, trying again" }
+        .Lost => {
+            c.screen.hail = "The yard is out of reach, trying again"
+            stage.Stage.holds(.Free)
+        }
         .Steady => { c.pace.is_steady = true }
         .File { name, bytes } => c.unpacks(name, bytes),
         .Picture { width, height, pixels } => c.resembles(image.Image { w: width, h: height, pixels: pixels.clone() }),
@@ -177,6 +183,10 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
         c.room = .Some(room)
     }
     if c.draws_studio(now, dt) { return }
+    if c.picked is .Some(who) && !c.table.lobby.town.is_person(who) {
+        c.picked = .None
+        c.screen.menu = .None
+    }
     if c.is_here && c.picked.is_none() && c.inside.is_none() && !c.is_free { c.picks_somebody() }
     c.folk.moves(c.table.lobby.town, played)
     c.minds_the_body()
@@ -243,6 +253,7 @@ fn Client.watches(mut c: Client, who: town.Who) {
 fn Client.leads(mut c: Client, who: town.Who) {
     c.picked = .Some(who)
     c.is_following = true
+    c.is_free = false
     c.camera.comes_close()
 }
 
@@ -260,7 +271,12 @@ fn Client.minds_the_body(mut c: Client) needs { stage.Stage } {
     for pair in c.table.lobby.inside {
         if pair.0 == c.me { now_inside = .Some(pair.1) }
     }
+    if c.enters_at is .Some(since) && now_inside.is_none() && c.drawn > since + ANSWERS_IN {
+        c.enters_at = .None
+        stage.Stage.holds(.Free)
+    }
     if now_inside == c.inside { return }
+    c.enters_at = .None
     c.inside = now_inside
     c.camera.is_inside = now_inside.is_some()
     c.strides = .None
@@ -294,16 +310,18 @@ fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { stage.Stage } {
     let forth = c.pull("KeyW", "KeyS") + c.pull("ArrowUp", "ArrowDown")
     let aside = c.pull("KeyA", "KeyD") + c.pull("ArrowLeft", "ArrowRight")
     let at = metres(c.table.lobby.town.stands_at(who, c.table.lobby.town.now))
+    let speed = c.table.lobby.town.pace(who).to_f64() * c.table.lobby.council.speed.pace().to_f64() / 1000.0
     if forth == 0.0 && aside == 0.0 {
         if c.strides is .Some(way) {
             c.strides = .None
-            stage.Stage.says("order ${who.n} 1 walk ${walk_words(at.plus(heading(way).times(GLIDE)))}")
+            stage.Stage.says("order ${who.n} 1 walk ${walk_words(at.plus(heading(way).times(speed * WORD_TAKES)))}")
         }
         return
     }
     let way = c.camera.look + aside.atan2(forth)
     let is_same = c.strides is .Some(old) && around(old, way).abs() < 0.14
-    if is_same && now < c.stepped + STEPS_EVERY { return }
+    let lasts = AHEAD.to_f64() * STRIDE / speed.max(0.1)
+    if is_same && now < c.stepped + held((lasts / 2.0 - WORD_TAKES) * 1000.0, 60.0, STEPS_EVERY) { return }
     if !is_same && now < c.stepped + 140.0 { return }
     c.strides = .Some(way)
     c.stepped = now
@@ -410,12 +428,6 @@ fn Client.doer(c: Client) -> Option<town.Who> {
     if l.town.is_person(who) && (l.controls(c.me, who) || l.may_claim(c.me, l.town.family(who))) { .Some(who) } else { .None }
 }
 
-/// Tells the yard what somebody does. The first word to a free family makes it one that is led from here.
-fn Client.says_as(c: Client, who: town.Who, words: str) needs { stage.Stage } {
-    if !c.table.lobby.controls(c.me, who) { stage.Stage.says("claim ${c.table.lobby.town.family(who).n}") }
-    stage.Stage.says(words)
-}
-
 fn Client.touches(mut c: Client, spot: Point, which: u32) needs { stage.Stage } {
     let Some(who) = c.doer() else {
         c.lets_go()
@@ -423,7 +435,7 @@ fn Client.touches(mut c: Client, spot: Point, which: u32) needs { stage.Stage } 
     }
     let place = millimetres(spot)
     if which != 0 {
-        c.says_as(who, "order ${who.n} ${c.when()} walk ${walk_words(spot)}")
+        stage.Stage.says("order ${who.n} ${c.when()} walk ${walk_words(spot)}")
         return
     }
     let w = c.table.lobby.town
@@ -458,13 +470,14 @@ fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     if words.starts_with("say ") {
         let said = words[4..words.len()].clone()
         if said.starts_with("enter") {
-            if c.doer() is .Some(who) { c.says_as(who, said) }
+            c.enters_at = .Some(c.drawn)
+            stage.Stage.says(said)
             stage.Stage.holds(.Held)
         } else { stage.Stage.says(said) }
         return
     }
     if words.starts_with("order ") {
-        if c.doer() is .Some(who) { c.says_as(who, "order ${who.n} ${c.when()} ${words[6..words.len()]}") }
+        if c.doer() is .Some(who) { stage.Stage.says("order ${who.n} ${c.when()} ${words[6..words.len()]}") }
         if c.inside.is_some() { stage.Stage.holds(.Held) }
         return
     }

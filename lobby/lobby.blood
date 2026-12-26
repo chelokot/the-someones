@@ -28,18 +28,27 @@ pub fn Lobby.grant(mut l: Lobby, admin: Player, player: Player, family: town.Who
 }
 
 pub fn Lobby.claims(mut l: Lobby, player: Player, family: town.Who) fails { Denied } {
-    if !l.council.seats[player.n].may_vote() || !l.town.families().contains(family) { fail Denied.NoRight }
-    if !l.may_claim(player, family) { fail Denied.AlreadySo }
+    if !l.may_claim(player, family) { fail Denied.NoRight }
     l.grants.push((player, family))
     l.watches()
 }
 
-/// A free family is anybody's, but the last ones are left for those who are here and lead nobody yet.
+/// A free family is anybody's, but the last ones are left for those who are here and lead nobody yet. If none is free, they join a family whose players are away.
 pub fn Lobby.may_claim(l: Lobby, player: Player, family: town.Who) -> bool {
+    if !l.council.seats[player.n].may_vote() { return false }
     let free = [other for other in l.town.families() if !l.grants.any({ grant => grant.1 == other })]
-    let idle = [n for n in 0..l.council.seats.len()].count({ n => l.council.seats[n].present && l.council.seats[n].may_vote() && !l.grants.any({ grant => grant.0.n == n }) })
-    let is_idle = !l.grants.any({ grant => grant.0 == player })
-    free.contains(family) && (is_idle || free.len() > idle)
+    if l.grants.any({ grant => grant.0 == player }) {
+        let idle = [n for n in 0..l.council.seats.len()].count({ n => l.council.seats[n].present && l.council.seats[n].may_vote() && !l.grants.any({ grant => grant.0.n == n }) })
+        return free.contains(family) && free.len() > idle
+    }
+    if !free.is_empty() { return free.contains(family) }
+    l.town.families().contains(family) && !l.grants.any({ grant => grant.1 == family && l.council.seats[grant.0.n].present })
+}
+
+/// Whoever is told what to do first by somebody becomes theirs, if they are free.
+pub fn Lobby.takes(mut l: Lobby, player: Player, who: town.Who) fails { Denied } {
+    if !l.town.is_person(who) { fail Denied.NoRight }
+    if !l.controls(player, who) { l.claims(player, l.town.family(who))? }
 }
 
 pub fn Lobby.withdraw(mut l: Lobby, admin: Player, player: Player, family: town.Who) fails { Denied } {
@@ -60,14 +69,15 @@ pub fn Lobby.inside_of(l: Lobby, who: town.Who) -> Option<Player> {
 }
 
 pub fn Lobby.orders(mut l: Lobby, player: Player, who: town.Who, command: town.Command, when: When) fails { Denied } {
-    if !l.controls(player, who) { fail Denied.NoRight }
     if l.inside_of(who) is .Some(driver) && driver != player { fail Denied.NoRight }
+    l.takes(player, who)?
     if when == .Now { l.town.forget_orders(who) }
     let _ = l.town.order(who, command)
 }
 
 pub fn Lobby.enters(mut l: Lobby, player: Player, who: town.Who) fails { Denied } {
-    if !l.controls(player, who) || l.inside_of(who).is_some() { fail Denied.NoRight }
+    if l.inside_of(who).is_some() { fail Denied.NoRight }
+    l.takes(player, who)?
     l.steps_out(player)
     l.inside.push((player, who))
     l.town.possess(who, true)
