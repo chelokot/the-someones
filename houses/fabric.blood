@@ -144,46 +144,104 @@ Surface houseCut(HouseSpot s) {
   }
   return Surface(tone, 0.88, vec3(0.0));
 }
-Surface houseInner(HouseSpot s) {
-  vec3 tone = s.tone;
-  float roughness = 0.88;
-  float px = housePx(s.bed.xy);
-  if (s.code >= 67 && s.code <= 69) {
-    float side = s.code == 68 ? 0.33 : 0.42;
-    vec2 at = s.at.xz;
+float houseGrain(vec2 p, float seed, float px) {
+  p += seed * vec2(17.3, 9.1);
+  float sway = houseCloud(vec2(p.x * 1.1, p.y * 7.0));
+  float ring = fract(p.y * 26.0 + sway * 3.2 + 0.25 * houseCloud(vec2(p.x * 5.0, p.y * 60.0)));
+  float tone = 0.92 + 0.16 * smoothstep(0.0, 0.8, ring) * smoothstep(1.0, 0.86, ring) * (1.0 - smoothstep(0.004, 0.02, px));
+  float fine = 1.0 - smoothstep(0.0012, 0.005, px);
+  if (fine > 0.0) tone += fine * (0.13 * (houseCloud(vec2(p.x * 14.0, p.y * 520.0)) - 0.5) - 0.2 * smoothstep(0.78, 0.9, houseCloud(vec2(p.x * 24.0, p.y * 330.0))));
+  return tone;
+}
+vec3 houseBoards(vec3 tone, vec2 at, vec2 unit, float shift, float px) {
+  vec2 cell = at / unit;
+  cell.x += mod(floor(cell.y), 2.0) * shift;
+  cell = floor(cell);
+  vec2 laid = houseLaid(at, unit, shift, 0.0016, px);
+  vec3 wood = tone * mix(vec3(0.8, 0.76, 0.72), vec3(1.12, 1.13, 1.15), laid.x) * mix(vec3(1.0), vec3(1.05, 0.98, 0.9), fract(laid.x * 7.0));
+  return wood * houseGrain(at, houseWhim(cell + 3.0), px) * (1.0 - 0.55 * laid.y);
+}
+Surface houseFloor(HouseSpot s) {
+  vec2 at = s.at.xz;
+  float px = housePx(at);
+  float worn = houseCloud(at * 0.9 + 7.0) * 0.7 + houseCloud(at * 3.7) * 0.3;
+  if (s.code == 67 || s.code == 48) {
+    vec2 along = at;
     if (s.code == 67) {
       vec2 cell = floor(at / 0.72);
-      if (mod(cell.x + cell.y, 2.0) > 0.5) at = at.yx;
+      if (mod(cell.x + cell.y, 2.0) > 0.5) along = at.yx;
     }
-    vec2 laid = houseLaid(at, s.code == 67 ? vec2(0.72, 0.12) : vec2(side), 0.0, s.code == 67 ? 0.004 : 0.006, px);
-    tone *= mix(0.88, 1.1, laid.x) * (1.0 - 0.32 * laid.y);
-    if (s.code == 69) tone *= mix(vec3(1.0), vec3(0.24, 0.25, 0.28), mod(floor(at.x / side) + floor(at.y / side), 2.0));
-    return Surface(tone, s.code == 67 ? 0.55 : 0.34, vec3(0.0));
+    vec3 tone = houseBoards(s.tone, along, s.code == 67 ? vec2(0.72, 0.09) : vec2(1.7, 0.15), s.code == 67 ? 0.0 : 0.37, px);
+    return Surface(mix(tone, tone * vec3(1.1, 1.08, 1.04), worn * 0.6), 0.44 + 0.2 * worn, vec3(0.0));
   }
-  float up = s.bed.y + s.bed.w;
-  float rail = s.code == 66 ? 1.4 : 0.95;
-  float seen = 1.0 - smoothstep(0.02, 0.09, px);
-  tone *= 0.97 + 0.05 * houseCloud(s.bed.xy * 4.0);
-  if (s.code == 65) tone *= mix(1.0, mix(0.84, 1.06, houseFill(abs(fract(s.bed.x / 0.3) - 0.5) * 0.3 - 0.075, px)), seen);
+  float side = s.code == 68 ? 0.33 : 0.42;
+  vec2 laid = houseLaid(at, vec2(side), 0.0, 0.0035, px);
+  float fleck = houseCloud(at * 26.0) * 0.5 + houseCloud(at * 71.0 + 3.0) * 0.3 + houseCloud(at * 190.0) * 0.2;
+  vec3 tone = s.tone * mix(vec3(0.84, 0.8, 0.78), vec3(1.1, 1.1, 1.08), laid.x) * (0.86 + 0.26 * mix(0.5, fleck, 1.0 - smoothstep(0.004, 0.03, px)));
+  if (s.code == 69) {
+    float dark = mod(floor(at.x / side) + floor(at.y / side), 2.0);
+    vec2 swirl = at * 5.0 + laid.x * 31.0;
+    float vein = smoothstep(0.055, 0.0, abs(houseCloud(swirl + 1.6 * houseCloud(swirl * 2.3)) - 0.5)) * (0.4 + 0.6 * houseCloud(swirl * 0.7 + 9.0));
+    tone = mix(tone, mix(vec3(0.42, 0.4, 0.38), vec3(0.34, 0.37, 0.4), dark), vein * 0.4) * mix(vec3(1.0), vec3(0.15, 0.16, 0.19), dark * (1.0 - 0.3 * vein));
+  }
+  return Surface(mix(tone, vec3(0.34, 0.31, 0.27), laid.y * 0.85), mix(0.26, 0.9, laid.y) + 0.16 * worn, vec3(0.0));
+}
+float houseLeaf(vec2 p, float turn) {
+  p = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * p;
+  return length(vec2(abs(p.x) + 0.05, p.y - 0.09)) - 0.105;
+}
+vec3 housePaper(HouseSpot s, float px) {
+  vec2 p = s.bed.xy;
+  vec3 tone = s.tone;
+  vec3 deep = tone * tone * 0.9;
+  vec3 pale = mix(tone, vec3(0.92, 0.88, 0.78), 0.5);
+  float seen = 1.0 - smoothstep(0.006, 0.03, px);
+  if (s.code == 65) {
+    float band = abs(fract(p.x / 0.22) - 0.5) * 0.22;
+    tone = mix(tone * 0.86, pale, houseFill(band - 0.055, px));
+    tone = mix(tone, deep, houseFill(abs(band - 0.066) - 0.0022, px) * 0.8);
+    vec2 bud = vec2(abs(fract(p.x / 0.22) - 0.5) * 0.22, (fract(p.y / 0.15) - 0.5) * 0.15);
+    float sprig = min(length(bud * vec2(1.0, 0.7)) - 0.011, min(houseLeaf(vec2(bud.x, bud.y + 0.03) * 4.0, -0.9), abs(bud.x) - 0.0014) / 4.0);
+    return mix(tone, mix(deep, vec3(0.6, 0.42, 0.2), 0.35), houseFill(sprig, px) * 0.6 * seen);
+  }
+  vec2 motif = p / (s.code == 70 ? 0.3 : 0.19);
+  motif.x += mod(floor(motif.y), 2.0) * 0.5;
+  vec2 q = fract(motif) - 0.5;
+  float whim = houseWhim(floor(motif));
   if (s.code == 70) {
-    vec2 motif = s.bed.xy / 0.34 + vec2(floor(s.bed.y / 0.34) * 0.5, 0.0);
-    vec2 petal = fract(motif) - 0.5;
-    float bloom = length(petal) - 0.17 - 0.07 * cos(atan(petal.y, petal.x) * 5.0);
-    tone = mix(tone, mix(vec3(0.62, 0.2, 0.17), vec3(0.17, 0.33, 0.24), step(0.5, houseWhim(floor(motif)))), houseFill(bloom * 0.34, px) * 0.62 * seen);
+    float round = atan(q.y - 0.12, q.x);
+    float far = length(q - vec2(0.0, 0.12));
+    float bloom = far - 0.13 - 0.03 * cos(round * 5.0 + whim * 6.0);
+    float stem = min(max(abs(q.x - 0.03 * sin(q.y * 9.0)) - 0.008, q.y - 0.08), min(houseLeaf(q - vec2(0.0, -0.32), 0.9), houseLeaf(q - vec2(0.0, -0.26), -0.9)));
+    tone = mix(tone, vec3(0.2, 0.3, 0.17), houseFill(stem * 0.3, px) * 0.62 * seen);
+    vec3 petal = mix(mix(vec3(0.62, 0.2, 0.17), vec3(0.72, 0.42, 0.2), step(0.5, whim)), vec3(0.86, 0.7, 0.6), smoothstep(0.02, 0.15, far) * 0.6);
+    return mix(tone, mix(petal, vec3(0.75, 0.5, 0.12), step(far, 0.035)), houseFill(bloom * 0.3, px) * 0.72 * seen);
   }
-  if (s.code != 63 && up < rail) {
-    if (s.code == 66) {
-      vec2 laid = houseLaid(s.bed.xy, vec2(0.2, 0.1), 0.5, 0.004, px);
-      tone = vec3(0.74, 0.78, 0.72) * mix(0.92, 1.04, laid.x) * (1.0 - 0.36 * laid.y);
-      roughness = 0.25;
-    } else {
-      vec2 panel = abs(vec2(fract(s.bed.x / 0.62) - 0.5, (up - 0.5) / 0.62)) * 0.62;
-      float groove = abs(max(panel.x - 0.23, panel.y - 0.27)) - 0.012;
-      tone = mix(s.tone, vec3(dot(s.tone, vec3(0.34))), 0.3) * 0.62 * (1.0 - 0.42 * houseFill(groove, px) * seen);
-      roughness = 0.6;
-    }
+  float twig = min(max(abs(q.x) - 0.012, abs(q.y) - 0.34), min(min(houseLeaf(q - vec2(0.0, -0.22), 0.85), houseLeaf(q - vec2(0.0, -0.22), -0.85)), min(houseLeaf(q - vec2(0.0, 0.02), 0.7), houseLeaf(q - vec2(0.0, 0.02), -0.7))));
+  return mix(tone, mix(deep, pale, step(0.5, whim) * 0.4), houseFill(min(twig, length(q - vec2(0.0, 0.36)) - 0.035) * 0.19, px) * 0.42 * seen);
+}
+Surface houseInner(HouseSpot s) {
+  if (s.code >= 67 && s.code <= 69) return houseFloor(s);
+  float px = housePx(s.bed.xy);
+  float up = s.bed.y + s.bed.w;
+  float roughness = 0.88;
+  vec3 tone = s.tone;
+  bool isPapered = s.code == 64 || s.code == 65 || s.code == 70;
+  if (isPapered && up < 0.95) {
+    tone = mix(tone, vec3(0.86, 0.83, 0.76), 0.5) * (0.97 + 0.05 * houseCloud(vec2(s.bed.x * 90.0, s.bed.y * 3.0)));
+    roughness = 0.55;
+  } else if (isPapered) tone = housePaper(s, px);
+  else if (s.code == 66 && up < 1.4) {
+    vec2 laid = houseLaid(s.bed.xy, vec2(0.2, 0.1), 0.5, 0.0024, px);
+    float lip = houseLaid(s.bed.xy, vec2(0.2, 0.1), 0.5, 0.009, px).y;
+    tone = mix(vec3(0.76, 0.79, 0.75) * mix(0.9, 1.06, laid.x) * (1.0 - 0.1 * lip), vec3(0.42, 0.4, 0.37), laid.y * 0.8);
+    roughness = mix(0.18, 0.9, laid.y);
+  } else {
+    float trowel = houseCloud(s.bed.xy * vec2(3.0, 5.0) + 2.0 * houseCloud(s.bed.xy * 1.7)) - 0.5;
+    float grit = houseCloud(s.bed.xy * 60.0) * 0.6 + houseCloud(s.bed.xy * 170.0) * 0.4 - 0.5;
+    tone *= 1.0 + 0.07 * trowel + 0.07 * grit * (1.0 - smoothstep(0.003, 0.02, px));
   }
-  if (s.code != 63) tone = mix(tone, vec3(0.62, 0.52, 0.38), houseFill(abs(up - rail) - 0.022, px));
-  return Surface(tone * (0.8 + 0.2 * smoothstep(0.0, 0.5, s.bed.z - abs(s.bed.x))) * (0.86 + 0.14 * smoothstep(0.0, 0.35, up)), roughness, vec3(0.0));
+  if (s.code == 66) tone = mix(tone, vec3(0.36, 0.44, 0.52), houseFill(abs(up - 1.415) - 0.015, px));
+  return Surface(tone * (0.84 + 0.16 * smoothstep(0.0, 0.5, s.bed.z - abs(s.bed.x))) * (0.88 + 0.12 * smoothstep(0.0, 0.35, up)), roughness, vec3(0.0));
 }
 "

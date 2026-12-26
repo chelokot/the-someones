@@ -7,6 +7,7 @@ const DOOR_HALF: f64 = 0.52
 const DOOR_HEAD: f64 = 2.1
 const LEAF_LONG: f64 = 0.94
 const FLOOR_Y: f64 = 0.015
+const RAIL_HIGH: f64 = 0.95
 const ABOVE_CUT: i16 = 4
 const WALL_TOP: u32 = 0x5a4639
 const CEILING: u32 = 0xf2ead9
@@ -146,40 +147,27 @@ fn Light.at(light: Light, x: f64) -> Opening { Opening { x, y: light.sill, w: li
 
 fn Mason.leaves_doorway(mut m: Mason, door: Opening, half: f64, f: Finish) {
     let deep = HALF_WALL * 2.0
+    let lining = Coat { color: f.trim }
     for side in SIDES {
         let x = door.x + side * DOOR_HALF
-        m.quad(point(x, 0.0, HALF_WALL), point(x, 0.0, -HALF_WALL), point(x, DOOR_HEAD, -HALF_WALL), point(x, DOOR_HEAD, HALF_WALL), Coat { color: f.trim })
-        for (z, out) in [(HALF_WALL, 0.03f64), (-HALF_WALL - 0.025, 0.025)] { m.relief(x + side * 0.04, 0.0, 0.08, DOOR_HEAD, out, f.trim, z) }
+        m.quad(point(x, 0.0, HALF_WALL), point(x, 0.0, -HALF_WALL), point(x, DOOR_HEAD, -HALF_WALL), point(x, DOOR_HEAD, HALF_WALL), lining)
+        m.box(x - side * 0.012, 0.0, 0.0, 0.024, DOOR_HEAD, 0.06, f.trim)
     }
     m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, FLOOR_Y + 0.012, -deep, HALF_WALL + 0.06, Coat { color: 0xb9ae9c, code: STONE })
     m.high { mut m =>
-        m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, DOOR_HEAD, -HALF_WALL, HALF_WALL, Coat { color: f.trim })
+        m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, DOOR_HEAD, -HALF_WALL, HALF_WALL, lining)
         m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, WALL_TALL, -HALF_WALL, HALF_WALL, Coat { color: WALL_TOP })
-        for (z, out) in [(HALF_WALL, 0.03f64), (-HALF_WALL - 0.025, 0.025)] { m.relief(door.x, DOOR_HEAD, DOOR_HALF * 2.0 + 0.16, 0.08, out, f.trim, z) }
     }
+    m.within(0.0, 0.0, HALF_WALL, 0.0) { mut m => m.moulds(door, SURROUND, f.trim) }
+    m.within(0.0, 0.0, -HALF_WALL, PI) { mut m => m.moulds(Opening { x: -door.x, ..door }, ARCHITRAVE, f.skirting) }
     let away: f64 = if door.x > 0.0 || half < 1.0 { 1.0 } else { -1.0 }
-    m.within(door.x + away * (DOOR_HALF + 0.03), 0.0, HALF_WALL + 0.05, -away * 0.16) { mut m =>
-        m.box(away * LEAF_LONG / 2.0, 0.04, 0.02, LEAF_LONG, DOOR_HEAD - 0.08, 0.045, f.joinery)
-        for (from, tall) in [(0.2f64, 0.62f64), (1.0, 0.9)] { for x in [0.27f64, 0.71] { m.relief(away * x, from, 0.34, tall, 0.012, carving.blend(f.joinery, 0xffffff, 0.12), 0.0425) } }
-        m.box(away * (LEAF_LONG - 0.08), 1.0, 0.075, 0.09, 0.035, 0.035, BRASS)
-    }
+    m.within(door.x + away * (DOOR_HALF + 0.03), 0.0, HALF_WALL + 0.05, -away * 0.16) { mut m => m.hangs_door(away, f.joinery) }
 }
 
 fn Site.window(mut s: Site, hole: Opening, f: Finish) {
-    let bars = f.light
     let (x0, x1, top) = (hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y + hole.h)
-    s.walls.high { mut m =>
-        m.jambs(hole, HALF_WALL, Reveal { depth: HALF_WALL * 2.0, color: f.trim })
-        for x in [x0 + 0.03, x1 - 0.03] { m.box(x, hole.y, 0.0, 0.06, hole.h - hole.arch, 0.07, f.sash) }
-        for y in [hole.y, top - 0.06 - hole.arch] { m.box(hole.x, y, 0.0, hole.w, 0.06, 0.07, f.sash) }
-        for i in 1..bars.columns { m.box(x0 + hole.w * i.to_f64() / bars.columns.to_f64(), hole.y, 0.0, 0.03, hole.h - hole.arch * 0.4, 0.045, f.sash) }
-        for i in 1..bars.rows { m.box(hole.x, hole.y + (hole.h - hole.arch) * i.to_f64() / bars.rows.to_f64(), 0.0, hole.w, 0.03, 0.045, f.sash) }
-        m.within(0.0, 0.0, -HALF_WALL, PI) { mut m =>
-            let inner = Opening { x: -hole.x, arch: 0.0, ..hole }
-            m.lining(inner, 0.08, 0.022, f.skirting)
-            m.box(-hole.x, hole.y - 0.05, 0.05, hole.w + 0.24, 0.05, 0.14, f.skirting)
-        }
-    }
+    let columns = std.num.max((hole.w / f.light.w * f.light.columns.to_f64()).round().to_u64(), 1)
+    s.walls.high { mut m => m.joins_window(hole, columns, f.light.rows, f.sash, f.trim, f.skirting) }
     let bend = bend_of(hole)
     let spring = top - hole.arch
     let tint = Coat { color: 0xbcd8dc }
@@ -196,7 +184,7 @@ fn Mason.dresses_window(mut m: Mason, hole: Opening, f: Finish, style: Style) {
     m.within(0.0, 0.0, HALF_WALL, 0.0) { mut m => m.high { mut m =>
         match style {
             .Boulevard => {
-                m.surround(hole, 0.13, 0.05, f.trim)
+                m.moulds(hole, SURROUND, f.trim)
                 m.relief(hole.x, hole.y + hole.h - 0.04, 0.18, 0.3, 0.1, f.trim)
             },
             .Terrace => {
@@ -204,11 +192,11 @@ fn Mason.dresses_window(mut m: Mason, hole: Opening, f: Finish, style: Style) {
                 m.relief(hole.x, hole.y + hole.h - 0.02, 0.18, 0.28, 0.09, f.trim)
             },
             .Deco => {
-                m.surround(hole, 0.07, 0.05, f.trim)
+                m.moulds(hole, SURROUND, f.trim)
                 m.relief(hole.x, hole.y + hole.h + 0.12, hole.w + 0.5, 0.07, 0.34, f.trim)
             },
             .Loft => m.relief(hole.x, hole.y + hole.h, hole.w + 0.3, 0.18, 0.05, f.trim),
-            _ => m.surround(hole, 0.1, 0.05, f.trim),
+            _ => m.moulds(hole, SURROUND, f.trim),
         }
         m.sill(hole, if style == .Timber { TIMBER } else { f.trim }, 0.14)
         if f.has_shutters { m.shutters(hole, f.joinery, 0.12) }
@@ -300,19 +288,33 @@ fn Mason.porch(mut m: Mason, door: Opening, f: Finish) {
 }
 
 fn Mason.lines_inside(mut m: Mason, half: f64, holes: [Opening], f: Finish) {
+    let is_panelled = f.paper.code is WAINSCOT | STRIPES | BLOOMS
+    let panel = carving.blend(f.paper.color, f.skirting, 0.55)
     m.within(0.0, 0.0, -HALF_WALL, PI) { mut m =>
         let inner = half - HALF_WALL
+        let stretches: Vec<(f64, f64)> = []
         let from = -inner
-        let doors = [hole for hole in holes if hole.y == 0.0]
-        for door in doors {
-            let to = -door.x - DOOR_HALF - 0.08
-            m.relief((from + to) / 2.0, 0.0, to - from, 0.13, 0.02, f.skirting)
-            from = -door.x + DOOR_HALF + 0.08
+        for door in [hole for hole in holes if hole.y == 0.0] {
+            stretches.push((from, -door.x - DOOR_HALF - 0.094))
+            from = -door.x + DOOR_HALF + 0.094
         }
-        m.relief((from + inner) / 2.0, 0.0, inner - from, 0.13, 0.02, f.skirting)
-        m.level(-inner, inner, 0.13, 0.0, 0.02, Coat { color: f.skirting })
+        stretches.push((from, inner))
+        for (x0, x1) in stretches { m.runs(x0, x1, 0.0, SKIRTING, f.skirting) }
         m.high { mut m =>
-            m.relief(0.0, WALL_TALL - 0.1, inner * 2.0, 0.1, 0.05, f.skirting)
+            m.runs(-inner, inner, WALL_TALL, CORNICE, f.skirting)
+            if !is_panelled { return }
+            for (x0, x1) in stretches {
+                m.panels(x0, x1, panel)
+                let from = x0
+                let cuts = [(-hole.x - hole.w / 2.0 - 0.096, hole.w / 2.0 - hole.x + 0.096) for hole in holes if hole.y > 0.0 && hole.y < RAIL_HIGH + 0.04]
+                cuts.sort_by { (a: (f64, f64), b: (f64, f64)) -> std.Ordering => from_left(a.0, b.0) }
+                for (left, right) in cuts {
+                    if left < x0 || right > x1 { continue }
+                    m.runs(from, left, RAIL_HIGH, DADO, f.skirting)
+                    from = right
+                }
+                m.runs(from, x1, RAIL_HIGH, DADO, f.skirting)
+            }
         }
     }
 }

@@ -1,0 +1,130 @@
+namespace houses
+
+const LINE: f64 = 0.004
+
+/// Mouldings are cut out of a board: how far each edge lies from the opening, and how far it stands out of the wall.
+const ARCHITRAVE: [(f64, f64); 8] = [(0.0, 0.0), (0.0, 0.018), (0.008, 0.026), (0.052, 0.026), (0.06, 0.018), (0.068, 0.034), (0.086, 0.036), (0.094, 0.0)]
+const SURROUND: [(f64, f64); 7] = [(0.0, 0.0), (0.0, 0.04), (0.016, 0.052), (0.078, 0.052), (0.088, 0.066), (0.118, 0.066), (0.126, 0.0)]
+const SASH_FRAME: [(f64, f64); 6] = [(0.0, 0.04), (-0.034, 0.04), (-0.05, 0.022), (-0.05, -0.022), (-0.034, -0.04), (0.0, -0.04)]
+const PANEL: [(f64, f64); 5] = [(0.0, 0.0), (-0.006, 0.013), (-0.018, 0.013), (-0.028, 0.005), (-0.034, 0.0)]
+const SKIRTING: [(f64, f64); 6] = [(0.0, 0.018), (0.1, 0.018), (0.112, 0.012), (0.124, 0.014), (0.134, 0.006), (0.138, 0.0)]
+const CORNICE: [(f64, f64); 8] = [(-0.13, 0.0), (-0.12, 0.012), (-0.1, 0.014), (-0.09, 0.03), (-0.05, 0.042), (-0.022, 0.07), (-0.018, 0.088), (0.0, 0.092)]
+const DADO: [(f64, f64); 6] = [(-0.03, 0.0), (-0.024, 0.012), (-0.006, 0.02), (0.01, 0.026), (0.02, 0.018), (0.026, 0.0)]
+const NOSING: [(f64, f64); 7] = [(-0.045, 0.0), (-0.04, 0.05), (-0.03, 0.094), (-0.014, 0.106), (-0.004, 0.1), (0.0, 0.088), (0.0, -0.09)]
+
+/// The edge of an opening grown by `grow`, from the foot on the left over the top to the foot on the right.
+fn Opening.edge(o: Opening, grow: f64) -> Vec<(f64, f64)> {
+    let (half, spring) = (o.w / 2.0 + grow, o.y + o.h - o.arch)
+    if o.arch == 0.0 { return [(o.x - half, o.y), (o.x - half, spring + grow), (o.x + half, spring + grow), (o.x + half, o.y)] }
+    let edge = [(o.x - half, o.y)]
+    for (across, up) in bend_of(o) { edge.push((o.x + across * half, spring + up * (o.arch + grow))) }
+    edge.push((o.x + half, o.y))
+    edge
+}
+
+/// A moulding around an opening. What lies over its top goes down with the wall as a whole.
+fn Mason.moulds(mut m: Mason, hole: Opening, profile: [(f64, f64)], color: u32, is_closed: bool = false, code: u8 = PLAIN) {
+    let coat = Coat { color, code }
+    for step in 1..profile.len() {
+        let ((near, low), (far, high)) = (profile[step - 1], profile[step])
+        let (inner, outer) = (hole.edge(near), hole.edge(far))
+        if is_closed {
+            let last = inner.len() - 1
+            for foot in [0u64, last] {
+                inner[foot].1 -= near
+                outer[foot].1 -= far
+            }
+        }
+        for i in 1..inner.len() + if is_closed { 1 } else { 0 } {
+            let (from, to) = (i - 1, i % inner.len())
+            let is_over = hole.y == 0.0 && inner[from].1 > 1.0 && inner[to].1 > 1.0
+            let side = m.side
+            if is_over { m.side = side + ABOVE_CUT }
+            m.lays([point(inner[from].0, inner[from].1, low), point(inner[to].0, inner[to].1, low), point(outer[to].0, outer[to].1, high), point(outer[from].0, outer[from].1, high)], coat, if (far - near).abs() < 0.02 { NEAR } else { ALWAYS })
+            m.side = side
+        }
+    }
+}
+
+/// A moulding along a wall from `x0` to `x1` at the height `y`.
+fn Mason.runs(mut m: Mason, x0: f64, x1: f64, y: f64, profile: [(f64, f64)], color: u32) {
+    if x1 - x0 < LINE { return }
+    for step in 1..profile.len() {
+        let ((low, near), (high, far)) = (profile[step - 1], profile[step])
+        m.lays([point(x0, y + low, near), point(x1, y + low, near), point(x1, y + high, far), point(x0, y + high, far)], Coat { color }, ALWAYS)
+    }
+    for x in [x0, x1] {
+        for step in 1..profile.len() { m.lays([point(x, y + profile[step - 1].0, 0.0), point(x, y + profile[step - 1].0, profile[step - 1].1), point(x, y + profile[step].0, profile[step].1), point(x, y + profile[step].0, 0.0)], Coat { color }, NEAR) }
+    }
+}
+
+/// A glazing bar with bevelled sides, upright or level.
+fn Mason.bar(mut m: Mason, x0: f64, y0: f64, x1: f64, y1: f64, color: u32) {
+    let is_upright = y1 - y0 > x1 - x0
+    let (dx, dy) = if is_upright { (0.016f64, 0.0f64) } else { (0.0f64, 0.016f64) }
+    let coat = Coat { color }
+    for z in SIDES {
+        let (front, back) = (z * 0.024, z * 0.008)
+        m.lays([point(x0 - dx * 0.4, y0 - dy * 0.4, front), point(x1 + dx * 0.4, y0 - dy * 0.4, front), point(x1 + dx * 0.4, y1 + dy * 0.4, front), point(x0 - dx * 0.4, y1 + dy * 0.4, front)], coat, ALWAYS)
+        for side in SIDES {
+            let (px, py) = (if is_upright { x0 + side * dx } else { x0 }, if is_upright { y0 } else { y0 + side * dy })
+            let (qx, qy) = (if is_upright { px } else { x1 }, if is_upright { y1 } else { py })
+            m.lays([point(px, py, back), point(qx, qy, back), point(qx - side * dx * 0.6, qy - side * dy * 0.6, front), point(px - side * dx * 0.6, py - side * dy * 0.6, front)], coat, ALWAYS)
+        }
+    }
+}
+
+fn Opening.top_at(o: Opening, x: f64) -> f64 {
+    let share = (x - o.x) / (o.w / 2.0)
+    o.y + o.h - o.arch + o.arch * (1.0 - share * share).max(0.0).sqrt()
+}
+
+/// Everything of a window that is made of wood: the lining of the hole, the frame, the bars, the board inside.
+fn Mason.joins_window(mut m: Mason, hole: Opening, columns: u64, rows: u64, sash: u32, lining: u32, inside: u32) {
+    m.jambs(hole, HALF_WALL, Reveal { depth: HALF_WALL * 2.0, color: lining })
+    m.moulds(hole, SASH_FRAME, sash, true)
+    let (left, spring) = (hole.x - hole.w / 2.0, hole.y + hole.h - hole.arch)
+    for i in 1..columns {
+        let x = left + hole.w * i.to_f64() / columns.to_f64()
+        m.bar(x, hole.y + 0.04, x, hole.top_at(x) - 0.04, sash)
+    }
+    for i in 1..rows + if hole.arch > 0.0 { 1 } else { 0 } {
+        let y = hole.y + (spring - hole.y) * i.to_f64() / rows.to_f64()
+        m.bar(left + 0.04, y, left + hole.w - 0.04, y, sash)
+    }
+    m.within(0.0, 0.0, -HALF_WALL, PI) { mut m =>
+        m.moulds(Opening { x: -hole.x, ..hole }, ARCHITRAVE, inside)
+        m.runs(-hole.x - hole.w / 2.0 - 0.13, hole.w / 2.0 - hole.x + 0.13, hole.y + 0.004, NOSING, inside)
+        m.relief(-hole.x, hole.y - 0.12, hole.w + 0.16, 0.08, 0.018, inside)
+    }
+}
+
+/// A door that stands open, with raised panels, a handle on both sides and hinges.
+fn Mason.hangs_door(mut m: Mason, away: f64, color: u32) {
+    let (long, tall) = (LEAF_LONG, DOOR_HEAD - 0.06)
+    m.box(away * long / 2.0, 0.03, 0.02, long, tall, 0.044, color)
+    for (z, turn) in [(0.042f64, 0.0f64), (-0.002, PI)] {
+        let flip = if turn == 0.0 { away } else { -away }
+        m.within(0.0, 0.0, z, turn) { mut m =>
+            for (low, high) in [(0.2f64, 0.86f64), (1.06, 1.92)] {
+                for x in [0.27f64, 0.67] {
+                    let panel = Opening { x: flip * x, y: low, w: 0.32, h: high - low }
+                    m.moulds(panel, [(0.0f64, 0.0f64), (-0.008, 0.012), (-0.02, 0.012), (-0.03, 0.002), (-0.05, 0.002), (-0.066, 0.01)], color, true)
+                    m.sheet(panel.x - 0.094, panel.x + 0.094, low + 0.066, high - 0.066, 0.01, Coat { color })
+                }
+            }
+            m.relief(flip * (long - 0.06), 0.93, 0.045, 0.17, 0.006, BRASS)
+            m.box(flip * (long - 0.06), 1.02, 0.03, 0.018, 0.018, 0.05, BRASS)
+            m.box(flip * (long - 0.11), 1.02, 0.052, 0.12, 0.018, 0.016, BRASS)
+        }
+    }
+    for y in [0.3f64, 1.05, 1.8] { m.box(0.0, y, 0.02, 0.022, 0.1, 0.022, BRASS) }
+}
+
+/// Panels under the rail between `x0` and `x1`, all of one width.
+fn Mason.panels(mut m: Mason, x0: f64, x1: f64, color: u32) {
+    let count = ((x1 - x0) / 0.72).round().max(1.0)
+    let wide = (x1 - x0) / count
+    if wide < 0.3 { return }
+    for i in 0..count.to_u64() { m.moulds(Opening { x: x0 + (i.to_f64() + 0.5) * wide, y: 0.23, w: wide - 0.13, h: 0.49 }, PANEL, color, true) }
+}
