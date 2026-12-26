@@ -1,6 +1,5 @@
 const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost"]
 const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed", "place", "self", "cell"]
-const SAMPLES = 4
 const FILES = ["bodies.bin", "faces.bin", "landmarks.net", "parts.net", "beard.net"]
 const LARGEST_PICTURE = 1600
 
@@ -63,7 +62,7 @@ function framebuffer(attachments) {
   return frame
 }
 
-function layer(point, format, width, height, samples = SAMPLES) {
+function layer(point, format, width, height, samples) {
   const made = gl.createRenderbuffer()
   gl.bindRenderbuffer(gl.RENDERBUFFER, made)
   gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
@@ -75,7 +74,7 @@ function pair(own, formats, filter, width, height) {
   const parts = formats.map((format) => texture(format, width, height, filter))
   const print = framebuffer(parts.map((part, i) => [gl.COLOR_ATTACHMENT0 + i, part]))
   gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
-  const id = keep({ frame: print, ...own, print, parts, width, height, isPair: true })
+  const id = keep({ frame: print, ...own, print, parts, width, height })
   parts.forEach(keep)
   return id
 }
@@ -181,12 +180,9 @@ const page = {
   },
   page_loom: (width, height) => pair({}, [gl.RGBA32F, gl.RGBA32F], gl.NEAREST, width, height),
   page_film(width, height) {
-    const frame = framebuffer([])
-    const layers = [layer(gl.COLOR_ATTACHMENT0, gl.RGBA16F, width, height), layer(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24, width, height)]
     const color = texture(gl.RGBA16F, width, height, gl.LINEAR)
     const deep = texture(gl.DEPTH_COMPONENT24, width, height, gl.NEAREST)
-    const print = framebuffer([[gl.COLOR_ATTACHMENT0, color], [gl.DEPTH_ATTACHMENT, deep]])
-    const id = keep({ frame, width, height, layers, print, parts: [color, deep] })
+    const id = keep({ frame: framebuffer([[gl.COLOR_ATTACHMENT0, color], [gl.DEPTH_ATTACHMENT, deep]]), width, height, parts: [color, deep] })
     keep(color)
     keep(deep)
     return id
@@ -245,14 +241,14 @@ const page = {
     gl.viewport(x, y, width, height)
   },
   page_develops(id) {
-    const { frame, print, width, height, isPair } = things[id]
+    const { frame, print, width, height } = things[id]
     gl.disable(gl.SCISSOR_TEST)
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, print)
-    for (const points of isPair ? [[gl.COLOR_ATTACHMENT0], [gl.NONE, gl.COLOR_ATTACHMENT1]] : [[gl.COLOR_ATTACHMENT0]]) {
+    for (const points of [[gl.COLOR_ATTACHMENT0], [gl.NONE, gl.COLOR_ATTACHMENT1]]) {
       gl.readBuffer(points.at(-1))
       gl.drawBuffers(points)
-      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, isPair ? gl.COLOR_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST)
     }
   },
   page_reads(id, layer, width, height, at, count) {

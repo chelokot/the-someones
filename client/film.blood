@@ -1,63 +1,199 @@
 namespace client
 
-const GATHER_FRAGMENT: str = "#version 300 es
-precision highp float;
-in vec2 vPlace;
-uniform highp sampler2D uDeep;
-uniform vec4 uLensShape;
-uniform vec2 uGrid;
-out vec4 color;
-float farAt(vec2 at) {
-  float deep = texture(uDeep, at).r * 2.0 - 1.0;
+const TURNS: u64 = 16
+const GLEAMS: u64 = 5
+const REMEMBERED: f64 = 24.0
+
+const LINED_UP: str = "uniform vec4 uLensShape;
+float farAway(float deep) {
+  deep = deep * 2.0 - 1.0;
   return 2.0 * uLensShape.z * uLensShape.w / (uLensShape.w + uLensShape.z - deep * (uLensShape.w - uLensShape.z));
 }
+"
+
+/// What stands between the eye and things: beams of the sun, the glow around lamps, and in the fourth part how open every place is.
+const AIR_FRAGMENT: str = "$VERSION
+in vec2 vPlace;
+uniform highp sampler2D uDeep;
+uniform highp sampler2DShadow uShade;
+uniform mat4 uSunView;
+uniform vec2 uGrid;
+uniform vec3 uEye, uAhead, uRight, uUp, uSun, uSunTone;
+uniform vec2 uDust;
+uniform float uTick, uNight;
+uniform vec4 uLamps[24];
+$LINED_UP
+out vec4 color;
 vec3 spotAt(vec2 at) {
   at = (floor(at / uGrid) + 0.5) * uGrid;
-  return vec3((at * 2.0 - 1.0) * uLensShape.xy, 1.0) * farAt(at);
+  return vec3((at * 2.0 - 1.0) * uLensShape.xy, 1.0) * farAway(textureLod(uDeep, at, 0.0).r);
 }
-void main() {
-  vec2 at = vPlace * 0.5 + 0.5 + uGrid * 0.5;
-  vec3 spot = spotAt(at);
+float openness(vec2 at, vec3 spot, float turn) {
   vec3 right = spotAt(at + vec2(uGrid.x, 0.0)) - spot;
   vec3 left = spot - spotAt(at - vec2(uGrid.x, 0.0));
   vec3 up = spotAt(at + vec2(0.0, uGrid.y)) - spot;
   vec3 down = spot - spotAt(at - vec2(0.0, uGrid.y));
   vec3 normal = normalize(cross(abs(up.z) < abs(down.z) ? up : down, abs(right.z) < abs(left.z) ? right : left));
-  float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-  float reach = 0.7;
-  vec2 wide = reach / (spot.z * uLensShape.xy) * 0.5;
-  wide = min(wide, vec2(0.12));
   float shut = 0.0;
-  for (int i = 0; i < 12; i++) {
-    float part = (float(i) + 0.5) / 12.0;
-    float angle = turn + float(i) * 2.399963;
-    vec3 way = spotAt(at + vec2(cos(angle), sin(angle)) * wide * sqrt(part)) - spot;
+  for (int i = 0; i < 10; i++) {
+    float reach = i < 5 ? 0.25 : 0.9;
+    vec2 wide = min(reach / (spot.z * uLensShape.xy) * 0.5, vec2(0.14));
+    float angle = turn * 6.2831853 + float(i) * 2.399963;
+    vec3 way = spotAt(at + vec2(cos(angle), sin(angle)) * wide * sqrt((float(i % 5) + 0.5) / 5.0)) - spot;
     float gap = dot(way, way);
-    shut += max(0.0, dot(way, normal) - 0.015 - spot.z * 0.0012) / (gap + 0.02) * smoothstep(reach * reach, 0.0, gap);
+    shut += max(0.0, dot(way, normal) - 0.008 - spot.z * 0.0014) * inversesqrt(gap + 0.0004) * smoothstep(reach * reach * 1.2, 0.0, gap);
   }
-  color = vec4(clamp(1.0 - shut * 0.16, 0.0, 1.0), spot.z, 0.0, 1.0);
+  return clamp(1.0 - shut * 0.2, 0.0, 1.0);
+}
+void main() {
+  vec2 at = vPlace * 0.5 + 0.5 + uGrid * 0.5;
+  float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uTick * 5.588238, vec2(0.06711056, 0.00583715))));
+  vec3 spot = spotAt(at);
+  vec3 way = uAhead + uRight * vPlace.x + uUp * vPlace.y;
+  float stretch = length(way), away = spot.z * stretch;
+  way /= stretch;
+  vec3 light = vec3(0.0);
+  float far = min(away, 48.0);
+  vec3 from = (uSunView * vec4(uEye, 1.0)).xyz * 0.5 + 0.5, along = mat3(uSunView) * way * 0.5;
+  float sum = 0.0;
+  for (int i = 0; i < 14; i++) {
+    float part = (float(i) + turn) / 14.0;
+    float gone = far * part * part;
+    vec3 seen = from + along * gone;
+    float isLit = max(abs(seen.x - 0.5), abs(seen.y - 0.5)) > 0.49 ? 1.0 : texture(uShade, vec3(seen.xy, seen.z - 0.0012));
+    sum += isLit * exp(-max(uEye.y + way.y * gone, 0.0) * uDust.y) * far * 2.0 * part / 14.0;
+  }
+  float toward = max(dot(way, uSun), 0.0);
+  light += uSunTone * (1.0 - exp(-sum * uDust.x)) * (0.12 + 0.3 * toward * toward + 0.9 * pow(toward, 8.0));
+  if (uNight > 0.0) for (int i = 0; i < 24; i++) {
+    vec3 lamp = uLamps[i].xyz - uEye;
+    float near = dot(lamp, way);
+    float beside = sqrt(max(dot(lamp, lamp) - near * near, 0.0) + 0.02);
+    light += vec3(1.0, 0.55, 0.22) * uLamps[i].w * uNight * 0.0035 * (atan((away - near) / beside) + atan(near / beside)) / beside * smoothstep(3.5, 0.0, beside);
+  }
+  color = vec4(light, mix(openness(at, spot, turn), 1.0, smoothstep(50.0, 90.0, away)));
 }
 "
 
-const GLEAM_FRAGMENT: str = "#version 300 es
+/// Puts what was just seen on top of everything that was seen before, each time from a slightly different place.
+fn settle_fragment() -> str {
+    "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform highp sampler2D uSeen, uDeep, uAir, uPast;
+uniform vec2 uInner, uOuter, uNudge;
+uniform vec3 uEye, uAhead, uRight, uUp;
+uniform mat4 uBefore;
+uniform float uExposure, uHasPast;
+$LINED_UP
+out vec4 color;
+vec3 parted(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), c.r - c.b, c.g - (c.r + c.b) * 0.5); }
+vec3 joined(vec3 c) { float rest = c.x - c.z * 0.5; return vec3(rest + c.y * 0.5, c.x + c.z * 0.5, rest - c.y * 0.5); }
+vec4 airAt(vec2 at, float far) {
+  vec2 size = floor(uInner * 0.5), spot = at * size - 0.5, base = floor(spot), share = spot - base;
+  float open = 1.0, weight = 1.0, lit = 0.0;
+  vec3 light = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec2 step = vec2(i & 1, i >> 1), near = (base + step + 0.5) / size;
+    float w = mix(1.0 - share.x, share.x, step.x) * mix(1.0 - share.y, share.y, step.y) + 0.02;
+    vec4 seen = textureLod(uAir, near, 0.0);
+    light += seen.rgb * w;
+    lit += w;
+    w /= 0.01 + abs(farAway(textureLod(uDeep, near, 0.0).r) - far) / far;
+    open += seen.a * w;
+    weight += w;
+  }
+  return vec4(light / lit, open / weight);
+}
+vec4 pastAt(vec2 at) {
+  vec2 spot = at * uOuter, base = floor(spot - 0.5) + 0.5, f = spot - base;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+  vec2 low = (base - 1.0) / uOuter, middle = (base + w2 / w12) / uOuter, high = (base + 2.0) / uOuter;
+  vec4 sum = textureLod(uPast, middle, 0.0) * w12.x * w12.y;
+  sum += textureLod(uPast, vec2(middle.x, low.y), 0.0) * w12.x * w0.y + textureLod(uPast, vec2(low.x, middle.y), 0.0) * w0.x * w12.y;
+  sum += textureLod(uPast, vec2(high.x, middle.y), 0.0) * w3.x * w12.y + textureLod(uPast, vec2(middle.x, high.y), 0.0) * w12.x * w3.y;
+  return sum / (w12.x * w12.y + w12.x * (w0.y + w3.y) + w12.y * (w0.x + w3.x));
+}
+void main() {
+  vec2 at = vPlace * 0.5 + 0.5, spot = at * uInner + uNudge;
+  ivec2 base = ivec2(floor(spot)), last = ivec2(uInner) - 1;
+  vec2 zoom = uOuter / uInner;
+  float deep = min(min(texelFetch(uDeep, clamp(base + ivec2(1, 0), ivec2(0), last), 0).r, texelFetch(uDeep, clamp(base - ivec2(1, 0), ivec2(0), last), 0).r), min(texelFetch(uDeep, clamp(base + ivec2(0, 1), ivec2(0), last), 0).r, texelFetch(uDeep, clamp(base - ivec2(0, 1), ivec2(0), last), 0).r));
+  float own = texelFetch(uDeep, clamp(base, ivec2(0), last), 0).r;
+  vec4 air = airAt(spot / uInner, farAway(own));
+  vec3 dusky = mix(vec3(0.16, 0.12, 0.2), vec3(1.0), air.a);
+  vec3 sum = vec3(0.0), mean = vec3(0.0), square = vec3(0.0);
+  float weight = 0.0, best = 0.0;
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+    ivec2 cell = clamp(base + ivec2(x, y), ivec2(0), last);
+    vec4 seen = texelFetch(uSeen, cell, 0);
+    vec3 light = (seen.rgb * mix(vec3(1.0), dusky, seen.a) + air.rgb) * uExposure;
+    light = parted(light / (1.0 + max(light.r, max(light.g, light.b))));
+    vec2 off = (vec2(base + ivec2(x, y)) + 0.5 - spot) * zoom;
+    float w = exp(-dot(off, off) * 1.8);
+    sum += light * w;
+    weight += w;
+    best = max(best, w);
+    mean += light;
+    square += light * light;
+  }
+  vec3 fresh = sum / weight;
+  mean /= 9.0;
+  vec3 spread = sqrt(max(square / 9.0 - mean * mean, vec3(0.0)));
+  vec3 there = uEye + (uAhead + uRight * vPlace.x + uUp * vPlace.y) * farAway(min(own, deep));
+  vec4 before = uBefore * vec4(there, 1.0);
+  vec2 from = before.xy / before.w * 0.5 + 0.5;
+  float still = exp(-length((from - at) * uOuter) * 0.5);
+  float known = 0.0;
+  vec3 kept = fresh;
+  if (uHasPast > 0.0 && before.w > 0.0 && from.x > 0.0 && from.y > 0.0 && from.x < 1.0 && from.y < 1.0) {
+    vec4 past = pastAt(from);
+    kept = parted(max(past.rgb, vec3(0.0)));
+    known = max(past.a, 0.0) * $REMEMBERED;
+    vec3 out3 = abs(kept - mean) / (spread * mix(1.15, 1.9, still) + 0.008);
+    float outside = max(out3.x, max(out3.y, out3.z));
+    if (outside > 1.0) {
+      kept = mean + (kept - mean) / outside;
+      known = min(known, mix($REMEMBERED, 6.0, smoothstep(1.0, 5.0, outside)));
+    }
+  }
+  known = min(known, mix(9.0, $REMEMBERED, still));
+  best = max(best, 0.02);
+  color = vec4(max(joined(mix(kept, fresh, best / (known + best))), vec3(0.0)), min(known + best, $REMEMBERED) / $REMEMBERED);
+}
+"
+}
+
+const SMALLER_FRAGMENT: str = "#version 300 es
 precision highp float;
 in vec2 vPlace;
 uniform highp sampler2D uFrom;
 uniform vec2 uGrid;
-uniform float uFloor;
+uniform float uIsFirst;
+out vec4 color;
+vec3 lightAt(vec2 at) {
+  vec3 seen = texture(uFrom, at).rgb;
+  return uIsFirst > 0.0 ? min(seen / max(1.0 - max(seen.r, max(seen.g, seen.b)), 0.02), vec3(24.0)) : seen;
+}
+void main() {
+  vec2 at = vPlace * 0.5 + 0.5;
+  vec3 sum = lightAt(at) * 4.0;
+  for (int i = 0; i < 4; i++) sum += lightAt(at + uGrid * (vec2(i & 1, i >> 1) * 2.0 - 1.0));
+  color = vec4(sum / 8.0, 1.0);
+}
+"
+
+const WIDER_FRAGMENT: str = "#version 300 es
+precision highp float;
+in vec2 vPlace;
+uniform highp sampler2D uFrom;
+uniform vec2 uGrid;
 out vec4 color;
 void main() {
   vec2 at = vPlace * 0.5 + 0.5;
   vec3 sum = vec3(0.0);
-  float weight = 0.0;
-  for (int i = -3; i <= 3; i++) {
-    float share = exp(-float(i * i) / 3.5);
-    vec3 seen = min(texture(uFrom, at + uGrid * float(i)).rgb, vec3(24.0));
-    float bright = max(seen.r, max(seen.g, seen.b));
-    sum += seen * smoothstep(uFloor, uFloor * 2.0 + 0.0001, bright + 0.0001) * share;
-    weight += share;
-  }
-  color = vec4(sum / weight, 1.0);
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) sum += texture(uFrom, at + uGrid * vec2(x, y)).rgb * float((2 - abs(x)) * (2 - abs(y)));
+  color = vec4(sum / 16.0, 1.0);
 }
 "
 
@@ -80,35 +216,48 @@ fn develop_fragment() -> str {
 precision highp float;
 in vec2 vPlace;
 uniform highp sampler2D uSeen;
-uniform highp sampler2D uCrevices;
 uniform highp sampler2D uGleam;
 uniform vec2 uGrid;
-uniform float uExposure;
-uniform float uTime;
+uniform float uTick;
 out vec4 color;
-float crevice(vec2 at) {
-  vec2 middle = texture(uCrevices, at).rg;
-  float sum = 0.0;
-  float weight = 0.0;
-  for (int x = -2; x <= 1; x++) for (int y = -2; y <= 1; y++) {
-    vec2 near = texture(uCrevices, at + (vec2(x, y) + 0.5) * uGrid * 2.0).rg;
-    float share = 1.0 / (0.02 + abs(near.g - middle.g));
-    sum += near.r * share;
-    weight += share;
-  }
-  return sum / weight;
-}
 $FILMED
 void main() {
   vec2 at = vPlace * 0.5 + 0.5;
-  vec4 seen = texture(uSeen, at);
-  float open = crevice(at);
-  vec3 dusky = mix(vec3(0.1, 0.05, 0.16), vec3(1.0), open);
-  vec3 light = seen.rgb * mix(vec3(1.0), dusky, seen.a) + texture(uGleam, at).rgb * 0.16;
-  light *= uExposure * (1.0 - 0.2 * pow(length(vPlace * vec2(0.75, 0.85)), 3.0));
+  vec3 seen = texture(uSeen, at).rgb;
+  vec3 a = texture(uSeen, at + vec2(uGrid.x, 0.0)).rgb, b = texture(uSeen, at - vec2(uGrid.x, 0.0)).rgb, c = texture(uSeen, at + vec2(0.0, uGrid.y)).rgb, d = texture(uSeen, at - vec2(0.0, uGrid.y)).rgb;
+  vec3 low = min(seen, min(min(a, b), min(c, d))), high = max(seen, max(max(a, b), max(c, d)));
+  seen = clamp(seen + (seen - (a + b + c + d) * 0.25) * 0.55, low, high);
+  vec3 light = seen / max(1.0 - max(seen.r, max(seen.g, seen.b)), 0.004);
+  vec3 gleam = texture(uGleam, at).rgb / $GLEAMS.0;
+  light = mix(light, gleam, 0.05) + max(gleam - 0.6, 0.0) * 0.1;
+  light *= 1.0 - 0.2 * pow(length(vPlace * vec2(0.75, 0.85)), 3.0);
   vec3 tone = filmed(light);
-  float grit = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uTime * 60.0, vec2(0.06711056, 0.00583715)))) - 0.5;
+  float grit = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uTick * 5.588238, vec2(0.06711056, 0.00583715)))) - 0.5;
   color = vec4(tone + grit / 255.0, 1.0);
 }
 "
+}
+
+/// Where the lens looks from on this turn, in shares of one point of the picture.
+fn nudged(turn: u64) -> (f64, f64) {
+    let places: [f64; 2] = [0.0; 2]
+    for (axis, base) in [(0u64, 2u64), (1u64, 3u64)] {
+        let (left, share) = (turn % TURNS + 1, 1.0f64)
+        while left > 0 {
+            share /= base.to_f64()
+            places[axis] += share * (left % base).to_f64()
+            left /= base
+        }
+    }
+    (places[0] - 0.5, places[1] - 0.5)
+}
+
+test "the lens moves around the middle of a point and never leaves it" {
+    let sum = (0.0f64, 0.0f64)
+    for turn in 0..TURNS {
+        let (x, y) = nudged(turn)
+        assert x.abs() <= 0.5 && y.abs() <= 0.5
+        sum = (sum.0 + x, sum.1 + y)
+    }
+    assert sum.0.abs() < 1.0 && sum.1.abs() < 1.0
 }

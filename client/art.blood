@@ -10,14 +10,15 @@ const FACES: u64 = 16
 const FACES_ACROSS: u64 = 4
 const FACE_SIZE: u32 = 192
 
-struct Film { seen: u32, crevices: u32, gleam: u32, gleam_turned: u32, width: f64, height: f64 }
+/// `seen` is drawn anew every time, `pasts` are the whole picture that gathers out of it, now one and now the other.
+struct Film { seen: u32, air: u32, pasts: [u32; 2], gleams: Vec<u32>, width: f64, height: f64, full: (f64, f64), before: Option<Vec<f32>> }
 
 struct Shot { sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>, low: Vec<f32>, seconds: f64, hour: f64, watched: Option<Point>, is_inside: bool, is_alone: bool, flash: f64 }
 
 struct Art {
-    things: u32, folk: u32, thing_shade: u32, folk_shade: u32, podium: u32, gathers: u32, gleams: u32, develops: u32, opening: u32,
+    things: u32, folk: u32, thing_shade: u32, folk_shade: u32, podium: u32, airs: u32, settles: u32, shrinks: u32, widens: u32, develops: u32, opening: u32,
     no_shade: u32, shade: u32, moving_shade: u32, above: u32, canopy: u32, open: u32, table: u32, patterns: u32, faces: u32,
-    film: Option<Film>, shaded: Option<u64>, is_above_known: bool,
+    film: Option<Film>, shaded: Option<u64>, is_above_known: bool, turn: u64,
 }
 
 fn numbers(name: str, values: Vec<f32>, size: u32) needs { stage.Stage } { stage.Stage.numbers(name, values, size) }
@@ -31,24 +32,43 @@ fn Art.new() -> Art needs { stage.Stage } {
     Art {
         things: stage.Stage.program(thing_vertex(), thing_fragment()), folk: stage.Stage.program(person_vertex(), person_fragment()),
         thing_shade: stage.Stage.program(thing_vertex(), SHADE_ONLY), folk_shade: stage.Stage.program(person_vertex(), SHADE_ONLY),
-        podium: stage.Stage.program(FLAT_VERTEX, PODIUM_FRAGMENT), gathers: stage.Stage.program(FLAT_VERTEX, GATHER_FRAGMENT), gleams: stage.Stage.program(FLAT_VERTEX, GLEAM_FRAGMENT),
+        podium: stage.Stage.program(FLAT_VERTEX, PODIUM_FRAGMENT), airs: stage.Stage.program(FLAT_VERTEX, AIR_FRAGMENT), settles: stage.Stage.program(FLAT_VERTEX, settle_fragment()),
+        shrinks: stage.Stage.program(FLAT_VERTEX, SMALLER_FRAGMENT), widens: stage.Stage.program(FLAT_VERTEX, WIDER_FRAGMENT),
         develops: stage.Stage.program(FLAT_VERTEX, develop_fragment()),
         opening: stage.Stage.program(FLAT_VERTEX, OPEN_FRAGMENT), no_shade, shade: stage.Stage.shade(SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE),
         above: stage.Stage.shade(ABOVE_SIZE), canopy: stage.Stage.shade(ABOVE_SIZE), open: stage.Stage.sheet(ABOVE_SIZE, ABOVE_SIZE), table: stage.Stage.table(),
         patterns: stage.Stage.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
-        faces: stage.Stage.sheet(side, side), film: .None, shaded: .None, is_above_known: false,
+        faces: stage.Stage.sheet(side, side), film: .None, shaded: .None, is_above_known: false, turn: 0,
     }
 }
 
-fn Art.fits(mut art: Art, width: f64, height: f64) needs { stage.Stage } {
-    if art.film is .Some(old) {
-        for target in [old.seen, old.crevices, old.gleam, old.gleam_turned] { stage.Stage.burns(target) }
-    }
+/// Makes room for pictures of this size, whose every frame is drawn at a share of it.
+fn Art.fits(mut art: Art, width: f64, height: f64, share: f64) needs { stage.Stage } {
     let (wide, tall) = (width.to_u32(), height.to_u32())
+    let (less_wide, less_tall) = ((width * share).to_u32() / 2 * 2, (height * share).to_u32() / 2 * 2)
+    let (seen, air) = (stage.Stage.film(less_wide, less_tall), stage.Stage.sheet(less_wide / 2, less_tall / 2))
+    let (inner, full) = ((less_wide.to_f64(), less_tall.to_f64()), (wide.to_f64(), tall.to_f64()))
+    if art.film.take() is .Some(old) {
+        for target in [old.seen, old.air] { stage.Stage.burns(target) }
+        if old.full == full {
+            art.film = .Some(Film { seen, air, width: inner.0, height: inner.1, ..old })
+            return
+        }
+        for target in old.pasts { stage.Stage.burns(target) }
+        for target in old.gleams { stage.Stage.burns(target) }
+    }
     art.film = .Some(Film {
-        seen: stage.Stage.film(wide, tall), crevices: stage.Stage.sheet(wide / 2, tall / 2),
-        gleam: stage.Stage.sheet(wide / 4, tall / 4), gleam_turned: stage.Stage.sheet(wide / 4, tall / 4), width, height,
+        seen, air, pasts: [stage.Stage.sheet(wide, tall), stage.Stage.sheet(wide, tall)], gleams: [stage.Stage.sheet(std.num.max(wide >> (2 + k), 1), std.num.max(tall >> (2 + k), 1)) for k in 0..GLEAMS.to_u32()],
+        width: inner.0, height: inner.1, full, before: .None,
     })
+}
+
+/// Moves the lens by less than a point, every time to another place.
+fn Art.nudges(mut art: Art, film: Film, mut shot: Shot) {
+    art.turn += 1
+    let (x, y) = nudged(art.turn)
+    shot.lens.nudge = (x * 2.0 / film.width, y * 2.0 / film.height)
+    shot.view = shot.lens.matrix()
 }
 
 fn Mesh.draws(mesh: Mesh) needs { stage.Stage } { stage.Stage.draws(mesh.id, 0, mesh.corners, 1, .Solid) }
@@ -119,8 +139,9 @@ fn Art.draws_folk(art: Art, folk: Folk, scene: Scene, shot: Shot, inside: Option
     }
 }
 
-fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<Workroom>, shot: Shot, moment: u64, marks: Marks) needs { stage.Stage } {
+fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<Workroom>, mut shot: Shot, moment: u64, marks: Marks) needs { stage.Stage } {
     let film = art.film ?? return
+    art.nudges(film, mut shot)
     let seen: Vec<Seen> = []
     if made.take() is .Some(room) {
         seen = room.sees(mut folk, shot, film.height)
@@ -169,43 +190,86 @@ fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<W
     scene.heavens.draws(shot, scene.sheet)
     stage.Stage.begins("panes")
     scene.street.glazes(art, scene, shot)
-    stage.Stage.begins("resolve")
-    stage.Stage.develops(film.seen)
-    art.finishes(film, scene, shot)
+    art.finishes(scene, shot)
     stage.Stage.begins("paper")
 }
 
-fn Art.finishes(art: Art, film: Film, scene: Scene, shot: Shot) needs { stage.Stage } {
+/// Which way every point of the picture looks.
+fn Lens.aims(lens: Lens) needs { stage.Stage } {
+    numbers("uLensShape", [lens.wide.to_f32(), lens.tall.to_f32(), NEAR.to_f32(), FAR.to_f32()], 4)
+    numbers("uEye", lens.eye.floats(), 3)
+    numbers("uAhead", lens.ahead.floats(), 3)
+    numbers("uRight", lens.right.times(lens.wide).floats(), 3)
+    numbers("uUp", lens.up.times(lens.tall).floats(), 3)
+}
+
+fn Art.finishes(mut art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
+    let film = art.film ?? return
+    let tick: Vec<f32> = [(art.turn % 64).to_f32()]
     let grid = pair(1.0 / film.width, 1.0 / film.height)
-    stage.Stage.begins("crevices")
-    stage.Stage.opens(film.crevices, 1.0, 1.0, 1.0)
-    stage.Stage.uses(art.gathers)
+    stage.Stage.begins("air")
+    stage.Stage.opens(film.air, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.airs)
     stage.Stage.sees("uDeep", film.seen + 2, 0)
-    numbers("uLensShape", [shot.lens.wide.to_f32(), shot.lens.tall.to_f32(), NEAR.to_f32(), FAR.to_f32()], 4)
+    stage.Stage.sees("uShade", if shot.is_alone { art.no_shade } else { art.shade }, 1)
+    shot.lens.aims()
     numbers("uGrid", grid, 2)
+    numbers("uSunView", shot.sun_view, 16)
+    numbers("uSun", shot.sky.sun.floats(), 3)
+    numbers("uSunTone", shot.sky.sun_tone.floats(), 3)
+    numbers("uDust", pair(if shot.is_alone { 0.0 } else { shot.sky.dust }, 0.12), 2)
+    numbers("uNight", [if shot.is_alone { 0.0f32 } else { shot.sky.night.to_f32() }], 1)
+    numbers("uLamps", scene.lamps, 4)
+    numbers("uTick", tick, 1)
+    scene.sheet.draws()
+
+    stage.Stage.begins("settle")
+    let (past, settled) = (film.pasts[art.turn % 2], film.pasts[(art.turn + 1) % 2])
+    stage.Stage.opens(settled, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.settles)
+    stage.Stage.sees("uSeen", film.seen + 1, 0)
+    stage.Stage.sees("uDeep", film.seen + 2, 1)
+    stage.Stage.sees("uAir", film.air, 2)
+    stage.Stage.sees("uPast", past, 3)
+    shot.lens.aims()
+    numbers("uInner", pair(film.width, film.height), 2)
+    numbers("uOuter", pair(film.full.0, film.full.1), 2)
+    numbers("uNudge", pair(shot.lens.nudge.0 * film.width / 2.0, shot.lens.nudge.1 * film.height / 2.0), 2)
+    numbers("uExposure", [shot.sky.exposure.to_f32()], 1)
+    numbers("uHasPast", [if film.before.is_some() { 1.0 } else { 0.0 }], 1)
+    let still = Lens { nudge: (0.0, 0.0), ..shot.lens }.matrix()
+    numbers("uBefore", film.before ?? still, 16)
     scene.sheet.draws()
 
     stage.Stage.begins("gleam")
-    let passes: [(u32, u32, f64, f64, f64); 2] = [(film.seen + 1, film.gleam_turned, 12.0 / film.width, 0.0, 1.1), (film.gleam_turned, film.gleam, 0.0, 12.0 / film.height, 0.0)]
-    for pass in passes {
-        stage.Stage.opens(pass.1, 0.0, 0.0, 0.0)
-        stage.Stage.uses(art.gleams)
-        stage.Stage.sees("uFrom", pass.0, 0)
-        numbers("uGrid", pair(pass.2, pass.3), 2)
-        numbers("uFloor", [pass.4.to_f32()], 1)
+    stage.Stage.uses(art.shrinks)
+    for k in 0..GLEAMS {
+        stage.Stage.opens(film.gleams[k], 0.0, 0.0, 0.0)
+        stage.Stage.sees("uFrom", if k == 0 { settled } else { film.gleams[k - 1] }, 0)
+        let step = if k == 0 { 1.0 } else { 2.0f64.pow(k.to_f64() + 1.0) }
+        numbers("uGrid", pair(step / film.full.0, step / film.full.1), 2)
+        numbers("uIsFirst", [if k == 0 { 1.0 } else { 0.0 }], 1)
         scene.sheet.draws()
+    }
+    stage.Stage.uses(art.widens)
+    for k in 1..GLEAMS {
+        let from = GLEAMS - k
+        let (wide, tall) = (film.full.0.to_u32() >> (from + 1).to_u32(), film.full.1.to_u32() >> (from + 1).to_u32())
+        stage.Stage.patches(film.gleams[from - 1], 0, 0, wide, tall)
+        stage.Stage.sees("uFrom", film.gleams[from], 0)
+        numbers("uGrid", pair(0.5 / wide.to_f64(), 0.5 / tall.to_f64()), 2)
+        stage.Stage.draws(scene.sheet.id, 0, scene.sheet.corners, 1, .Add)
     }
 
     stage.Stage.begins("print")
     stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
     stage.Stage.uses(art.develops)
-    stage.Stage.sees("uSeen", film.seen + 1, 0)
-    stage.Stage.sees("uCrevices", film.crevices, 1)
-    stage.Stage.sees("uGleam", film.gleam, 2)
-    numbers("uGrid", grid, 2)
-    numbers("uExposure", [shot.sky.exposure.to_f32()], 1)
-    numbers("uTime", [(shot.seconds % 7.0).to_f32()], 1)
+    stage.Stage.sees("uSeen", settled, 0)
+    stage.Stage.sees("uGleam", film.gleams[0], 1)
+    numbers("uGrid", pair(1.0 / film.full.0, 1.0 / film.full.1), 2)
+    numbers("uTick", tick, 1)
     scene.sheet.draws()
+    art.film = .Some(Film { before: .Some(still), ..film })
 }
 
 fn Art.lights(art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
@@ -234,6 +298,7 @@ fn Art.lights_all(art: Art, scene: Scene, shot: Shot, places: [u32; 5]) needs { 
     numbers("uHaze", sky.haze.floats(), 3)
     numbers("uNight", [sky.night.to_f32()], 1)
     numbers("uFlash", [shot.flash.to_f32()], 1)
+    numbers("uTick", [(art.turn % 64).to_f32()], 1)
     numbers("uLamps", scene.lamps, 4)
     numbers("uRooms", scene.rooms, 4)
     stage.Stage.sees("uShade", if shot.is_alone { art.no_shade } else { art.shade }, places[0])
