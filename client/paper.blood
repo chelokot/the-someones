@@ -16,9 +16,9 @@ const PAPER: f64 = 0.0
 const LETTER: f64 = 1.0
 const PETAL: f64 = 3.0
 const ARROW: f64 = 4.0
-const ROPE: f64 = 5.0
 const PICTURE: f64 = 6.0
-const KNOTS: u64 = 26
+/// How much of its lean a piece of paper keeps.
+const LEAN: f64 = 0.25
 const INK_FAINT: u32 = 0x75668a
 
 @derive(Copy) struct Shape { x: f64, y: f64, half_x: f64, half_y: f64, round: f64 = 0.0, kind: f64 = PAPER, turn: f64 = 0.0, color: u32 = WHITE, ink: f64 = 1.0, soft: f64 = 0.0, seed: f64 = 0.0, bold: f64 = 0.0, u: f64 = 0.0, v: f64 = 0.0, span: f64 = 0.0 }
@@ -70,9 +70,9 @@ fn Paper.puts(mut paper: Paper, shape: Shape) {
 }
 
 fn Paper.cuts(mut paper: Paper, shape: Shape) {
-    let deep = paper.rem * 0.22
-    paper.puts(Shape { y: shape.y + deep, color: 0x140a24, ink: 0.34 * shape.ink, soft: paper.rem * 0.55, ..shape })
-    paper.puts(shape)
+    let turn = shape.turn * LEAN
+    paper.puts(Shape { y: shape.y + paper.rem * 0.16, color: 0x140a24, ink: 0.3 * shape.ink, soft: paper.rem * 0.5, turn, ..shape })
+    paper.puts(Shape { turn, ..shape })
 }
 
 fn Paper.writes(mut paper: Paper, words: str, x: f64, y: f64, size: f64, color: u32) { paper.inks(words, x, y, size, color, 0.0) }
@@ -88,22 +88,13 @@ fn Paper.writes_amid(mut paper: Paper, words: str, x: f64, y: f64, size: f64, co
     paper.writes(words, x - paper.font.width(words) * size / 2.0, y, size, color)
 }
 
-fn hung(from: (f64, f64), to: (f64, f64), sag: f64, share: f64) -> (f64, f64) {
-    (mix(from.0, to.0, share), mix(from.1, to.1, share) + 4.0 * sag * share * (1.0 - share))
-}
+fn Paper.note_width(paper: Paper, words: str) -> f64 { (paper.font.width(words) * 1.06 + 1.4) * paper.rem }
 
-fn Paper.hangs(mut paper: Paper, from: (f64, f64), to: (f64, f64), sag: f64, color: u32) {
-    for layer in 0..2u64 {
-        let run = 0.0
-        for i in 0..KNOTS {
-            let (a, b) = (hung(from, to, sag, i.to_f64() / KNOTS.to_f64()), hung(from, to, sag, (i + 1).to_f64() / KNOTS.to_f64()))
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1)
-            let long = dx.hypot(dy)
-            let piece = Shape { x: (a.0 + b.0) / 2.0, y: (a.1 + b.1) / 2.0, half_x: long / 2.0 + paper.rem * 0.1, half_y: paper.rem * 0.16, round: paper.rem * 0.16, kind: ROPE, turn: dy.atan2(dx), color, seed: run }
-            if layer == 0 { paper.puts(Shape { y: piece.y + paper.rem * 0.3, color: 0x140a24, ink: 0.3, soft: paper.rem * 0.35, ..piece }) } else { paper.puts(piece) }
-            run += long
-        }
-    }
+fn Paper.notes(mut paper: Paper, words: str, x: f64, y: f64, tone: u32) {
+    let rem = paper.rem
+    let half = paper.note_width(words) / 2.0
+    paper.cuts(Shape { x, y, half_x: half, half_y: rem * 0.95, round: rem * 0.35, color: tone, seed: words.len().to_f64() * 1.3 + x * 0.01, turn: (words.len().to_f64() * 1.9).sin() * 0.03 })
+    paper.writes_amid(words, x, y + rem * 0.36, rem * 1.06, PLUM)
 }
 
 fn Paper.shouts(mut paper: Paper, words: str, x: f64, y: f64, size: f64, color: u32) {
@@ -235,9 +226,8 @@ float edgeOf(vec2 at) {
   }
   vec2 far = abs(at) - vShape.xy + vShape.z;
   float edge = length(max(far, 0.0)) + min(max(far.x, far.y), 0.0) - vShape.z;
-  if (vShape.w == 5.0) return edge;
   float cut = cloud(at / (rem * 1.5) + vExtra.y) - 0.5 + (cloud(at / (rem * 0.45) + vExtra.y * 1.7) - 0.5) * 0.35;
-  return edge + cut * rem * 0.17;
+  return edge + cut * rem * 0.06;
 }
 void main() {
   if (vShape.w == 1.0) {
@@ -256,12 +246,6 @@ void main() {
   float inside = clamp(0.5 - edge / blur, 0.0, 1.0);
   if (vShape.w == 6.0) {
     color = vec4(texture(uPictures, vPrint).rgb * smoothstep(0.5, -vShape.x * 0.1, edge), vTone.a * inside);
-    return;
-  }
-  if (vShape.w == 5.0) {
-    float across = vAt.y / vShape.y;
-    float twist = 0.5 + 0.5 * sin((vAt.x + vExtra.y + vAt.y * 1.6) / vExtra.w * 13.0);
-    color = vec4(vTone.rgb * (0.7 + 0.42 * twist - 0.22 * across * abs(across)), vTone.a * inside);
     return;
   }
   vec2 slope = vec2(dFdx(edge), -dFdy(edge)) / blur;

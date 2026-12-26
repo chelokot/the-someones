@@ -3,6 +3,10 @@ namespace client
 const SHADE_SIZE: u32 = 4096
 const FOLK_SHADE_SIZE: u32 = 2048
 const ABOVE_SIZE: u32 = 256
+const LAMP_TILE: u32 = 512
+const LAMPS_ACROSS: u32 = 5
+const LAMP_WIDE: f64 = 3.0
+const BULB: f64 = 0.35
 const SHADE_REACH: f64 = 37.0
 const SHADE_DEEP: f64 = 70.0
 const SUN_WAITS: u64 = 4 * town.MINUTE
@@ -17,7 +21,7 @@ struct Shot { sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>, low: Vec
 
 struct Art {
     things: u32, folk: u32, thing_shade: u32, folk_shade: u32, podium: u32, airs: u32, settles: u32, shrinks: u32, widens: u32, develops: u32, opening: u32,
-    no_shade: u32, shade: u32, moving_shade: u32, above: u32, canopy: u32, open: u32, table: u32, patterns: u32, faces: u32,
+    no_shade: u32, shade: u32, moving_shade: u32, lamp_shade: u32, moving_lamp_shade: u32, above: u32, canopy: u32, open: u32, table: u32, patterns: u32, faces: u32,
     film: Option<Film>, shaded: Option<u64>, is_above_known: bool, turn: u64,
 }
 
@@ -32,10 +36,11 @@ fn Art.new() -> Art needs { stage.Stage } {
     Art {
         things: stage.Stage.program(thing_vertex(), thing_fragment()), folk: stage.Stage.program(person_vertex(), person_fragment()),
         thing_shade: stage.Stage.program(thing_vertex(), SHADE_ONLY), folk_shade: stage.Stage.program(person_vertex(), SHADE_ONLY),
-        podium: stage.Stage.program(FLAT_VERTEX, PODIUM_FRAGMENT), airs: stage.Stage.program(FLAT_VERTEX, AIR_FRAGMENT), settles: stage.Stage.program(FLAT_VERTEX, settle_fragment()),
+        podium: stage.Stage.program(FLAT_VERTEX, podium_fragment()), airs: stage.Stage.program(FLAT_VERTEX, AIR_FRAGMENT), settles: stage.Stage.program(FLAT_VERTEX, settle_fragment()),
         shrinks: stage.Stage.program(FLAT_VERTEX, SMALLER_FRAGMENT), widens: stage.Stage.program(FLAT_VERTEX, WIDER_FRAGMENT),
         develops: stage.Stage.program(FLAT_VERTEX, develop_fragment()),
         opening: stage.Stage.program(FLAT_VERTEX, OPEN_FRAGMENT), no_shade, shade: stage.Stage.shade(SHADE_SIZE), moving_shade: stage.Stage.shade(FOLK_SHADE_SIZE),
+        lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS), moving_lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS),
         above: stage.Stage.shade(ABOVE_SIZE), canopy: stage.Stage.shade(ABOVE_SIZE), open: stage.Stage.sheet(ABOVE_SIZE, ABOVE_SIZE), table: stage.Stage.table(),
         patterns: stage.Stage.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
         faces: stage.Stage.sheet(side, side), film: .None, shaded: .None, is_above_known: false, turn: 0,
@@ -94,6 +99,11 @@ fn Shot.new(camera: Camera, watched: Option<Point>, moment: u64, seconds: f64) -
 
 fn Art.casts(art: Art, scene: Scene, target: u32, view: Vec<f32>, has_blocks: bool) needs { stage.Stage } {
     stage.Stage.opens(target, 0.0, 0.0, 0.0)
+    art.throws(scene, view)
+    scene.street.casts(has_blocks)
+}
+
+fn Art.throws(art: Art, scene: Scene, view: Vec<f32>) needs { stage.Stage } {
     stage.Stage.uses(art.thing_shade)
     numbers("uView", view, 16)
     numbers("uSunView", view, 16)
@@ -101,7 +111,13 @@ fn Art.casts(art: Art, scene: Scene, target: u32, view: Vec<f32>, has_blocks: bo
     numbers("uTime", [0.0], 1)
     places(point(0.0, 0.0, 0.0), UNIT)
     scene.near.casts()
-    scene.street.casts(has_blocks)
+}
+
+/// The square of the shade of lamps that belongs to one of them, and what is seen from there straight down.
+fn Scene.under(scene: Scene, lamp: u64, target: u32) -> Vec<f32> needs { stage.Stage } {
+    let (across, n) = (LAMPS_ACROSS.to_u64(), lamp * 4)
+    stage.Stage.tiles(target, (lamp % across).to_u32() * LAMP_TILE, (lamp / across).to_u32() * LAMP_TILE, LAMP_TILE, LAMP_TILE)
+    Lens.new(point(scene.lamps[n].to_f64(), scene.lamps[n + 1].to_f64() - BULB, scene.lamps[n + 2].to_f64()), 0.0, PI / 2.0, LAMP_WIDE, LAMP_WIDE).matrix()
 }
 
 fn Art.looks_up(mut art: Art, scene: Scene) needs { stage.Stage } {
@@ -113,18 +129,35 @@ fn Art.looks_up(mut art: Art, scene: Scene) needs { stage.Stage } {
     stage.Stage.uses(art.opening)
     stage.Stage.sees("uAbove", art.canopy, 0)
     scene.sheet.draws()
+    stage.Stage.opens(art.lamp_shade, 0.0, 0.0, 0.0)
+    for lamp in 0..LAMPS { if scene.lamps[lamp * 4 + 3] > 0.0 { art.throws(scene, scene.under(lamp, art.lamp_shade)) } }
 }
 
 /// Opens the shade that moves and puts everybody's clothes in it.
 fn Art.casts_folk(art: Art, folk: Folk, sun_view: Vec<f32>) needs { stage.Stage } {
     stage.Stage.opens(art.moving_shade, 0.0, 0.0, 0.0)
     stage.Stage.uses(art.folk_shade)
+    stage.Stage.sees("uBones", art.table, 1)
     numbers("uView", sun_view, 16)
     numbers("uSunView", sun_view, 16)
-    stage.Stage.sees("uBones", art.table, 1)
     for i in 0..folk.bodies.len() {
         stage.Stage.whole("uPerson", i.to_u32())
         folk.bodies[i].draws(true)
+    }
+}
+
+/// Everybody who stands near a lamp is in its way.
+fn Art.casts_under_lamps(art: Art, folk: Folk, scene: Scene) needs { stage.Stage } {
+    stage.Stage.opens(art.moving_lamp_shade, 0.0, 0.0, 0.0)
+    for lamp in 0..LAMPS {
+        let (x, z) = (scene.lamps[lamp * 4].to_f64(), scene.lamps[lamp * 4 + 2].to_f64())
+        let near = [i for i in 0..folk.bodies.len() if (folk.bodies[i].at.x - x).hypot(folk.bodies[i].at.z - z) < LAMP_REACH]
+        if near.is_empty() || scene.lamps[lamp * 4 + 3] <= 0.0 { continue }
+        numbers("uView", scene.under(lamp, art.moving_lamp_shade), 16)
+        for i in near {
+            stage.Stage.whole("uPerson", i.to_u32())
+            folk.bodies[i].draws(true)
+        }
     }
 }
 
@@ -156,6 +189,7 @@ fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<W
     }
     stage.Stage.begins("folk shadows")
     art.casts_folk(folk, shot.sun_view)
+    if shot.sky.night > 0.0 { art.casts_under_lamps(folk, scene) }
     stage.Stage.begins("head shadows")
     if made.take() is .Some(room) {
         room.casts(mut folk, seen)
@@ -279,6 +313,8 @@ fn Art.lights(art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
     numbers("uEye", shot.lens.eye.floats(), 3)
     numbers("uSun", shot.sky.sun.floats(), 3)
     art.lights_all(scene, shot, [0, 3, 4, 5, 7])
+    stage.Stage.sees("uLampShade", art.lamp_shade, 8)
+    stage.Stage.sees("uFolkLampShade", art.moving_lamp_shade, 9)
 }
 
 /// The light of the yard for the shaders of heads, which use the first pictures for themselves.
