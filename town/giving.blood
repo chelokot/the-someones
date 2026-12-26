@@ -2,35 +2,19 @@ namespace town
 
 fn World.gave_recently(w: World, who: Who, hours: u64) -> bool {
     let i = w.deeds.len()
-    while i > 0 {
-        i -= 1
-        if w.deeds[i].at + hours * HOUR < w.now { return false }
-        if w.deeds[i].who == .Some(who) && w.deeds[i].verb is .Gave | .Lent { return true }
-    }
+    while i > 0 { i -= 1; if w.deeds[i].at + hours * HOUR < w.now { return false }; if w.deeds[i].who == .Some(who) && w.deeds[i].verb is .Gave | .Lent { return true } }
     false
 }
 
-fn World.wants_repay(w: World, who: Who, friend: Who) -> bool {
-    for d in w.souls[who.n].desires { if d.want == (Want.Repay { who: friend }) { return true } }
-    false
-}
+fn World.wants_repay(w: World, who: Who, friend: Who) -> bool { w.souls[who.n].desires.any({ d => d.want == (Want.Repay { who: friend }) }) }
 
 priv fn World.lacks_ingredient(w: World, other: Who, kind: Kind) -> bool {
-    for craft in w.souls[other.n].crafts {
-        for input in w.recipes[craft.recipe].inputs {
-            if input.0 != kind { continue }
-            if w.stock_for(other, w.souls[other.n].home, kind) == 0 { return true }
-            for vow in w.promises { if vow.live && vow.from == other && vow.duty is .Work { spot, .. } && w.stock(spot, kind) == 0 { return true } }
-            return false
-        }
-    }
-    false
+    w.souls[other.n].crafts.any({ c => w.recipes[c.recipe].inputs.any({ inp => inp.0 == kind }) }) && w.stock_for(other, w.souls[other.n].home, kind) == 0
 }
 
 fn World.gift_job(w: World, who: Who, to: Option<Who>, want_lend: Option<bool>, gave_day: bool) -> Option<(Act, i64)> {
     let (forced, home, joy) = (to.is_some(), w.souls[who.n].home, w.mood(who, .Joy, .None))
-    if !forced && gave_day { return .None }
-    if to is .Some(other) && (!w.is_person(other) || other == who) { return .None }
+    if !forced && gave_day || to is .Some(o) && (!w.is_person(o) || o == who) { return .None }
     let (seen, best): (Vec<Kind>, Option<(Act, i64)>) = ([], .None)
     for i in 0..w.things.len() {
         let (t, item) = (w.things[i], Item { n: i })
@@ -46,7 +30,7 @@ fn World.gift_job(w: World, who: Who, to: Option<Who>, want_lend: Option<bool>, 
         if seen.contains(t.kind) || t.because is .Some(f) && w.deeds[f.n].verb == .Gave && w.deeds[f.n].to == .Some(who) { continue }
         seen.push(t.kind)
         let feeds = w.sorts[t.kind.n].feeds
-        let spare_kept = kept && w.kept_count(who, t.kind, true) >= 2
+        let spare_kept = kept && w.kept_of(who, t.kind).1 >= 2
         let can_lend = kept && !spare_kept && w.has(.Promise) && w.sorts[t.kind.n].portable() && w.lack(who, .Warmth) < 350
         let spare_crop = !kept && t.because is .Some(f) && w.deeds[f.n].verb == .Harvested && w.stock_for(who, home, t.kind) >= 2 && w.sorts[t.kind.n].lasts.is_some()
         if !spare_kept && !can_lend && !spare_crop { continue }
@@ -57,12 +41,10 @@ fn World.gift_job(w: World, who: Who, to: Option<Who>, want_lend: Option<bool>, 
             if same_fam && !w.sorts[t.kind.n].portable() { continue }
             let (repays, warmth, need) = (w.wants_repay(who, other), w.bond(who, other).warmth, w.relief(other, t.kind))
             if warmth < 90 && !repays { continue }
-            if spare_kept && w.kept_count(other, t.kind, true) == 0 {
+            if spare_kept && w.kept_of(other, t.kind).1 == 0 {
                 pick(mut best, .GiveThing { item, to: other, lend: false }, 155 + warmth / 4 + need / 2 + joy / 4 + (if repays { 140 } else { 0 }) + mix(w.now, oi, i, 35))
-            } else if can_lend && !same_fam && warmth > 100 && need > 70 && w.kept_count(other, t.kind, true) == 0 {
-                if w.lack(other, .Warmth) > 220 && feeds[Need.Warmth.slot()] > 0 || w.lack(other, .Delight) > 300 && feeds[Need.Delight.slot()] > 0 {
-                    pick(mut best, .GiveThing { item, to: other, lend: true }, 170 + warmth / 4 + need / 2 + joy / 4 + mix(w.now, oi, i, 35))
-                }
+            } else if can_lend && !same_fam && warmth > 100 && need > 70 && (w.lack(other, .Warmth) > 220 && feeds[Need.Warmth.slot()] > 0 || w.lack(other, .Delight) > 300 && feeds[Need.Delight.slot()] > 0) && w.kept_of(other, t.kind).1 == 0 {
+                pick(mut best, .GiveThing { item, to: other, lend: true }, 170 + warmth / 4 + need / 2 + joy / 4 + mix(w.now, oi, i, 35))
             } else if spare_crop && w.lacks_ingredient(other, t.kind) {
                 pick(mut best, .GiveThing { item, to: other, lend: false }, 165 + warmth / 4 + joy / 5 + mix(w.now, oi, i, 35))
             }
@@ -89,27 +71,18 @@ fn World.return_job(w: World, who: Who, to: Option<Who>) -> Option<(Act, i64)> {
 pub fn World.gives_thing(mut w: World, who: Who, item: Item, to: Who, lend: bool) {
     if !w.is_there(item) || !w.is_person(to) || w.things[item.n].owner != who { return }
     let t = w.things[item.n]
-    let kept = w.sorts[t.kind.n].form is .Kept { .. }
-    let is_lend = lend && w.has(.Promise) && kept
+    let (kept, is_lend) = (w.sorts[t.kind.n].form is .Kept { .. }, lend && w.has(.Promise) && w.sorts[t.kind.n].form is .Kept { .. })
     let causes: Vec<Because> = []
     for d in w.souls[who.n].desires { if d.want == (Want.Repay { who: to }) { because(mut causes, .Some(d.because), .Desire) } }
-    because(mut causes, t.because, if t.maker.is_some() { .Transformation } else { .Growth })
-    because(mut causes, w.bond(who, to).because, .Relationship)
-    for need in [Need.Food, .Health, .Warmth] {
-        if w.sorts[t.kind.n].feeds[need.slot()] > 0 { because(mut causes, w.souls[to.n].body_because[need.slot()], .Body) }
-    }
+    because(mut causes, t.because, if t.maker.is_some() { .Transformation } else { .Growth }); because(mut causes, w.bond(who, to).because, .Relationship)
+    for need in [Need.Food, .Health, .Warmth] { if w.sorts[t.kind.n].feeds[need.slot()] > 0 { because(mut causes, w.souls[to.n].body_because[need.slot()], .Body) } }
     let deed = w.record(.Some(who), if is_lend { .Lent } else { .Gave }, .Some(to), .Some(t.kind), w.souls[who.n].at, move causes)
     let hold = w.sorts[t.kind.n].portable() || is_lend || w.sorts[t.kind.n].form == .Plain && w.relief(to, t.kind) > 80
     w.things[item.n].place = if hold { .Held { who: to } } else { .Lying { spot: w.souls[to.n].home } }
-    if is_lend {
-        let _ = w.promise(to, who, .Return { item }, 6 * DAY, .UntilKept, .Some(deed))
-        w.learn(to, .Did { who, fact: deed }, FULL, .None, deed)
-    } else {
-        w.things[item.n].owner = to; w.things[item.n].because = .Some(deed)
-        w.souls[who.n].desires.retain { d => d.want != (Want.Repay { who: to }) }
-        w.felt(deed)
-        w.souls[to.n].desires.retain { d => d.want != (Want.Repay { who }) }
-    }
+    if is_lend { let _ = w.promise(to, who, .Return { item }, 6 * DAY, .UntilKept, .Some(deed)) }
+    else { w.things[item.n].owner = to; w.things[item.n].because = .Some(deed); w.souls[who.n].desires.retain { d => d.want != (Want.Repay { who: to }) } }
+    w.learn(to, .Did { who, fact: deed }, FULL, .None, deed)
+    if !is_lend { w.souls[to.n].desires.retain { d => d.want != (Want.Repay { who }) } }
     let fit = w.savours(to, w.things[item.n])
     if kept || t.maker.is_some() {
         if fit / 6 != 0 { w.tie(to, who, fit / 6, fit / 12, deed) }
@@ -122,26 +95,19 @@ pub fn World.returns_thing(mut w: World, who: Who, vow: Vow) {
     let deal = w.promises[vow.n]
     let .Return { item } = deal.duty else { return }
     if !deal.live || !w.is_there(item) || !w.is_person(deal.to) { w.promises[vow.n].live = false; return }
-    let t = w.things[item.n]
-    let causes: Vec<Because> = []
-    because(mut causes, deal.because, .Promise)
+    let (t, causes): (Thing, Vec<Because>) = (w.things[item.n], []); because(mut causes, deal.because, .Promise)
     let returned = w.record(.Some(who), .Returned, .Some(deal.to), .Some(t.kind), w.souls[who.n].at, move causes)
     w.promises[vow.n].kept += 1; w.promises[vow.n].done = true; w.promises[vow.n].live = false
     w.things[item.n].place = if w.sorts[t.kind.n].portable() { .Held { who: deal.to } } else { .Lying { spot: w.souls[deal.to.n].home } }
-    w.learn(deal.to, .Did { who, fact: returned }, FULL, .None, returned)
-    w.tie(deal.to, who, 0, 30, returned)
+    w.learn(deal.to, .Did { who, fact: returned }, FULL, .None, returned); w.tie(deal.to, who, 0, 30, returned)
 }
 
 pub fn World.checks_return(mut w: World, vow: Vow, item: Item) {
     let deal = w.promises[vow.n]
-    if !w.is_there(item) || w.things[item.n].place == (Whereabouts.Held { who: deal.to }) || w.things[item.n].place == (Whereabouts.Lying { spot: w.souls[deal.to.n].home }) {
-        w.promises[vow.n].live = false; return
-    }
+    if !w.is_there(item) || w.things[item.n].place == (Whereabouts.Held { who: deal.to }) || w.things[item.n].place == (Whereabouts.Lying { spot: w.souls[deal.to.n].home }) { w.promises[vow.n].live = false; return }
     w.promises[vow.n].broken += 1
-    let causes: Vec<Because> = []
-    because(mut causes, deal.because, .Promise); because(mut causes, w.bond(deal.from, deal.to).because, .Relationship)
+    let causes: Vec<Because> = []; because(mut causes, deal.because, .Promise); because(mut causes, w.bond(deal.from, deal.to).because, .Relationship)
     let cheated = w.record(.Some(deal.from), .Cheated, .Some(deal.to), .Some(w.things[item.n].kind), w.souls[deal.from.n].at, move causes)
-    w.learn(deal.to, .Did { who: deal.from, fact: cheated }, FULL, .None, cheated)
-    w.learn(deal.from, .Did { who: deal.from, fact: cheated }, FULL, .None, cheated)
+    w.learn(deal.to, .Did { who: deal.from, fact: cheated }, FULL, .None, cheated); w.learn(deal.from, .Did { who: deal.from, fact: cheated }, FULL, .None, cheated)
     w.promises[vow.n].live = false
 }

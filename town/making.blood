@@ -18,15 +18,12 @@ pub fn World.choose_making(mut w: World, who: Who, mut best: Best) {
 
 pub fn World.way_to_make(w: World, who: Who, command: Command) -> Option<Act> {
     let job: Option<(Act, i64)> = match command {
-        .Make(spot) => w.make_job(who, .Some(spot), false, false, false),
-        .Tend(spot) => w.garden_job(who, .Some(spot), .Some(false)),
-        .Harvest(spot) => w.garden_job(who, .Some(spot), .Some(true)),
-        .Gift(other) => w.gift_job(who, .Some(other), .Some(false), false),
-        .Lend(other) => w.gift_job(who, .Some(other), .Some(true), false),
-        .Return(other) => w.return_job(who, .Some(other)),
+        .Make(spot) => w.make_job(who, .Some(spot), false, false, false), .Tend(spot) => w.garden_job(who, .Some(spot), .Some(false)),
+        .Harvest(spot) => w.garden_job(who, .Some(spot), .Some(true)), .Gift(other) => w.gift_job(who, .Some(other), .Some(false), false),
+        .Lend(other) => w.gift_job(who, .Some(other), .Some(true), false), .Return(other) => w.return_job(who, .Some(other)),
         _ => .None,
     }
-    match job { .Some(found) => .Some(found.0), .None => .None }
+    match job { .Some(f) => .Some(f.0), .None => .None }
 }
 
 pub fn World.home_meal(w: World, who: Who) -> Option<Act> { match w.make_job(who, .Some(w.souls[who.n].home), true, false, false) { .Some(f) => .Some(f.0), .None => .None } }
@@ -41,21 +38,16 @@ priv fn World.plants_at(w: World, spot: Spot) -> u64 {
     n
 }
 
-priv fn World.someone_tending(w: World, item: Item) -> bool {
-    for soul in w.souls { if soul.alive && soul.members.is_empty() && soul.doing.act is .Tend { item: it } | .Harvest { item: it } && it == item { return true } }
-    false
-}
-
 fn World.garden_job(w: World, who: Who, at: Option<Spot>, ripe: Option<bool>) -> Option<(Act, i64)> {
     let (forced, home, diligence) = (at.is_some(), w.souls[who.n].home, w.souls[who.n].nature.diligence)
-    let drag = std.num.max(380 - diligence, 0) * 2 / 3 + (pressure(w.lack(who, .Rest)) + pressure(w.lack(who, .Health))) / 4
-    let best: Option<(Act, i64)> = .None
+    let (drag, best): (i64, Option<(Act, i64)>) = (std.num.max(380 - diligence, 0) * 2 / 3 + (pressure(w.lack(who, .Rest)) + pressure(w.lack(who, .Health))) / 4, .None)
     for i in 0..w.things.len() {
         let (t, item) = (w.things[i], Item { n: i })
         let .Plant { crop, .. } = w.sorts[t.kind.n].form else { continue }
         let .Lying(spot) = t.place else { continue }
         let is_ripe = t.growth >= FULL
-        if at is .Some(only) && spot != only || ripe is .Some(want) && is_ripe != want || !forced && w.someone_tending(item) { continue }
+        if at is .Some(only) && spot != only || ripe is .Some(want) && is_ripe != want { continue }
+        if !forced && w.souls.any({ s => s.alive && s.members.is_empty() && s.doing.act is .Tend { item: it } | .Harvest { item: it } && it == item }) { continue }
         let (communal, mine) = (t.owner == EVERYONE, t.owner == who || w.family(t.owner) == w.family(who) && spot == home)
         if is_ripe {
             if !(communal || mine) || !w.has(.Transformation) { continue }
@@ -76,15 +68,18 @@ fn World.make_job(w: World, who: Who, at: Option<Spot>, meal_only: bool, urgent_
     if !w.has(.Transformation) { return .None }
     let (forced, home, diligence) = (at.is_some(), w.souls[who.n].home, w.souls[who.n].nature.diligence)
     let (tired, joy, has_meal, has_tea) = ((pressure(w.lack(who, .Rest)) + pressure(w.lack(who, .Health))) / 2, w.mood(who, .Joy, .None), false, false)
+    let (yard_p, home_p, best): (u64, u64, Option<(Act, i64)>) = (0, 0, .None)
     if !forced {
         for t in w.things {
-            if t.maker.is_some() && w.sorts[t.kind.n].form == .Plain && w.can_take(who, home, t) {
+            if t.place == .Gone { continue }
+            if w.sorts[t.kind.n].form is .Plant { .. } {
+                if t.place == (Whereabouts.Lying { spot: w.yard }) { yard_p += 1 } else if t.place == (Whereabouts.Lying { spot: home }) { home_p += 1 }
+            } else if t.maker.is_some() && w.sorts[t.kind.n].form == .Plain && w.can_take(who, home, t) {
                 if w.sorts[t.kind.n].feeds[Need.Food.slot()] > 0 { has_meal = true }
                 if w.sorts[t.kind.n].feeds[Need.Health.slot()] > 0 { has_tea = true }
             }
         }
     }
-    let best: Option<(Act, i64)> = .None
     for c in 0..w.souls[who.n].crafts.len() {
         let craft = w.souls[who.n].crafts[c]
         let .Goods { kind, .. } = w.recipes[craft.recipe].outcome else { continue }
@@ -94,21 +89,23 @@ fn World.make_job(w: World, who: Who, at: Option<Spot>, meal_only: bool, urgent_
             .Plant { .. } => if !meal_only && !urgent_only {
                 let spots: Vec<Spot> = match at { .Some(only) => [only], .None => [w.yard, home] }
                 for spot in spots {
-                    if w.plants_at(spot) < w.bed_capacity(spot) && w.has_tool(spot, tool) && w.has_inputs(who, spot, craft.recipe) {
+                    let cur = if forced { w.plants_at(spot) } else if spot == w.yard { yard_p } else { home_p }
+                    if cur < w.bed_capacity(spot) && w.has_tool(spot, tool) && w.has_inputs(who, spot, craft.recipe) {
                         pick(mut best, .Make { spot, craft: c, for_who: .None }, 210 + diligence / 4 + craft.skill / 8 - tired / 2 + mix(w.now, who.n, c, 45))
                     }
                 }
             },
-            .Kept { portable, .. } => if !meal_only && !urgent_only && (at.is_none() || at == .Some(home)) && w.has_tool(home, tool) && w.has_inputs(who, home, craft.recipe) {
-                let owned = if forced { 0u64 } else { w.kept_count(who, kind, false) }
-                if forced || owned < 2 && w.kept_count(who, kind, true) == 0 {
+            .Kept { portable, .. } => if !meal_only && !urgent_only && (at.is_none() || at == .Some(home)) {
+                let (owned, good) = if forced { (0u64, 0u64) } else { w.kept_of(who, kind) }
+                if !forced && (owned >= 2 || good > 0 && gave_day) || !w.has_tool(home, tool) || !w.has_inputs(who, home, craft.recipe) { continue }
+                if forced || good == 0 {
                     pick(mut best, .Make { spot: home, craft: c, for_who: .None }, 180 + w.relief(who, kind) / 2 + diligence / 4 + craft.skill / 8 - tired / 2 + mix(w.now, who.n, c, 45))
-                } else if !gave_day && owned < 2 {
+                } else {
                     for oi in 0..w.souls.len() {
                         let other = Who { n: oi }
                         if other == who || !w.is_person(other) || !w.is_adult(other) || w.souls[oi].asleep || !portable && w.family(other) == w.family(who) { continue }
                         let (repays, warmth, need) = (w.wants_repay(who, other), w.bond(who, other).warmth, w.relief(other, kind))
-                        if (repays || warmth >= 150 && (need >= 60 || joy >= 120)) && w.kept_count(other, kind, true) == 0 {
+                        if (repays || warmth >= 150 && (need >= 60 || joy >= 120)) && w.kept_of(other, kind).1 == 0 {
                             pick(mut best, .Make { spot: home, craft: c, for_who: .Some(other) }, 145 + warmth / 4 + need / 3 + joy / 5 + (if repays { 140 } else { 0 }) - tired / 2 + mix(w.now, oi, c, 40))
                         }
                     }
@@ -117,8 +114,11 @@ fn World.make_job(w: World, who: Who, at: Option<Spot>, meal_only: bool, urgent_
             .Plain => {
                 let feeds = w.sorts[kind.n].feeds
                 let (is_food, is_tea, is_treat) = (feeds[Need.Food.slot()] > 0, feeds[Need.Health.slot()] > 0, feeds[Need.Delight.slot()] >= 120)
-                if meal_only && !is_food || at is .Some(only) && only != home || !w.has_tool(home, tool) || !w.has_inputs(who, home, craft.recipe) { continue }
-                if forced { pick(mut best, .Make { spot: home, craft: c, for_who: .None }, w.relief(who, kind) + 120 + craft.skill / 8 + mix(w.now, who.n, c, 45)); continue }
+                if meal_only && !is_food || at is .Some(only) && only != home { continue }
+                if forced {
+                    if w.has_tool(home, tool) && w.has_inputs(who, home, craft.recipe) { pick(mut best, .Make { spot: home, craft: c, for_who: .None }, w.relief(who, kind) + 120 + craft.skill / 8 + mix(w.now, who.n, c, 45)) }
+                    continue
+                }
                 let (domestic, want_home) = (0i64, false)
                 for mi in 0..w.souls.len() {
                     let m = Who { n: mi }
@@ -126,12 +126,14 @@ fn World.make_job(w: World, who: Who, at: Option<Spot>, meal_only: bool, urgent_
                     domestic = std.num.max(domestic, w.relief(m, kind))
                     if is_food && !has_meal && w.lack(m, .Food) > 260 || is_treat && !has_meal && w.lack(m, .Delight) > 280 || is_tea && !has_tea && (w.lack(m, .Health) > 150 || w.lack(m, .Warmth) > 260) { want_home = true }
                 }
+                let can_gift = !urgent_only && !gave_day && (is_treat || is_tea || feeds[Need.Warmth.slot()] > 0)
+                if !(want_home && domestic > 80) && !can_gift || !w.has_tool(home, tool) || !w.has_inputs(who, home, craft.recipe) { continue }
                 if want_home && domestic > 80 {
                     let taste = if w.has(.Taste) { 40 - (w.souls[who.n].taste - craft.style).abs() / 12 } else { 0 }
                     let special = if is_treat || is_tea || w.recipes[craft.recipe].inputs.len() > 1 { 45 } else { 0 }
                     pick(mut best, .Make { spot: home, craft: c, for_who: .None }, domestic + 115 + diligence / 4 + taste + special - tired + mix(w.now, who.n, c, 45))
                 }
-                if !urgent_only && !gave_day && (is_treat || is_tea || feeds[Need.Warmth.slot()] > 0) {
+                if can_gift {
                     for oi in 0..w.souls.len() {
                         let other = Who { n: oi }
                         if other == who || !w.is_person(other) || w.souls[oi].asleep || w.family(other) == w.family(who) || w.bond(who, other).warmth < 160 { continue }
@@ -171,33 +173,25 @@ pub fn World.makes(mut w: World, who: Who, spot: Spot, c: u64, for_who: Option<W
     let (form, plant) = (w.sorts[kind.n].form, w.sorts[kind.n].form is .Plant { .. })
     if !w.has_inputs(who, spot, craft.recipe) || plant && w.plants_at(spot) >= w.bed_capacity(spot) { return .None }
     let (in_style, in_cause): (Option<i64>, Option<Fact>) = (.None, .None)
-    for input in w.recipes[craft.recipe].inputs.clone() {
-        if w.uses_for(who, spot, input.0, input.1) is .Some(info) { in_style = .Some(info.0); if info.1.is_some() { in_cause = info.1 } }
-    }
+    for input in w.recipes[craft.recipe].inputs.clone() { if w.uses_for(who, spot, input.0, input.1) is .Some(info) { in_style = .Some(info.0); if info.1.is_some() { in_cause = info.1 } } }
     let quality = if w.has(.Skill) { level(craft.skill * 8 / 10 + w.dice.range_i64(0, 200) - pressure(w.lack(who, .Rest)) / 3) } else { 500 }
     let style = if plant && w.has(.Inheritance) && in_style is .Some(s) { level((s * 2 + craft.style) / 3 + w.dice.range_i64(-50, 50)) } else { craft.style }
-    let causes: Vec<Because> = []
-    because(mut causes, craft.because, .Inheritance)
-    because(mut causes, in_cause, if plant { .Growth } else { .Transformation })
+    let causes: Vec<Because> = []; because(mut causes, craft.because, .Inheritance); because(mut causes, in_cause, if plant { .Growth } else { .Transformation })
     if for_who is .Some(target) { because(mut causes, w.bond(who, target).because, .Relationship) }
-    for need in [Need.Food, .Health, .Warmth] {
-        if w.sorts[kind.n].feeds[need.slot()] > 0 { because(mut causes, w.souls[(for_who ?? who).n].body_because[need.slot()], .Body) }
-    }
+    for need in [Need.Food, .Health, .Warmth] { if w.sorts[kind.n].feeds[need.slot()] > 0 { because(mut causes, w.souls[(for_who ?? who).n].body_because[need.slot()], .Body) } }
     let made = w.record(.Some(who), if plant { .Planted } else { .Made }, for_who, .Some(kind), spot, move causes)
     let (owner, first): (Who, Option<Item>) = (if plant && spot == w.yard { EVERYONE } else { who }, .None)
     for _ in 0..count {
         let item = w.lay(kind, owner, spot, .Some(who), style, quality, hot, .Some(made))
         w.sorts[kind.n].crafted += 1
         if plant { w.things[item.n].traits[Trait.Wet.slot()] = 650 }
-        else if w.sorts[kind.n].portable() && w.kept_count(who, kind, true) <= 1 && for_who.is_none() { w.things[item.n].place = .Held { who } }
+        else if w.sorts[kind.n].portable() && w.kept_of(who, kind).1 <= 1 && for_who.is_none() { w.things[item.n].place = .Held { who } }
         else { w.things[item.n].traits[Trait.Contagious.slot()] = w.souls[who.n].traits[Trait.Contagious.slot()] }
         if first.is_none() { first = .Some(item) }
     }
     w.practises(who, c)
     let .Some(item) = first else { return .None }
-    if for_who is .Some(target) && w.is_person(target) && !w.souls[target.n].asleep && (w.family(target) != w.family(who) || w.sorts[kind.n].portable()) {
-        w.things[item.n].place = .Held { who }; return .Some(.GiveThing { item, to: target, lend: false })
-    }
+    if for_who is .Some(target) && w.is_person(target) && !w.souls[target.n].asleep && (w.family(target) != w.family(who) || w.sorts[kind.n].portable()) { w.things[item.n].place = .Held { who }; return .Some(.GiveThing { item, to: target, lend: false }) }
     if form == .Plain && w.relief(who, kind) > 100 { w.things[item.n].place = .Held { who }; return .Some(.Eat { item }) }
     .None
 }
@@ -207,8 +201,7 @@ pub fn World.tends(mut w: World, who: Who, item: Item) {
     let t = w.things[item.n]
     let .Lying(spot) = t.place else { return }
     if t.growth >= FULL || t.traits[Trait.Wet.slot()] >= 480 && t.traits[Trait.Dirty.slot()] <= 250 && t.traits[Trait.Mouldy.slot()] <= 100 { return }
-    let causes: Vec<Because> = []
-    because(mut causes, t.because, .Growth)
+    let causes: Vec<Because> = []; because(mut causes, t.because, .Growth)
     let target: Option<Who> = if w.is_person(t.owner) && t.owner != who { .Some(t.owner) } else if t.maker is .Some(p) && p != who && w.is_person(p) { .Some(p) } else { .None }
     if target is .Some(other) { because(mut causes, w.bond(who, other).because, .Relationship) }
     let tended = w.record(.Some(who), .Tended, target, .Some(t.kind), spot, move causes)
@@ -223,21 +216,14 @@ pub fn World.harvests(mut w: World, who: Who, item: Item) {
     let .Lying(spot) = t.place else { return }
     let .Plant { crop, count, seed } = w.sorts[t.kind.n].form else { return }
     if t.growth < FULL { return }
-    let causes: Vec<Because> = []
-    because(mut causes, t.because, .Growth)
+    let causes: Vec<Because> = []; because(mut causes, t.because, .Growth)
     let planter: Option<Who> = if t.maker is .Some(o) && o != who && w.is_person(o) { .Some(o) } else { .None }
     let harvested = w.record(.Some(who), .Harvested, planter, .Some(crop), spot, move causes)
     w.things[item.n].place = .Gone; w.sorts[t.kind.n].used += 1
     let style = if w.has(.Inheritance) { level(t.style + w.dice.range_i64(-40, 40)) } else { t.style }
     let maker: Option<Who> = if t.maker.is_some() { t.maker } else { .Some(who) }
-    for _ in 0..count {
-        let picked = w.lay(crop, who, spot, maker, style, t.quality, 0, .Some(harvested))
-        w.things[picked.n].place = .Held { who }; w.sorts[crop.n].crafted += 1
-    }
-    if seed is .Some(seed_kind) {
-        let saved = w.lay(seed_kind, who, spot, .Some(who), style, t.quality, 0, .Some(harvested))
-        w.things[saved.n].place = .Held { who }; w.sorts[seed_kind.n].crafted += 1
-    }
+    for _ in 0..count { let p = w.lay(crop, who, spot, maker, style, t.quality, 0, .Some(harvested)); w.things[p.n].place = .Held { who }; w.sorts[crop.n].crafted += 1 }
+    if seed is .Some(s) { let sv = w.lay(s, who, spot, .Some(who), style, t.quality, 0, .Some(harvested)); w.things[sv.n].place = .Held { who }; w.sorts[s.n].crafted += 1 }
     if planter is .Some(origin) { let _ = w.savours(who, t); w.tie(who, origin, 35, 25, harvested); w.feel(who, .Joy, 90, .Some(origin), harvested) }
 }
 
@@ -248,15 +234,10 @@ pub fn World.mends_thing(mut w: World, who: Who, item: Item, c: u64) {
     let t = w.things[item.n]
     if which != .Broken || !t.worn() { return }
     if w.has(.Skill) && w.dice.range_i64(0, 1000) > craft.skill + 250 { w.practises(who, c); return }
-    let causes: Vec<Because> = []
-    because(mut causes, t.because, .Property); because(mut causes, craft.because, .Inheritance)
+    let causes: Vec<Because> = []; because(mut causes, t.because, .Property); because(mut causes, craft.because, .Inheritance)
     let mended = w.record(.Some(who), .Mended, .Some(t.owner), .Some(t.kind), w.item_spot(item, false), move causes)
-    w.things[item.n].traits[Trait.Broken.slot()] = 0
-    w.things[item.n].quality = level(std.num.max(t.quality, craft.skill * 7 / 10 + 150))
-    w.things[item.n].because = .Some(mended)
-    if t.owner != who && w.family(t.owner) != w.family(who) && w.bond(who, t.owner).warmth <= 250 && w.souls[t.owner.n].purse >= fee {
-        w.earn(t.owner, -fee, .Some(mended)); w.earn(who, fee, .None)
-    }
+    w.things[item.n].traits[Trait.Broken.slot()] = 0; w.things[item.n].quality = level(std.num.max(t.quality, craft.skill * 7 / 10 + 150)); w.things[item.n].because = .Some(mended)
+    if t.owner != who && w.family(t.owner) != w.family(who) && w.bond(who, t.owner).warmth <= 250 && w.souls[t.owner.n].purse >= fee { w.earn(t.owner, -fee, .Some(mended)); w.earn(who, fee, .None) }
     w.practises(who, c)
     if t.owner != who { w.learn(t.owner, .Did { who, fact: mended }, FULL, .None, mended) }
 }
