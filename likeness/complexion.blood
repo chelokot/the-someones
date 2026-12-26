@@ -1,0 +1,108 @@
+namespace likeness
+
+const DEPTHS: [f32; 4] = [0.15, 0.35, 0.6, 0.85]
+/// Where the search begins and how firmly each slider is held there, learnt from many portraits.
+const COMPLEXION: [(str, f32, f32); 5] = [("melanin", 0.0, 0.03), ("blood", 0.4, 0.53), ("warm", 0.45, 0.12), ("sun_warm", 0.5, 0.39), ("sun_bright", 0.69, 0.03)]
+const BLUSH: [(str, f32); 5] = [("melanin", 0.60), ("blood", 0.10), ("warm", 0.20), ("sun_warm", 0.12), ("sun_bright", 0.01)]
+const GROUP_TRUST: [f32; 5] = [0.33, 0.33, 0.33, 0.07, 0.43]
+const TINT_SHARE: f32 = 0.24
+const HULL: u64 = 16
+/// The skin in three quarters of its light, the eyes and the mouth.
+const GROUPS: u64 = 5
+const BRIGHTEST: f32 = 0.75
+
+/// A place of the head: how far aside and how high it is, and how far it reaches.
+@derive(Copy) struct Spot { x: f32, y: f32, wide: f32, high: f32 }
+
+const OPEN: [(Spot, f32); 3] = [(Spot { x: 0.0315, y: 0.3015, wide: 0.0150, high: 0.0085 }, 4.0), (Spot { x: -0.0315, y: 0.3015, wide: 0.0150, high: 0.0085 }, 4.0), (Spot { x: 0.0, y: 0.2330, wide: 0.0300, high: 0.0140 }, 5.0)]
+
+fn along(way: u64, x: f32, y: f32) -> f32 {
+    let (sin, cos) = (way.to_f32() / HULL.to_f32() * 2.0 * std.f32.PI).sin_cos()
+    x * cos + y * sin
+}
+
+/// The pixels between the marks that rest close to a place of the head.
+fn Photo.between(photo: Photo, mould: faces.Mould, frame: Frame, size: u64, spot: Spot) -> Vec<u64> {
+    let (edge, ways) = (Vec.filled<f32>(HULL, -std.f32.INFINITY), [k for k in 0..HULL])
+    for i in 0..mould.marks.len() {
+        let at = mould.marks[i].to_u64() * 3
+        if (mould.rest[at] - spot.x).abs() >= spot.wide || (mould.rest[at + 1] - spot.y).abs() >= spot.high { continue }
+        for k in 0..HULL { edge[k] = edge[k].max(along(k, photo.marks[i * 2], photo.marks[i * 2 + 1])) }
+    }
+    let inside: Vec<u64> = []
+    for i in 0..size * size {
+        let (x, y) = frame.at((i % size).to_f32() + 0.5, (i / size).to_f32() + 0.5, size)
+        if ways.all({ k => along(k, x, y) < edge[k] }) { inside.push(i) }
+    }
+    inside
+}
+
+/// Which group every pixel of the face belongs to, the darkest quarter of the skin to none.
+fn Photo.groups(photo: Photo, mould: faces.Mould, frame: Frame) -> Sheet {
+    let (skin, light) = (photo.part(.Face, frame, MATCH).turned({ v => if v > 0.9 { 1.0 } else { 0.0 } }).spread(1, false), light_of(photo.cut(frame, MATCH)))
+    let (made, order) = (blank(MATCH, MATCH, 1), [i for i in 0..MATCH * MATCH if skin.data[i] > 0.5])
+    order.sort_by({ a, b => light.data[a].cmp(light.data[b]) })
+    for i in 0..order.len() { made.data[order[i]] = (i * 4 / order.len()).to_f32() }
+    for one in OPEN {
+        for i in photo.between(mould, frame, MATCH, one.0) { made.data[i] = one.1 }
+    }
+    made
+}
+
+/// The colours of the skin, and of the whites of the eyes and the teeth: they tell the light, so that dark skin in bright light is not taken for pale skin.
+fn complexion_told(shot: [u8], groups: Sheet) -> Vec<f32> {
+    let told: Vec<f32> = []
+    for group in 1..GROUPS + 1 {
+        let mine = [i for i in 0..groups.data.len() if groups.data[i] == group.to_f32()]
+        let light = [shot[i * 4].to_f32() * GREY[0] + shot[i * 4 + 1].to_f32() * GREY[1] + shot[i * 4 + 2].to_f32() * GREY[2] for i in mine]
+        let edge = if group < 4 || light.is_empty() { 0.0 } else { level(light, BRIGHTEST) }
+        let (sum, count) = ([0.0f32, 0.0, 0.0], 0.001f32)
+        for i in 0..mine.len() {
+            if light[i] < edge { continue }
+            count += 1.0
+            for k in 0..3 { sum[k] += shot[mine[i] * 4 + k].to_f32() / 255.0 }
+        }
+        for one in sum { told.push((one / count + 0.02).ln()) }
+    }
+    told
+}
+
+fn Close.complexion(photo: Photo, easel: faces.Easel, daylight: Daylight) -> Close {
+    let frame = photo.frame(0.0, 0.62)
+    let groups = photo.groups(easel.mould, frame)
+    let share = (daylight.direct[0] + daylight.direct[1] + daylight.direct[2]) / (daylight.around[0] + daylight.around[1] + daylight.around[2]).max(0.0001)
+    let look = easel.style.usual()
+    if easel.style.haircut("Crew cut") is .Some(cut) { easel.style.wears(cut, mut look) }
+    wears(easel.style, mut look, [(one.0, one.1) for one in COMPLEXION])
+    wears(easel.style, mut look, [
+        ("sun_soft", 0.45), ("back_lit", 0.12), ("sun_turn", (daylight.turn / 3.4 + 0.5).clamp(0.02, 0.98)), ("sun_high", ((daylight.high + 0.35) / 1.5).clamp(0.02, 0.98)),
+        ("sun_hard", through([-1.204, -0.868, -0.446, -0.051, 0.262], [0.05, 0.25, 0.5, 0.75, 0.95], share.ln())),
+    ])
+    let looks: Vec<Vec<f32>> = []
+    for depth in DEPTHS {
+        let one = look.clone()
+        wears(easel.style, mut one, [("melanin", depth)])
+        looks.push(move one)
+    }
+    let race = Race.starts(looks, Rules.of(easel.style, [(one.0, one.2) for one in COMPLEXION], 1.0, 0.08, 0.3), 2, 0.02)
+    for i in 0..DEPTHS.len() { race.rivals[i].home = look.clone() }
+    Close { matter: .Complexion, frame, size: MATCH, race: move race, goal: complexion_told(photo.shot(frame, MATCH), groups), masks: [groups] }
+}
+
+/// The skin is as dark as it is: now its colour and the colour of the light follow the photo.
+fn Close.blushes(mut close: Close, style: faces.Style) {
+    close.matter = .Blush
+    close.race = Race.starts([close.race.rivals[0].look.clone()], Rules.of(style, BLUSH, 1.0, 0.08, 0.3), 3, 0.02)
+}
+
+/// How far the colours are from those of the photo. A tint has less of a say than the light as long as the light may still be mistaken for the skin.
+fn Close.complexion_gap(close: Close, shot: [u8]) -> Vec<f32> {
+    let (told, gap): (Vec<f32>, Vec<f32>) = (complexion_told(shot, close.masks[0]), [])
+    let tint = if close.matter == .Blush { 1.0 } else { TINT_SHARE }
+    for group in 0..GROUPS {
+        let away = [told[group * 3 + k] - close.goal[group * 3 + k] for k in 0..3u64]
+        let (light, trust) = (away[0] * GREY[0] + away[1] * GREY[1] + away[2] * GREY[2], GROUP_TRUST[group].sqrt())
+        gap.append_copy([light * trust, (away[0] - away[1]) * trust * tint, (away[1] - away[2]) * trust * tint])
+    }
+    gap
+}

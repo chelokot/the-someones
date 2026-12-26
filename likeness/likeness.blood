@@ -4,16 +4,15 @@ const NET_MILLIONS: u64 = 400
 const MARKS_SIDE: u64 = 448
 const FEWEST_PIXELS: u64 = 24
 const WORST_MISS: f32 = 0.02
-const MATCHES: u64 = 4
+const MATCHES: u64 = 7
 /// How the race of the haircuts goes on: how many are kept, how many steps they make, and whether their combing and every place of the head may change.
 const ROUNDS: [(u64, u64, bool, bool); 4] = [(16, 1, false, false), (6, 2, true, false), (2, 2, true, false), (1, 2, true, true)]
 const LEAST_GAP: f32 = 0.0025
-const BEARDS_KEPT: u64 = 2
 const LONGER: f32 = 0.12
 
 @derive(Copy, Eq, Show) pub enum State { Busy, Done, Faceless }
 
-@derive(Copy, Eq) enum Task { Finds, Looks, LooksCloser, Fits, Parts, Lifts, Tones, Guesses, Furs, Matches, Aims, Combs, Around, Dyes, Beard, Beards, Mouth, Shine, Irises, Brows, Arches, BrowDyes, Ends }
+@derive(Copy, Eq) enum Task { Finds, Looks, LooksCloser, Fits, Parts, Lifts, Tones, Guesses, Blushes, Furs, Matches, Aims, Combs, Around, Dyes, Beard, Beards, Mouth, Shine, Irises, Brows, Arches, BrowDyes, Ends }
 
 /// Somebody's face taking the shape of a photo, a little with every step. Only sliders come out of it, never a pixel of the photo.
 pub struct Likeness {
@@ -95,11 +94,17 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
         .Tones => {
             likeness.face.tone = workshop.chart.tones(likeness.skins[0], easel.tones)
             easel.tints(workshop.bare.sitter, likeness.face.tone)
+            likeness.closer = [Close.complexion(likeness.photo, easel, likeness.skins[0].daylight)]
             likeness.turns(.Guesses, "The light")
         }
         .Guesses => {
-            likeness.look = guesses(mut easel, mut workshop, likeness.photo, likeness.shape.pose, likeness.skins[0].daylight)
-            likeness.turns(.Furs, "The light")
+            if likeness.closes(mut easel, mut workshop.bare, middle, .All) {
+                likeness.closer[0].blushes(easel.style)
+                likeness.turns(.Blushes, "The light")
+            }
+        }
+        .Blushes => {
+            if likeness.closes(mut easel, mut workshop.bare, middle, .All) { likeness.turns(.Furs, "The light") }
         }
         .Furs => {
             likeness.furs(mut easel, mut workshop)
@@ -120,7 +125,7 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
             likeness.settles(easel, mut workshop.drafts)
             likeness.settles(easel, mut workshop.full)
             let line = likeness.photo.hairline(easel.mould, workshop.drafts.sitter.cast, likeness.shape.pose, middle)
-            likeness.strands.push(Strands.aims(likeness.photo))
+            likeness.strands.push(Strands.aims(likeness.photo, likeness.photo.eye_frame(easel.mould)))
             likeness.races.push(Race.starts(cuts_of(easel.style, likeness.look, line), hair_rules(easel.style, false, false), 0, 0.1))
             likeness.turns(.Combs, "The hair")
         }
@@ -145,10 +150,8 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
         }
         .Beards => {
             if likeness.closes(mut easel, mut workshop.bare, middle, .Beard) {
-                if likeness.closer[0].race.rivals.len() > BEARDS_KEPT { likeness.closer[0].race.goes_on(BEARDS_KEPT, Rules.of(easel.style, GROWN, 1.0, 0.08, 0.3), 3) } else {
-                    for key in ["beard_long", "beard_lip_long"] { likeness.look[easel.style.place(key)] = (likeness.look[easel.style.place(key)] + LONGER).min(1.0) }
-                    likeness.turns(.Mouth, "The mouth")
-                }
+                for key in ["beard_long", "beard_lip_long"] { likeness.look[easel.style.place(key)] = (likeness.look[easel.style.place(key)] + LONGER).min(1.0) }
+                likeness.turns(.Mouth, "The mouth")
             }
         }
         .Mouth => {
@@ -231,7 +234,8 @@ fn Likeness.combs(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: 
         return
     }
     let (kept, steps, has_combs, has_places) = ROUNDS[likeness.rounds]
-    likeness.races[0].goes_on(kept, hair_rules(easel.style, has_combs, has_places), steps)
+    likeness.races[0].rules = hair_rules(easel.style, has_combs, has_places)
+    likeness.races[0].goes_on(kept, steps)
     likeness.rounds += 1
 }
 

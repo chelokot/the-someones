@@ -8,6 +8,9 @@ const GROWN: [(str, f32); 10] = [("beard_lip", 0.05), ("beard_chin", 0.05), ("be
 const CLEAN: f32 = 0.070
 const FURRY: f32 = 0.090
 const FUR: u64 = 400
+const PATCH: u64 = 10
+const LIPS: u32 = 1536
+const SURE: f32 = 0.5
 
 fn Photo.chin_frame(photo: Photo) -> Frame { photo.frame(0.30, 0.42) }
 
@@ -17,14 +20,15 @@ fn Photo.fur(photo: Photo, mould: faces.Mould, points: [f32], pose: Pose, middle
     let cut = photo.cut(frame, FUR)
     let tone = Sheet { wide: FUR, high: FUR, deep: 1, data: [((cut.data[i * 3] + cut.data[i * 3 + 1] + cut.data[i * 3 + 2]) / 3.0).max(DIM).pow(2.2) + DIM for i in 0..FUR * FUR] }.turned({ v => v.ln() })
     let (fine, spots) = (tone.joined(tone.softened(3.0), { a, b => (a - b).abs() }), photo.lies(points, pose, middle, frame, FUR))
-    let (sum, count): (f32, f32) = (0.0, 0.0)
+    let (patches, side) = (fine.shrunk(PATCH), FUR / PATCH)
+    let kinds = Vec.filled<u32>(side * side, 0)
     for i in 0..mould.count {
-        if mould.shares[i * 13 + 9] > 127 && is_in(mould, i, SKIN) && !is_in(mould, i, EARS) {
-            sum += fine.sampled(spots[i * 3] - 0.5, spots[i * 3 + 1] - 0.5, 0)
-            count += 1.0
-        }
+        if !is_in(mould, i, SKIN) || is_in(mould, i, EARS) { continue }
+        let (x, y) = (spots[i * 3].to_u64() / PATCH, spots[i * 3 + 1].to_u64() / PATCH)
+        if x < side && y < side { kinds[y * side + x] = std.num.max(kinds[y * side + x], if is_in(mould, i, LIPS) { 2 } else if mould.shares[i * 13 + 9] > 127 { 1 } else { 0 }) }
     }
-    ramp(CLEAN, FURRY, sum / count)
+    let chin = [patches.data[i] for i in 0..kinds.len() if kinds[i] == 1]
+    ramp(CLEAN, FURRY, seeing.summed(chin, 0.0, { v => v }) / (chin.len() + 1).to_f32())
 }
 
 /// The lower half of the face the way the net of the beards wants to see it.
@@ -60,7 +64,7 @@ fn Photo.chin(photo: Photo) -> Vec<f32> {
 }
 
 /// Whether the net has seen a beard at all.
-fn has_beard(told: Vec<f32>, fur: f32) -> bool { fur >= 0.4 && (told[0] * 0.75).max(told[1]).max(told[2]) >= 0.4 }
+fn has_beard(told: Vec<f32>, fur: f32) -> bool { fur >= 0.4 && (told[0] * 0.75).max(told[1]).max(told[2]) >= SURE }
 
 fn beard_told(shot: [u8], weight: Sheet) -> Vec<f32> {
     let logs = sheet_of(shot, BEARDS, [(i.to_f32() / 255.0 + 0.05).ln() for i in 0..256])

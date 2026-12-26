@@ -5,6 +5,8 @@ const GRID: u64 = 40
 const COARSE: u64 = 20
 const AIMED: u64 = 320
 const BARE_WEIGHT: f32 = 4.0
+const EYES_BARE: f32 = 2.0
+const EYES_HIGH: f32 = 0.4
 const FAINT: f32 = 0.3
 const TURNED: f32 = 0.5
 const WOVEN: f32 = 1.0
@@ -31,9 +33,14 @@ fn threads(light: Sheet, inside: Sheet, width: f32) -> Sheet {
 
 fn dimmed(colour: Sheet, width: f32) -> Sheet { light_of(colour).turned({ v => (v + 0.03).ln() }).softened(width) }
 
-fn Strands.aims(photo: Photo) -> Strands {
+fn Strands.aims(photo: Photo, eyes: Frame) -> Strands {
     let frame = photo.closely()
-    let (hair, face, cloth) = (photo.part(.Hair, frame, AIMED), photo.part(.Face, frame, AIMED), photo.part(.Clothes, frame, AIMED))
+    let bare = photo.part(.Face, frame, AIMED).shrunk(AIMED / GRID).turned({ v => if v > 0.95 { (BARE_WEIGHT / FAINT).sqrt() } else { 0.0 } })
+    for i in 0..GRID * GRID {
+        let (x, y) = frame.at((i % GRID).to_f32() + 0.5, (i / GRID).to_f32() + 0.5, GRID)
+        if (x - eyes.x).abs() < eyes.half && (y - eyes.y).abs() < eyes.half * EYES_HIGH { bare.data[i] *= EYES_BARE }
+    }
+    let (hair, cloth) = (photo.part(.Hair, frame, AIMED), photo.part(.Clothes, frame, AIMED))
     let inside = hair.turned({ v => if v > 0.8 { 1.0 } else { 0.0 } }).spread(1, false)
     let parts = threads(dimmed(photo.cut(frame, AIMED), 0.8), inside, 4.0).shrunk(AIMED / COARSE)
     let (full, sure) = (hair.shrunk(AIMED / GRID), inside.shrunk(AIMED / COARSE))
@@ -45,7 +52,7 @@ fn Strands.aims(photo: Photo) -> Strands {
     }
     let (woven, around) = (even.times(sure).softened(1.5), sure.softened(1.5))
     Strands {
-        frame, open: [(1.0 - 0.6 * v).sqrt() for v in cloth.shrunk(AIMED / GRID).data], bare: [if v > 0.95 { (BARE_WEIGHT / FAINT).sqrt() } else { 0.0 } for v in face.shrunk(AIMED / GRID).data], scale: 1.0 / (full.sum() + 1.0).sqrt(),
+        frame, open: [(1.0 - 0.6 * v).sqrt() for v in cloth.shrunk(AIMED / GRID).data], bare: bare.data.clone(), scale: 1.0 / (full.sum() + 1.0).sqrt(),
         full: full.data.clone(), sure: sure.data.clone(), ways, calm: [through([0.2, 0.45, 0.6, 0.8], [0.40, 0.68, 0.85, 0.95], woven.data[i] / (around.data[i] + 0.001)) for i in 0..COARSE * COARSE], firm: [(v * TURNED * 4.0).sqrt() for v in even.data],
     }
 }
