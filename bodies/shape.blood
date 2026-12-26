@@ -1,0 +1,146 @@
+namespace bodies
+
+pub struct Slider { pub group: str, pub label: str, pub key: str, pub usual: f64 }
+
+const COUNT: u64 = 20
+const WHOLE: u64 = 5
+
+pub const SLIDERS: [Slider; 20] = [
+    Slider { group: "Body", label: "Age", key: "age", usual: 0.32 },
+    Slider { group: "Body", label: "Height", key: "height", usual: 0.5 },
+    Slider { group: "Body", label: "Weight", key: "weight", usual: 0.5 },
+    Slider { group: "Body", label: "Muscle", key: "muscle", usual: 0.5 },
+    Slider { group: "Body", label: "Masculine", key: "masculine", usual: 0.5 },
+    Slider { group: "Torso", label: "Shoulders", key: "shoulders", usual: 0.5 },
+    Slider { group: "Torso", label: "Chest", key: "chest", usual: 0.5 },
+    Slider { group: "Torso", label: "Bust", key: "bust", usual: 0.5 },
+    Slider { group: "Torso", label: "Waist", key: "waist", usual: 0.5 },
+    Slider { group: "Torso", label: "Belly", key: "belly", usual: 0.5 },
+    Slider { group: "Torso", label: "Hips", key: "hips", usual: 0.5 },
+    Slider { group: "Torso", label: "Seat", key: "seat", usual: 0.5 },
+    Slider { group: "Arms", label: "Length", key: "arm_long", usual: 0.5 },
+    Slider { group: "Arms", label: "Thickness", key: "arm_thick", usual: 0.5 },
+    Slider { group: "Arms", label: "Hands", key: "hand_size", usual: 0.5 },
+    Slider { group: "Legs", label: "Length", key: "leg_long", usual: 0.5 },
+    Slider { group: "Legs", label: "Thickness", key: "leg_thick", usual: 0.5 },
+    Slider { group: "Legs", label: "Feet", key: "foot_size", usual: 0.5 },
+    Slider { group: "Neck", label: "Length", key: "neck_long", usual: 0.5 },
+    Slider { group: "Neck", label: "Thickness", key: "neck_thick", usual: 0.5 },
+]
+
+@derive(Copy, Eq) pub struct Shape { pub at: [f64; 20] }
+
+const AGE: u64 = 0
+const HEIGHT: u64 = 1
+const WEIGHT: u64 = 2
+const MUSCLE: u64 = 3
+pub const MASCULINE: u64 = 4
+const BUST: u64 = 7
+
+const YOUNGEST: f64 = 2.0
+const OLDEST: f64 = 85.0
+const GROWS: [(f64, f64); 5] = [(1.0, 0.0), (11.0, 1.0), (18.0, 2.0), (35.0, 2.0), (OLDEST, 3.0)]
+
+const AGES: u64 = 4
+const SEXES: u64 = 2
+const STEPS: u64 = 3
+const FIGURES: u64 = SEXES * AGES * STEPS * STEPS
+const TALLER: f64 = 0.28
+const SHORTER: f64 = 0.54
+
+pub fn Shape.usual() -> Shape {
+    let at: [f64; 20] = [0.5; 20]
+    for i in 0..COUNT { at[i] = SLIDERS[i].usual }
+    Shape { at }
+}
+
+pub fn Shape.with(shape: Shape, key: str, value: f64) -> Shape {
+    let changed = shape
+    for i in 0..COUNT {
+        if SLIDERS[i].key == key { changed.at[i] = value }
+    }
+    changed
+}
+
+pub fn Shape.aged(shape: Shape, years: f64) -> Shape {
+    let changed = shape
+    changed.at[AGE] = held((years - YOUNGEST) / (OLDEST - YOUNGEST), 0.0, 1.0)
+    changed
+}
+
+pub fn Shape.years(shape: Shape) -> f64 { mix(YOUNGEST, OLDEST, shape.at[AGE]) }
+
+fn mix(a: f64, b: f64, share: f64) -> f64 { a + (b - a) * share }
+
+fn held(value: f64, low: f64, high: f64) -> f64 { if value < low { low } else if value > high { high } else { value } }
+
+fn over(value: f64) -> f64 { held(value * 2.0 - 1.0, 0.0, 1.0) }
+
+fn under(value: f64) -> f64 { held(1.0 - value * 2.0, 0.0, 1.0) }
+
+fn grown(years: f64) -> f64 {
+    for i in 1..GROWS.len() {
+        let ((from, low), (to, high)) = (GROWS[i - 1], GROWS[i])
+        if years <= to { return mix(low, high, held((years - from) / (to - from), 0.0, 1.0)) }
+    }
+    GROWS[GROWS.len() - 1].1
+}
+
+fn rung(place: f64, step: u64) -> f64 { held(1.0 - (place - step.to_f64()).abs(), 0.0, 1.0) }
+
+fn Shape.shares(shape: Shape) -> Vec<f64> {
+    let age = grown(shape.years())
+    let heavy = over(shape.at[WEIGHT])
+    let muscle = held(shape.at[MUSCLE] * (1.0 - 0.7 * heavy), 0.12, 1.0) * 2.0
+    let weight = (0.5 + (shape.at[WEIGHT] - 0.5) * if heavy > 0.0 { 1.0 } else { 0.8 }) * 2.0
+    let shares = Vec.with_capacity<f64>(FIGURES + SEXES * AGES * 2 + (COUNT - WHOLE) * 2)
+    for sex in 0..SEXES {
+        for year in 0..AGES {
+            let own = rung(shape.at[MASCULINE], sex) * rung(age, year)
+            for m in 0..STEPS {
+                for w in 0..STEPS { shares.push(own * rung(muscle, m) * rung(weight, w)) }
+            }
+        }
+    }
+    for sex in 0..SEXES {
+        for year in 0..AGES {
+            let own = rung(shape.at[MASCULINE], sex) * rung(age, year)
+            shares.push(own * under(shape.at[HEIGHT]) * SHORTER)
+            shares.push(own * over(shape.at[HEIGHT]) * TALLER)
+        }
+    }
+    let womanly = (1.0 - shape.at[MASCULINE]) * held(age - 1.0, 0.0, 1.0)
+    for i in WHOLE..COUNT {
+        let most = if i == BUST { womanly } else { held(0.4 + age * 0.6, 0.0, 1.0) }
+        shares.push(under(shape.at[i]) * most)
+        shares.push(over(shape.at[i]) * most)
+    }
+    shares
+}
+
+const HEAD_AT: u64 = 0
+const HEAD_SIZE: u64 = 1
+const CROWN: u64 = 2
+const EXTRAS: u64 = 3
+
+struct Bare { spots: Vec<f32>, extra: Vec<f64>, parts: u64 }
+
+fn Bare.joint(bare: Bare, part: u64) -> people.V3 { people.v3(bare.extra[part * 3], bare.extra[part * 3 + 1], bare.extra[part * 3 + 2]) }
+
+fn Kit.stand(kit: Kit, shape: Shape) -> Bare {
+    let shares = shape.shares()
+    let (long, more) = (kit.spots * 3, (kit.parts + EXTRAS) * 3)
+    let spots = kit.middle.slice(0, long)
+    let extra: Vec<f64> = [value.to_f64() for value in kit.middle.view_of()[long..long + more]]
+    for way in 0..kit.ways {
+        let sum = 0.0
+        for row in 0..shares.len() { sum += shares[row] * kit.shares[row * kit.ways + way].to_f64() }
+        add(mut spots, kit.changes.view_of()[way * long..(way + 1) * long], sum.to_f32())
+        for i in 0..more { extra[i] += kit.moves[way * more + i].to_f64() * sum }
+    }
+    Bare { spots, extra, parts: kit.parts }
+}
+
+fn add(mut to: Vec<f32>, change: [f32], share: f32) {
+    for i in 0..to.len() { to[i] += change[i] * share }
+}

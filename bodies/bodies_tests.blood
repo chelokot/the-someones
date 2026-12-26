@@ -1,0 +1,131 @@
+namespace bodies
+
+const FRAME: f64 = 1.0 / 60.0
+const FLOOR: people.Place = people.Place { at: people.ORIGIN, yaw: 0.0 }
+
+fn kit() -> Kit needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { Kit.read(std.sys.Fs.read("web/bodies.bin")?)? }
+
+fn full(name: str) -> Wear { Wear.of(people.Look.of(name)) }
+
+fn moved(row: [f32], from: u64, at: people.V3) -> f64 { row[from].to_f64() * at.x + row[from + 1].to_f64() * at.y + row[from + 2].to_f64() * at.z + row[from + 3].to_f64() }
+
+fn Dressed.after(dressed: Dressed, stance: people.Stance, seconds: f64) -> Vec<people.V3> {
+    let person = people.Person.of("Ada", dressed.bones.rest.clone())
+    for i in 0..(seconds / FRAME).to_u64() { person.step(stance, FLOOR, i.to_f64() * FRAME, FRAME) }
+    let row: Vec<f32> = []
+    dressed.bones.write(person, Flesh {}, mut row)
+    let figure: view Figure = dressed.figure
+    let points: Vec<people.V3> = []
+    for n in 0..figure.count() {
+        let (at, sum) = (figure.spot(n), people.ORIGIN)
+        for k in n * 4..n * 4 + 4 {
+            let from = figure.bones[k].to_u64() * 12
+            sum = sum.along(people.v3(moved(row, from, at), moved(row, from + 4, at), moved(row, from + 8, at)), figure.weights[k].to_f64() / 255.0)
+        }
+        points.push(sum)
+    }
+    points
+}
+
+fn lowest(points: [people.V3]) -> f64 {
+    let low = 9.0
+    for point in points { low = people.least(low, point.y) }
+    low
+}
+
+fn highest(points: [people.V3]) -> f64 {
+    let high = 0.0
+    for point in points { high = people.most(high, point.y) }
+    high
+}
+
+fn extremes() -> Vec<Shape> {
+    let shapes = [Shape.usual()]
+    for slider in SLIDERS {
+        shapes.push(Shape.usual().with(slider.key, 0.0))
+        shapes.push(Shape.usual().with(slider.key, 1.0))
+    }
+    shapes
+}
+
+test "everything there is to wear is in the file" {
+    provide { std.sys.Host } {
+        let kit = kit()?
+        let wears: Vec<Wear> = []
+        for top in TOPS { wears.push(Wear { top, ..NAKED }) }
+        for bottom in BOTTOMS { wears.push(Wear { bottom, ..NAKED }) }
+        for outer in OUTERS { wears.push(Wear { outer, ..NAKED }) }
+        for shoes in SHOES { wears.push(Wear { shoes, ..NAKED }) }
+        for hat in HATS { wears.push(Wear { hat, ..NAKED }) }
+        for glasses in GLASSES { wears.push(Wear { glasses, ..NAKED }) }
+        wears.push(Wear { has_scarf: true, has_bag: true, has_headphones: true, ..NAKED })
+        for wear in wears {
+            for layer in wear.layers() { assert kit.names.contains(layer.name) }
+        }
+    }
+}
+
+test "a figure is whole: corners point at spots and every spot hangs fully on its bones" {
+    provide { std.sys.Host } {
+        let kit = kit()?
+        for name in ["Ada", "Boris", "Kenji", "Mika", "Tomo"] {
+            let figure = kit.dress(Shape.of(people.Look.of(name), name, 30.0), full(name), Skull {}).figure
+            assert figure.fine > 0 && figure.fine < figure.index.len()
+            for corner in figure.index { assert corner.to_u64() < figure.count() }
+            for n in 0..figure.count() {
+                assert figure.weights[n * 4].to_u64() + figure.weights[n * 4 + 1].to_u64() + figure.weights[n * 4 + 2].to_u64() + figure.weights[n * 4 + 3].to_u64() == 255
+            }
+        }
+    }
+}
+
+test "whatever the shape, bare or shod, everybody stands on the floor" {
+    provide { std.sys.Host } {
+        let kit = kit()?
+        for shape in extremes() {
+            for shoes in SHOES { assert lowest(kit.dress(shape, Wear { shoes, ..NAKED }, Skull {}).after(.Standing, 0.5)).abs() < 0.012 }
+        }
+    }
+}
+
+test "walking and sitting feet do not sink through the floor at any age" {
+    provide { std.sys.Host } {
+        let kit = kit()?
+        for years in [5.0f64, 12.0, 30.0, 80.0] {
+            let dressed = kit.dress(Shape.usual().aged(years), full("Mika"), Skull {})
+            for stance in [people.Stance.Walking, .Sitting { height: 0.46 }] {
+                for seconds in [1.6f64, 1.9, 2.2] { assert lowest(dressed.after(stance, seconds)) > -0.04 }
+            }
+        }
+    }
+}
+
+test "the neck of the body reaches up into the head, for a child as for an adult" {
+    provide { std.sys.Host } {
+        let kit = kit()?
+        for shape in extremes() {
+            let dressed = kit.dress(shape, NAKED, Skull {})
+            let (head, figure): (HeadPlace, view Figure) = (dressed.bones.head, dressed.figure)
+            assert highest([figure.spot(n) for n in 0..figure.count()]) > head.at.y + head.neck_ends(people.v3(0.0, 0.17, -0.05)) * head.size
+        }
+    }
+}
+
+test "a row of bones is as long as the shader reads" {
+    provide { std.sys.Host } {
+        let dressed = kit()?.dress(Shape.usual(), NAKED, Skull {})
+        let row: Vec<f32> = []
+        dressed.bones.write(people.Person.of("Ada", dressed.bones.rest.clone()), Flesh {}, mut row)
+        assert row.len() == ROW_TEXELS * 4
+    }
+}
+
+test "a hat keeps hair under it and leaves the rest alone" {
+    for hat in [Hat.Beanie, .Cap] {
+        let room = hat.room(Skull {}) ?? HatRoom { middle: people.ORIGIN, reach: people.ORIGIN, rim: 0.0, slope: 0.0 }
+        let below = people.v3(0.09, 0.22, -0.03)
+        assert room.tuck(below) == below
+        let tucked = room.tuck(people.v3(0.05, 0.47, 0.03)).minus(room.middle)
+        assert people.v3(tucked.x / room.reach.x, tucked.y / room.reach.y, tucked.z / room.reach.z).size() < 1.0001
+    }
+}

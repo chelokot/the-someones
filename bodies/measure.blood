@@ -1,0 +1,137 @@
+namespace bodies
+
+const SLICES: u64 = 40
+const TRUNK_FROM: f64 = 0.3
+const TRUNK_TO: f64 = 0.85
+const ARM_CLEARS: f64 = 0.035
+const HAND_BELOW: f64 = 0.12
+const LEAST_LEAN: f64 = 0.05
+const FURTHEST_LEAN: f64 = 0.2
+const FORE_AHEAD: f64 = 0.09
+const SEAT_GIVES: f64 = 0.014
+const PALM_DEEP: f64 = 0.014
+const FINGERS_GATHER: f64 = 0.8
+const THUMB_GATHERS: f64 = 0.45
+const USUAL_THIGH: f64 = 0.09
+const SWINGS: f64 = 0.03
+const EYES_AT: people.V3 = people.V3 { x: 0.0, y: 0.303, z: 0.09 }
+const DOWN: people.V3 = people.V3 { x: 0.0, y: -1.0, z: 0.0 }
+
+fn Figure.count(figure: Figure) -> u64 { figure.position.len() / 4 }
+
+fn Figure.spot(figure: Figure, n: u64) -> people.V3 {
+    people.v3(figure.position[n * 4].to_f64(), figure.position[n * 4 + 1].to_f64(), figure.position[n * 4 + 2].to_f64()).times(1.0 / PACKED.to_f64())
+}
+
+fn moves_leg(bone: u64) -> bool { bone >= SIDE_FROM && (bone - SIDE_FROM) % SIDE_BONES >= GROIN }
+
+fn Figure.trunk(figure: Figure, crown: f64) -> Vec<people.Slice> {
+    let (low, tall) = (crown * TRUNK_FROM, crown * (TRUNK_TO - TRUNK_FROM) / SLICES.to_f64())
+    let slices: Vec<people.Slice> = [people.Slice { height: low + tall * (i.to_f64() + 0.5), wide: 0.0, front: 0.0, back: 0.0 } for i in 0..SLICES]
+    for n in 0..figure.count() {
+        let (bone, at) = (figure.bones[n * 4].to_u64(), figure.spot(n))
+        if at.y < low || at.y >= crown * TRUNK_TO || bone >= SIDE_FROM && !moves_leg(bone) { continue }
+        let i = ((at.y - low) / tall).to_u64()
+        let own = slices[i]
+        slices[i] = people.Slice { wide: people.most(own.wide, at.x.abs()), front: people.most(own.front, at.z), back: people.most(own.back, -at.z), ..own }
+    }
+    slices
+}
+
+fn widest(trunk: [people.Slice], from: f64, to: f64) -> f64 {
+    let wide = 0.0
+    for slice in trunk {
+        if slice.height > from && slice.height < to { wide = people.most(wide, slice.wide) }
+    }
+    wide
+}
+
+fn Figure.sole(figure: Figure, ankle: people.V3, ball: f64) -> Vec<people.V3> {
+    let sole: Vec<people.V3> = []
+    for n in 0..figure.count() {
+        let (bone, at) = (figure.bones[n * 4].to_u64(), figure.spot(n))
+        if (bone == SIDE_FROM + FOOT || bone == SIDE_FROM + TOES) && at.z < ball && at.y < ankle.y { sole.push(people.v3(0.0, at.y - ankle.y, at.z - ankle.z)) }
+    }
+    sole
+}
+
+fn Figure.under_thigh(figure: Figure, hip: people.V3) -> f64 {
+    let deep = 0.0
+    for n in 0..figure.count() {
+        let at = figure.spot(n)
+        if moves_leg(figure.bones[n * 4].to_u64()) && at.y < hip.y - 0.1 && at.y > hip.y - 0.2 { deep = people.most(deep, hip.z - at.z) }
+    }
+    deep
+}
+
+fn Wear.habits(wear: Wear) -> Vec<people.Habit> {
+    let habits: Vec<people.Habit> = [.LookAround, .ShiftWeight]
+    if wear.outer != .Apron && !wear.has_hem() { habits.push(.Pockets) }
+    if wear.glasses != .Without { habits.push(.Glasses) }
+    if wear.hat != .Without { habits.push(.Hat) }
+    habits
+}
+
+fn Bare.side(bare: Bare, i: u64, part: u64) -> people.V3 { bare.joint(part + i * SIDE_JOINTS) }
+
+fn Figure.measure(figure: Figure, bare: Bare, wear: Wear, skull: Skull, accents: [u32; 4]) -> Bones {
+    let (head, crown) = (bare.head(), bare.joint(bare.parts + CROWN).x)
+    let (shoulder, elbow, wrist, hip, knee, ankle) = (bare.joint(ARM_JOINT), bare.joint(FORE_JOINT), bare.joint(HAND_JOINT), bare.joint(LEG_JOINT), bare.joint(SHIN_JOINT), bare.joint(FOOT_JOINT))
+    let (upper, fore, thigh, shin) = (elbow.minus(shoulder).size(), wrist.minus(elbow).size(), knee.minus(hip).size(), ankle.minus(knee).size())
+    let sole = figure.sole(ankle, bare.joint(TOES_JOINT).z + 0.012)
+    let sole_height = 0.0
+    for point in sole { sole_height = people.most(sole_height, -point.y) }
+    let lift = people.v3(0.0, sole_height + shin + thigh - hip.y, 0.0)
+    let trunk = [people.Slice { height: slice.height + lift.y, ..slice } for slice in figure.trunk(crown)]
+    let hand_height = shoulder.y + lift.y - upper - fore
+    let clear = widest(trunk, hand_height - HAND_BELOW, hand_height + HAND_BELOW) + ARM_CLEARS - shoulder.x.abs()
+    let lean = held(clear / (upper + fore), LEAST_LEAN, FURTHEST_LEAN)
+
+    let joints: [people.V3; 27] = [people.ORIGIN; 27]
+    joints[people.Bone.Head.slot()] = head.at.along(HEAD_TURNS_AT, head.size).plus(lift)
+    for bone in [people.Bone.Mouth, .Gaze, .Lashes, .Smile] { joints[bone.slot()] = head.at.along(EYES_AT, head.size).plus(lift) }
+    for skirt in SKIRTS { joints[skirt.slot()] = people.v3(0.0, hip.y + lift.y, hip.z) }
+    let limbs: [Limb; 2] = [STRAIGHT; 2]
+    let grips: [people.V3; 2] = [people.ORIGIN; 2]
+    for i in 0..2u64 {
+        let side = people.SIDES[i]
+        let (along_arm, along_fore) = (people.v3(side * lean, -1.0, 0.0).unit(), people.v3(side * lean, -1.0, FORE_AHEAD).unit())
+        let along_hand = way(bare.side(i, HAND_JOINT), bare.side(i, MIDDLE_KNUCKLE))
+        let knuckles = people.AHEAD.along(along_hand, -along_hand.z).unit()
+        let gathers: [people.Turn; 5] = [people.UNTURNED; 5]
+        for finger in 0..5u64 {
+            let along = way(bare.side(i, FINGER_JOINT + finger * 3), bare.side(i, FINGER_JOINT + finger * 3 + 2))
+            gathers[finger] = people.Turn.about(along_hand.cross(knuckles), -along.dot(knuckles).atan2(along.dot(along_hand)) * if finger == 0 { THUMB_GATHERS } else { FINGERS_GATHER })
+        }
+        let palm = bare.side(i, MIDDLE_KNUCKLE).minus(bare.side(i, HAND_JOINT)).size()
+        let shoulder_at = bare.side(i, ARM_JOINT).plus(lift)
+        let elbow_at = shoulder_at.along(along_arm, upper)
+        let wrist_at = elbow_at.along(along_fore, fore)
+        let hip_at = bare.side(i, LEG_JOINT).plus(lift)
+        joints[people.arm_of(side).slot()] = shoulder_at
+        joints[people.elbow_of(side).slot()] = elbow_at
+        joints[people.wrist_of(side).slot()] = wrist_at
+        joints[people.fingers_of(side).slot()] = wrist_at.along(along_fore, palm)
+        joints[people.thumb_of(side).slot()] = wrist_at.along(along_fore, palm * 0.4)
+        joints[people.leg_of(side).slot()] = hip_at
+        joints[people.knee_of(side).slot()] = hip_at.along(DOWN, thigh)
+        joints[people.ankle_of(side).slot()] = hip_at.along(DOWN, thigh + shin)
+        grips[i] = along_fore.times(palm).plus(people.v3(-side * PALM_DEEP, 0.0, 0.0))
+        limbs[i] = Limb {
+            arm: people.Turn.between(way(bare.side(i, ARM_JOINT), bare.side(i, FORE_JOINT)), along_arm),
+            fore: people.Turn.between(way(bare.side(i, FORE_JOINT), bare.side(i, HAND_JOINT)), along_fore),
+            leg: people.Turn.between(way(bare.side(i, LEG_JOINT), bare.side(i, SHIN_JOINT)), DOWN),
+            shin: people.Turn.between(way(bare.side(i, SHIN_JOINT), bare.side(i, FOOT_JOINT)), DOWN),
+            along_arm, along_fore, along_hand, knuckles, gathers,
+        }
+    }
+    let under = figure.under_thigh(hip)
+    Bones {
+        rest: people.Rest {
+            joints, waist_height: bare.joint(WAIST).y + lift.y, seat_height: hip.y + lift.y - under + SEAT_GIVES, tall: crown + lift.y, limbs: under / USUAL_THIGH, trunk, sole,
+            hem: if wear.has_hem() { SWINGS } else { 0.0 }, grips, habits: wear.habits(), hat_edge: skull.sized(wear.hat.edge()).minus(HEAD_TURNS_AT).times(head.size),
+            eye_height: (EYES_AT.y - HEAD_TURNS_AT.y) * head.size, accents: [0, 0],
+        },
+        head, crown, accents, joints: [bare.joint(n) for n in 0..bare.parts], lift, limbs,
+    }
+}

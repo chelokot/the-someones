@@ -1,6 +1,6 @@
 namespace people
 
-@derive(Copy, Eq) enum Habit { LookAround, ShiftWeight, Pockets, Straps, Glasses, Hat, Stretch }
+@derive(Copy, Eq) pub enum Habit { LookAround, ShiftWeight, Pockets, Straps, Glasses, Hat, Stretch }
 
 const LATEST_START: f64 = 6.0
 const STILL_BEFORE: f64 = 2.0
@@ -23,14 +23,14 @@ fn Look.habits(look: Look) -> Vec<Habit> {
 
 @derive(Copy) struct Moment { habit: Habit, side: f64, since: f64 }
 
-fn moment_of(identity: str, look: Look, now: f64) -> Option<Moment> {
+fn moment_of(identity: str, habits: [Habit], now: f64) -> Option<Moment> {
     let person = Dice.of(identity)
     let period = 22.0 + person.roll() * 11.0
     let time = now + person.roll() * period
     let turn = (time / period).floor()
     let chance = Dice.of("$identity ${turn.to_i64()}")
     let since = time - turn * period - chance.roll() * LATEST_START
-    let usual = chance.pick(look.habits())
+    let usual = chance.pick(habits)
     let habit = if chance.roll() < STRETCHES { Habit.Stretch } else { usual }
     if since < 0.0 || since > habit.lasts() { return .None }
     .Some(Moment { habit, side: if chance.roll() < 0.5 { -1.0 } else { 1.0 }, since })
@@ -46,16 +46,17 @@ fn Hat.edge(hat: Hat) -> V3 {
     }
 }
 
-fn Moment.arm(moment: Moment, body: Body, arm: f64) -> Option<ArmPose> {
+fn Rest.hand_in_pocket(rest: Rest, arm: f64) -> ArmPose { ArmPose { at: rest.torso(0.905, -0.012, arm * 0.72), is_on_cloth: true, elbow_out: 0.35 } }
+
+fn Moment.arm(moment: Moment, rest: Rest, arm: f64) -> Option<ArmPose> {
     let Moment { habit, side, since } = moment
-    let cloth = if body.look.outer == .Without { 0.02 } else { 0.034 }
     let nudge = 0.008 * (since * 7.0).sin()
-    let edge = body.look.hat.edge()
+    let edge = rest.hat_edge
     match habit {
-        .Pockets => .Some(ArmPose { at: body.torso(0.905, cloth - 0.028, arm * 0.72), elbow_out: 0.35 }),
-        .Straps => .Some(ArmPose { at: body.torso(1.13, cloth + 0.03, arm * 0.62), elbow_out: 0.35, fold: 0.8 }),
+        .Pockets => .Some(rest.hand_in_pocket(arm)),
+        .Straps => .Some(ArmPose { at: rest.torso(1.13, 0.045, arm * 0.62), is_on_cloth: true, elbow_out: 0.35, fold: 0.8 }),
         .Stretch => .Some(ArmPose { at: v3(arm * 0.13, 1.86, -0.05), elbow_out: 0.35 }),
-        .Glasses if arm == side => .Some(ArmPose { at: v3(arm * 0.112, EYE_HEIGHT - 0.04 + nudge, 0.142), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
+        .Glasses if arm == side => .Some(ArmPose { at: v3(arm * 0.112, rest.eye_height - 0.04 + nudge, 0.142), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
         .Hat if arm == side => .Some(ArmPose { at: v3(arm * edge.x, edge.y + nudge, edge.z), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
         .Glasses | .Hat | .LookAround | .ShiftWeight => .None,
     }
@@ -65,10 +66,10 @@ struct Idle { busy_at: f64, progress: f64, moment: Option<Moment> }
 
 fn Idle.new() -> Idle { Idle { busy_at: std.f64.INFINITY, progress: 0.0, moment: .None } }
 
-fn Idle.step(mut idle: Idle, identity: str, look: Look, now: f64, is_at_ease: bool, dt: f64) {
+fn Idle.step(mut idle: Idle, identity: str, habits: [Habit], now: f64, is_at_ease: bool, dt: f64) {
     if !is_at_ease || idle.busy_at > now { idle.busy_at = now }
     let wanted: f64 = -1.0
-    if moment_of(identity, look, now) is .Some(moment) {
+    if moment_of(identity, habits, now) is .Some(moment) {
         if now - idle.busy_at > moment.since + if moment.habit == .Stretch { STRETCHES_AFTER } else { STILL_BEFORE } {
             idle.moment = .Some(moment)
             if moment.since < moment.habit.lasts() - HABIT_MOVES { wanted = 1.0 }

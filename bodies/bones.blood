@@ -1,0 +1,180 @@
+namespace bodies
+
+pub const BONES: u64 = 67
+pub const NECK_BONE: u64 = 3
+pub const HEAD_BONE: u64 = 4
+pub const ACCENTS_AT: u64 = BONES * 3
+pub const ROW_TEXELS: u64 = ACCENTS_AT + 5
+
+const WAIST: u64 = 1
+const SKIRTS: [people.Bone; 4] = [.SkirtFront, .SkirtBack, .LeftSkirt, .RightSkirt]
+const SIDE_FROM: u64 = 9
+const SIDE_BONES: u64 = 29
+const FOOT: u64 = 27
+const TOES: u64 = 28
+const GROIN: u64 = 23
+
+const COLLAR_JOINT: u64 = 5
+const ARM_JOINT: u64 = 6
+const FORE_JOINT: u64 = 7
+const HAND_JOINT: u64 = 8
+const FINGER_JOINT: u64 = 9
+const MIDDLE_KNUCKLE: u64 = FINGER_JOINT + 6
+const LEG_JOINT: u64 = 24
+const SHIN_JOINT: u64 = 25
+const FOOT_JOINT: u64 = 26
+const TOES_JOINT: u64 = 27
+const SIDE_JOINTS: u64 = 23
+
+const HEAD_TURNS_AT: people.V3 = people.V3 { x: 0.0, y: 0.172, z: 0.005 }
+const RELAXED: [f64; 3] = [0.14, 0.26, 0.16]
+const FIST: [f64; 3] = [1.25, 1.6, 0.9]
+const THUMB_RELAXED: [f64; 3] = [0.1, 0.12, 0.1]
+const THUMB_FIST: [f64; 3] = [0.35, 0.6, 0.7]
+const SHRUGS_FROM: f64 = 1.25
+const SHRUGS_TO: f64 = 2.9
+const SHRUG: f64 = 0.45
+const FURTHEST_BACK: f64 = 0.8
+const FOLLOWS: f64 = 0.94
+const HEM_HANGS: f64 = 0.35
+const LIES_FLAT: f64 = 0.92
+const SHOULDERS_DROP: f64 = 0.12
+
+@derive(Copy) struct Limb { arm: people.Turn, fore: people.Turn, leg: people.Turn, shin: people.Turn, along_arm: people.V3, along_fore: people.V3, along_hand: people.V3, knuckles: people.V3, gathers: [people.Turn; 5] }
+
+const STRAIGHT: Limb = Limb {
+    arm: people.UNTURNED, fore: people.UNTURNED, leg: people.UNTURNED, shin: people.UNTURNED,
+    along_arm: people.ORIGIN, along_fore: people.ORIGIN, along_hand: people.ORIGIN, knuckles: people.ORIGIN, gathers: [people.UNTURNED; 5],
+}
+
+@derive(Copy) pub struct Flesh { pub melanin: f64 = 0.25, pub blood: f64 = 0.4, pub warm: f64 = 0.45 }
+
+pub struct Bones {
+    pub rest: people.Rest
+    pub head: HeadPlace
+    pub crown: f64
+    pub accents: [u32; 4]
+    joints: Vec<people.V3>
+    lift: people.V3
+    limbs: [Limb; 2]
+}
+
+fn Bones.joint(bones: Bones, i: u64, part: u64) -> people.V3 { bones.joints[part + i * SIDE_JOINTS] }
+
+fn way(from: people.V3, to: people.V3) -> people.V3 { to.minus(from).unit() }
+
+fn twist_about(turn: people.Turn, axis: people.V3) -> people.Turn {
+    let along = turn.x * axis.x + turn.y * axis.y + turn.z * axis.z
+    people.Turn { x: axis.x * along, y: axis.y * along, z: axis.z * along, w: turn.w }.unit()
+}
+
+fn between(a: people.Turn, b: people.Turn) -> people.Turn { a.toward(b, 0.5) }
+
+struct Writer { row: Vec<f32> }
+
+fn Writer.frame(mut writer: Writer, frame: people.Frame, from: people.V3) {
+    let people.Frame { right, up, ahead, at } = frame
+    let moved = at.minus(frame.way(from))
+    for value in [right.x, up.x, ahead.x, moved.x, right.y, up.y, ahead.y, moved.y, right.z, up.z, ahead.z, moved.z] { writer.row.push(value.to_f32()) }
+}
+
+fn Writer.turned(mut writer: Writer, turn: people.Turn, at: people.V3, from: people.V3) { writer.frame(people.Frame.of(at, turn, people.ONE), from) }
+
+pub fn Bones.write(bones: Bones, person: people.Person, flesh: Flesh, mut row: Vec<f32>) {
+    let (joints, frames) = (person.skeleton.joints, person.frames())
+    let writer = Writer { row: Vec.with_capacity<f32>(ROW_TEXELS * 4) }
+    let body = joints[people.Bone.Body.slot()].turn
+    let chest = body.times(joints[people.Bone.Spine.slot()].turn)
+    let nod = person.skeleton.neck.turn.times(joints[people.Bone.Head.slot()].turn)
+    let (hips, ribs, skull) = (frames[people.Bone.Body.slot()], frames[people.Bone.Spine.slot()], frames[people.Bone.Head.slot()])
+    let floor = people.ORIGIN.minus(bones.lift)
+    let waist = people.v3(0.0, bones.rest.waist_height, 0.0)
+    let head = bones.rest.joints[people.Bone.Head.slot()].minus(bones.lift)
+    writer.turned(body, hips.at, floor)
+    writer.turned(between(body, chest), hips.point(waist).toward(ribs.point(waist), 0.5), waist.minus(bones.lift))
+    writer.turned(chest, ribs.at, floor)
+    writer.turned(chest.times(between(people.UNTURNED, nod)), skull.at, head)
+    writer.turned(chest.times(nod), skull.at, head)
+    bones.write_skirt(mut writer, person, hips, body)
+    for i in 0..2 {
+        let side = people.SIDES[i]
+        bones.write_arm(mut writer, i, person, chest, frames)
+        let (leg, knee, ankle) = (people.leg_of(side).slot(), people.knee_of(side).slot(), people.ankle_of(side).slot())
+        let hip = body.times(joints[leg].turn)
+        let (thigh, shin) = (hip.times(bones.limbs[i].leg), hip.times(joints[knee].turn).times(bones.limbs[i].shin))
+        let foot = hip.times(joints[knee].turn).times(joints[ankle].turn)
+        let (hip_at, knee_at, ankle_at) = (frames[leg].at, frames[knee].at, frames[ankle].at)
+        writer.turned(between(body, thigh), hip_at, bones.joint(i, LEG_JOINT))
+        writer.turned(thigh, hip_at, bones.joint(i, LEG_JOINT))
+        writer.turned(between(thigh, shin), knee_at, bones.joint(i, SHIN_JOINT))
+        writer.turned(shin, knee_at, bones.joint(i, SHIN_JOINT))
+        writer.turned(foot, ankle_at, bones.joint(i, FOOT_JOINT))
+        let toes = ankle_at.plus(foot.apply(bones.joint(i, TOES_JOINT).minus(bones.joint(i, FOOT_JOINT))))
+        let raised = toes.y - person.at.y - bones.joint(i, TOES_JOINT).y - bones.lift.y
+        let bent = held(foot.pitch(), 0.0, 1.1) * people.smooth(0.07, 0.015, raised)
+        writer.turned(foot.times(people.Turn.about(people.RIGHT, -bent)), toes, bones.joint(i, TOES_JOINT))
+    }
+    row.append_move(move writer.row)
+    for color in bones.accents {
+        for value in [(color >> 16) & 255, (color >> 8) & 255, color & 255] { row.push((value.to_f64() / 255.0).to_f32()) }
+        row.push(1.0 - person.wetness.to_f32())
+    }
+    for value in [flesh.melanin, flesh.blood, flesh.warm, 0.0] { row.push(value.to_f32()) }
+}
+
+fn Bones.write_skirt(bones: Bones, mut writer: Writer, person: people.Person, hips: people.Frame, body: people.Turn) {
+    let (left, right) = (person.skeleton.pitch_of(.LeftLeg), person.skeleton.pitch_of(.RightLeg))
+    let hip = bones.rest.joints[people.Bone.SkirtBack.slot()]
+    let from = hip.minus(bones.lift)
+    let seated = people.smooth(0.5, 1.1, people.least(left, right))
+    let pulls = [left, right, people.held(people.least(left, right), -FURTHEST_BACK, 0.0)]
+    for i in 0..3 { pulls[i] = people.mix(if i == 2 { pulls[i] } else { people.most(pulls[i], people.least(0.0, people.most(left, right))) } * FOLLOWS, people.most(left, right), seated) }
+    let knees = people.Turn.about(people.RIGHT, -people.mix((pulls[0] + pulls[1]) / 2.0, people.most(left, right), seated))
+    let thigh = bones.joint(0, SHIN_JOINT).minus(bones.joint(0, LEG_JOINT)).size()
+    let falls = body.times(people.Turn.about(people.RIGHT, -people.mix((pulls[0] + pulls[1]) / 2.0, HEM_HANGS, seated)))
+    let flat = people.v3(1.0, 1.0, people.mix(1.0, LIES_FLAT, seated))
+    writer.frame(people.Frame.of(hips.point(hip.plus(knees.apply(DOWN.times(thigh)))), falls, flat), from.along(DOWN, thigh))
+    for pull in [pulls[2], pulls[0], pulls[1]] { writer.frame(people.Frame.of(hips.point(hip), body.times(people.Turn.about(people.RIGHT, -pull)), flat), from) }
+}
+
+fn Bones.write_arm(bones: Bones, mut writer: Writer, i: u64, person: people.Person, chest: people.Turn, frames: [people.Frame; 27]) {
+    let (side, limb, joints) = (people.SIDES[i], bones.limbs[i], person.skeleton.joints)
+    let (upper, bend, wrist) = (joints[people.arm_of(side).slot()].turn, joints[people.elbow_of(side).slot()].turn, joints[people.wrist_of(side).slot()].turn)
+    let (shoulder, elbow, hand) = (bones.joint(i, ARM_JOINT), bones.joint(i, FORE_JOINT), bones.joint(i, HAND_JOINT))
+    let swung = upper.times(twist_about(upper, limb.along_arm).back())
+    let lifted = held(-swung.apply(limb.along_arm).y, -1.0, 1.0).acos()
+    let collar = people.Turn.about(people.AHEAD, side * (SHRUG * people.smooth(SHRUGS_FROM, SHRUGS_TO, lifted) - SHOULDERS_DROP * people.smooth(1.0, 0.4, lifted)))
+    let from_collar = shoulder.minus(bones.joint(i, COLLAR_JOINT))
+    let shrug = chest.apply(collar.apply(from_collar).minus(from_collar))
+    let shoulder_at = frames[people.arm_of(side).slot()].at.plus(shrug)
+    let elbow_at = frames[people.elbow_of(side).slot()].at.plus(shrug)
+    let twist = twist_about(bend, limb.along_fore)
+    let whole = chest.times(upper)
+    let straight = whole.times(bend.times(twist.back()))
+    let (arm, biceps, fore) = (chest.times(swung).times(limb.arm), whole.times(limb.arm), straight.times(limb.fore))
+    writer.turned(chest.times(collar), frames[people.Bone.Spine.slot()].point(bones.joint(i, COLLAR_JOINT).plus(bones.lift)), bones.joint(i, COLLAR_JOINT))
+    writer.turned(between(chest.times(collar), arm), shoulder_at, shoulder)
+    writer.turned(arm, shoulder_at, shoulder)
+    writer.turned(biceps, shoulder_at, shoulder)
+    writer.turned(between(biceps, fore), elbow_at, elbow)
+    writer.turned(fore, elbow_at, elbow)
+    writer.turned(straight.times(between(people.UNTURNED, twist)).times(limb.fore), elbow_at, elbow)
+    let palm = whole.times(bend).times(wrist).times(limb.fore)
+    let palm_at = frames[people.wrist_of(side).slot()].at.plus(shrug)
+    writer.turned(palm, palm_at, hand)
+    let fold = -side * joints[people.fingers_of(side).slot()].turn.angles().z / people.FULL_FOLD
+    let thumb_up = (joints[people.thumb_of(side).slot()].scale.x - 1.0) / people.THUMB_GROWS
+    for finger in 0..5u64 {
+        let (turn, at, from) = (palm, palm_at, hand)
+        for k in 0..3u64 {
+            let joint = bones.joint(i, FINGER_JOINT + finger * 3 + k)
+            at = at.plus(turn.apply(joint.minus(from)))
+            from = joint
+            if k == 0 { turn = turn.times(limb.gathers[finger]) }
+            turn = turn.times(if finger == 0 {
+                people.Turn.about(limb.along_hand.along(limb.knuckles, 0.35).unit(), side * (THUMB_RELAXED[k] + THUMB_FIST[k] * fold) * (1.0 - thumb_up))
+            } else { people.Turn.about(limb.knuckles, -side * (RELAXED[k] * (0.7 + 0.15 * finger.to_f64()) + FIST[k] * fold)) })
+            writer.turned(turn, at, from)
+        }
+    }
+}

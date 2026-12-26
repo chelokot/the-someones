@@ -1,0 +1,72 @@
+namespace bodies
+
+const SOLES: u32 = 0xe4dfd5
+const DARK_SOLES: u32 = 0x2a2320
+const THREAD: u32 = 0xb0894f
+const LINING: u32 = 0x5b5f66
+const TAN: u32 = 0x6b4a33
+const PALEST_LEATHER: f64 = 0.6
+const FRAMES: u32 = 0x1f1b19
+const CALM: f64 = 0.38
+const DEEPER: f64 = 0.86
+const WOMANLY_HAIR: [people.Hair; 6] = [.Bob, .Long, .Ponytail, .Bun, .Braids, .Hijab]
+
+fn channels(color: u32) -> [f64; 3] { [((color >> 16) & 255).to_f64() / 255.0, ((color >> 8) & 255).to_f64() / 255.0, (color & 255).to_f64() / 255.0] }
+
+fn brightness(color: u32) -> f64 {
+    let parts = channels(color)
+    parts[0] * 0.3 + parts[1] * 0.59 + parts[2] * 0.11
+}
+
+fn calm(color: u32) -> u32 {
+    let grey = brightness(color)
+    let sum: u32 = 0
+    for value in channels(color) { sum = sum * 256 + (mix(value, grey, CALM) * DEEPER * 255.0).round().to_u32() }
+    sum
+}
+
+pub fn Flesh.of(look: people.Look) -> Flesh { Flesh { melanin: held(1.2 - 1.26 * brightness(look.skin), 0.04, 0.95), ..Flesh {} } }
+
+pub fn Shape.of(look: people.Look, identity: str, years: f64) -> Shape {
+    let dice = people.Dice.of(identity)
+    let is_man = look.beard != .Shaven || !WOMANLY_HAIR.to_vec().contains(look.hair) && look.top != .Dress && look.bottom != .Skirt && dice.roll() < 0.75
+    let height = match look.height { .Petite => 0.2, .Short => 0.35, .Average => 0.5, .Tall => 0.68, .Towering => 0.85 }
+    let (weight, muscle): (f64, f64) = match look.build { .Slight => (0.34, 0.35), .Slim => (0.4, 0.5), .Medium => (0.5, 0.5), .Curvy => (0.62, 0.4), .Sturdy => (0.68, 0.6), .Broad => (0.6, 0.78) }
+    let shape = Shape.usual().aged(years).with("masculine", if is_man { 0.88 + dice.roll() * 0.12 } else { dice.roll() * 0.12 })
+    for i in WHOLE..COUNT { shape.at[i] = 0.32 + dice.roll() * 0.36 }
+    shape.with("height", height).with("weight", weight + dice.roll() * 0.08).with("muscle", muscle)
+}
+
+fn worn(color: u32, second: u32, fabric: Fabric) -> Cloth { Cloth { color: calm(color), second: calm(second), fabric } }
+
+pub fn Wear.of(look: people.Look) -> Wear {
+    let has_blazer = look.top == .Blazer && look.outer == .Without && look.bottom != .Overalls
+    let has_overalls = look.bottom == .Overalls && look.outer == .Without
+    let is_womanly = look.top == .Dress || look.bottom == .Skirt
+    let plain: Fabric = match look.top_pattern { .Plain => .Weave, .Stripes => .Stripes, .Check => .Check, .Dots => .Dots }
+    let (top, top_fabric): (Top, Fabric) = match look.top {
+        .Hoodie => (.Hoodie, .Jersey), .Tee => (.Tee, if look.top_pattern == .Stripes { .Stripes } else { .Jersey }), .Shirt | .Blazer => (.Shirt, plain), .Knit => (.Sweater, .Knit), .Dress => (.Dress, plain),
+    }
+    let (bottom, bottom_fabric): (Bottom, Fabric) = match look.bottom {
+        .Jeans => (.Jeans, .Denim), .Chinos => (.Chinos, .Twill), .Shorts => (.Shorts, .Twill), .Skirt => (.Skirt, .Twill), .Overalls => (if has_overalls { .Without } else { .Jeans }, .Denim),
+    }
+    let (outer, outer_fabric): (Outer, Fabric) = match look.outer {
+        .Without => if has_overalls { (.Overalls, .Denim) } else if has_blazer { (.Blazer, .Twill) } else { (.Without, .Twill) }, .Denim => (.Jacket, .Denim),
+        .Puffer => (.Jacket, .Twill), .Raincoat => (.Coat, .Twill), .Apron => (.Apron, .Weave),
+    }
+    let shoes: Shoes = match look.shoes { .Sneakers => .Sneakers, .Boots => .Boots, .Loafers => if is_womanly { .Flats } else { .Loafers } }
+    let outer_color = if has_overalls { look.bottom_color } else if has_blazer { look.top_color } else { look.outer_color }
+    Wear {
+        top, top_cloth: worn(if look.top == .Blazer { 0xf5efe2 } else { look.top_color }, look.top_accent, top_fabric),
+        bottom: if look.top == .Dress { .Without } else { bottom }, bottom_cloth: worn(look.bottom_color, THREAD, bottom_fabric),
+        outer, outer_cloth: worn(outer_color, if outer_fabric == .Denim { THREAD } else { LINING }, outer_fabric),
+        shoes, shoes_cloth: worn(if shoes != .Sneakers && brightness(look.shoes_color) > PALEST_LEATHER { TAN } else { look.shoes_color },if shoes == .Sneakers { SOLES } else { DARK_SOLES }, .Leather),
+        hat: match look.hat { .Without => .Without, .Beanie => .Beanie, .Cap | .Bucket | .Straw => .Cap }, hat_cloth: worn(look.hat_color, look.hat_color, if look.hat == .Beanie { .Knit } else { .Twill }),
+        glasses: match look.glasses { .Without => .Without, .Round => .Round, .Square | .Sun => .Square }, glasses_cloth: Cloth { color: FRAMES, second: FRAMES, fabric: .Rubber },
+        has_scarf: look.has_scarf && look.top != .Hoodie, scarf_cloth: worn(look.scarf_color, look.scarf_color, .Knit),
+        has_bag: look.bag != .Without, bag_cloth: worn(look.bag_color, 0xb9a077, .Leather),
+        has_headphones: look.has_headphones, headphones_cloth: worn(look.headphones_color, DARK_SOLES, .Rubber),
+    }
+}
+
+pub fn Wear.in_bed(wear: Wear) -> Wear { Wear { outer: .Without, shoes: .Without, hat: .Without, glasses: .Without, has_scarf: false, has_bag: false, has_headphones: false, ..wear } }

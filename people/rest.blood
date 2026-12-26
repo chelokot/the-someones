@@ -1,0 +1,116 @@
+namespace people
+
+const DRAWN_SHOULDER: V3 = V3 { x: 0.2125, y: 1.262, z: 0.0 }
+const DRAWN_ARM: f64 = 0.53
+const DRAWN_ASIDE: f64 = 0.175
+const DRAWN_AHEAD: f64 = 0.115
+const DRAWN_BEHIND: f64 = 0.16
+const HAND_BELOW_WRIST: f64 = 0.07
+
+@derive(Copy) pub struct Slice { pub height: f64, pub wide: f64, pub front: f64, pub back: f64, pub squareness: f64 = 0.84 }
+
+fn Slice.at(slice: Slice, turn: f64) -> V3 {
+    let (side, ahead) = (turn.sin(), turn.cos())
+    v3(signed(side, slice.squareness) * slice.wide, slice.height, signed(ahead, slice.squareness) * if ahead > 0.0 { slice.front } else { slice.back })
+}
+
+@derive(Copy) struct Girth { aside: f64, ahead: f64, behind: f64, hem: f64 }
+
+pub struct Rest {
+    pub joints: [V3; 27],
+    pub waist_height: f64,
+    pub seat_height: f64,
+    pub tall: f64,
+    pub limbs: f64,
+    pub trunk: Vec<Slice>,
+    pub sole: Vec<V3>,
+    pub hem: f64,
+    pub grips: [V3; 2],
+    pub habits: Vec<Habit>,
+    pub hat_edge: V3,
+    pub eye_height: f64,
+    pub accents: [u32; 2],
+}
+
+fn Rest.joint(rest: Rest, bone: Bone) -> V3 { rest.joints[bone.slot()] }
+
+fn Rest.hip(rest: Rest, side: f64) -> V3 { rest.joint(leg_of(side)) }
+
+fn Rest.hip_height(rest: Rest) -> f64 { rest.joint(.RightLeg).y }
+
+fn Rest.hip_aside(rest: Rest) -> f64 { rest.joint(.RightLeg).x }
+
+fn Rest.neck_base(rest: Rest) -> f64 { rest.joint(.Head).y }
+
+fn Rest.hip_above_seat(rest: Rest) -> f64 { rest.hip_height() - rest.seat_height }
+
+fn Rest.arm_length(rest: Rest) -> f64 { rest.joint(.RightArm).y - rest.joint(.RightWrist).y + HAND_BELOW_WRIST }
+
+fn Rest.wider(rest: Rest) -> f64 { rest.joint(.RightArm).x / DRAWN_SHOULDER.x }
+
+fn Rest.longer(rest: Rest) -> f64 { rest.arm_length() / DRAWN_ARM }
+
+fn Rest.taller(rest: Rest) -> f64 { rest.hip_height() / HIP_HEIGHT }
+
+fn Rest.trunk_taller(rest: Rest) -> f64 { (rest.joint(.RightArm).y - rest.hip_height()) / (DRAWN_SHOULDER.y - HIP_HEIGHT) }
+
+fn Rest.height_of(rest: Rest, drawn: f64) -> f64 {
+    if drawn > DRAWN_SHOULDER.y { rest.joint(.RightArm).y + (drawn - DRAWN_SHOULDER.y) * rest.longer() } else { rest.hip_height() + (drawn - HIP_HEIGHT) * rest.trunk_taller() }
+}
+
+fn Rest.drawn_height_of(rest: Rest, height: f64) -> f64 { HIP_HEIGHT + (height - rest.hip_height()) / rest.trunk_taller() }
+
+fn Rest.place(rest: Rest, drawn: V3) -> V3 { v3(drawn.x * rest.wider(), rest.height_of(drawn.y), drawn.z * rest.longer()) }
+
+fn Rest.slice(rest: Rest, drawn: f64) -> Slice {
+    let height = rest.height_of(drawn)
+    let upper: u64 = 1
+    while upper + 1 < rest.trunk.len() && rest.trunk[upper].height < height { upper += 1 }
+    let (a, b) = (rest.trunk[upper - 1], rest.trunk[upper])
+    let share = held((height - a.height) / (b.height - a.height), 0.0, 1.0)
+    Slice { height, wide: mix(a.wide, b.wide, share), front: mix(a.front, b.front, share), back: mix(a.back, b.back, share), squareness: a.squareness }
+}
+
+fn Rest.torso(rest: Rest, drawn: f64, away: f64, turn: f64) -> V3 {
+    let own = rest.slice(drawn)
+    Slice { wide: own.wide + away, front: own.front + away, back: own.back + away, ..own }.at(turn)
+}
+
+fn Rest.behind(rest: Rest) -> f64 { rest.slice(HELD_LOW).back }
+
+fn Rest.girth(rest: Rest) -> Girth {
+    let (low, high) = (rest.slice(HELD_LOW), rest.slice(HELD_HIGH))
+    Girth {
+        aside: most(0.0, most(low.wide, high.wide) - DRAWN_ASIDE * rest.wider()), ahead: most(0.0, most(low.front, high.front) - DRAWN_AHEAD * rest.longer()),
+        behind: most(0.0, rest.behind() - DRAWN_BEHIND), hem: rest.hem,
+    }
+}
+
+const TRUNK_LOW: f64 = 0.7
+const TRUNK_HIGH: f64 = 1.36
+const TRUNK_SLICES: u64 = 34
+
+fn Body.rest(body: Body) -> Rest {
+    let look = body.look
+    let cut = look.outermost_cut()
+    let grips: [V3; 2] = [ORIGIN; 2]
+    for i in 0..2 {
+        let side = SIDES[i]
+        grips[i] = body.arm(side, WRIST_DROP, 0.0, 0.0).minus(body.joint(wrist_of(side))).minus(v3(side * 0.008, 0.071, 0.008))
+    }
+    let sole: Vec<V3> = []
+    for row in SOLE {
+        for point in footprint(1.0, row[0], row[1], row[2]) { sole.push(v3(0.0, point.y - 0.085, point.z + 0.0067)) }
+    }
+    let trunk: Vec<Slice> = []
+    for height in steps(TRUNK_LOW, TRUNK_HIGH, TRUNK_SLICES) {
+        let own = body.slice(height, cut.ease(height))
+        trunk.push(Slice { back: body.reach_behind(height), ..own })
+    }
+    let swings: f64 = if look.bottom == .Skirt || look.top == .Dress || look.outer == .Apron { 0.07 } else { 0.0 }
+    Rest {
+        joints: body.joints, waist_height: HIP_HEIGHT * 1.07, seat_height: 0.679, tall: NECK_BASE + CROWN, limbs: body.bulk.limbs, trunk, sole,
+        hem: if look.outer == .Raincoat { look.flare() + 0.006 } else { swings },
+        grips, habits: look.habits(), hat_edge: look.hat.edge(), eye_height: EYE_HEIGHT, accents: [look.top_accent, look.bottom_color],
+    }
+}

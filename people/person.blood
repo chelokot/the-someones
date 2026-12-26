@@ -17,7 +17,6 @@ const JOINTS_FOLLOW: f64 = 12.0
 const WALKS_FROM: f64 = 0.3
 const HANDS_MOVE: f64 = 0.35
 const LIES_DOWN: f64 = 1.5
-const HALF_LONGER_ABOVE_HIPS: f64 = (NECK_BASE + CROWN) / 2.0 - HIP
 const LOOKS_AT_WORK: f64 = 0.42
 
 @derive(Copy) struct Bed { place: Place, height: f64 }
@@ -47,8 +46,11 @@ pub struct Person {
     bearing: Bearing,
 }
 
-pub fn Person.new(identity: str, look: Look, age: f64) -> Person {
-    let skeleton = Skeleton.fit(look, stature(age))
+pub fn Person.new(identity: str, look: Look, age: f64) -> Person { Person.with(identity, Skeleton.fit(look, stature(age))) }
+
+pub fn Person.of(identity: str, move rest: Rest) -> Person { Person.with(identity, Skeleton.of(rest, 1.0, 1.0)) }
+
+fn Person.with(identity: str, move skeleton: Skeleton) -> Person {
     let gait = Gait.new(skeleton)
     Person {
         identity: identity.clone(), looks_at: .None, wetness: 0.0, skeleton, gait, seating: Seating.new(), idle: Idle.new(),
@@ -57,8 +59,11 @@ pub fn Person.new(identity: str, look: Look, age: f64) -> Person {
     }
 }
 
-pub fn Person.fit(mut person: Person, look: Look, age: f64) {
-    let fitted = Skeleton.fit(look, stature(age))
+pub fn Person.fit(mut person: Person, look: Look, age: f64) { person.grow(Skeleton.fit(look, stature(age))) }
+
+pub fn Person.reshape(mut person: Person, move rest: Rest) { person.grow(Skeleton.of(rest, 1.0, 1.0)) }
+
+fn Person.grow(mut person: Person, move fitted: Skeleton) {
     for bone in BONES { fitted.joints[bone.slot()].turn = person.skeleton.joints[bone.slot()].turn }
     for bone in [Bone.Body, .Spine] { fitted.joints[bone.slot()].at = person.skeleton.joints[bone.slot()].at }
     fitted.neck = person.skeleton.neck
@@ -69,6 +74,8 @@ pub fn Person.fit(mut person: Person, look: Look, age: f64) {
 pub fn Person.makes(mut person: Person, gesture: Gesture) { person.made = .Some(Made { gesture, age: 0.0 }) }
 
 pub fn Person.head_at(person: Person) -> V3 { person.skeleton.frames(person.at)[Bone.Head.slot()].at }
+
+pub fn Person.frames(person: Person) -> [Frame; 27] { person.skeleton.frames(person.at) }
 
 pub fn Person.write(person: Person, mut row: Vec<f32>) { person.skeleton.write(person.at, 1.0 - person.wetness, mut row) }
 
@@ -90,7 +97,7 @@ pub fn Person.step(mut person: Person, stance: Stance, place: Place, now: f64, d
     person.yaw = turn_toward(person.yaw, facing, dt)
     person.age_gesture(dt)
     let is_at_ease = stance == .Standing && !is_walking && person.lying == 0.0 && !person.seating.is_down() && person.made.is_none()
-    person.idle.step(person.identity, person.skeleton.rest.look, now, is_at_ease, dt)
+    person.idle.step(person.identity, person.skeleton.rest.habits, now, is_at_ease, dt)
     person.bearing.step(stance, if was_new { SETTLES } else { dt })
     let follow = if was_new { 1.0 } else { least(1.0, dt * JOINTS_FOLLOW) }
     person.pose_body(is_walking, now, follow, dt)
@@ -122,27 +129,27 @@ fn Person.sit_or_go(mut person: Person, stance: Stance, place: Place, dt: f64) {
 fn Person.lies(person: Person, bed: Bed) -> Seated {
     let scale = person.skeleton.scale
     let lowered = smooth(0.0, 0.6, person.lying)
-    let depth = person.skeleton.rest.reach_behind(HELD_LOW) * scale
+    let depth = person.skeleton.rest.behind() * scale
     Seated {
-        height: mix(HIP * scale, bed.height + depth, lowered), back: -HALF_PI * smooth(0.35, 1.0, person.lying), thigh: -HALF_PI * smooth(0.0, 0.55, person.lying),
+        height: mix(person.skeleton.rest.seat_height * scale, bed.height + depth, lowered), back: -HALF_PI * smooth(0.35, 1.0, person.lying), thigh: -HALF_PI * smooth(0.0, 0.55, person.lying),
         shin: -HALF_PI * smooth(0.45, 1.0, person.lying), arm: 0.05, elbow: -0.3,
     }
 }
 
 fn Person.pose_body(mut person: Person, is_walking: bool, now: f64, follow: f64, dt: f64) {
-    let scale = person.skeleton.scale
+    let Rest { tall, seat_height, .. } = person.skeleton.rest
     let swing = NO_SWING
-    let seat = person.seating.seated(scale)
+    let seat = person.seating.seated(person.skeleton)
     if person.bed is .Some(bed) {
         let lies = person.lies(bed)
         person.gait.release(mut person.skeleton)
-        person.skeleton.lower_onto(lies, person.yaw, HALF_LONGER_ABOVE_HIPS * smooth(0.0, 0.6, person.lying))
+        person.skeleton.lower_onto(lies, person.yaw, (tall / 2.0 - seat_height) * smooth(0.0, 0.6, person.lying))
         person.skeleton.bend_onto(lies, 1.0)
         for side in SIDES { person.skeleton.joints[ankle_of(side).slot()].turn = UNTURNED }
         seat = .Some(lies)
     } else if seat is .Some(sits) {
         person.gait.release(mut person.skeleton)
-        person.skeleton.lower_onto(sits, person.yaw, held(HIP - sits.height / scale, 0.0, person.skeleton.girth.behind))
+        person.skeleton.lower_onto(sits, person.yaw, held(seat_height - sits.height / person.skeleton.scale, 0.0, person.skeleton.girth.behind))
         person.skeleton.bend_onto(sits, follow)
     } else { swing = person.gait.step(mut person.skeleton, person.at, person.yaw, person.posture(), dt) }
     for side in SIDES {
@@ -165,6 +172,7 @@ fn Person.age_gesture(mut person: Person, dt: f64) {
 }
 
 fn Person.use_hands(mut person: Person, stance: Stance, now: f64, dt: f64) {
+    let counter = person.skeleton.rest.drawn_height_of((COUNTER + HANDS_ABOVE_COUNTER) / person.skeleton.scale)
     person.skeleton.relax_fingers()
     person.idle.reach(mut person.skeleton)
     let wanted: Option<Task> = match stance { .Talking => .Some(.Talking), .Working => .Some(.Working), .Standing | .Walking | .Sitting { .. } | .Lying { .. } | .Posing(_) => .None }
@@ -174,7 +182,7 @@ fn Person.use_hands(mut person: Person, stance: Stance, now: f64, dt: f64) {
     for side in SIDES {
         if person.lying > 0.0 { person.skeleton.pose_arm(side, resting_arm(side, now), smooth(0.4, 1.0, person.lying)) }
         if person.busy > 0.0 {
-            let pose = match person.task { .Talking => talking_arm(person.identity, side, now), .Working => working_arm(side, now, person.skeleton.scale) }
+            let pose = match person.task { .Talking => talking_arm(person.identity, side, now), .Working => working_arm(side, now, counter) }
             person.skeleton.pose_arm(side, pose, smooth(0.0, 1.0, person.busy))
         }
         if person.bearing.share > 0.0 {

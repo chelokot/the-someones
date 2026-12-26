@@ -1,0 +1,127 @@
+namespace bodies
+
+const NAME: str = "SOMEBODY"
+const PER_CLOTH: u64 = 4
+const WIDE: f32 = 1.0 / 32767.0
+const NARROW: f32 = 1.0 / 127.0
+const GRAIN: f32 = 0.00005
+
+struct Pages { data: Vec<u8>, at: u64 }
+
+fn Pages.whole(mut pages: Pages) -> u64 {
+    pages.at += 4
+    std.bytes.load_i32_le(pages.data, pages.at - 4).to_u64()
+}
+
+fn Pages.word(mut pages: Pages) -> str fails { std.Malformed } {
+    let long = pages.data[pages.at].to_u64()
+    pages.at += 1 + long
+    std.bytes.to_str(pages.data.view_of()[pages.at - long..pages.at])?
+}
+
+fn Pages.bytes(mut pages: Pages, count: u64) -> Vec<u8> {
+    pages.at += count
+    pages.data.slice(pages.at - count, pages.at)
+}
+
+fn Pages.reals(mut pages: Pages, count: u64) -> Vec<f32> {
+    let from = pages.at
+    pages.at += count * 4
+    [std.f32.from_bits(std.bytes.load_u32_le(pages.data, from + i * 4)) for i in 0..count]
+}
+
+fn Pages.shorts(mut pages: Pages, count: u64) -> Vec<i16> {
+    let from = pages.at
+    pages.at += count * 2
+    [std.bytes.load_i16_le(pages.data, from + i * 2) for i in 0..count]
+}
+
+fn Pages.corners(mut pages: Pages, count: u64) -> Vec<u16> {
+    let from = pages.at
+    pages.at += count * 2
+    [std.bytes.load_u16_le(pages.data, from + i * 2) for i in 0..count]
+}
+
+struct Sewn {
+    spots: u64
+    is_on_head: bool
+    anchors: Vec<u16>
+    shares: Vec<u8>
+    away: Vec<i16>
+    bones: Vec<u8>
+    weights: Vec<u8>
+    twins: Vec<u16>
+    flat: Vec<i16>
+    open: Vec<u8>
+    tone: Vec<u8>
+    seam: Vec<u8>
+    cover: Vec<u8>
+    fine: Vec<u16>
+    rough: Vec<u16>
+}
+
+pub struct Kit {
+    spots: u64
+    skins: u64
+    parts: u64
+    ways: u64
+    middle: Vec<f32>
+    shares: Vec<f32>
+    changes: Vec<f32>
+    moves: Vec<f32>
+    bones: Vec<u8>
+    weights: Vec<u8>
+    open: Vec<u8>
+    fine: Vec<u16>
+    rough: Vec<u16>
+    names: Vec<str>
+    clothes: Vec<Sewn>
+}
+
+fn read_sewn(mut pages: Pages, skins: u64) -> Sewn {
+    let (spots, fine, rough, on_head) = (pages.whole(), pages.whole(), pages.whole(), pages.whole())
+    Sewn {
+        spots, is_on_head: on_head == 1, anchors: pages.corners(spots * 3), shares: pages.bytes(spots * 2), away: pages.shorts(spots * 3 * PER_CLOTH), bones: pages.bytes(spots * 4),
+        weights: pages.bytes(spots * 4), twins: pages.corners(spots), flat: pages.shorts(spots * 2), open: pages.bytes(spots), tone: pages.bytes(spots),
+        seam: pages.bytes(spots), cover: pages.bytes(skins), fine: pages.corners(fine * 3), rough: pages.corners(rough * 3),
+    }
+}
+
+pub fn Kit.read(move data: Vec<u8>) -> Kit fails { std.Malformed } {
+    let pages = Pages { data, at: NAME.len() }
+    let (spots, skins, parts, ways) = (pages.whole(), pages.whole(), pages.whole(), pages.whole())
+    let (rows, _, _, clothes) = (pages.whole(), pages.whole(), pages.whole(), pages.whole())
+    let extra = (parts + EXTRAS) * 3
+    let middle = pages.reals(spots * 3 + extra)
+    let shares = pages.reals(rows * ways)
+    let moves = pages.reals(ways * extra)
+    let wide = pages.bytes(ways)
+    let changes = Vec.with_capacity<f32>(ways * spots * 3)
+    for way in 0..ways {
+        if wide[way] == 1 {
+            for value in pages.shorts(spots * 3) { changes.push(value.to_f32() * WIDE) }
+        } else {
+            for value in pages.bytes(spots * 3) { changes.push(if value > 127 { value.to_f32() - 256.0 } else { value.to_f32() } * NARROW) }
+        }
+    }
+    let kit = Kit {
+        spots, skins, parts, ways, middle, shares, changes, moves, bones: pages.bytes(skins * 4), weights: pages.bytes(skins * 4), open: pages.bytes(skins),
+        fine: [], rough: [], names: [], clothes: [],
+    }
+    let fine = pages.whole()
+    kit.fine = pages.corners(fine * 3)
+    let rough = pages.whole()
+    kit.rough = pages.corners(rough * 3)
+    for _ in 0..clothes {
+        kit.names.push(pages.word()?)
+        kit.clothes.push(read_sewn(mut pages, skins))
+    }
+    kit
+}
+
+fn Kit.sewn(kit: Kit, name: str) -> u64 {
+    for i in 0..kit.names.len() {
+        if kit.names[i] == name { return i }
+    }
+    kit.names.len()
+}

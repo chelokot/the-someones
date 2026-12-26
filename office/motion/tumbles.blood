@@ -17,7 +17,6 @@ const TOPPLES: f64 = 0.78
 const ON_THE_FLOOR: f64 = 0.17
 const LIMBS_FOLLOW: f64 = 11.0
 const FLAILS: f64 = 21.0
-const SOLE_BELOW: f64 = people.HIP_HEIGHT - people.ANKLE_DROP
 const TUCKS_AHEAD: f64 = 0.7
 
 @derive(Copy, Eq) pub struct Fall { pub hit: i64, pub lies: i64, pub toward: i64, pub was_facing: i64 }
@@ -44,8 +43,8 @@ pub fn Fall.is_on_the_back(fall: Fall) -> bool { fall.standing_roll().abs() <= p
 
 fn Fall.lying_roll(fall: Fall) -> f64 { if fall.is_on_the_back() { 0.0 } else { people.sign(fall.standing_roll()) * people.PI } }
 
-fn Fall.laid(fall: Fall, now: i64, scale: f64) -> Laid {
-    let (since, heading, tall) = (now - fall.hit, angle(fall.toward), people.HIP_HEIGHT * scale)
+fn Fall.laid(fall: Fall, now: i64, tall: f64) -> Laid {
+    let (since, heading) = (now - fall.hit, angle(fall.toward))
     let away = v(heading.sin(), 0.0, heading.cos())
     if since < FALLS_MS + fall.lies {
         let share = topple_share(since)
@@ -95,16 +94,16 @@ fn bend_joint(mut skeleton: people.Skeleton, bone: people.Bone, bent: people.V3,
 
 fn Laid.show(laid: Laid, mut skeleton: people.Skeleton) {
     let turn = people.Turn.about(people.UP, laid.heading + people.PI).times(people.Turn.about(people.RIGHT, -laid.tilt)).times(people.Turn.about(people.UP, laid.roll))
-    skeleton.joints[people.Bone.Body.slot()] = people.Joint { at: laid.hip.times(1.0 / skeleton.scale).minus(turn.apply(v(0.0, people.HIP_HEIGHT, 0.0))), turn, scale: people.ONE }
+    skeleton.joints[people.Bone.Body.slot()] = people.Joint { at: laid.hip.times(1.0 / skeleton.scale).minus(turn.apply(v(0.0, skeleton.rest.hip_height(), 0.0))), turn, scale: people.ONE }
 }
 
 fn stay_above_the_floor(mut skeleton: people.Skeleton, yaw: f64) {
     let (body, facing) = (skeleton.body_frame(people.ORIGIN), people.Turn.about(people.UP, yaw))
     for side in people.SIDES {
         let (ankle, foot) = (skeleton.ankle_at(body, side), people.ankle_of(side).slot())
-        let sunk = SOLE_BELOW * skeleton.scale - ankle.y
+        let sunk = skeleton.leg.sole_height * skeleton.scale - ankle.y
         if sunk <= 0.0 { continue }
-        skeleton.place_ankle(side, body.inside(ankle.along(people.UP, sunk).along(facing.apply(people.AHEAD), sunk * TUCKS_AHEAD)).minus(people.hip_of(side)))
+        skeleton.place_ankle(side, body.inside(ankle.along(people.UP, sunk).along(facing.apply(people.AHEAD), sunk * TUCKS_AHEAD)).minus(skeleton.rest.hip(side)))
         let flat = skeleton.leg_turn(side).back().times(skeleton.joints[people.Bone.Body.slot()].turn.back()).times(facing)
         skeleton.joints[foot].turn = skeleton.joints[foot].turn.toward(flat, people.smooth(0.0, 0.06, sunk))
     }
@@ -114,7 +113,7 @@ pub fn Fall.pose(fall: Fall, now: i64, mut skeleton: people.Skeleton) {
     let stage = fall.stage(now)
     if stage == .Standing { return }
     let clock = now.to_f64() / 1000.0
-    let laid = fall.laid(now, skeleton.scale)
+    let laid = fall.laid(now, skeleton.rest.hip_height() * skeleton.scale)
     laid.show(mut skeleton)
     fall.limbs(now).show(mut skeleton, if stage == .Falling { (clock * FLAILS).sin() * 0.3 } else if stage == .Lying { (clock * 1.7).sin() * 0.025 } else { (clock * 5.0).sin() * 0.06 })
     stay_above_the_floor(mut skeleton, laid.heading + people.PI)
