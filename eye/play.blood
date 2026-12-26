@@ -2,6 +2,7 @@ namespace eye
 
 const STAGE_AT: client.Point = client.Point { x: 4.6, y: 0.0, z: 2.6 }
 const APART: f64 = 0.95
+const WALKS_TO: f64 = 6.0
 const FOREVER: u64 = 3600000
 
 /// One actor of a small play: who, what they do to whom, and how they feel, told as `Tomo:court:Ada:Joy-600:Rest-300`. Those without a partner do it to `-`.
@@ -34,7 +35,7 @@ fn named(w: town.World, name: str) -> Option<town.Who> {
 
 fn act_of(act: str, other: town.Who) -> town.Act {
     let fact = town.Fact { n: 0 }
-    match act { "court" => .Court(other), "accuse" => .Answer { who: other, fact }, "beg" => .Beg(other), "threaten" => .Extort { who: other, fact }, "thank" => .Repay(other), "wreck" => .Hurt(other), "talk" | "listen" => .Talk(other), _ => .Stay }
+    match act { "court" => .Court(other), "accuse" => .Answer { who: other, fact }, "beg" => .Beg(other), "threaten" => .Extort { who: other, fact }, "thank" => .Repay(other), "wreck" => .Hurt(other), "talk" | "listen" => .Talk(other), "eat" => .Eat(town.Item { n: 0 }), _ => .Stay }
 }
 
 /// Holds the actors in their roles, whatever the town would like them to do.
@@ -53,6 +54,16 @@ fn directs(mut game: client.Client, roles: Vec<Role>, seat: Seat) {
         game.table.lobby.town.souls[n].doing.act = act_of(role.act, other ?? who)
         game.table.lobby.town.souls[n].doing.with = other
         game.table.lobby.town.souls[n].doing.stand = .None
+        if role.act == "walk" {
+            if game.table.lobby.town.souls[n].doing.path.len() != 2 { game.table.lobby.town.souls[n].doing.since = game.table.lobby.town.now }
+            game.table.lobby.town.souls[n].doing.stage = .Walking
+            game.table.lobby.town.souls[n].doing.path = [at, client.millimetres(STAGE_AT.plus(right.times(WALKS_TO)))]
+        }
+        if role.act == "sit" || role.act == "eat" {
+            let seats = [k for k in 0..game.table.lobby.town.sites[yard.n].stands.len() if game.table.lobby.town.sites[yard.n].stands[k].use_ == .Seat]
+            game.table.lobby.town.souls[n].pos = game.table.lobby.town.sites[yard.n].stands[seats[i]].at
+            game.table.lobby.town.souls[n].doing.stand = .Some((yard, seats[i]))
+        }
         game.table.lobby.town.souls[n].doing.until = later
         game.table.lobby.town.souls[n].feelings = []
         game.table.lobby.town.souls[n].body = [0; 6]
@@ -63,7 +74,9 @@ fn directs(mut game: client.Client, roles: Vec<Role>, seat: Seat) {
             if mood.0 == "Bond" && other is .Some(whom) { game.table.lobby.town.souls[n].bonds[whom.n].warmth = mood.1 }
         }
     }
-    let aim = STAGE_AT.plus(right.times(seat.middle)).plus(client.point(0.0, seat.height, 0.0))
+    let lead = named(game.table.lobby.town, roles[0].who) ?? return
+    let middle = if game.table.lobby.town.souls[lead.n].doing.stand.is_some() || roles[0].act == "walk" { client.metres(game.table.lobby.town.stands_at(lead, game.table.lobby.town.now)) } else { STAGE_AT }
+    let aim = middle.plus(right.times(seat.middle)).plus(client.point(0.0, seat.height, 0.0))
     game.camera.staged = .None
     game.camera.goal = aim
     game.camera.aim = aim
