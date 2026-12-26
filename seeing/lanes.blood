@@ -1,0 +1,132 @@
+namespace seeing
+
+const ROUNDER: f32 = 12582912.0
+const LOW_HALF: i32 = 65535
+
+@inline(always)
+fn all(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+@inline(always)
+fn blend(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> {
+    if std.os.target() is .Wasm { a * b + c } else { a.fma(b, c) }
+}
+
+@inline(always)
+fn most(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a > b, a, b) }
+
+@inline(always)
+fn least(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a < b, a, b) }
+
+@inline(always)
+fn bits(v: simd<f32, 8>) -> simd<i32, 8> {
+    let room: [u8; 32] = [0; 32]
+    v.store(mut room, 0)
+    std.simd.i32x8.load(room, 0)
+}
+
+@inline(always)
+fn from_bits(v: simd<i32, 8>) -> simd<f32, 8> {
+    let room: [u8; 32] = [0; 32]
+    v.store(mut room, 0)
+    std.simd.f32x8.load(room, 0)
+}
+
+@inline(always)
+fn paired(low: simd<f32, 8>, high: simd<f32, 8>) -> simd<i32, 8> {
+    (bits(low + all(ROUNDER)) & std.simd.i32x8.splat(LOW_HALF)) | (bits(high + all(ROUNDER)) << std.simd.i32x8.splat(16))
+}
+
+@inline(always)
+fn load(from: [f32], at: u64, beyond: f32 = 0.0) -> simd<f32, 8> {
+    if at + 8 <= from.len() { std.simd.f32x8.load_slice(from, at) } else { load_end(from, at, beyond) }
+}
+
+@cold
+fn load_end(from: [f32], at: u64, beyond: f32) -> simd<f32, 8> {
+    let room: [f32; 8] = [beyond; 8]
+    for i in at..from.len() { room[i - at] = from[i] }
+    std.simd.f32x8.from_array(room)
+}
+
+@inline(always)
+fn save(v: simd<f32, 8>, mut to: [f32], at: u64) {
+    if at + 8 <= to.len() { v.store_slice(mut to, at) } else { save_end(v, mut to, at) }
+}
+
+@cold
+fn save_end(v: simd<f32, 8>, mut to: [f32], at: u64) {
+    let room = v.to_array()
+    for i in at..to.len() { to[i] = room[i - at] }
+}
+
+@inline(always)
+fn each(from: [f32], mut to: [f32], change: (simd<f32, 8>, u64) -> simd<f32, 8>) {
+    let at: u64 = 0
+    while at < from.len() {
+        save(change(load(from, at), at), mut to, at)
+        at += 8
+    }
+}
+
+@inline(always)
+fn summed(from: [f32], beyond: f32, part: simd<f32, 8> -> simd<f32, 8>) -> f32 {
+    let whole = from.len() / 32 * 32
+    let rest: [f32; 32] = [beyond; 32]
+    for i in whole..from.len() { rest[i - whole] = from[i] }
+    let sums = [all(0.0), all(0.0), all(0.0), all(0.0)]
+    for go in 0..2u64 {
+        let line = if go == 0 { from[0..whole] } else { rest[0..32] }
+        for block in 0..line.len() / 32 {
+            for i in 0..4u64 { sums[i] = sums[i] + part(std.simd.f32x8.load_slice(line, block * 32 + i * 8)) }
+        }
+    }
+    (sums[0] + sums[1] + sums[2] + sums[3]).reduce_add()
+}
+
+@inline(always)
+fn exp(x: simd<f32, 8>) -> simd<f32, 8> {
+    let bound = least(most(x, all(-87.0)), all(88.0))
+    let whole = blend(bound, all(1.442695), all(ROUNDER))
+    let times = whole - all(ROUNDER)
+    let rest = blend(times, all(0.00021219444), blend(times, all(-0.69335938), bound))
+    let sum = blend(all(0.0013888889), rest, all(0.008333334))
+    sum = blend(sum, rest, all(0.041666668))
+    sum = blend(sum, rest, all(0.16666667))
+    sum = blend(sum, rest, all(0.5))
+    sum = blend(sum, rest, all(1.0))
+    sum = blend(sum, rest, all(1.0))
+    sum * from_bits((bits(whole) << std.simd.i32x8.splat(23)) + std.simd.i32x8.splat(1065353216))
+}
+
+@inline(always)
+fn tanh(x: simd<f32, 8>) -> simd<f32, 8> {
+    let bound = least(most(x, all(-9.0)), all(9.0))
+    let square = bound * bound
+    let top = blend(all(-0.000000000000000276076847742355), square, all(0.000000000000200018790482477))
+    top = blend(top, square, all(-0.0000000000860467152213735))
+    top = blend(top, square, all(0.0000000512229709037114))
+    top = blend(top, square, all(0.0000148572235717979))
+    top = blend(top, square, all(0.000637261928875436))
+    top = blend(top, square, all(0.00489352455891786))
+    let low = blend(all(0.00000119825839466702), square, all(0.000118534705686654))
+    low = blend(low, square, all(0.0022684346324390))
+    low = blend(low, square, all(0.00489352518554385))
+    bound * top / low
+}
+
+@inline(always)
+fn gelu(x: simd<f32, 8>) -> simd<f32, 8> {
+    let curved = blend(x * x * x, all(0.044714998), x)
+    blend(x * all(0.5), tanh(curved * all(0.7978846)), x * all(0.5))
+}
+
+@inline(always)
+fn silu(x: simd<f32, 8>) -> simd<f32, 8> { x / (all(1.0) + exp(-x)) }
+
+@inline(always)
+fn squash(x: simd<f32, 8>) -> simd<f32, 8> {
+    let size = x.abs()
+    let far = all(1.0) / (all(2.0) - least(size, all(1.9999999)))
+    let bent = std.simd.f32x8.select(size > all(1.0), far, size)
+    std.simd.f32x8.select(x < all(0.0), -bent, bent)
+}

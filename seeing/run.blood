@@ -1,0 +1,75 @@
+namespace seeing
+
+pub struct Run {
+    slots: Vec<Vec<f32>>
+    tray: Tray
+    done: Vec<u64>
+    turn: u64
+    rows: u64
+    names: Map<str, Grid>
+}
+
+pub fn Net.starts(net: Net, move input: Vec<f32>) -> Run { net.starts_with([move input]) }
+
+pub fn Net.starts_with(net: Net, move inputs: Vec<Vec<f32>>) -> Run {
+    let slots = move inputs
+    for i in slots.len()..net.slots.len() { slots.push(Vec.filled(net.slots[i], 0.0)) }
+    let longest: u64 = 1
+    for op in net.ops {
+        match op.kind {
+            .Conv { weights, .. } => { longest = std.num.max(longest, weights[0].long) }
+            .Matmul { long, .. } => { longest = std.num.max(longest, long) }
+            _ => {}
+        }
+    }
+    Run { slots, tray: Tray.new(longest), done: Vec.filled(net.ops.len(), 0), turn: 0, rows: 0, names: net.names.clone() }
+}
+
+pub fn Run.steps(mut run: Run, net: Net, millions: u64) -> bool {
+    let left = millions * 1000
+    while run.turn < net.turns.len() {
+        if left == 0 { return false }
+        let turn = net.turns[run.turn]
+        run.makes(net, net.ops[turn.op], run.done[turn.op])
+        run.done[turn.op] += 1
+        run.rows += 1
+        if run.rows == turn.rows {
+            run.turn += 1
+            run.rows = 0
+        }
+        left -= std.num.min(left, net.ops[turn.op].work)
+    }
+    true
+}
+
+pub fn Run.found(run: Run, name: str) -> Vec<f32> fails { NotFound } {
+    let grid = run.names.get(name)?
+    run.slots[grid.slot].slice(0, grid.high * grid.row())
+}
+
+fn seen(slots: Vec<Vec<f32>>, given: Vec<Vec<f32>>, grid: Grid) -> [f32] from { slots, given } {
+    if grid.slot < slots.len() { slots[grid.slot].view_of() } else { given[grid.slot - slots.len()].view_of() }
+}
+
+fn Run.makes(mut run: Run, net: Net, op: Op, y: u64) {
+    let out = std.mem.take(mut run.slots[op.out.slot])
+    let (start, end) = (op.out.at(y), op.out.at(y) + op.out.row())
+    let a = seen(run.slots, net.given, op.a)
+    let b = seen(run.slots, net.given, op.b)
+    let a_row = a[op.a.at(y)..op.a.at(y) + op.a.row()]
+    let b_row = b[op.b.at(y)..op.b.at(y) + op.b.row()]
+    match op.kind {
+        .Conv { frame, up, weights } => conv_row(mut run.tray, frame, up, weights, a, op, y, mut out[start..end]),
+        .Depthwise { frame, taps } => depthwise_row(frame, taps, a, op, y, mut out[start..end]),
+        .Bend { curve } => bend_row(curve, a_row, mut out[start..end]),
+        .Scale { gain, shift } => scale_row(gain, shift, a_row, mut out[start..end]),
+        .Join { adds } => join_row(adds, a_row, b_row, mut out[start..end]),
+        .Matmul { long, strides } => matmul_row(mut run.tray, long, strides, a, b, op.out, y, mut out[start..end]),
+        .Softmax => softmax_row(op.a.deep, a_row, mut out[start..end]),
+        .Norm { least } => norm_row(op.a.deep, least, a_row, mut out[start..end]),
+        .Resize { times, smooth } => resize_row(times, smooth, a, op, y, mut out[start..end]),
+        .Permute { walk } => permute_row(walk, a, y, mut out[start..end]),
+        .Concat { times } => concat_row(times, a_row, b_row, mut out[start..end]),
+    }
+    run.slots[op.out.slot] = move out
+}

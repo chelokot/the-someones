@@ -1,0 +1,157 @@
+namespace seeing
+
+const BATCH: u64 = 32
+const STRIP: u64 = 4
+const BLOCK: u64 = 16
+const PANEL: u64 = 16
+const TRAY_BLOCK: u64 = 128
+const WEIGHT_BLOCK: u64 = 512
+const LARGEST: f32 = 32767.0
+const LONGEST: f32 = 65536.0
+const TINY: f32 = 0.000000000000000000000000000001
+
+struct Weights { long: u64, outs: u64, codes: Vec<u8>, grain: Vec<f32>, bias: Vec<f32> }
+
+struct Tray { codes: Vec<u8>, grain: Vec<f32>, patch: Vec<f32>, weights: Weights }
+
+fn blocks_of(long: u64) -> u64 { (long + BLOCK - 1) / BLOCK }
+
+fn Weights.new(long: u64, outs: u64, bias: [f32]) -> Weights {
+    let wide = blocks_of(outs) * PANEL
+    let weights = Weights { long, outs, codes: Vec.zeroed_u8(blocks_of(outs) * blocks_of(long) * WEIGHT_BLOCK), grain: Vec.filled(wide, 0.0), bias: Vec.filled(wide, 0.0) }
+    let _ = std.slice.copy_from(mut weights.bias[0..bias.len()], bias)
+    weights
+}
+
+@inline(always)
+fn gathered(from: [f32], at: u64, across: u64, count: u64) -> [simd<f32, 8>; 2] {
+    if across == 1 && count == PANEL { return [std.simd.f32x8.load_slice(from, at), std.simd.f32x8.load_slice(from, at + 8)] }
+    let room: [f32; 16] = [0.0; 16]
+    for i in 0..count { room[i] = from[at + i * across] }
+    [std.simd.f32x8.load_slice(room, 0), std.simd.f32x8.load_slice(room, 8)]
+}
+
+fn Weights.weave(mut w: Weights, from: [f32], start: u64, along: u64, across: u64) {
+    let blocks = blocks_of(w.long)
+    let nothing = [all(0.0), all(0.0)]
+    for panel in 0..blocks_of(w.outs) {
+        let first = start + panel * PANEL * across
+        let count = std.num.min(PANEL, w.outs - panel * PANEL)
+        let (peak, square, finer) = (nothing, nothing, nothing)
+        for k in 0..w.long {
+            let line = gathered(from, first + k * along, across, count)
+            for half in 0..2u64 {
+                peak[half] = most(peak[half], line[half].abs())
+                square[half] = blend(line[half], line[half], square[half])
+            }
+        }
+        for half in 0..2u64 {
+            let length = most(square[half].sqrt(), all(TINY))
+            finer[half] = least(all(LARGEST) / most(peak[half], all(TINY)), all(LONGEST - w.long.to_f32().sqrt()) / length)
+            save(all(1.0) / finer[half], mut w.grain, panel * PANEL + half * 8)
+        }
+        for block in 0..blocks {
+            let at = (panel * blocks + block) * WEIGHT_BLOCK
+            for j in 0..8u64 {
+                let k = block * BLOCK + j
+                let low = if k < w.long { gathered(from, first + k * along, across, count) } else { nothing }
+                let high = if k + 8 < w.long { gathered(from, first + (k + 8) * along, across, count) } else { nothing }
+                for half in 0..2u64 { paired(low[half] * finer[half], high[half] * finer[half]).store(mut w.codes, at + j * 64 + half * 32) }
+            }
+        }
+    }
+}
+
+fn Tray.new(long: u64) -> Tray {
+    Tray { codes: Vec.zeroed_u8(BATCH / STRIP * blocks_of(long) * TRAY_BLOCK + BLOCK), grain: Vec.filled(BATCH, 0.0), patch: Vec.filled(long, 0.0), weights: Weights.new(0, 0, []) }
+}
+
+fn Tray.takes(mut tray: Tray, r: u64, row: [f32]) {
+    let length = summed(row, 0.0, { v => v * v }).sqrt()
+    let finest = LARGEST - row.len().to_f32().sqrt()
+    let finer = all(if length > 0.0 { finest / length } else { 0.0 })
+    tray.grain[r] = length / finest
+    let blocks = blocks_of(row.len())
+    let start = (r / STRIP * blocks) * TRAY_BLOCK + r % STRIP * 32
+    for block in 0..row.len() / BLOCK {
+        let part = row[block * BLOCK..block * BLOCK + BLOCK]
+        paired(std.simd.f32x8.load_slice(part, 0) * finer, std.simd.f32x8.load_slice(part, 8) * finer).store(mut tray.codes, start + block * TRAY_BLOCK)
+    }
+    for block in row.len() / BLOCK..blocks {
+        let k = block * BLOCK
+        let high = if k + 8 < row.len() { load(row, k + 8) } else { all(0.0) }
+        paired(load(row, k) * finer, high * finer).store(mut tray.codes, start + block * TRAY_BLOCK)
+    }
+}
+
+@inline(always)
+fn pair(codes: [u8], at: u64) -> simd<i16, 16> {
+    let near = std.simd.i16x8.load(codes, at)
+    let (x, y) = (near.lane(0), near.lane(1))
+    std.simd.i16x16.from_array([x, y, x, y, x, y, x, y, x, y, x, y, x, y, x, y])
+}
+
+@inline(always) @overflow(wrap)
+fn meet(inputs: [u8], codes: [u8], coarse: [f32], grain: [f32], bias: [f32], floor: simd<f32, 8>, outs: u64, count: u64, first: u64, rows: u64, mut to: [f32]) {
+    let sums = [std.simd.i32x8.splat(0); 8]
+    for block in 0..codes.len() / WEIGHT_BLOCK {
+        let input = inputs[block * TRAY_BLOCK..block * TRAY_BLOCK + TRAY_BLOCK + BLOCK]
+        let weights = codes[block * WEIGHT_BLOCK..block * WEIGHT_BLOCK + WEIGHT_BLOCK]
+        for j in 0..8u64 {
+            let near = std.simd.i16x16.load(weights, j * 64)
+            let far = std.simd.i16x16.load(weights, j * 64 + 32)
+            for r in 0..rows {
+                let both = pair(input, (first + r) * 32 + j * 4)
+                sums[r * 2] = sums[r * 2] + both.madd(near)
+                sums[r * 2 + 1] = sums[r * 2 + 1] + both.madd(far)
+            }
+        }
+    }
+    for r in 0..rows {
+        if first + r >= coarse.len() { return }
+        let start = (first + r) * outs
+        let scale = all(coarse[first + r])
+        let near = most(blend(sums[r * 2].to_f32(), std.simd.f32x8.load_slice(grain, 0) * scale, std.simd.f32x8.load_slice(bias, 0)), floor)
+        let far = most(blend(sums[r * 2 + 1].to_f32(), std.simd.f32x8.load_slice(grain, 8) * scale, std.simd.f32x8.load_slice(bias, 8)), floor)
+        if count == PANEL {
+            near.store_slice(mut to, start)
+            far.store_slice(mut to, start + 8)
+        } else {
+            save(near, mut to[start..start + count], 0)
+            save(far, mut to[start..start + count], 8)
+        }
+    }
+}
+
+@inline(never)
+fn four(inputs: [u8], codes: [u8], coarse: [f32], grain: [f32], bias: [f32], floor: simd<f32, 8>, outs: u64, count: u64, mut to: [f32]) {
+    meet(inputs, codes, coarse, grain, bias, floor, outs, count, 0, 4, mut to)
+}
+
+@inline(never)
+fn twice_two(inputs: [u8], codes: [u8], coarse: [f32], grain: [f32], bias: [f32], floor: simd<f32, 8>, outs: u64, count: u64, mut to: [f32]) {
+    meet(inputs, codes, coarse, grain, bias, floor, outs, count, 0, 2, mut to)
+    meet(inputs, codes, coarse, grain, bias, floor, outs, count, 2, 2, mut to)
+}
+
+fn Tray.meets(tray: Tray, w: Weights, floor: simd<f32, 8>, mut to: [f32]) {
+    let blocks = blocks_of(w.long)
+    let rows = to.len() / w.outs
+    for panel in 0..blocks_of(w.outs) {
+        let column = panel * PANEL
+        let count = std.num.min(PANEL, w.outs - column)
+        let codes = w.codes.view_of()[panel * blocks * WEIGHT_BLOCK..(panel + 1) * blocks * WEIGHT_BLOCK]
+        let (grain, bias) = (w.grain.view_of()[column..column + PANEL], w.bias.view_of()[column..column + PANEL])
+        for strip in 0..(rows + STRIP - 1) / STRIP {
+            let first = strip * STRIP
+            let coarse = tray.grain.view_of()[first..std.num.min(first + STRIP, rows)]
+            let inputs = tray.codes.view_of()[strip * blocks * TRAY_BLOCK..(strip + 1) * blocks * TRAY_BLOCK + BLOCK]
+            let (start, end) = (first * w.outs + column, rows * w.outs)
+            if std.os.target() is .Wasm {
+                twice_two(inputs, codes, coarse, grain, bias, floor, w.outs, count, mut to[start..end])
+            } else {
+                four(inputs, codes, coarse, grain, bias, floor, w.outs, count, mut to[start..end])
+            }
+        }
+    }
+}

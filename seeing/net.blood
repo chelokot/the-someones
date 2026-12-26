@@ -1,0 +1,153 @@
+namespace seeing
+
+const MARK: u32 = 1313162579
+
+@derive(Copy, Eq, Show) pub struct Rubbish {}
+
+pub struct Net {
+    slots: Vec<u64>
+    given: Vec<Vec<f32>>
+    ops: Vec<Op>
+    turns: Vec<Turn>
+    names: Map<str, Grid>
+}
+
+@derive(Copy) struct Grid { slot: u64, high: u64, wide: u64, deep: u64, keep: u64 }
+
+@derive(Copy) struct Turn { op: u64, rows: u64 }
+
+@derive(Copy) struct Frame { high: u64, wide: u64, down: u64, right: u64, top: u64, left: u64, bends: bool }
+
+@derive(Copy) struct Strides { a_batch: u64, a_row: u64, b_batch: u64, b_along: u64, b_across: u64 }
+
+@derive(Copy) struct Loop { times: u64, step: u64 }
+
+@derive(Copy) enum Curve { Relu, Gelu, Tanh, Exp, Squash, Silu }
+
+enum Kind {
+    Conv { frame: Frame, up: u64, weights: Vec<Weights> }
+    Depthwise { frame: Frame, taps: Vec<f32> }
+    Bend { curve: Curve }
+    Scale { gain: Vec<f32>, shift: Vec<f32> }
+    Join { adds: bool }
+    Matmul { long: u64, strides: Strides }
+    Softmax
+    Norm { least: f32 }
+    Resize { times: u64, smooth: bool }
+    Permute { walk: Vec<Loop> }
+    Concat { times: u64 }
+}
+
+struct Op { kind: Kind, work: u64, a: Grid, b: Grid, out: Grid }
+
+struct File { bytes: std.bytes.Reader, width: u64 }
+
+fn Grid.row(grid: Grid) -> u64 { grid.wide * grid.deep }
+
+fn Grid.at(grid: Grid, y: u64) -> u64 { y % grid.keep * grid.row() }
+
+fn File.takes(mut file: File, count: u64) -> [u8] fails { Rubbish } { file.bytes.take(count) ?? fail Rubbish {} }
+
+fn File.word(mut file: File) -> u64 fails { Rubbish } { (file.bytes.u32_le() ?? fail Rubbish {}).to_u64() }
+
+fn File.flag(mut file: File) -> bool fails { Rubbish } { file.word()? == 1 }
+
+fn File.float(mut file: File) -> f32 fails { Rubbish } { std.f32.from_bits(file.bytes.u32_le() ?? fail Rubbish {}) }
+
+fn File.floats(mut file: File, count: u64) -> Vec<f32> fails { Rubbish } {
+    [file.float()? for _ in 0..count]
+}
+
+fn File.table(mut file: File, rows: u64, columns: u64) -> Vec<f32> fails { Rubbish } {
+    let steps = file.floats(columns)?
+    let (is_short, line) = (file.width == 1, columns * file.width)
+    let half: f32 = if is_short { 128.0 } else { 32768.0 }
+    let bytes = file.takes(rows * line)?
+    let table = Vec.filled<f32>(rows * columns, 0.0)
+    for row in 0..rows {
+        let codes = bytes[row * line..(row + 1) * line]
+        for i in 0..columns {
+            let code = if is_short { codes[i].to_f32() } else { codes[i * 2].to_f32() + codes[i * 2 + 1].to_f32() * 256.0 }
+            table[row * columns + i] = (if code >= half { code - half * 2.0 } else { code }) * steps[i]
+        }
+    }
+    table
+}
+
+fn File.grid(mut file: File) -> Grid fails { Rubbish } {
+    Grid { slot: file.word()?, high: file.word()?, wide: file.word()?, deep: file.word()?, keep: file.word()? }
+}
+
+fn File.frame(mut file: File) -> Frame fails { Rubbish } {
+    Frame { high: file.word()?, wide: file.word()?, down: file.word()?, right: file.word()?, top: file.word()?, left: file.word()?, bends: file.flag()? }
+}
+
+fn File.conv(mut file: File) -> Kind fails { Rubbish } {
+    let frame = file.frame()?
+    let (up, long, outs) = (file.word()?, file.word()?, file.word()?)
+    let sheets: Vec<Weights> = []
+    for _ in 0..up {
+        let sheet = Weights.new(long, outs, file.floats(outs)?)
+        sheet.weave(file.table(long, outs)?, 0, outs, 1)
+        sheets.push(move sheet)
+    }
+    .Conv { frame, up, weights: sheets }
+}
+
+fn File.curve(mut file: File) -> Curve fails { Rubbish } {
+    match file.word()? {
+        0 => .Relu,
+        1 => .Gelu,
+        2 => .Tanh,
+        3 => .Exp,
+        4 => .Squash,
+        5 => .Silu,
+        _ => fail Rubbish {},
+    }
+}
+
+fn File.op(mut file: File) -> Op fails { Rubbish } {
+    let (kind, work) = (file.word()?, file.word()?)
+    let (a, b, out) = (file.grid()?, file.grid()?, file.grid()?)
+    let made: Kind = match kind {
+        0 => file.conv()?,
+        1 => {
+            let frame = file.frame()?
+            .Depthwise { frame, taps: woven(file.floats(a.deep)?, file.table(frame.high * frame.wide, a.deep)?) }
+        }
+        2 => .Bend { curve: file.curve()? },
+        3 => {
+            let long = file.word()?
+            .Scale { gain: file.floats(long)?, shift: file.floats(long)? }
+        }
+        4 => .Join { adds: file.flag()? },
+        5 => .Matmul { long: file.word()?, strides: Strides { a_batch: file.word()?, a_row: file.word()?, b_batch: file.word()?, b_along: file.word()?, b_across: file.word()? } },
+        6 => .Softmax,
+        7 => .Norm { least: file.float()? },
+        8 => .Resize { times: file.word()?, smooth: file.flag()? },
+        9 => .Permute { walk: [Loop { times: file.word()?, step: file.word()? } for _ in 0..file.word()?] },
+        10 => .Concat { times: file.word()? },
+        _ => fail Rubbish {},
+    }
+    Op { kind: move made, work, a, b, out }
+}
+
+pub fn Net.read(file: [u8]) -> Net fails { Rubbish } {
+    let reader = File { bytes: std.bytes.Reader.new(file), width: 0 }
+    let mark = reader.bytes.u32_le() ?? fail Rubbish {}
+    let sum = reader.bytes.u32_le() ?? fail Rubbish {}
+    if mark != MARK || sum != std.hash.crc32(file[reader.bytes.pos()..file.len()]) { fail Rubbish {} }
+    reader.width = reader.word()?
+    let slots = [reader.word()? for _ in 0..reader.word()?]
+    let given: Vec<Vec<f32>> = []
+    for _ in 0..reader.word()? { given.push(reader.table(reader.word()?, reader.word()?)?) }
+    let ops: Vec<Op> = []
+    for _ in 0..reader.word()? { ops.push(reader.op()?) }
+    let turns = [Turn { op: reader.word()?, rows: reader.word()? } for _ in 0..reader.word()?]
+    let names = Map.new<str, Grid>()
+    for _ in 0..reader.word()? {
+        let name = std.text.from_utf8_slice(reader.takes(reader.word()?)?) catch { _ => fail Rubbish {} }
+        names.insert(move name, reader.grid()?)
+    }
+    Net { slots, given, ops, turns, names }
+}

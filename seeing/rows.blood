@@ -1,0 +1,254 @@
+namespace seeing
+
+@derive(Copy) struct Between { near: u64, far: u64, share: f32 }
+
+fn floor_of(frame: Frame) -> simd<f32, 8> { all(if frame.bends { 0.0 } else { std.f32.NEG_INFINITY }) }
+
+fn conv_row(mut tray: Tray, frame: Frame, up: u64, weights: Vec<Weights>, a: [f32], op: Op, y: u64, mut to: [f32]) {
+    let sheet = weights.view_of()[y % up..y % up + 1]
+    let (long, outs, wide) = (sheet[0].long, sheet[0].outs, op.out.wide / up)
+    let is_dot = frame.high == 1 && frame.wide == 1
+    let patch = std.mem.take(mut tray.patch)
+    let x: u64 = 0
+    while x < wide {
+        let rows = std.num.min(BATCH, wide - x)
+        for r in 0..rows {
+            if is_dot {
+                let at = op.a.at(y / up * frame.down) + (x + r) * frame.right * long
+                tray.takes(r, a[at..at + long])
+            } else {
+                cuts(frame, a, op.a, y, x + r, mut patch[0..long])
+                tray.takes(r, patch.view_of()[0..long])
+            }
+        }
+        tray.meets(sheet[0], floor_of(frame), mut to[x * outs..(x + rows) * outs])
+        x += BATCH
+    }
+    tray.patch = move patch
+}
+
+fn cuts(frame: Frame, a: [f32], grid: Grid, y: u64, x: u64, mut patch: [f32]) {
+    let deep = grid.deep
+    std.slice.fill(mut patch, 0.0)
+    let (top, bottom) = inside(y * frame.down, frame.high, frame.top, grid.high)
+    let (left, right) = inside(x * frame.right, frame.wide, frame.left, grid.wide)
+    for v in top..bottom {
+        let from = grid.at(y * frame.down + v - frame.top) + (x * frame.right + left - frame.left) * deep
+        let (at, long) = ((v * frame.wide + left) * deep, (right - left) * deep)
+        let _ = std.slice.copy_from(mut patch[at..at + long], a[from..from + long])
+    }
+}
+
+fn woven(bias: [f32], table: [f32]) -> Vec<f32> {
+    let deep = bias.len()
+    let woven: Vec<f32> = []
+    for block in 0..(deep + 7) / 8 {
+        let c = block * 8
+        for v in load(bias, c).to_array() { woven.push(v) }
+        for i in 0..table.len() / deep {
+            for v in load(table[i * deep..(i + 1) * deep], c).to_array() { woven.push(v) }
+        }
+    }
+    woven
+}
+
+fn depthwise_row(frame: Frame, taps: [f32], a: [f32], op: Op, y: u64, mut to: [f32]) {
+    let (deep, last) = (op.a.deep, op.out.wide)
+    let is_nine = deep % 8 == 0 && frame.high == 3 && frame.wide == 3 && y * frame.down >= frame.top && y * frame.down + 3 <= op.a.high + frame.top
+    let from = std.num.min((frame.left + frame.right - 1) / frame.right, last)
+    let until = if is_nine { std.num.min((op.a.wide + frame.left - 3) / frame.right + 1, last) } else { from }
+    for x in 0..from { few(frame, taps, a, op, y, x, mut to[x * deep..(x + 1) * deep]) }
+    for x in until..last { few(frame, taps, a, op, y, x, mut to[x * deep..(x + 1) * deep]) }
+    if from < until {
+        let start = (from * frame.right - frame.left) * deep
+        let rows = [op.a.at(y * frame.down - frame.top) + start, op.a.at(y * frame.down + 1 - frame.top) + start, op.a.at(y * frame.down + 2 - frame.top) + start]
+        nine(deep, taps, a, rows, frame.right * deep, floor_of(frame), mut to[from * deep..until * deep])
+    }
+}
+
+fn few(frame: Frame, taps: [f32], a: [f32], op: Op, y: u64, x: u64, mut to: [f32]) {
+    let deep = op.a.deep
+    let block = (frame.high * frame.wide + 1) * 8
+    let (top, bottom) = inside(y * frame.down, frame.high, frame.top, op.a.high)
+    let (left, right) = inside(x * frame.right, frame.wide, frame.left, op.a.wide)
+    let c: u64 = 0
+    while c < deep {
+        save(load(taps, c / 8 * block), mut to, c)
+        c += 8
+    }
+    for v in top..bottom {
+        for h in left..right {
+            let at = op.a.at(y * frame.down + v - frame.top) + (x * frame.right + h - frame.left) * deep
+            let tap = (v * frame.wide + h + 1) * 8
+            c = 0
+            while c < deep {
+                save(blend(load(a[at..at + deep], c), load(taps, c / 8 * block + tap), load(to, c)), mut to, c)
+                c += 8
+            }
+        }
+    }
+    c = 0
+    while c < deep {
+        save(most(load(to, c), floor_of(frame)), mut to, c)
+        c += 8
+    }
+}
+
+fn inside(at: u64, count: u64, before: u64, size: u64) -> (u64, u64) {
+    (std.num.max(at, before) - at, std.num.min(at + count, size + before) - at)
+}
+
+@overflow(wrap)
+fn nine(deep: u64, taps: [f32], a: [f32], rows: [u64; 3], step: u64, floor: simd<f32, 8>, mut to: [f32]) {
+    let count = to.len() / deep
+    let long = (count - 1) * step + deep
+    let (r0, r1, r2) = (rows[0], rows[1], rows[2])
+    let seen = [
+        a[r0..r0 + long], a[r0 + deep..r0 + deep + long], a[r0 + deep * 2..r0 + deep * 2 + long],
+        a[r1..r1 + long], a[r1 + deep..r1 + deep + long], a[r1 + deep * 2..r1 + deep * 2 + long],
+        a[r2..r2 + long], a[r2 + deep..r2 + deep + long], a[r2 + deep * 2..r2 + deep * 2 + long],
+    ]
+    for x in 0..count {
+        for block in 0..deep / 8 {
+            let own = taps[block * 80..block * 80 + 80]
+            let sum = std.simd.f32x8.load_slice(own, 0)
+            for i in 0..9u64 { sum = blend(std.simd.f32x8.load_slice(seen[i], x * step + block * 8), std.simd.f32x8.load_slice(own, i * 8 + 8), sum) }
+            most(sum, floor).store_slice(mut to, x * deep + block * 8)
+        }
+    }
+}
+
+fn bend_row(curve: Curve, a: [f32], mut to: [f32]) {
+    match curve {
+        .Relu => each(a, mut to, { v, _ => most(v, all(0.0)) }),
+        .Gelu => each(a, mut to, { v, _ => gelu(v) }),
+        .Tanh => each(a, mut to, { v, _ => tanh(v) }),
+        .Exp => each(a, mut to, { v, _ => exp(v) }),
+        .Squash => each(a, mut to, { v, _ => squash(v) }),
+        .Silu => each(a, mut to, { v, _ => silu(v) }),
+    }
+}
+
+fn scale_row(gain: [f32], shift: [f32], a: [f32], mut to: [f32]) {
+    let deep = gain.len()
+    for x in 0..a.len() / deep {
+        each(a[x * deep..(x + 1) * deep], mut to[x * deep..(x + 1) * deep], { v, at => blend(v, load(gain, at), load(shift, at)) })
+    }
+}
+
+fn join_row(adds: bool, a: [f32], b: [f32], mut to: [f32]) {
+    for x in 0..a.len() / b.len() {
+        let (from, until) = (x * b.len(), (x + 1) * b.len())
+        if adds {
+            each(a[from..until], mut to[from..until], { v, at => v + load(b, at) })
+        } else {
+            each(a[from..until], mut to[from..until], { v, at => v * load(b, at) })
+        }
+    }
+}
+
+fn matmul_row(mut tray: Tray, long: u64, strides: Strides, a: [f32], b: [f32], out: Grid, y: u64, mut to: [f32]) {
+    let weights = std.mem.replace(mut tray.weights, Weights.new(0, 0, []))
+    if weights.long != long || weights.outs != out.deep { weights = Weights.new(long, out.deep, []) }
+    weights.weave(b, y * strides.b_batch, strides.b_along, strides.b_across)
+    let x: u64 = 0
+    while x < out.wide {
+        let rows = std.num.min(BATCH, out.wide - x)
+        for r in 0..rows {
+            let at = y * strides.a_batch + (x + r) * strides.a_row
+            tray.takes(r, a[at..at + long])
+        }
+        tray.meets(weights, all(std.f32.NEG_INFINITY), mut to[x * out.deep..(x + rows) * out.deep])
+        x += BATCH
+    }
+    tray.weights = move weights
+}
+
+fn softmax_row(deep: u64, a: [f32], mut to: [f32]) {
+    for x in 0..a.len() / deep {
+        let (from, until) = (x * deep, (x + 1) * deep)
+        let highest = all(std.f32.NEG_INFINITY)
+        let at = from
+        while at < until {
+            highest = most(highest, load(a[from..until], at - from, std.f32.NEG_INFINITY))
+            at += 8
+        }
+        let peak = all(highest.reduce_max())
+        each(a[from..until], mut to[from..until], { v, _ => exp(v - peak) })
+        let share = all(1.0 / summed(to[from..until], 0.0, { v => v }))
+        at = from
+        while at < until {
+            save(load(to[from..until], at - from) * share, mut to[from..until], at - from)
+            at += 8
+        }
+    }
+}
+
+fn norm_row(deep: u64, least: f32, a: [f32], mut to: [f32]) {
+    let share = 1.0 / deep.to_f32()
+    for x in 0..a.len() / deep {
+        let from = a[x * deep..(x + 1) * deep]
+        let mean = summed(from, 0.0, { v => v }) * share
+        let spread = summed(from, mean, { v => (v - all(mean)) * (v - all(mean)) }) * share
+        let gain = all(1.0 / (spread + least).sqrt())
+        each(from, mut to[x * deep..(x + 1) * deep], { v, _ => (v - all(mean)) * gain })
+    }
+}
+
+fn between(at: u64, times: u64, count: u64) -> Between {
+    let place = std.num.max((at.to_f32() + 0.5) / times.to_f32() - 0.5, 0.0)
+    let near = place.to_u64()
+    Between { near, far: std.num.min(near + 1, count - 1), share: place - near.to_f32() }
+}
+
+fn resize_row(times: u64, smooth: bool, a: [f32], op: Op, y: u64, mut to: [f32]) {
+    let deep = op.a.deep
+    let down = if smooth { between(y, times, op.a.high) } else { Between { near: y / times, far: y / times, share: 0.0 } }
+    let (high, low) = (op.a.at(down.near), op.a.at(down.far))
+    for x in 0..op.out.wide {
+        let (from, until) = (x * deep, (x + 1) * deep)
+        if !smooth {
+            let at = high + x / times * deep
+            let _ = std.slice.copy_from(mut to[from..until], a[at..at + deep])
+            continue
+        }
+        let right = between(x, times, op.a.wide)
+        let (near, far) = (right.near * deep, right.far * deep)
+        let shares = [all((1.0 - down.share) * (1.0 - right.share)), all((1.0 - down.share) * right.share), all(down.share * (1.0 - right.share)), all(down.share * right.share)]
+        each(a[high + near..high + near + deep], mut to[from..until], { v, at =>
+            let above = blend(load(a[high + far..high + far + deep], at), shares[1], v * shares[0])
+            let left = blend(load(a[low + near..low + near + deep], at), shares[2], above)
+            blend(load(a[low + far..low + far + deep], at), shares[3], left)
+        })
+    }
+}
+
+fn permute_row(walk: Vec<Loop>, a: [f32], y: u64, mut to: [f32]) {
+    let last = walk[walk.len() - 1]
+    let at: u64 = 0
+    while at < to.len() {
+        let rest = y * to.len() + at
+        let run = std.num.min(last.times - rest % last.times, to.len() - at)
+        let place: u64 = 0
+        for i in 0..walk.len() {
+            let turn = walk[walk.len() - 1 - i]
+            place += rest % turn.times * turn.step
+            rest /= turn.times
+        }
+        if last.step == 1 {
+            let _ = std.slice.copy_from(mut to[at..at + run], a[place..place + run])
+        } else {
+            for i in 0..run { to[at + i] = a[place + i * last.step] }
+        }
+        at += run
+    }
+}
+
+fn concat_row(times: u64, a: [f32], b: [f32], mut to: [f32]) {
+    let (left, right) = (a.len() / times, b.len() / times)
+    for i in 0..times {
+        let at = i * (left + right)
+        let _ = std.slice.copy_from(mut to[at..at + left], a[i * left..(i + 1) * left])
+        let _ = std.slice.copy_from(mut to[at + left..at + left + right], b[i * right..(i + 1) * right])
+    }
+}
