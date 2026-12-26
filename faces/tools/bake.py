@@ -10,6 +10,7 @@ from scipy.spatial import cKDTree
 import bust
 import head
 import lids
+import muscles
 import points
 import roots
 
@@ -96,7 +97,7 @@ def main(nets, out):
     chest.puts("groups", sum((head.groups[name][kept].astype(int) << k) for k, name in enumerate(GROUPS)), "<u2")
     chest.puts("mirror", where[head.model["mirror_indices"][kept]], "<i4")
 
-    fields = np.concatenate([np.einsum("sk,kvc->svc", basis, head.traits) for basis in (head.sliders, head.fine)] + [strongest(), points.fields, lively()])[:, kept]
+    fields = np.concatenate([np.einsum("sk,kvc->svc", basis, head.traits) for basis in (head.sliders, head.fine)] + [strongest(), points.fields, muscles.fields()])[:, kept]
     scales = np.abs(fields).max((1, 2))
     steps = np.stack([sunk(field, scale) for field, scale in zip(fields, scales)])
     left = steps - np.where(parent[:, None] >= 0, steps[:, np.maximum(parent, 0)], 0)
@@ -106,6 +107,10 @@ def main(nets, out):
     chest.puts("steps", np.where(wide, -127, left), "i1")
     chest.puts("leaps", left[wide], "<i2")
     chest.puts("names", np.frombuffer("\n".join(head.names + points.names).encode(), np.uint8), "u1")
+    turns = np.stack([turned(field) for field in muscles.fields()])[:, kept]
+    most = np.abs(turns).max((1, 2))
+    chest.puts("turns", np.round(turns / most[:, None, None] * 127), "i1")
+    chest.puts("turn scales", most, "<f4")
     chest.puts("leans", head.sliders @ head.sliders.T, "<f4")
 
     zones, line, turn = roots.scalp(rest)
@@ -194,34 +199,14 @@ def main(nets, out):
     print("all", Path(out).stat().st_size)
 
 
-def lively():
-    moods, rest = head.model["expression_basis"].astype(float), head.rest
-    centre = rest[head.groups["left_eye"]].mean(0)
-    left = head.groups["skin_exterior"]
-    upper, lower = lids.edges()[0]
-    order = np.argsort(rest[lower][:, 0])
-    met = np.stack([np.interp(rest[upper][:, 0], rest[lower][order, 0], rest[lower][order, k]) for k in range(3)], 1)
-    calm = np.flatnonzero(left)[::9]
-
-    def solved(wants, firm):
-        rows, goals = [np.eye(len(moods)) * firm], [np.zeros(len(moods))]
-        for at, goal, weight in wants:
-            rows.append(moods[:, at].reshape(len(moods), -1).T * 1000 * weight)
-            goals.append(np.broadcast_to(goal, (len(at), 3)).ravel() * 1000 * weight)
-        share = np.linalg.lstsq(np.concatenate(rows), np.concatenate(goals), rcond=None)[0]
-        return np.tensordot(share, moods, 1)
-
-    shut = [(upper, met - rest[upper], 3.0), (lower, 0.0, 2.0)]
-    shut += [(head.mirrored(at), np.asarray(goal) * [-1, 1, 1] if np.ndim(goal) else goal, weight) for at, goal, weight in shut]
-    away = calm[np.linalg.norm(rest[calm] * [np.sign(rest[calm][:, :1]).ravel()[0], 1, 1] - centre, axis=1) > 0]
-    away = away[np.minimum(*(np.linalg.norm(rest[away] - centre * [side, 1, 1], axis=1) for side in (1, -1))) > 0.028]
-    still = lambda reach: calm[np.linalg.norm(rest[calm] - [0, 0.225, 0.09], axis=1) > reach]
-    corner = lambda out, up, back: [(head.lip_corner, [out * head.SIDE, up, back], 1.0), (head.mirrored(head.lip_corner), [-out * head.SIDE, up, back], 1.0)]
-    speech = [(head.menton, [0, -0.013, -0.004], 1.5), (head.pogonion, [0, -0.012, -0.004], 1.5), (np.asarray(head.seam_low), [0, -0.012, -0.003], 1.5), (np.asarray(head.seam_top), [0, 0.0004, 0], 1.5), (still(0.085), 0.0, 0.2)]
-    smile = [*corner(0.006, 0.006, -0.004), (head.hollow, [0.002 * head.SIDE, 0.002, 0.001], 0.5), (head.mirrored(head.hollow), [-0.002 * head.SIDE, 0.002, 0.001], 0.5), (np.asarray(head.seam_low), 0.0, 1.0), (np.asarray(head.seam_top), 0.0, 1.0), (still(0.10), 0.0, 0.2)]
-    made = [solved(shut + [(away, 0.0, 0.3)], 0.3), solved(speech, 0.3), solved(smile, 0.3)]
-    print("shut", np.abs(made[0][upper] - met + rest[upper]).max() * 1000, "speech", made[1][head.menton].mean(0) * 1000, "smile", made[2][head.lip_corner].mean(0) * 1000)
-    return np.stack(made)
+def turned(field):
+    """How a field turns the skin, point by point."""
+    def normals(spots):
+        sums = np.zeros_like(spots)
+        for corner in range(3):
+            np.add.at(sums, head.faces[:, corner], np.cross(spots[head.faces[:, 1]] - spots[head.faces[:, 0]], spots[head.faces[:, 2]] - spots[head.faces[:, 0]]))
+        return sums / (np.linalg.norm(sums, axis=1, keepdims=True) + 1e-12)
+    return normals(head.rest + field) - normals(head.rest)
 
 
 def strongest():

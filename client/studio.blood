@@ -12,12 +12,17 @@ const CLOTHES_TAB: u64 = 8
 const LIGHT_TAB: u64 = 9
 const WAY_REACH: f32 = 2.6
 const PULL_REACH: f32 = 4.0
-const MOST_ACTING: f32 = 1.5
 const STRANGERS: u64 = 12
 const CARD: u32 = 144
 const CARDS_ACROSS: u64 = 8
 const CARDS_DOWN: u64 = 5
 const SETTLES_AFTER: f64 = 220.0
+const POSES_FOR: f64 = 1600.0
+const RELAXES_FOR: f64 = 1100.0
+const GROWN_UP: f64 = 30.0
+const GLANCES: f64 = 0.35
+const LIVELY_SHARE: f64 = 0.4
+const LIVES_EVERY: f64 = 30.0
 const BUSY_SHARE: f64 = 0.16
 const INVITES: str = "a picture can also be dropped here"
 const FACELESS: str = "No face to be seen there. Try a picture of one person looking this way."
@@ -27,7 +32,7 @@ const BRISK: f64 = 45.0
 const MOST_STEPS: u64 = 8
 const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
 
-@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Acting, Frame(u64), Dye(u64) }
+@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64) }
 
 struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32 }
 
@@ -50,9 +55,12 @@ struct Studio {
     /// The whole person on the podium, and whether something about them has changed since they were dressed.
     whole: Folk
     is_undressed: bool
-    acts: Vec<f32>
-    acting: f32
     sitter: faces.Sitter
+    /// The face as it is in the photo and since when it lets go of what it does there.
+    posed: Option<(faces.Features, f64)>
+    /// Whoever lives behind the face on the table, and how much of their mien is shown.
+    actor: people.Person
+    alive: f64
     model: faces.Sitter
     groups: Vec<Vec<Group>>
     tab: u64
@@ -67,6 +75,7 @@ struct Studio {
     rise: f64
     reach_goal: f64
     painted: Painted
+    painted_at: f64
     moved_at: f64
     study: Option<(u32, u32, u32)>
     rough: Option<(u32, u32, u32)>
@@ -109,13 +118,10 @@ fn groups_of(easel: faces.Easel, tab: (str, str, str, str)) -> Vec<Group> {
         for i in faces.NAMED..names.len() { if row_of(names[i], part, .Way(faces.WAYS - faces.PULLS + i - faces.NAMED), PULL_REACH) is .Some(row) { rows.push(move row) } }
         if !rows.is_empty() { groups.push(Group { title: "$part, spot by spot", rows: move rows, is_open: false }) }
     }
-    if tab.0 == "mouth" { groups[0].rows.push(Row { title: "Expression", slot: .Acting, low: 0.0, high: MOST_ACTING, rest: 0.0 }) }
     groups
 }
 
 fn points_of(easel: faces.Easel, face: faces.Features) -> faces.Cast { easel.mould.casts(easel.mould.bent(face.ways, face.gaze)) }
-
-fn acts_of(face: faces.Features) -> Vec<f32> { face.ways.slice(faces.NAMED + faces.FINE, faces.WAYS - faces.PULLS) }
 
 fn sits(easel: faces.Easel, face: faces.Features, planting: u64) -> faces.Sitter needs { stage.Stage } { easel.sits(points_of(easel, face), face.look, face.tone, planting) }
 
@@ -126,8 +132,8 @@ fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
     groups[BODY_TAB] = frame_groups()
     groups[CLOTHES_TAB] = clothes_groups()
     Studio {
-        who: town.Who { n: 0 }, years: 0, is_womanly: false, before: nobody.clone(), acts: [], acting: 1.0, sitter: sits(easel, nobody.face, room.on_screen), model: sits(easel, nobody.face, room.on_cards), someone: nobody, dyes: [], whole: Folk { bodies: [], rows: [] }, is_undressed: true,
-        groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, painted: .Stale, moved_at: 0.0,
+        who: town.Who { n: 0 }, years: 0, is_womanly: false, before: nobody.clone(), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: sits(easel, nobody.face, room.on_screen), model: sits(easel, nobody.face, room.on_cards), someone: nobody, dyes: [], whole: Folk { bodies: [], rows: [] }, is_undressed: true,
+        groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, painted: .Stale, painted_at: 0.0, moved_at: 0.0,
         study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, likeness: .None, looked_at: 0.0, shown_at: 0.0, stepped_at: 0.0, steps: 1, note: INVITES,
     }
 }
@@ -154,24 +160,21 @@ fn Studio.welcomes(mut studio: Studio, mut easel: faces.Easel, table: wire.Table
 }
 
 fn Studio.becomes(mut studio: Studio, mut easel: faces.Easel, someone: Someone) needs { stage.Stage } {
-    studio.takes(mut easel, someone.face)
+    studio.posed = .None
+    studio.shows(mut easel, someone.face)
     studio.someone = someone.clone()
     studio.dyes = dyes_of(someone.wear)
     studio.is_undressed = true
 }
 
 fn Studio.value(studio: Studio, slot: Slot) -> f32 {
-    match slot { .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Acting => studio.acting, .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32() }
+    match slot { .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32() }
 }
 
 fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f32) needs { stage.Stage } {
     match slot {
         .Way(i) => { studio.someone.face.ways[i] = value }
         .Knob(i) => { studio.someone.face.look[i] = value }
-        .Acting => {
-            studio.acting = value
-            for i in 0..studio.acts.len() { studio.someone.face.ways[faces.NAMED + faces.FINE + i] = studio.acts[i] * value }
-        }
         .Frame(i) => {
             studio.someone.shape.at[i] = value.to_f64()
             studio.is_undressed = true
@@ -186,13 +189,6 @@ fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f3
     }
     if slot is .Knob(_) { studio.sitter.look = studio.someone.face.look.clone() } else { easel.reshapes(mut studio.sitter, points_of(easel, studio.someone.face)) }
     studio.painted = .Stale
-}
-
-/// Puts a whole other face on the table.
-fn Studio.takes(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
-    studio.acts = acts_of(face)
-    studio.acting = 1.0
-    studio.shows(mut easel, face)
 }
 
 fn Studio.shows(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
@@ -224,12 +220,14 @@ fn Studio.watches(mut studio: Studio, mut easel: faces.Easel, mut workshop: like
     if state == .Done || now > studio.looked_at + SHOWS_EVERY {
         studio.looked_at = now
         if work.face != studio.someone.face && work.face.ways.any({ way => way != 0.0 }) {
-            studio.takes(mut easel, work.face)
+            studio.shows(mut easel, work.face)
             studio.turn_goal = work.stands().0[1].to_f64()
         }
     }
     if state == .Done {
         studio.note = INVITES
+        studio.posed = .Some((work.face.clone(), now))
+        studio.someone.face = work.face.calm(easel)
         studio.lays_cards(easel)
         return
     }
@@ -303,6 +301,24 @@ fn Studio.has_news(mut studio: Studio, now: f64) -> bool {
     true
 }
 
+/// Lets the face from the photo go slack: first it stays as it was there, then only the person is left.
+fn Studio.relaxes(mut studio: Studio, easel: faces.Easel, now: f64) needs { stage.Stage } {
+    let .Some(posed) = studio.posed.take() else { return }
+    let share = std.f64.smoothstep(POSES_FOR, POSES_FOR + RELAXES_FOR, now - posed.1)
+    let face = posed.0.toward(studio.someone.face, share.to_f32())
+    easel.reshapes(mut studio.sitter, points_of(easel, face))
+    studio.sitter.look = move face.look
+    studio.painted = .Stale
+    if share < 1.0 { studio.posed = .Some(posed) }
+}
+
+/// Lets whoever sits at the table live, unless their face is being made right now.
+fn Studio.lives(mut studio: Studio, now: f64, dt: f64) {
+    let is_resting = !studio.is_at_work() && studio.posed.is_none() && studio.held.is_none()
+    studio.alive += (if is_resting { 1.0 } else { 0.0 } - studio.alive) * follow(dt, if is_resting { 2.5 } else { 9.0 })
+    if dt > 0.0 { studio.actor.step(.Standing, people.Place { at: people.v3(0.0, 0.0, 0.0), yaw: 0.0 }, now / 1000.0, dt) }
+}
+
 fn Studio.is_at_work(studio: Studio) -> bool { studio.likeness.is_some() }
 
 fn Studio.turns(mut studio: Studio, dt: f64, now: f64) {
@@ -314,26 +330,31 @@ fn Studio.turns(mut studio: Studio, dt: f64, now: f64) {
     if studio.painted == .Stale { studio.moved_at = now }
 }
 
-/// The eyes follow whoever looks, as far as eyes comfortably turn.
-fn Studio.glances(studio: Studio) -> faces.Mien { faces.Mien { aside: held(studio.turn, -0.45, 0.45).to_f32(), up: held(studio.high, -0.25, 0.25).to_f32() } }
+/// The eyes follow whoever looks, as far as eyes comfortably turn, and stray from them now and then.
+fn Studio.mien(studio: Studio) -> faces.Mien {
+    let mien = mien_of(studio.actor, studio.alive)
+    faces.Mien { aside: held(studio.turn + mien.aside.to_f64() * GLANCES, -0.45, 0.45).to_f32(), up: held(studio.high + mien.up.to_f64() * GLANCES, -0.25, 0.25).to_f32(), ..mien }
+}
 
-/// Paints the head on the whole screen: quickly while something moves, properly as soon as it rests.
+/// Paints the head on the whole screen: quickly while something moves, with all the care there is while it holds the face of a photo, and again and again while it lives.
 fn Studio.paints(mut studio: Studio, mut easel: faces.Easel, wide: f64, tall: f64, rem: f64, sharpness: f64, now: f64) needs { stage.Stage } {
     let is_moving = studio.is_at_work() || studio.painted == .Stale || now < studio.moved_at + SETTLES_AFTER
     let goal: Painted = if is_moving { .Rough } else { .Fine }
+    let is_living = !is_moving && studio.posed.is_none()
     let aside = (STUDIO_SHEET * rem / wide).to_f32()
-    let share = if goal == .Rough { 0.62 } else { sharpness }
+    let share = if goal == .Rough { 0.62 } else if is_living { sharpness.min(1.0) } else { sharpness }
     let (w, h) = ((wide * share).to_u32(), (tall * share).to_u32())
-    if studio.painted != goal && !(studio.painted == .Rough && is_moving) {
+    if studio.painted != goal || is_living && now > studio.painted_at + LIVES_EVERY {
+        studio.painted_at = now
         let made = if goal == .Rough { study_of(studio.rough, w, h) } else { study_of(studio.study, w, h) }
         if goal == .Rough { studio.rough = .Some(made) } else { studio.study = .Some(made) }
         let view = view_of(studio.turn.to_f32(), studio.high.to_f32(), 1.25, (0.20 * studio.reach).to_f32(), (wide / tall).to_f32(), aside, h, (HEAD_AT.y.to_f64() - 0.022 * studio.rise * studio.reach).to_f32())
-        easel.paints(mut studio.sitter, made.0, view, studio.glances(), if goal == .Rough { .Quick } else { .Fine }, if goal == .Rough { 512 } else { 1024 }, if goal == .Rough { BUSY_SHARE } else { 1.0 })
+        easel.paints(mut studio.sitter, made.0, view, studio.mien(), if goal == .Rough || is_living { .Quick } else { .Fine }, 512, if studio.is_at_work() { BUSY_SHARE } else { LIVELY_SHARE })
         studio.painted = goal
     }
     stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
     let shown = if studio.painted == .Fine { studio.study } else { studio.rough }
-    if shown is .Some(made) { easel.prints(made.0, studio.someone.face.look) }
+    if shown is .Some(made) { easel.prints(made.0, studio.sitter.look) }
 }
 
 fn Studio.presses(mut studio: Studio, mut easel: faces.Easel, x: f64, y: f64, rem: f64) -> bool needs { stage.Stage } {
@@ -379,7 +400,7 @@ fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>) need
         "fold" => { studio.groups[studio.tab][n].is_open = !studio.groups[studio.tab][n].is_open }
         "card" => {
             let face = studio.card(easel, n)
-            if studio.tab == HAIR_TAB || studio.tab == BEARD_TAB { studio.shows(mut easel, face) } else { studio.takes(mut easel, face) }
+            studio.shows(mut easel, face)
         }
         "others" => if studio.is_dressing() { studio.tries_something() } else {
             studio.strangers += STRANGERS

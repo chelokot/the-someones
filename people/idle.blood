@@ -1,15 +1,19 @@
 namespace people
 
-@derive(Copy, Eq) pub enum Habit { LookAround, ShiftWeight, Pockets, Straps, Glasses, Hat, Stretch }
+@derive(Copy, Eq, Show) pub enum Habit { LookAround, ShiftWeight, Pockets, Straps, Glasses, Hat, Stretch, Scratch, Neck, Hair, Chin, Nails, Wrist, Hip, Behind, Sleeve, Hug, Belly, Eyes, Yawn, Sigh }
 
-const LATEST_START: f64 = 6.0
-const STILL_BEFORE: f64 = 2.0
-const STRETCHES: f64 = 0.12
-const STRETCHES_AFTER: f64 = 60.0
-const HABIT_MOVES: f64 = 0.6
+const STILL_BEFORE: f64 = 0.8
+const STRETCHES_AFTER: f64 = 25.0
+const HABIT_MOVES: f64 = 0.5
+/// What hands may do while somebody else talks.
+const HEARING: [Habit; 7] = [.ShiftWeight, .ShiftWeight, .Chin, .Hip, .Pockets, .Behind, .Hug]
+const USUAL: [Habit; 13] = [.LookAround, .ShiftWeight, .ShiftWeight, .Scratch, .Neck, .Hair, .Chin, .Nails, .Hip, .Behind, .Sleeve, .Hip, .Wrist]
 
 fn Habit.lasts(habit: Habit) -> f64 {
-    match habit { .LookAround => 4.2, .ShiftWeight => 10.0, .Pockets => 10.0, .Straps => 8.0, .Glasses => 1.7, .Hat => 1.9, .Stretch => 3.4 }
+    match habit {
+        .LookAround => 4.2, .ShiftWeight => 8.0, .Pockets => 10.0, .Straps => 8.0, .Glasses => 1.9, .Hat => 2.1, .Stretch => 3.4, .Scratch => 2.4, .Neck => 2.8, .Hair => 2.2, .Chin => 5.5, .Nails => 3.6,
+        .Wrist => 2.4, .Hip => 8.0, .Behind => 7.0, .Sleeve => 2.0, .Hug => 7.0, .Belly => 4.0, .Eyes => 2.4, .Yawn => 3.2, .Sigh => 2.8,
+    }
 }
 
 fn Look.habits(look: Look) -> Vec<Habit> {
@@ -23,19 +27,6 @@ fn Look.habits(look: Look) -> Vec<Habit> {
 
 @derive(Copy) struct Moment { habit: Habit, side: f64, since: f64 }
 
-fn moment_of(identity: str, habits: [Habit], now: f64) -> Option<Moment> {
-    let person = Dice.of(identity)
-    let period = 22.0 + person.roll() * 11.0
-    let time = now + person.roll() * period
-    let turn = (time / period).floor()
-    let chance = Dice.of("$identity ${turn.to_i64()}")
-    let since = time - turn * period - chance.roll() * LATEST_START
-    let usual = chance.pick(habits)
-    let habit = if chance.roll() < STRETCHES { Habit.Stretch } else { usual }
-    if since < 0.0 || since > habit.lasts() { return .None }
-    .Some(Moment { habit, side: if chance.roll() < 0.5 { -1.0 } else { 1.0 }, since })
-}
-
 fn Hat.edge(hat: Hat) -> V3 {
     match hat {
         .Without => ORIGIN,
@@ -48,56 +39,109 @@ fn Hat.edge(hat: Hat) -> V3 {
 
 fn Rest.hand_in_pocket(rest: Rest, arm: f64) -> ArmPose { ArmPose { at: rest.torso(0.905, -0.012, arm * 0.72), is_on_cloth: true, elbow_out: 0.35 } }
 
+fn Rest.hand_by_head(rest: Rest, x: f64, y: f64, z: f64, fold: f64) -> ArmPose { ArmPose { at: rest.by_head(x, y, z), is_by_head: true, elbow_out: 0.3, fold } }
+
+fn Rest.hand_at_hip(rest: Rest, arm: f64) -> ArmPose { ArmPose { at: rest.torso(0.96, 0.02, arm * 1.22), is_on_cloth: true, elbow_out: 1.15, palm: .Faces(v3(-arm, -0.2, -0.3)), fold: 0.3 } }
+
 fn Moment.arm(moment: Moment, rest: Rest, arm: f64) -> Option<ArmPose> {
     let Moment { habit, side, since } = moment
-    let nudge = 0.008 * (since * 7.0).sin()
-    let edge = rest.hat_edge
+    let (nudge, rub, edge) = (0.008 * (since * 7.0).sin(), (since * 15.0).sin(), rest.hat_edge)
     match habit {
         .Pockets => .Some(rest.hand_in_pocket(arm)),
         .Straps => .Some(ArmPose { at: rest.torso(1.13, 0.045, arm * 0.62), is_on_cloth: true, elbow_out: 0.35, fold: 0.8 }),
         .Stretch => .Some(ArmPose { at: v3(arm * 0.13, 1.86, -0.05), elbow_out: 0.35 }),
+        .Behind => .Some(ArmPose { at: rest.torso(0.95, 0.03, arm * 2.75), is_on_cloth: true, elbow_out: 0.7, fold: 0.3 }),
+        .Hug => .Some(ArmPose { at: v3(-arm * 0.15, 1.13 + arm * side * 0.03, 0.17 + arm * side * 0.03), elbow_out: 0.3, palm: .Faces(v3(arm * 0.6, 0.0, -1.0)), fold: 0.25 }),
+        .Nails => .Some(ArmPose { at: v3(arm * 0.055, 1.1 + arm * side * 0.02, 0.27), elbow_out: 0.25, palm: .Faces(v3(-arm * 0.5, 0.4, -1.0)), fold: 0.45 + 0.1 * rub * arm }),
+        .Belly => .Some(ArmPose { at: rest.torso(1.0 + 0.012 * (since * 4.0).sin(), 0.03, arm * 0.3), is_on_cloth: true, elbow_out: 0.5, palm: .Faces(v3(0.0, 0.0, -1.0)), fold: 0.1 }),
+        .Sleeve => .Some(if arm == side { ArmPose { at: v3(arm * (0.02 - 0.1 * smooth(0.5, 1.4, since)), 1.12, 0.3), elbow_out: 0.3, palm: .Faces(v3(0.0, -1.0, 0.0)), fold: 0.1 } } else { ArmPose { at: v3(arm * 0.1, 1.09, 0.3), elbow_out: 0.2, palm: .Faces(v3(0.0, -1.0, 0.0)), fold: 0.3 } }),
         .Glasses if arm == side => .Some(ArmPose { at: v3(arm * 0.112, rest.eye_height - 0.04 + nudge, 0.142), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
         .Hat if arm == side => .Some(ArmPose { at: v3(arm * edge.x, edge.y + nudge, edge.z), is_by_head: true, elbow_out: 0.15, fold: 0.45 }),
-        .Glasses | .Hat | .LookAround | .ShiftWeight => .None,
+        .Scratch if arm == side => .Some(rest.hand_by_head(arm * 0.07, 0.172 + 0.008 * rub, -0.01 + 0.006 * rub, 0.5)),
+        .Neck if arm == side => .Some(rest.hand_by_head(arm * 0.035, 0.02 + 0.014 * (since * 6.0).sin(), -0.085, 0.35)),
+        .Hair if arm == side => .Some(rest.hand_by_head(arm * (0.04 + 0.035 * smooth(0.4, 1.6, since)), 0.185 - 0.05 * smooth(0.9, 1.7, since), 0.06 - 0.11 * smooth(0.4, 1.6, since), 0.25)),
+        .Chin if arm == side => .Some(rest.hand_by_head(arm * 0.018, 0.004, 0.13, 0.6)),
+        .Eyes if arm == side => .Some(rest.hand_by_head(arm * (0.035 + 0.01 * rub), 0.098, 0.125, 0.7)),
+        .Yawn if arm == side => .Some(rest.hand_by_head(arm * 0.012, 0.035, 0.15, 0.12)),
+        .Chin if arm != side => .Some(ArmPose { at: v3(-arm * 0.09, 1.06, 0.2), elbow_out: 0.35, palm: .Faces(v3(0.0, 0.3, -1.0)), fold: 0.2 }),
+        .Wrist if arm == side => .Some(ArmPose { at: v3(arm * 0.06, 1.14, 0.3), elbow_out: 0.75, palm: .Faces(v3(0.0, -1.0, 0.2)), fold: 0.35 }),
+        .Hip if arm == side => .Some(rest.hand_at_hip(arm)),
+        .Glasses | .Hat | .LookAround | .ShiftWeight | .Scratch | .Neck | .Hair | .Chin | .Eyes | .Yawn | .Wrist | .Hip | .Sigh => .None,
     }
 }
 
-struct Idle { busy_at: f64, progress: f64, moment: Option<Moment> }
+/// The small things people do while they do nothing: what they do now and how far they are into it.
+struct Idle { dice: Dice, still_for: f64, wait: f64, progress: f64, moment: Option<Moment> }
 
-fn Idle.new() -> Idle { Idle { busy_at: std.f64.INFINITY, progress: 0.0, moment: .None } }
+fn Idle.new(identity: str) -> Idle {
+    let dice = Dice.of("$identity idles")
+    let wait = dice.roll() * 4.0
+    Idle { dice, still_for: 0.0, wait, progress: 0.0, moment: .None }
+}
 
-fn Idle.step(mut idle: Idle, identity: str, habits: [Habit], now: f64, is_at_ease: bool, dt: f64) {
-    if !is_at_ease || idle.busy_at > now { idle.busy_at = now }
-    let wanted: f64 = -1.0
-    if moment_of(identity, habits, now) is .Some(moment) {
-        if now - idle.busy_at > moment.since + if moment.habit == .Stretch { STRETCHES_AFTER } else { STILL_BEFORE } {
-            idle.moment = .Some(moment)
-            if moment.since < moment.habit.lasts() - HABIT_MOVES { wanted = 1.0 }
-        }
+/// The next small thing: often one that shows how they feel, otherwise one of anybody's or of those their clothes invite to.
+fn Idle.picks(mut idle: Idle, own: Vec<Habit>, feeling: Feeling, is_listening: bool) -> Habit {
+    if is_listening { return idle.dice.pick(HEARING) }
+    let felt: [(f64, [Habit; 3]); 8] = [
+        (feeling.tired, [.Yawn, .Stretch, .Eyes]), (feeling.cold, [.Hug, .Hug, .Neck]), (feeling.fear, [.Hug, .Nails, .LookAround]), (feeling.shame, [.Neck, .Behind, .Nails]),
+        (feeling.grief, [.Eyes, .Hug, .Sigh]), (feeling.hungry, [.Belly, .Sigh, .Wrist]), (feeling.hurt, [.Belly, .Neck, .Sigh]), (feeling.anger, [.Hip, .Hug, .Wrist]),
+    ]
+    let chance = idle.dice.roll() * 1.6
+    for (strength, habits) in felt {
+        chance -= shown(strength) * 0.7
+        if chance < 0.0 && strength > 0.08 { return idle.dice.pick(habits) }
     }
-    idle.progress = held(idle.progress + wanted * dt / HABIT_MOVES, 0.0, 1.0)
-    if idle.progress == 0.0 { idle.moment = .None }
+    if idle.still_for > STRETCHES_AFTER && idle.dice.roll() < 0.14 { return .Stretch }
+    if idle.dice.roll() < 0.35 { idle.dice.pick(own) } else { idle.dice.pick(USUAL) }
+}
+
+fn Idle.step(mut idle: Idle, own: Vec<Habit>, feeling: Feeling, is_at_ease: bool, is_listening: bool, dt: f64) {
+    idle.still_for = if is_at_ease { idle.still_for + dt } else { 0.0 }
+    if idle.moment is .Some(moment) {
+        let since = moment.since + dt
+        let is_wanted = is_at_ease && since < moment.habit.lasts() - HABIT_MOVES
+        idle.moment = .Some(Moment { since, ..moment })
+        idle.progress = held(idle.progress + if is_wanted { dt } else { -dt } / HABIT_MOVES, 0.0, 1.0)
+        if idle.progress == 0.0 {
+            idle.moment = .None
+            idle.wait = 1.2 + idle.dice.roll() * 4.2
+        }
+        return
+    }
+    idle.wait -= dt
+    if idle.wait > 0.0 || idle.still_for < STILL_BEFORE { return }
+    let habit = idle.picks(own, feeling, is_listening)
+    idle.moment = .Some(Moment { habit, side: if idle.dice.roll() < 0.35 { -1.0 } else { 1.0 }, since: 0.0 })
 }
 
 fn Idle.share(idle: Idle) -> f64 { smooth(0.0, 1.0, idle.progress) }
 
+fn Idle.does(idle: Idle, habit: Habit) -> f64 { if idle.moment is .Some(moment) && moment.habit == habit { idle.share() } else { 0.0 } }
+
 fn Idle.posture(idle: Idle) -> Posture {
+    let .Some(moment) = idle.moment else { return EVEN }
     let share = idle.share()
-    match idle.moment {
-        .Some(moment) => Posture { aside: if moment.habit == .ShiftWeight { moment.side * share } else { 0.0 }, arch: if moment.habit == .Stretch { share } else { 0.0 } },
-        .None => Posture { aside: 0.0, arch: 0.0 },
+    Posture {
+        aside: share * match moment.habit { .ShiftWeight => moment.side, .Hip => -moment.side * 0.85, .Pockets | .Chin => moment.side * 0.5, .Behind => moment.side * 0.3, _ => 0.0 },
+        arch: share * match moment.habit { .Stretch => 1.0, .Yawn => 0.35, .Neck | .Behind => 0.2, .Sigh => 0.5 - 1.1 * smooth(1.0, 1.9, moment.since), _ => 0.0 },
     }
 }
 
 fn Idle.glance(idle: Idle) -> Glance {
+    let .Some(moment) = idle.moment else { return AHEAD_OF_ONESELF }
     let share = idle.share()
-    match idle.moment {
-        .Some(moment) => Glance {
-            turn: if moment.habit == .LookAround { moment.side * (moment.since / Habit.LookAround.lasts() * TAU).sin() * 0.85 * share } else { 0.0 },
-            tilt: if moment.habit == .Stretch { -0.3 * share } else { 0.0 },
-        },
-        .None => AHEAD_OF_ONESELF,
+    let (turn, tilt): (f64, f64) = match moment.habit {
+        .LookAround => (moment.side * (moment.since / Habit.LookAround.lasts() * TAU).sin() * 0.85, 0.0),
+        .Stretch => (0.0, -0.3),
+        .Nails => (0.0, 0.55),
+        .Wrist => (moment.side * 0.12, 0.5),
+        .Sleeve => (-moment.side * 0.2, 0.42),
+        .Belly => (0.0, 0.3),
+        .Chin => (moment.side * 0.35, -0.12),
+        .Sigh => (0.0, 0.16),
+        _ => (0.0, 0.0),
     }
+    Glance { turn: turn * share, tilt: tilt * share }
 }
 
 fn Idle.reach(idle: Idle, mut skeleton: Skeleton) {

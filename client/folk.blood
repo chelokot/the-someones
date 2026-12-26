@@ -57,6 +57,8 @@ fn Folk.moves(mut folk: Folk, w: town.World, dt: f64) {
     folk.rows.clear()
     for body in mut folk.bodies {
         body.person.looks_at = gaze(w, body.who)
+        body.person.is_eating = w.souls[body.who.n].doing.act is .Eat(_) && w.souls[body.who.n].doing.stage == .Busy
+        body.person.feeling = feeling_of(w, body.who)
         let stance = body.settles(w)
         body.is_abed = stance is .Lying { .. }
         body.person.step(stance, people.Place { at: people.v3(body.at.x, body.at.y, body.at.z), yaw: body.turn }, now, dt)
@@ -124,9 +126,17 @@ fn Body.fit(body: Body) -> view Fitted { if body.is_abed { body.barefoot } else 
 
 fn Body.draws(body: Body, is_rough: bool) needs { stage.Stage } { body.fit().garb.draws(is_rough) }
 
-fn Body.mien(body: Body) -> faces.Mien {
-    let face = body.person.shows()
-    faces.Mien { blink: face.shut.to_f32(), speech: face.voice.to_f32() * 0.6, smile: face.smile.to_f32(), aside: face.aside.to_f32(), up: face.up.to_f32() }
+fn Body.mien(body: Body) -> faces.Mien { mien_of(body.person, 1.0) }
+
+/// What a person's muscles do, told the way faces want it.
+fn mien_of(person: people.Person, share: f64) -> faces.Mien {
+    let face = person.shows()
+    let mien = faces.Mien { aside: face.aside.to_f32(), up: face.up.to_f32() }
+    for i in 0..faces.MUSCLES.len() {
+        mien.left[i] = (face.left[i] * share).to_f32()
+        mien.right[i] = (face.right[i] * share).to_f32()
+    }
+    mien
 }
 
 fn Body.crown(body: Body) -> Point {
@@ -154,9 +164,16 @@ fn Body.settles(mut body: Body, w: town.World) -> people.Stance {
     if doing.with is .Some(other) { body.turn = facing(body.at, metres(w.stands_at(other, w.now))) }
     match doing.stage {
         .Walking | .Waiting => .Standing,
-        .Listening => if speaks(w, body.who) { .Talking } else { .Standing },
-        .Busy => if doing.with.is_some() { if speaks(w, body.who) { .Talking } else { .Standing } } else { hands_at(doing.act) },
+        .Listening => talks(w, body.who),
+        .Busy => if doing.with.is_some() { talks(w, body.who) } else { hands_at(doing.act) },
     }
+}
+
+/// Two people take turns: one speaks and the other listens.
+fn talks(w: town.World, who: town.Who) -> people.Stance {
+    let other = w.souls[who.n].doing.with ?? return .Standing
+    if w.souls[other.n].doing.with != .Some(who) { return .Standing }
+    if speaks(w, who) { .Talking(speech_of(w, who, other)) } else { .Listening }
 }
 
 fn hands_at(act: town.Act) -> people.Stance {
@@ -176,8 +193,8 @@ fn speaks(w: town.World, who: town.Who) -> bool {
 
 fn gaze(w: town.World, who: town.Who) -> Option<people.V3> {
     let doing = w.souls[who.n].doing
-    if doing.stage == .Walking { return .None }
-    let other = doing.with ?? return .None
+    if doing.stage == .Walking || w.souls[who.n].asleep || doing.with.is_none() && (doing.act is .Work(_) | .Mend { .. } | .Play { .. } | .Eat(_)) { return .None }
+    let other = doing.with ?? noticed(w, who) ?? return .None
     let at = metres(w.stands_at(other, w.now))
     let sits = w.souls[other.n].doing.stand is .Some(held) && w.sites[held.0.n].stands[held.1].use_ == .Seat && w.souls[other.n].doing.stage != .Walking
     .Some(people.v3(at.x, people.stature(w.years(other).to_f64()).scale * if sits { 1.25 } else { 1.6 }, at.z))

@@ -5,7 +5,8 @@ pub enum Stance {
     Standing,
     Walking,
     Sitting { height: f64 },
-    Talking,
+    Talking(Speech),
+    Listening,
     Working,
     Lying { height: f64, is_asleep: bool },
     Posing(Manner),
@@ -18,17 +19,27 @@ const WALKS_FROM: f64 = 0.3
 const HANDS_MOVE: f64 = 0.35
 const LIES_DOWN: f64 = 1.5
 const LOOKS_AT_WORK: f64 = 0.42
+const ARMS: [Bone; 4] = [.LeftArm, .RightArm, .LeftElbow, .RightElbow]
+const ARMS_FOLLOW: [f64; 4] = [20.0, 20.0, 15.0, 15.0]
+const BREATHS: f64 = 1.5
+const SLUMPS: f64 = 0.4
+const LOOSE_FOLD: f64 = 0.16
+const SHIFTS: f64 = 0.75
+const SHOULDERS_RISE: f64 = 0.036
+const BITE: f64 = 5.2
 
 @derive(Copy) struct Bed { place: Place, height: f64 }
 
-@derive(Copy, Eq) enum Task { Talking, Working }
+@derive(Copy, Eq) enum Task { Talking(Speech), Working, Eating }
 
-@derive(Copy) struct Made { gesture: Gesture, age: f64 }
+@derive(Copy) struct Signal { gesture: Gesture, age: f64 }
 
 pub struct Person {
     pub identity: str,
     pub looks_at: Option<V3>,
     pub wetness: f64,
+    pub feeling: Feeling,
+    pub is_eating: bool,
     skeleton: Skeleton,
     gait: Gait,
     seating: Seating,
@@ -42,8 +53,12 @@ pub struct Person {
     stood: V3,
     task: Task,
     busy: f64,
-    made: Option<Made>,
+    made: Option<Signal>,
     bearing: Bearing,
+    carriage: Carriage,
+    breath: f64,
+    /// The turns of both shoulders and elbows as they were a moment ago.
+    arms: [Turn; 4],
 }
 
 pub fn Person.new(identity: str, look: Look, age: f64) -> Person { Person.with(identity, Skeleton.fit(look, stature(age))) }
@@ -53,9 +68,9 @@ pub fn Person.of(identity: str, move rest: Rest) -> Person { Person.with(identit
 fn Person.with(identity: str, move skeleton: Skeleton) -> Person {
     let gait = Gait.new(skeleton)
     Person {
-        identity: identity.clone(), looks_at: .None, wetness: 0.0, skeleton, gait, seating: Seating.new(), idle: Idle.new(),
-        face: Expression.new(identity), at: ORIGIN, yaw: 0.0, is_new: true, bed: .None, lying: 0.0, stood: ORIGIN, task: .Talking, busy: 0.0, made: .None,
-        bearing: Bearing.new(identity),
+        identity: identity.clone(), looks_at: .None, wetness: 0.0, feeling: CONTENT, is_eating: false, skeleton, gait, seating: Seating.new(), idle: Idle.new(identity),
+        face: Expression.new(identity), at: ORIGIN, yaw: 0.0, is_new: true, bed: .None, lying: 0.0, stood: ORIGIN, task: .Working, busy: 0.0, made: .None,
+        bearing: Bearing.new(identity), carriage: UPRIGHT, breath: 0.0, arms: [UNTURNED; 4],
     }
 }
 
@@ -71,7 +86,7 @@ fn Person.grow(mut person: Person, move fitted: Skeleton) {
     person.gait.measure(person.skeleton)
 }
 
-pub fn Person.makes(mut person: Person, gesture: Gesture) { person.made = .Some(Made { gesture, age: 0.0 }) }
+pub fn Person.makes(mut person: Person, gesture: Gesture) { person.made = .Some(Signal { gesture, age: 0.0 }) }
 
 pub fn Person.head_at(person: Person) -> V3 { person.skeleton.frames(person.at)[Bone.Head.slot()].at }
 
@@ -96,12 +111,15 @@ pub fn Person.step(mut person: Person, stance: Stance, place: Place, now: f64, d
     let facing = if person.bed is .Some(bed) { bed.place.yaw } else { person.seating.yaw ?? if is_walking && stance == .Walking { went.x.atan2(went.z) } else { place.yaw } }
     person.yaw = turn_toward(person.yaw, facing, dt)
     person.age_gesture(dt)
-    let is_at_ease = stance == .Standing && !is_walking && person.lying == 0.0 && !person.seating.is_down() && person.made.is_none()
-    person.idle.step(person.identity, person.skeleton.rest.habits, now, is_at_ease, dt)
+    let is_at_ease = (stance == .Standing || stance == .Listening) && !is_walking && person.lying == 0.0 && !person.seating.is_down() && person.made.is_none()
+    person.idle.step(person.skeleton.rest.habits, person.feeling, is_at_ease, stance == .Listening, dt)
     person.bearing.step(stance, if was_new { SETTLES } else { dt })
     let follow = if was_new { 1.0 } else { least(1.0, dt * JOINTS_FOLLOW) }
     person.pose_body(is_walking, now, follow, dt)
+    person.bears(stance, now, dt)
     person.use_hands(stance, now, dt)
+    if !was_new { person.drag_arms(dt) }
+    for i in 0..4 { person.arms[i] = person.skeleton.joints[ARMS[i].slot()].turn }
     person.seating.bend(mut person.skeleton, person.at, person.yaw, dt)
     person.show_face(stance, is_walking, now, dt)
 }
@@ -149,41 +167,92 @@ fn Person.pose_body(mut person: Person, is_walking: bool, now: f64, follow: f64,
         seat = .Some(lies)
     } else if seat is .Some(sits) {
         person.gait.release(mut person.skeleton)
+        person.skeleton.joints[Bone.Spine.slot()] = RESTING
+        person.skeleton.neck = RESTING
         person.skeleton.lower_onto(sits, person.yaw, held(seat_height - sits.height / person.skeleton.scale, 0.0, person.skeleton.girth.behind))
         person.skeleton.bend_onto(sits, follow)
-    } else { swing = person.gait.step(mut person.skeleton, person.at, person.yaw, person.posture(), dt) }
+    } else { swing = person.gait.step(mut person.skeleton, person.at, person.yaw, person.posture(now), dt) }
     for side in SIDES {
-        let hang = if is_walking { swing_arm(-side * swing.left_lead, swing.running) } else if seat is .Some(sits) { ArmHang { arm: sits.arm, spread: 0.0, elbow: sits.elbow } } else { hang_arm(side, now) }
+        let hang = if is_walking { swing_arm(-side * swing.left_lead, swing.running) } else if seat is .Some(sits) { ArmHang { arm: sits.arm, spread: 0.0, elbow: sits.elbow } } else { hang_arm(side, now, person.carriage) }
         person.skeleton.joints[arm_of(side).slot()].ease_to(hang.arm, hang.spread, follow)
         person.skeleton.joints[elbow_of(side).slot()].ease_to(hang.elbow, 0.0, follow)
     }
 }
 
-fn Person.posture(person: Person) -> Posture {
+/// Nobody stands on both legs alike: the weight goes from one to the other all the time.
+fn Person.posture(person: Person, now: f64) -> Posture {
     let idle = person.idle.posture()
-    Posture { aside: idle.aside + person.bearing.lean(), ..idle }
+    let own = held(drift(now * 0.31 + person.face.phase) * 2.4, -1.0, 1.0) * SHIFTS * (1.0 - idle.aside.abs()) * (1.0 - person.bearing.share)
+    Posture { aside: idle.aside + person.bearing.lean() + own, ..idle }
 }
 
 fn Person.age_gesture(mut person: Person, dt: f64) {
     if person.made is .Some(made) {
         let age = made.age + dt
-        person.made = if age < made.gesture.lasts() { .Some(Made { age, ..made }) } else { .None }
+        person.made = if age < made.gesture.lasts() { .Some(Signal { age, ..made }) } else { .None }
+    }
+}
+
+/// Lets the feeling into the back, the neck and the shoulders, and breathes.
+fn Person.bears(mut person: Person, stance: Stance, now: f64, dt: f64) {
+    let goal = person.feeling.carriage(person.looks_at.is_some())
+    let own = person.carriage
+    person.carriage = Carriage { slump: eased(own.slump, goal.slump, 2.2, dt), lean: eased(own.lean, goal.lean, 3.5, dt), shoulders: eased(own.shoulders, goal.shoulders, 5.0, dt), tense: eased(own.tense, goal.tense, 4.0, dt), deep: goal.deep, quick: goal.quick }
+    person.breath += dt * BREATHS * goal.quick
+    let Carriage { slump, lean, shoulders, deep, .. } = person.carriage
+    let air = person.breath.sin() * deep
+    let made = if stance is .Talking(speech) { made_at(person.identity, speech, now) } else { NO_STROKE }
+    let shrug = if made.stroke == .Shrug { made.share } else { 0.0 }
+    if person.lying == 0.0 {
+        let twist = if made.stroke == .Still { 0.0 } else { -made.side * made.share * 0.09 }
+        let bend = made.share * match made.stroke { .Plead => 0.1, .Heart => 0.09, _ => 0.0 }
+        person.skeleton.joints[Bone.Spine.slot()].turn_more(person.skeleton.rest.waist_height, Turn.yxz(slump * SLUMPS + lean + bend - air * 0.008, twist, 0.0))
+        person.skeleton.neck.turn_more(person.skeleton.rest.neck_base(), Turn.about(RIGHT, -(slump * 0.45 * SLUMPS + lean * 0.7 + bend * 0.6)))
+    }
+    for side in SIDES {
+        let arm = arm_of(side)
+        let rest = person.skeleton.rest.joint(arm).minus(person.skeleton.rest.joint(.Spine))
+        person.skeleton.joints[arm.slot()].at = rest.plus(v3(0.0, (shoulders + shrug * 1.3) * SHOULDERS_RISE + air * 0.0028, slump * 0.022))
+    }
+}
+
+/// Arms come after the body: they never jump to a new place, and the forearm comes last.
+fn Person.drag_arms(mut person: Person, dt: f64) {
+    for i in 0..4 {
+        let joint = ARMS[i].slot()
+        person.skeleton.joints[joint].turn = person.arms[i].toward(person.skeleton.joints[joint].turn, 1.0 - (-ARMS_FOLLOW[i] * dt).exp())
+    }
+}
+
+fn Person.task_of(person: Person, stance: Stance) -> Option<Task> {
+    match stance {
+        .Talking(speech) => .Some(.Talking(speech)),
+        .Working => .Some(.Working),
+        .Sitting { .. } if person.is_eating => .Some(.Eating),
+        .Standing | .Listening | .Walking | .Sitting { .. } | .Lying { .. } | .Posing(_) => .None,
     }
 }
 
 fn Person.use_hands(mut person: Person, stance: Stance, now: f64, dt: f64) {
     let counter = person.skeleton.rest.drawn_height_of((COUNTER + HANDS_ABOVE_COUNTER) / person.skeleton.scale)
-    person.skeleton.relax_fingers()
+    person.skeleton.relax_fingers(LOOSE_FOLD + person.carriage.tense * (1.0 - LOOSE_FOLD) * 0.8)
     person.idle.reach(mut person.skeleton)
-    let wanted: Option<Task> = match stance { .Talking => .Some(.Talking), .Working => .Some(.Working), .Standing | .Walking | .Sitting { .. } | .Lying { .. } | .Posing(_) => .None }
+    let wanted = person.task_of(stance)
     if wanted is .Some(task) && person.busy == 0.0 { person.task = task }
-    let is_busy = wanted is .Some(task) && task == person.task && !person.seating.is_down() && person.lying == 0.0
+    let is_busy = wanted is .Some(task) && task == person.task && person.lying == 0.0 && (task == .Eating || !person.seating.is_down() || task is .Talking(_))
     person.busy = held(person.busy + if is_busy { dt } else { -dt } / HANDS_MOVE, 0.0, 1.0)
+    let busy = smooth(0.0, 1.0, person.busy)
     for side in SIDES {
         if person.lying > 0.0 { person.skeleton.pose_arm(side, resting_arm(side, now), smooth(0.4, 1.0, person.lying)) }
         if person.busy > 0.0 {
-            let pose = match person.task { .Talking => talking_arm(person.identity, side, now), .Working => working_arm(side, now, counter) }
-            person.skeleton.pose_arm(side, pose, smooth(0.0, 1.0, person.busy))
+            match person.task {
+                .Talking(speech) => {
+                    let made = made_at(person.identity, speech, now)
+                    if made.arm(person.skeleton.rest, side) is .Some(pose) { person.skeleton.pose_arm(side, pose, made.share * busy) }
+                }
+                .Working => person.skeleton.pose_arm(side, working_arm(side, now, counter), busy)
+                .Eating => person.skeleton.pose_arm(side, eating_arm(person.skeleton.rest, side, now.rem_euclid(BITE)), busy)
+            }
         }
         if person.bearing.share > 0.0 {
             if person.bearing.arm(person.skeleton.rest, side) is .Some(pose) { person.skeleton.pose_arm(side, pose, smooth(0.0, 1.0, person.bearing.share)) }
@@ -196,12 +265,15 @@ fn Person.use_hands(mut person: Person, stance: Stance, now: f64, dt: f64) {
 
 fn Person.show_face(mut person: Person, stance: Stance, is_walking: bool, now: f64, dt: f64) {
     let glance: Option<Glance> = if person.looks_at is .Some(point) { glance_at(point, person.skeleton, person.at) } else { .None }
-    let idle = person.idle.glance()
-    let wander = Glance { turn: (now * 0.9).sin() * 0.1 + idle.turn, tilt: idle.tilt + if person.task == .Working { LOOKS_AT_WORK * person.busy } else { 0.0 } }
-    let freedom = if person.lying > 0.0 { 0.0 } else if is_walking { 0.45 } else { 1.0 }
-    person.face.turn_head(mut person.skeleton, glance ?? wander, freedom, dt)
-    let voice = if stance == .Talking { voice_of(person.identity, now) } else { 0.0 }
-    let is_pleased = person.made is .Some(made) && made.gesture == .Wave
     let is_asleep = stance is .Lying { is_asleep, .. } && is_asleep && person.lying == 1.0
-    person.face.step(mut person.skeleton, glance, voice, is_pleased, is_asleep, dt)
+    let is_at_work = person.task == .Working
+    let feeling = if person.made is .Some(made) && made.gesture == .Wave { Feeling { joy: most(person.feeling.joy, 0.6), ..person.feeling } } else { person.feeling }
+    let bite = now.rem_euclid(BITE)
+    let moved = Moved {
+        feeling, glance, wander: person.idle.glance().plus(Glance { turn: 0.0, tilt: if is_at_work { LOOKS_AT_WORK * person.busy } else if person.is_eating { 0.35 * smooth(2.6, 1.6, bite) } else { 0.0 } }),
+        speech: if stance is .Talking(speech) { .Some(speech) } else { .None }, is_listening: stance == .Listening, is_asleep, chews: if person.is_eating { person.busy * smooth(1.3, 1.6, bite) * smooth(5.0, 4.4, bite) } else { 0.0 },
+        yawns: person.idle.does(.Yawn), freedom: if person.lying > 0.0 { 0.0 } else if is_walking { 0.6 } else { 1.0 }, now,
+    }
+    person.face.step(mut person.skeleton, moved, dt)
+    person.shows().draws(mut person.skeleton)
 }

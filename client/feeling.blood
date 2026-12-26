@@ -1,0 +1,89 @@
+namespace client
+
+const WHOLE: f64 = 1000.0
+const FRESH_FOR: f64 = 25000.0
+const STARTLES_FOR: f64 = 2600.0
+const LOOKS_FOR: u64 = 3400
+const NOTICES_WITHIN: f64 = 6.0
+const LEAST_NEWS: i64 = 140
+
+/// How far a need has grown past the point where others can see it.
+fn seen(lack: i64, from: f64) -> f64 { held((lack.to_f64() / WHOLE - from) / (1.0 - from), 0.0, 1.0) }
+
+/// What somebody feels right now, read off the town: moods that are strongest while they are fresh or while whoever caused them stands there, needs, bonds, news, and what they are doing.
+fn feeling_of(w: town.World, who: town.Who) -> people.Feeling {
+    let soul = w.souls[who.n]
+    let other = soul.doing.with
+    let moods: [f64; 6] = [0.0; 6]
+    for felt in soul.feelings {
+        let fresh = (-(w.now - w.deeds[felt.because.n].at).to_f64() / FRESH_FOR).exp()
+        let near = if felt.toward.is_some() && felt.toward == other { 1.3 } else { 0.85 }
+        moods[felt.mood.slot()] += felt.strength.to_f64() / WHOLE * near * (0.7 + 0.6 * fresh)
+    }
+    let feeling = people.Feeling {
+        anger: moods[town.Mood.Anger.slot()], fear: moods[town.Mood.Fear.slot()], shame: moods[town.Mood.Shame.slot()], joy: moods[town.Mood.Joy.slot()], grief: moods[town.Mood.Grief.slot()], envy: moods[town.Mood.Envy.slot()],
+        hungry: seen(w.lack(who, .Food), 0.45), tired: seen(w.lack(who, .Rest), 0.45), hurt: seen(w.lack(who, .Health), 0.35), cold: seen(w.lack(who, .Warmth), 0.45), startled: startled(w, soul),
+        fond: if other is .Some(whom) { held(w.bond(who, whom).warmth.to_f64() / WHOLE * 1.4, -1.0, 1.0) } else { 0.0 }, temper: soul.nature.temper.to_f64() / WHOLE, openness: soul.nature.openness.to_f64() / WHOLE,
+    }
+    if soul.doing.stage == .Busy { colours(mut feeling, soul.doing.act) }
+    feeling
+}
+
+fn startled(w: town.World, soul: town.Soul) -> f64 {
+    let most: f64 = 0.0
+    for belief in soul.beliefs {
+        let age = (w.now - belief.at).to_f64()
+        if age < STARTLES_FOR && belief.weight > LEAST_NEWS && belief.from.is_some() { most = most.max((belief.weight.to_f64() / WHOLE).sqrt() * people.smooth(0.0, 180.0, age) * people.smooth(STARTLES_FOR, 900.0, age)) }
+    }
+    most
+}
+
+/// Whatever somebody does colours what they show, however they feel otherwise.
+fn colours(mut feeling: people.Feeling, act: town.Act) {
+    match act {
+        .Court(_) => { feeling.fond = feeling.fond.max(0.75) }
+        .Answer { .. } => { feeling.anger = feeling.anger.max(0.42) }
+        .Extort { .. } => { feeling.envy = feeling.envy.max(0.4) }
+        .Hurt(_) => { feeling.anger = feeling.anger.max(0.7) }
+        .Beg(_) => { feeling.shame = feeling.shame.max(0.3) }
+        .Steal(_) => { feeling.fear = feeling.fear.max(0.4) }
+        .Repay(_) | .Play { .. } => { feeling.joy = feeling.joy.max(0.4) }
+        .Eat(_) => { feeling.joy = feeling.joy.max(0.16) }
+        .Talk(_) | .Teach { .. } => { feeling.joy = feeling.joy.max(0.18 * (1.0 - feeling.anger - feeling.grief).max(0.0)) }
+        .Stay | .Sleep | .Buy(_) | .Wait(_) | .Work(_) | .Visit(_) | .Walk(_) | .Mend { .. } => {}
+    }
+}
+
+/// What kind of words somebody says to whoever they are with.
+fn speech_of(w: town.World, who: town.Who, other: town.Who) -> people.Speech {
+    if w.souls[who.n].doing.stage == .Listening {
+        return match w.souls[other.n].doing.act {
+            .Answer { .. } | .Extort { .. } => if w.mood(who, .Anger, .Some(other)) > w.mood(who, .Shame, .None) { .Accuse } else { .Excuse },
+            .Repay(_) => .Thank,
+            _ => .Chat,
+        }
+    }
+    match w.souls[who.n].doing.act {
+        .Answer { .. } => .Accuse, .Court(_) => .Court, .Beg(_) => .Beg, .Extort { .. } => .Threaten, .Teach { .. } => .Teach, .Repay(_) => .Thank,
+        .Stay | .Sleep | .Eat(_) | .Buy(_) | .Wait(_) | .Steal(_) | .Work(_) | .Visit(_) | .Walk(_) | .Hurt(_) | .Mend { .. } | .Play { .. } | .Talk(_) => .Chat,
+    }
+}
+
+/// Whom somebody with nobody to talk to looks at for a while: those near them they feel most about.
+fn noticed(w: town.World, who: town.Who) -> Option<town.Who> {
+    let soul = w.souls[who.n]
+    let turn = w.now / LOOKS_FOR + who.n * 7
+    if turn * 2654435761 % 97 < 44 { return .None }
+    let own = metres(w.stands_at(who, w.now))
+    let (best, most): (Option<town.Who>, f64) = (.None, 0.0)
+    for other in w.present(soul.at) {
+        if other == who { continue }
+        let far = metres(w.stands_at(other, w.now)).minus(own).size()
+        let pull = (0.2 + w.bond(who, other).warmth.to_f64().abs() / WHOLE + (turn * 31 + other.n * 17 % 11).to_f64() % 5.0 * 0.12) / (1.0 + far)
+        if far < NOTICES_WITHIN && pull > most {
+            best = .Some(other)
+            most = pull
+        }
+    }
+    best
+}
