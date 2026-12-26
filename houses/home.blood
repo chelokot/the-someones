@@ -7,13 +7,13 @@ const DOOR_HALF: f64 = 0.52
 const DOOR_HEAD: f64 = 2.1
 const LEAF_LONG: f64 = 0.94
 const FLOOR_Y: f64 = 0.015
+const RAIL_HIGH: f64 = 0.95
 const ABOVE_CUT: i16 = 4
 const WALL_TOP: u32 = 0x5a4639
 const CEILING: u32 = 0xf2ead9
-const PICTURES: [u32; 6] = [0x5f8a86, 0xc9a35a, 0xb8604a, 0x54708a, 0x7f9a5a, 0x8a5a78]
 const STREET_ORDER: [Style; 7] = [.Painted, .Canal, .Boulevard, .Timber, .Deco, .Terrace, .Loft]
 
-pub struct Homes { pub walls: Mesh, pub roofs: Mesh, pub glass: Mesh }
+pub struct Homes { pub walls: Mesh, pub roofs: Mesh, pub glass: Mesh, pub inside: Vec<Wall> }
 
 @derive(Copy, Eq) enum Trade { Noodles, Remedies }
 
@@ -41,7 +41,7 @@ pub struct Homes { pub walls: Mesh, pub roofs: Mesh, pub glass: Mesh }
 
 @derive(Copy) struct Room { wide: f64, deep: f64, door: f64, turn: u64, at: Point }
 
-struct Site { walls: Mason, roofs: Mason, glass: Mason, dice: carving.Dice }
+struct Site { walls: Mason, roofs: Mason, glass: Mason, dice: carving.Dice, inside: Vec<Wall> }
 
 fn Site.picks(mut s: Site, colors: [u32]) -> u32 { colors[pick(mut s.dice, colors.len())] }
 
@@ -83,7 +83,7 @@ fn Site.finish(mut s: Site, style: Style, seed: u64) -> Finish {
             outside: Coat { color: s.picks([0x8c4a3a, 0x5d4a48, 0x7a4438]), code: BRICK }, trim: 0xe9e0cd,
             light: Light { w: 1.2, h: 1.36, sill: 0.8, arch: 0.0, columns: 2, rows: 3 },
             cover: .Stepped, porch: .Slab, has_shutters: true,
-            paper: Coat { color: s.picks([0xf0e6d0, 0xd5e0e4]), code: METRO }, floor: Coat { color: 0xb8694a, code: TILES }, skirting: 0x3f5a78, ..base
+            paper: Coat { color: s.picks([0xf0e6d0, 0xd5e0e4]), code: METRO }, floor: Coat { color: 0xa67a62, code: TILES }, skirting: 0x3f5a78, ..base
         },
         .Painted => Finish {
             outside: Coat { color: s.picks([0x86b6c6, 0xe3b552, 0xdb8f86, 0x97b27a, 0xa596c4]), code: CLAPBOARD }, trim: 0xfaf5ea,
@@ -147,40 +147,27 @@ fn Light.at(light: Light, x: f64) -> Opening { Opening { x, y: light.sill, w: li
 
 fn Mason.leaves_doorway(mut m: Mason, door: Opening, half: f64, f: Finish) {
     let deep = HALF_WALL * 2.0
+    let lining = Coat { color: f.trim }
     for side in SIDES {
         let x = door.x + side * DOOR_HALF
-        m.quad(point(x, 0.0, HALF_WALL), point(x, 0.0, -HALF_WALL), point(x, DOOR_HEAD, -HALF_WALL), point(x, DOOR_HEAD, HALF_WALL), Coat { color: f.trim })
-        for (z, out) in [(HALF_WALL, 0.03f64), (-HALF_WALL - 0.025, 0.025)] { m.relief(x + side * 0.04, 0.0, 0.08, DOOR_HEAD, out, f.trim, z) }
+        m.quad(point(x, 0.0, HALF_WALL), point(x, 0.0, -HALF_WALL), point(x, DOOR_HEAD, -HALF_WALL), point(x, DOOR_HEAD, HALF_WALL), lining)
+        m.box(x - side * 0.012, 0.0, 0.0, 0.024, DOOR_HEAD, 0.06, f.trim)
     }
     m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, FLOOR_Y + 0.012, -deep, HALF_WALL + 0.06, Coat { color: 0xb9ae9c, code: STONE })
     m.high { mut m =>
-        m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, DOOR_HEAD, -HALF_WALL, HALF_WALL, Coat { color: f.trim })
+        m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, DOOR_HEAD, -HALF_WALL, HALF_WALL, lining)
         m.level(door.x - DOOR_HALF, door.x + DOOR_HALF, WALL_TALL, -HALF_WALL, HALF_WALL, Coat { color: WALL_TOP })
-        for (z, out) in [(HALF_WALL, 0.03f64), (-HALF_WALL - 0.025, 0.025)] { m.relief(door.x, DOOR_HEAD, DOOR_HALF * 2.0 + 0.16, 0.08, out, f.trim, z) }
     }
+    m.within(0.0, 0.0, HALF_WALL, 0.0) { mut m => m.moulds(door, SURROUND, f.trim) }
+    m.within(0.0, 0.0, -HALF_WALL, PI) { mut m => m.moulds(Opening { x: -door.x, ..door }, ARCHITRAVE, f.skirting) }
     let away: f64 = if door.x > 0.0 || half < 1.0 { 1.0 } else { -1.0 }
-    m.within(door.x + away * (DOOR_HALF + 0.03), 0.0, HALF_WALL + 0.05, -away * 0.16) { mut m =>
-        m.box(away * LEAF_LONG / 2.0, 0.04, 0.02, LEAF_LONG, DOOR_HEAD - 0.08, 0.045, f.joinery)
-        for (from, tall) in [(0.2f64, 0.62f64), (1.0, 0.9)] { for x in [0.27f64, 0.71] { m.relief(away * x, from, 0.34, tall, 0.012, carving.blend(f.joinery, 0xffffff, 0.12), 0.0425) } }
-        m.box(away * (LEAF_LONG - 0.08), 1.0, 0.075, 0.09, 0.035, 0.035, BRASS)
-    }
+    m.within(door.x + away * (DOOR_HALF + 0.03), 0.0, HALF_WALL + 0.05, -away * 0.16) { mut m => m.hangs_door(away, f.joinery) }
 }
 
 fn Site.window(mut s: Site, hole: Opening, f: Finish) {
-    let bars = f.light
     let (x0, x1, top) = (hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y + hole.h)
-    s.walls.high { mut m =>
-        m.jambs(hole, HALF_WALL, Reveal { depth: HALF_WALL * 2.0, color: f.trim })
-        for x in [x0 + 0.03, x1 - 0.03] { m.box(x, hole.y, 0.0, 0.06, hole.h - hole.arch, 0.07, f.sash) }
-        for y in [hole.y, top - 0.06 - hole.arch] { m.box(hole.x, y, 0.0, hole.w, 0.06, 0.07, f.sash) }
-        for i in 1..bars.columns { m.box(x0 + hole.w * i.to_f64() / bars.columns.to_f64(), hole.y, 0.0, 0.03, hole.h - hole.arch * 0.4, 0.045, f.sash) }
-        for i in 1..bars.rows { m.box(hole.x, hole.y + (hole.h - hole.arch) * i.to_f64() / bars.rows.to_f64(), 0.0, hole.w, 0.03, 0.045, f.sash) }
-        m.within(0.0, 0.0, -HALF_WALL, PI) { mut m =>
-            let inner = Opening { x: -hole.x, arch: 0.0, ..hole }
-            m.lining(inner, 0.08, 0.022, f.skirting)
-            m.box(-hole.x, hole.y - 0.05, 0.05, hole.w + 0.24, 0.05, 0.14, f.skirting)
-        }
-    }
+    let columns = std.num.max((hole.w / f.light.w * f.light.columns.to_f64()).round().to_u64(), 1)
+    s.walls.high { mut m => m.joins_window(hole, columns, f.light.rows, f.sash, f.trim, f.skirting) }
     let bend = bend_of(hole)
     let spring = top - hole.arch
     let tint = Coat { color: 0xbcd8dc }
@@ -197,7 +184,7 @@ fn Mason.dresses_window(mut m: Mason, hole: Opening, f: Finish, style: Style) {
     m.within(0.0, 0.0, HALF_WALL, 0.0) { mut m => m.high { mut m =>
         match style {
             .Boulevard => {
-                m.surround(hole, 0.13, 0.05, f.trim)
+                m.moulds(hole, SURROUND, f.trim)
                 m.relief(hole.x, hole.y + hole.h - 0.04, 0.18, 0.3, 0.1, f.trim)
             },
             .Terrace => {
@@ -205,11 +192,11 @@ fn Mason.dresses_window(mut m: Mason, hole: Opening, f: Finish, style: Style) {
                 m.relief(hole.x, hole.y + hole.h - 0.02, 0.18, 0.28, 0.09, f.trim)
             },
             .Deco => {
-                m.surround(hole, 0.07, 0.05, f.trim)
+                m.moulds(hole, SURROUND, f.trim)
                 m.relief(hole.x, hole.y + hole.h + 0.12, hole.w + 0.5, 0.07, 0.34, f.trim)
             },
             .Loft => m.relief(hole.x, hole.y + hole.h, hole.w + 0.3, 0.18, 0.05, f.trim),
-            _ => m.surround(hole, 0.1, 0.05, f.trim),
+            _ => m.moulds(hole, SURROUND, f.trim),
         }
         m.sill(hole, if style == .Timber { TIMBER } else { f.trim }, 0.14)
         if f.has_shutters { m.shutters(hole, f.joinery, 0.12) }
@@ -220,26 +207,16 @@ fn Mason.dresses_window(mut m: Mason, hole: Opening, f: Finish, style: Style) {
 fn Mason.dresses_wall(mut m: Mason, half: f64, holes: [Opening], f: Finish, style: Style, is_front: bool) {
     let w = half * 2.0 + HALF_WALL * 2.0
     m.within(0.0, 0.0, HALF_WALL, 0.0) { mut m =>
-        for hole in holes {
-            if hole.y == 0.0 { continue }
-            m.relief(hole.x, 0.0, hole.w, 0.2, 0.05, PLINTH, 0.0, STONE)
-        }
+        for (x0, x1) in between_doors(holes, -w / 2.0, w / 2.0, 0.126) { m.runs(x0, x1, 0.0, FOOTING, PLINTH) }
         m.high { mut m =>
             match style {
                 .Timber => {
-                    for x in [0.08 - w / 2.0, w / 2.0 - 0.08] { m.relief(x, 0.0, 0.16, WALL_TALL, 0.045, TIMBER) }
+                    for x in [0.08 - w / 2.0, w / 2.0 - 0.08] { m.relief(x, 0.0, 0.16, WALL_TALL, 0.045, TIMBER, 0.0, WOOD) }
                     for y in [0.0f64, 0.72, WALL_TALL - 0.16] {
-                        let from = -w / 2.0
-                        let spans = [hole for hole in holes if hole.y == 0.0 && y < DOOR_HEAD]
-                        for hole in spans {
-                            let to = hole.x - hole.w / 2.0 - 0.08
-                            m.relief((from + to) / 2.0, y, to - from, 0.14, 0.04, TIMBER)
-                            from = hole.x + hole.w / 2.0 + 0.08
-                        }
-                        m.relief((from + w / 2.0) / 2.0, y, w / 2.0 - from, 0.14, 0.04, TIMBER)
+                        for (x0, x1) in between_doors([hole for hole in holes if y < DOOR_HEAD], -w / 2.0, w / 2.0, 0.08) { m.relief((x0 + x1) / 2.0, y, x1 - x0, 0.14, 0.04, TIMBER, 0.0, WOOD) }
                     }
                     for hole in holes {
-                        for side in SIDES { m.relief(hole.x + side * (hole.w / 2.0 + 0.17), 0.14, 0.13, WALL_TALL - 0.3, 0.042, TIMBER) }
+                        for side in SIDES { m.relief(hole.x + side * (hole.w / 2.0 + 0.17), 0.14, 0.13, WALL_TALL - 0.3, 0.042, TIMBER, 0.0, WOOD) }
                         if hole.y > 0.0 { for side in SIDES { m.beam((hole.x + side * hole.w * 0.56, 0.12), (hole.x, 0.74), 0.11, 0.035, TIMBER) } }
                     }
                     for side in SIDES { m.beam((side * (w / 2.0 - 0.12), 0.86), (side * (w / 2.0 - 0.75), WALL_TALL - 0.14), 0.13, 0.035, TIMBER) }
@@ -270,8 +247,10 @@ fn Mason.porch(mut m: Mason, door: Opening, f: Finish) {
                 for side in SIDES { m.pilaster(x + side * 0.74, 0.0, DOOR_HEAD + 0.1) }
             },
             .Slab => {
-                m.box(x, top, 0.4, 1.7, 0.1, 0.84, f.trim)
-                for side in SIDES { m.beam((x + side * 0.7, top - 0.42), (x + side * 0.7 + 0.001, top), 0.1, 0.5, f.trim) }
+                m.box(x, top, 0.4, 1.66, 0.07, 0.8, f.trim)
+                m.box(x, top + 0.07, 0.4, 1.74, 0.05, 0.88, f.trim)
+                m.box(x, top + 0.12, 0.38, 1.6, 0.03, 0.78, 0x5b6468)
+                for side in SIDES { m.bracket(x + side * 0.72, top, 0.56, 0.5, 0.1, f.trim) }
             },
             .Canopy => {
                 m.box(x, top, 0.5, 2.0, 0.09, 1.0, if f.outside.code == BRICK { IRON } else { f.trim })
@@ -283,7 +262,7 @@ fn Mason.porch(mut m: Mason, door: Opening, f: Finish) {
                     m.quad(point(x + side * 0.92, top, 0.92), point(x, top + 0.5, 0.92), point(x, top + 0.5, 0.0), point(x + side * 0.92, top, 0.0), Coat { color: ROOF_TILES[0], code: SLATE })
                     m.beam((x + side * 0.92, top - 0.04), (x, top + 0.46), 0.1, 0.06, TIMBER, 0.88)
                     m.box(x + side * 0.72, top - 0.08, 0.46, 0.1, 0.1, 0.92, TIMBER)
-                    m.quad(point(x + side * 0.72 - 0.04, 1.5, 0.02), point(x + side * 0.72 + 0.04, 1.5, 0.02), point(x + side * 0.72 + 0.04, top - 0.06, 0.8), point(x + side * 0.72 - 0.04, top - 0.06, 0.8), Coat { color: TIMBER })
+                    m.bracket(x + side * 0.72, top - 0.07, 0.74, 0.6, 0.09, TIMBER)
                 }
             },
             .Boards => {
@@ -291,8 +270,9 @@ fn Mason.porch(mut m: Mason, door: Opening, f: Finish) {
                 m.box(x, top - 0.1, 1.02, 2.3, 0.09, 0.07, f.trim)
                 for side in SIDES {
                     m.quad(point(x + side * 1.15, top - 0.02, 1.06), point(x + side * 1.15, top - 0.02, 0.0), point(x + side * 1.15, top + 0.4, 0.0), point(x + side * 1.15, top + 0.4, 0.0), Coat { color: f.trim })
-                    m.quad(point(x + side * 0.96 - 0.05, 1.42, 0.0), point(x + side * 0.96 + 0.05, 1.42, 0.0), point(x + side * 0.96 + 0.05, top - 0.04, 0.98), point(x + side * 0.96 - 0.05, top - 0.04, 0.98), Coat { color: f.trim })
+                    m.bracket(x + side * 0.96, top - 0.06, 0.96, 0.62, 0.08, f.trim)
                 }
+                for i in 0..9u64 { m.quad(point(x - 1.02 + i.to_f64() * 0.255, top - 0.08, 0.98), point(x - 0.97 + i.to_f64() * 0.255, top - 0.08, 0.98), point(x - 0.97 + i.to_f64() * 0.255, top + 0.32, 0.0), point(x - 1.02 + i.to_f64() * 0.255, top + 0.32, 0.0), Coat { color: f.trim }) }
             },
             .Blind => {},
         }
@@ -300,28 +280,27 @@ fn Mason.porch(mut m: Mason, door: Opening, f: Finish) {
     } }
 }
 
-fn Mason.lines_inside(mut m: Mason, half: f64, holes: [Opening], f: Finish, mut dice: carving.Dice) {
+fn Mason.lines_inside(mut m: Mason, half: f64, holes: [Opening], f: Finish) {
+    let is_panelled = f.paper.code is WAINSCOT | STRIPES | BLOOMS
+    let panel = carving.blend(f.paper.color, f.skirting, 0.55)
     m.within(0.0, 0.0, -HALF_WALL, PI) { mut m =>
         let inner = half - HALF_WALL
-        let from = -inner
-        let doors = [hole for hole in holes if hole.y == 0.0]
-        for door in doors {
-            let to = -door.x - DOOR_HALF - 0.08
-            m.relief((from + to) / 2.0, 0.0, to - from, 0.13, 0.02, f.skirting)
-            from = -door.x + DOOR_HALF + 0.08
-        }
-        m.relief((from + inner) / 2.0, 0.0, inner - from, 0.13, 0.02, f.skirting)
-        m.level(-inner, inner, 0.13, 0.0, 0.02, Coat { color: f.skirting })
+        let stretches = between_doors([Opening { x: -hole.x, ..hole } for hole in holes], -inner, inner, 0.094)
+        for (x0, x1) in stretches { m.runs(x0, x1, 0.0, SKIRTING, f.skirting) }
         m.high { mut m =>
-            m.relief(0.0, WALL_TALL - 0.1, inner * 2.0, 0.1, 0.05, f.skirting)
-            if doors.is_empty() {
-                let (w, h) = (0.4 + dice.roll() * 0.3, 0.36 + dice.roll() * 0.24)
-                m.relief(0.0, 1.42, w, h, 0.03, 0x4a3426)
-                m.relief(0.0, 1.46, w - 0.08, h - 0.08, 0.034, 0xf3ecdc)
-                let color = pick(mut dice, 6)
-                m.relief(0.0, 1.52, w - 0.2, h - 0.2, 0.038, carving.blend(PICTURES[color], 0xfff4e0, 0.45))
-                m.relief(0.0, 1.52, w - 0.2, (h - 0.2) * 0.45, 0.04, PICTURES[(color + 2) % 6])
-                m.relief(w * 0.12, 1.42 + h * 0.6, 0.06, 0.06, 0.041, PICTURES[1])
+            m.runs(-inner, inner, WALL_TALL, CORNICE, f.skirting)
+            if !is_panelled { return }
+            for (x0, x1) in stretches {
+                m.panels(x0, x1, panel)
+                let from = x0
+                let cuts = [(-hole.x - hole.w / 2.0 - 0.096, hole.w / 2.0 - hole.x + 0.096) for hole in holes if hole.y > 0.0 && hole.y < RAIL_HIGH + 0.04]
+                cuts.sort_by { (a: (f64, f64), b: (f64, f64)) -> std.Ordering => from_left(a.0, b.0) }
+                for (left, right) in cuts {
+                    if left < x0 || right > x1 { continue }
+                    m.runs(from, left, RAIL_HIGH, DADO, f.skirting)
+                    from = right
+                }
+                m.runs(from, x1, RAIL_HIGH, DADO, f.skirting)
             }
         }
     }
@@ -366,7 +345,8 @@ fn Site.lays_floor(mut s: Site, room: Room, f: Finish) {
     s.walls.level(-room.wide, room.wide, FLOOR_Y, -room.deep, room.deep, f.floor)
 }
 
-fn Site.builds_home(mut s: Site, room: Room, style: Style, seed: u64) {
+fn Site.builds_home(mut s: Site, n: u64, site: town.Site, style: Style, seed: u64) {
+    let room = room_of(site)
     s.dice = carving.Dice.new(seed * 131 + 17)
     let f = s.finish(style, seed)
     s.lays_floor(room, f)
@@ -374,7 +354,9 @@ fn Site.builds_home(mut s: Site, room: Room, style: Style, seed: u64) {
         let (at, code, half) = room.place(side)
         s.stands(at, code)
         let spots: Vec<f64> = if side == 0 { [if room.door > 0.0 { -half * 0.5 } else { half * 0.5 }] } else { [-half * 0.5, half * 0.5] }
-        let holes = [f.light.at(x) for x in spots]
+        let hidden = room.hidden(site.props, side, LOW_SILL)
+        if side == 0 { hidden.push((room.door - DOOR_HALF - 0.2, room.door + DOOR_HALF + 0.2)) }
+        let holes = fitted(f.light, spots, half, hidden)
         for hole in holes {
             s.window(hole, f)
             s.walls.dresses_window(hole, f, style)
@@ -386,7 +368,8 @@ fn Site.builds_home(mut s: Site, room: Room, style: Style, seed: u64) {
             holes.push(door)
         }
         s.walls.dresses_wall(half, holes, f, style, side == 0)
-        s.walls.lines_inside(half, holes, f, mut s.dice)
+        s.walls.lines_inside(half, holes, f)
+        s.inside.push(room.wall(n, site.props, side, holes))
         s.raises_wall(half, holes, f)
     }
     s.covers(room, f, style, seed)
@@ -413,8 +396,8 @@ fn Mason.roofed(mut m: Mason, w: f64, d: f64, f: Finish, style: Style) {
             for (z, turn) in [(0.0f64, 0.0f64), (-d, PI)] {
                 m.within(0.0, 0.0, z, turn) { mut m =>
                     let hole = Opening { x: 0.0, y: h * 0.2, w: 0.8, h: h * 0.38 }
-                    m.glazes(hole, 0.02, 0.37, GRID, f.sash)
-                    m.surround(hole, 0.1, 0.07, f.trim)
+                    m.glazes(hole, 0.02, 0.39, SASH, f.sash)
+                    m.moulds(hole, SURROUND, f.trim)
                     m.sill(hole, f.trim)
                     if style == .Timber { m.timber_gable(w, 0.0, h) } else { m.sunburst(h * 0.72, f.trim) }
                 }
@@ -424,7 +407,7 @@ fn Mason.roofed(mut m: Mason, w: f64, d: f64, f: Finish, style: Style) {
             let h = m.pitched(d, w, 0.0, 0.4, FREE, 0.3)
             for z in [0.0f64, -w] { m.gable_wall(d, 0.0, h, z, wall) }
             for z in [0.02f64, -w - 0.02] {
-                m.glazes(Opening { x: 0.0, y: h * 0.3, w: 0.7, h: 0.8 }, z, 0.71, SASH, f.sash)
+                m.glazes(Opening { x: 0.0, y: h * 0.3, w: 0.7, h: 0.8 }, z, 0.73, SASH, f.sash)
             }
         } },
         .Hip => {
@@ -446,7 +429,7 @@ fn Mason.roofed(mut m: Mason, w: f64, d: f64, f: Finish, style: Style) {
             m.gable_wall(w - 0.1, 0.0, (w - 0.1) * 0.4, -d, wall)
             let hole = Opening { x: 0.0, y: 0.7, w: 0.86, h: 1.1, arch: 0.2 }
             m.glazes(hole, 0.045, 0.52, CROSS, WHITE)
-            m.surround(hole, 0.11, 0.09, f.trim)
+            m.moulds(hole, SURROUND, f.trim)
             m.sill(hole, f.trim)
             m.relief(0.0, -0.06, w, 0.14, 0.1, f.trim)
         },
@@ -458,7 +441,8 @@ fn Mason.roofed(mut m: Mason, w: f64, d: f64, f: Finish, style: Style) {
     }
 }
 
-fn Site.builds_shop(mut s: Site, room: Room, trade: Trade, seed: u64) {
+fn Site.builds_shop(mut s: Site, n: u64, site: town.Site, trade: Trade, seed: u64) {
+    let room = room_of(site)
     s.dice = carving.Dice.new(seed * 131 + 17)
     let f = trade.finish()
     let style: Style = if trade == .Remedies { .Boulevard } else { .Loft }
@@ -477,7 +461,7 @@ fn Site.builds_shop(mut s: Site, room: Room, trade: Trade, seed: u64) {
             lit.light = wide
             for i in 0..count.to_u64() { holes.push(wide.at(from + (i.to_f64() + 0.5) * bay)) }
         } else {
-            for x in [-half * 0.5, half * 0.5] { holes.push(f.light.at(x)) }
+            holes = fitted(f.light, [-half * 0.5, half * 0.5], half, room.hidden(site.props, side, LOW_SILL))
         }
         for hole in holes {
             s.window(hole, lit)
@@ -489,7 +473,8 @@ fn Site.builds_shop(mut s: Site, room: Room, trade: Trade, seed: u64) {
             s.walls.fronts_shop(half, holes, door, f, trade)
             holes.push(door)
         }
-        s.walls.lines_inside(half, holes, f, mut s.dice)
+        s.walls.lines_inside(half, holes, f)
+        s.inside.push(room.wall(n, site.props, side, holes))
         s.raises_wall(half, holes, f)
     }
     s.covers(room, f, style, seed)
@@ -514,10 +499,7 @@ fn Mason.fronts_shop(mut m: Mason, half: f64, holes: [Opening], door: Opening, f
                     let count = 5u64
                     for i in 0..count {
                         let x = -w / 2.0 + 0.5 + i.to_f64() * (door.x - DOOR_HALF - 0.9 + w / 2.0) / (count - 1).to_f64()
-                        m.box(x, 2.04, 1.0, 0.012, 0.12, 0.012, IRON)
-                        for (y, low, high) in [(1.66f64, 0.1f64, 0.17f64), (1.76, 0.17, 0.17), (1.92, 0.17, 0.09)] { m.tube(x, y, 1.0, if y == 1.76 { 0.16 } else { 0.1 }, low, high, 8, 0xe2452f, false, LAMP) }
-                        m.tube(x, 2.02, 1.0, 0.03, 0.1, 0.1, 8, 0x2c211c)
-                        m.tube(x, 1.63, 1.0, 0.03, 0.1, 0.1, 8, 0x2c211c)
+                        m.puts("paper_lantern", x, 2.5, 1.0)
                     }
                 },
                 .Remedies => {
@@ -535,20 +517,21 @@ fn Mason.fronts_shop(mut m: Mason, half: f64, holes: [Opening], door: Opening, f
 }
 
 pub fn homes(w: town.World) -> Homes {
-    let s = Site { walls: Mason.new(HOME_UNIT), roofs: Mason.new(HOME_UNIT), glass: Mason.new(HOME_UNIT), dice: carving.Dice.new(1) }
+    let s = Site { walls: Mason.new(HOME_UNIT, true), roofs: Mason.new(HOME_UNIT, true), glass: Mason.new(HOME_UNIT), dice: carving.Dice.new(1), inside: [] }
     let (homes, shops) = (0u64, 0u64)
-    for site in w.sites {
+    for n in 0..w.sites.len() {
+        let site = w.sites[n]
         if !site.sheltered { continue }
         if site.dwelling {
-            s.builds_home(room_of(site), STREET_ORDER[homes % 7], homes + homes / 7)
+            s.builds_home(n, site, STREET_ORDER[homes % 7], homes + homes / 7)
             homes += 1
         } else {
-            s.builds_shop(room_of(site), if site.name.contains("ramen") { .Noodles } else { .Remedies }, shops)
+            s.builds_shop(n, site, if site.name.contains("ramen") { .Noodles } else { .Remedies }, shops)
             shops += 1
         }
     }
     s.walls.mesh.settles()
     s.roofs.mesh.settles()
     s.glass.mesh.settles()
-    Homes { walls: s.walls.mesh, roofs: s.roofs.mesh, glass: s.glass.mesh }
+    Homes { walls: s.walls.mesh, roofs: s.roofs.mesh, glass: s.glass.mesh, inside: s.inside }
 }
