@@ -66,6 +66,8 @@ pub struct Circle {
 
 pub struct Places {
     pub opportunities: Vec<Opportunity>
+    pub opp_sites: Vec<Vec<Spot>>
+    pub site_cosy: Vec<i64>
     pub guests: Vec<Guest>
     pub notices: Vec<Notice>
     pub circles: Vec<Circle>
@@ -73,7 +75,7 @@ pub struct Places {
 }
 
 pub fn Places.new() -> Places {
-    Places { opportunities: [], guests: [], notices: [], circles: [], signs_open: false }
+    Places { opportunities: [], opp_sites: [], site_cosy: [], guests: [], notices: [], circles: [], signs_open: false }
 }
 
 pub fn World.open_signs(mut w: World) { w.places.signs_open = true }
@@ -84,11 +86,16 @@ pub fn World.offer(mut w: World, move opp: Opportunity) -> u64 {
     let posture = opp.posture
     let only = opp.spot
     w.places.opportunities.push(move opp)
+    let spots: Vec<Spot> = []
     for i in 0..w.sites.len() {
         let spot = Spot { n: i }
         if only.is_some() && only != .Some(spot) { continue }
-        w.prepare_prop_stands(spot, model, posture)
+        if w.site_has_prop(spot, model) {
+            spots.push(spot)
+            w.prepare_prop_stands(spot, model, posture)
+        }
     }
+    w.places.opp_sites.push(move spots)
     idx
 }
 
@@ -97,6 +104,8 @@ pub fn World.places_on_build(mut w: World, spot: Spot) {
     if w.sites[spot.n].style == 0 {
         w.sites[spot.n].style = if w.is_person(owner) { w.varied(w.souls[owner.n].taste) } else { 500 }
     }
+    while w.places.site_cosy.len() <= spot.n { w.places.site_cosy.push(0) }
+    w.places.site_cosy[spot.n] = w.compute_cosiness(spot)
     if w.sites[spot.n].dwelling && w.is_person(owner) {
         w.norm(.At { spot }, .Quarrelled, 180)
         w.norm(.At { spot }, .Wrecked, 650)
@@ -107,7 +116,10 @@ pub fn World.places_on_build(mut w: World, spot: Spot) {
         if only.is_some() && only != .Some(spot) { continue }
         let model = w.places.opportunities[i].model.clone()
         let posture = w.places.opportunities[i].posture
-        w.prepare_prop_stands(spot, model, posture)
+        if w.site_has_prop(spot, model) {
+            w.places.opp_sites[i].push(spot)
+            w.prepare_prop_stands(spot, model, posture)
+        }
     }
 }
 
@@ -153,7 +165,6 @@ pub fn World.site_opportunities(w: World, spot: Spot) -> Vec<u64> {
 
 pub fn World.prop_stand_for(w: World, who: Who, spot: Spot, opp: u64, partner: Option<Who>) -> Option<(Spot, u64)> {
     if opp >= w.places.opportunities.len() { return .None }
-    let model = w.places.opportunities[opp].model.clone()
     let want_use = if w.places.opportunities[opp].posture == .Sit { Use.Seat } else { Use.Floor }
     let limit: i64 = if want_use == .Seat { 1500 } else { 1300 }
     let partner_pos: Option<Pos> = match partner {
@@ -167,7 +178,7 @@ pub fn World.prop_stand_for(w: World, who: Who, spot: Spot, opp: u64, partner: O
     let best: Option<(Spot, u64)> = .None
     let best_score: i64 = std.i64.MAX
     for p in 0..w.sites[spot.n].props.len() {
-        if w.sites[spot.n].props[p].model != model { continue }
+        if w.sites[spot.n].props[p].model != w.places.opportunities[opp].model { continue }
         let prop_at = w.sites[spot.n].props[p].at
         let p_dist = match partner_pos { .Some(at) => prop_at.gap(at), .None => 0 }
         for s in 0..w.sites[spot.n].stands.len() {
@@ -175,20 +186,18 @@ pub fn World.prop_stand_for(w: World, who: Who, spot: Spot, opp: u64, partner: O
             if stand.use_ != want_use { continue }
             let gap = stand.at.gap(prop_at)
             if gap > limit { continue }
-            if w.stand_held_by_other(who, (spot, s)) { continue }
             let score = p_dist * 2 + gap
-            if score < best_score {
-                best_score = score
-                best = .Some((spot, s))
-            }
+            if score >= best_score || w.stand_held_by_other(who, (spot, s)) { continue }
+            best_score = score
+            best = .Some((spot, s))
         }
     }
     best
 }
 
 priv fn World.stand_held_by_other(w: World, who: Who, stand: (Spot, u64)) -> bool {
-    for i in 0..w.souls.len() {
-        if (Who { n: i }) != who && w.souls[i].alive && w.souls[i].doing.stand == .Some(stand) { return true }
+    for i in 1..w.souls.len() {
+        if i != who.n && w.souls[i].alive && w.souls[i].members.is_empty() && w.souls[i].doing.stand == .Some(stand) { return true }
     }
     false
 }
@@ -197,9 +206,10 @@ pub fn World.partner_at(w: World, who: Who, spot: Spot, opp: u64) -> Option<Who>
     if opp >= w.places.opportunities.len() || w.places.opportunities[opp].seats < 2 { return .None }
     let best: Option<Who> = .None
     let most: i64 = -40
-    for other in w.people() {
-        if other == who || w.souls[other.n].asleep { continue }
-        let doing = w.souls[other.n].doing
+    for n in 1..w.souls.len() {
+        let other = Who { n }
+        if other == who || !w.is_person(other) || w.souls[n].asleep { continue }
+        let doing = w.souls[n].doing
         if doing.act is .Use { spot: at, opp: which, .. } && at == spot && which == opp && doing.stage is .Busy | .Walking {
             let warmth = w.bond(who, other).warmth
             if warmth > most {
@@ -218,14 +228,18 @@ pub fn World.craft_of(w: World, who: Who, recipe: u64) -> Option<u64> {
     .None
 }
 
-pub fn World.recently_used(w: World, who: Who, spot: Spot, kind: Kind, hours: u64) -> bool {
+priv fn World.recent_use_penalty(w: World, who: Who, spot: Spot, kind: Kind) -> i64 {
     let i = w.deeds.len()
+    let penalty: i64 = 0
     while i > 0 {
         i -= 1
-        if w.deeds[i].at + hours * HOUR < w.now { return false }
-        if w.deeds[i].verb == .Enjoyed && (w.deeds[i].who == .Some(who) || w.deeds[i].to == .Some(who)) && w.deeds[i].spot == spot && w.deeds[i].kind == .Some(kind) { return true }
+        let age = w.now - w.deeds[i].at
+        if age > 18 * HOUR { return penalty }
+        if w.deeds[i].verb == .Enjoyed && (w.deeds[i].who == .Some(who) || w.deeds[i].to == .Some(who)) && w.deeds[i].spot == spot && w.deeds[i].kind == .Some(kind) {
+            return if age <= 8 * HOUR { 180 } else { 50 }
+        }
     }
-    false
+    penalty
 }
 
 priv fn World.recently_enjoyed(w: World, who: Who, hours: u64) -> bool {
@@ -240,9 +254,10 @@ priv fn World.recently_enjoyed(w: World, who: Who, hours: u64) -> bool {
 
 priv fn World.users_at(w: World, who: Who, spot: Spot, opp: u64) -> u64 {
     let count: u64 = 0
-    for other in w.people() {
-        if other == who || w.souls[other.n].asleep { continue }
-        let doing = w.souls[other.n].doing
+    for n in 1..w.souls.len() {
+        let other = Who { n }
+        if other == who || !w.is_person(other) || w.souls[n].asleep { continue }
+        let doing = w.souls[n].doing
         if doing.act is .Use { spot: at, opp: which, .. } && at == spot && which == opp && doing.stage is .Busy | .Walking { count += 1 }
     }
     count
@@ -278,12 +293,16 @@ pub fn World.tracks_mud(mut w: World, who: Who, spot: Spot) {
     w.soils_place(spot, std.num.min(wet / 14, 55), cause)
 }
 
-priv fn World.cosiness(w: World, spot: Spot) -> i64 {
+priv fn World.compute_cosiness(w: World, spot: Spot) -> i64 {
     let score: i64 = 0
     for prop in w.sites[spot.n].props {
         if prop.model is "rug" | "lamp" | "plant" | "bookshelf" | "armchair" | "sofa" | "easel" | "guitar" { score += 15 }
     }
     std.num.min(score, 80)
+}
+
+priv fn World.cosiness(w: World, spot: Spot) -> i64 {
+    if spot.n < w.places.site_cosy.len() { w.places.site_cosy[spot.n] } else { 0 }
 }
 
 pub fn World.site_fit(w: World, who: Who, spot: Spot) -> i64 {
@@ -333,13 +352,14 @@ pub fn World.can_use(w: World, who: Who, spot: Spot, opp: u64) -> bool {
 pub fn World.host_at(w: World, spot: Spot) -> Option<Who> {
     let owner = w.sites[spot.n].owner
     if w.is_person(owner) && w.souls[owner.n].at == spot && !w.souls[owner.n].asleep { return .Some(owner) }
-    for who in w.present(spot) {
-        if w.souls[who.n].home == spot && w.is_adult(who) { return .Some(who) }
+    let fallback: Option<Who> = .None
+    for n in 1..w.souls.len() {
+        let who = Who { n }
+        if !w.is_person(who) || w.souls[n].at != spot || w.souls[n].asleep || w.souls[n].home != spot { continue }
+        if w.is_adult(who) { return .Some(who) }
+        if fallback.is_none() { fallback = .Some(who) }
     }
-    for who in w.present(spot) {
-        if w.souls[who.n].home == spot { return .Some(who) }
-    }
-    .None
+    fallback
 }
 
 pub fn World.is_guest(w: World, who: Who, spot: Spot) -> bool {
@@ -408,7 +428,9 @@ pub fn World.crosses_door(mut w: World, who: Who, goal: Spot) -> bool {
         because(mut causes, w.souls[who.n].body_because[Need.Company.slot()], .Body)
         because(mut causes, w.invite_read(who, goal), .Sign)
         let welcomed = w.record(.Some(keeper), .Welcomed, .Some(who), .None, goal, move causes)
-        w.felt(welcomed)
+        w.tie(who, keeper, 28, 20, welcomed)
+        w.tie(keeper, who, 20, 14, welcomed)
+        w.feel(who, .Joy, 65, .Some(keeper), welcomed)
         welcomed
     }
     w.places.guests.retain { g => g.who != who || g.spot != goal }
@@ -492,7 +514,7 @@ pub fn World.cleans(mut w: World, who: Who, spot: Spot) {
     for feeling in mut w.souls[who.n].feelings {
         if feeling.mood == .Shame { feeling.strength /= 2 }
     }
-    w.felt(cleaned)
+    if owner != who && w.is_person(owner) { w.felt(cleaned) }
 }
 
 pub fn World.pass_places(mut w: World) {
@@ -528,7 +550,20 @@ pub fn World.pass_places(mut w: World) {
     }
 }
 
+priv fn World.on_shift(w: World, who: Who) -> bool {
+    let hour = w.hour()
+    for vow in w.promises {
+        if vow.live && vow.from == who && vow.duty is .Work { from, to, .. } && hour >= from && hour < to { return true }
+    }
+    false
+}
+
 pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
+    if best.worth >= 340 { return }
+    if w.on_shift(who) {
+        if best.worth < 285 { w.choose_clean(who, mut best) }
+        return
+    }
     let count = w.places.opportunities.len()
     let recent_any = w.recently_enjoyed(who, 3)
     for opp in 0..count {
@@ -544,17 +579,15 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
         let skill_draw = if w.has(.Skill) && base_relief >= 15 && skill_recipe is .Some(r) {
             match w.craft_of(who, r) { .Some(c) => w.souls[who.n].crafts[c].skill / 10, .None => 0 }
         } else { 0 }
-        for i in 0..w.sites.len() {
-            let spot = Spot { n: i }
-            if only.is_some() && only != .Some(spot) { continue }
+        let own_has = w.places.opp_sites[opp].contains(w.souls[who.n].home)
+        for spot in w.places.opp_sites[opp].clone() {
+            let i = spot.n
             if w.sites[i].sells && !w.open(spot) { continue }
             if w.sites[i].dwelling && spot != w.souls[who.n].home && !w.can_visit_home(who, spot) { continue }
-            if !w.site_has_prop(spot, w.places.opportunities[opp].model) { continue }
             let unread = if shows_signs { w.unread_notices(who, spot) } else { 0 }
             if shows_signs && unread == 0 { continue }
             if w.users_at(who, spot, opp) >= seats { continue }
             let partner = w.partner_at(who, spot, opp)
-            if w.prop_stand_for(who, spot, opp, partner).is_none() { continue }
             let fit = std.num.clamp(w.site_fit(who, spot), -200, 120) / 3
             let worth = base_relief * 2 + skill_draw + fit + if shows_signs { 90 + std.num.min(unread.to_i64() * 45, 110) } else { 0 }
             if partner is .Some(friend) {
@@ -565,8 +598,9 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
             } else if company > 0 && base_relief >= 15 {
                 let crowd: i64 = 0
                 let warmth: i64 = 0
-                for other in w.present(spot) {
-                    if other != who {
+                for n in 1..w.souls.len() {
+                    let other = Who { n }
+                    if other != who && w.is_person(other) && w.souls[n].at == spot && !w.souls[n].asleep {
                         warmth += w.bond(who, other).warmth
                         crowd += 1
                     }
@@ -578,21 +612,22 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
             if spot == w.souls[who.n].home {
                 worth += 20
             } else {
-                if !w.site_has_prop(w.souls[who.n].home, w.places.opportunities[opp].model) && skill_recipe.is_some() { worth += 40 }
+                if !own_has && skill_recipe.is_some() { worth += 40 }
                 if w.is_guest(who, spot) && w.souls[who.n].at == spot { worth += 30 }
             }
-            if recent_any { worth -= 80 }
-            if w.recently_used(who, spot, kind, 8) { worth -= 180 } else if w.recently_used(who, spot, kind, 18) { worth -= 50 }
-            worth = std.num.min(worth, 260)
-            if worth > 35 {
-                best.weigh(.Use { spot, opp, with: partner }, worth + w.dice.range_i64(0, 65))
+            if recent_any { worth -= 95 }
+            if std.num.min(worth, 210) + 60 <= best.worth { continue }
+            worth -= w.recent_use_penalty(who, spot, kind)
+            worth = std.num.min(worth, 210)
+            if worth > 35 && worth + 60 > best.worth && w.prop_stand_for(who, spot, opp, partner).is_some() {
+                best.weigh(.Use { spot, opp, with: partner }, worth + w.dice.range_i64(0, 60))
             }
         }
     }
-    w.choose_home_visits(who, mut best)
-    w.choose_clean(who, mut best)
-    w.choose_post(who, mut best)
-    w.choose_keys(who, mut best)
+    if best.worth < 250 { w.choose_home_visits(who, mut best) }
+    if best.worth < 285 { w.choose_clean(who, mut best) }
+    if best.worth < 235 { w.choose_post(who, mut best) }
+    if best.worth < 340 { w.choose_keys(who, mut best) }
 }
 
 priv fn World.choose_clean(mut w: World, who: Who, mut best: Best) {
@@ -666,8 +701,8 @@ priv fn World.pass_comfort_and_dirt(mut w: World) {
                     }
                 }
                 if guest_welcomed is .Some(welcomed) {
-                    w.feel(who, .Joy, 70 + fit / 6, .Some(owner), welcomed)
-                    w.tie(who, owner, 22, 15, welcomed)
+                    w.feel(who, .Joy, 55 + fit / 8, .Some(owner), welcomed)
+                    w.tie(who, owner, 10, 8, welcomed)
                     if recent_clean is .Some(cleaned) { w.learn(who, .Did { who: owner, fact: cleaned }, 880, .None, welcomed) }
                 }
             }
@@ -699,11 +734,12 @@ priv fn World.choose_keys(mut w: World, who: Who, mut best: Best) {
     if !w.has(.Right) || !w.is_adult(who) { return }
     let home = w.souls[who.n].home
     if w.sites[home.n].owner != who || w.keys_given(home) >= 2 { return }
-    for other in w.people() {
-        if !w.can_entrust(who, other) || w.souls[other.n].asleep { continue }
+    for n in 1..w.souls.len() {
+        let other = Who { n }
+        if !w.can_entrust(who, other) || w.souls[n].asleep { continue }
         let bond = w.bond(who, other)
-        if bond.warmth >= 360 && bond.trust >= 240 && w.bond(other, who).warmth >= 200 {
-            best.weigh(.Entrust { who: other }, 170 + (bond.warmth - 360) / 3)
+        if bond.warmth >= 380 && bond.trust >= 260 && w.bond(other, who).warmth >= 220 {
+            best.weigh(.Entrust { who: other }, 170 + (bond.warmth - 380) / 3)
         }
     }
 }
@@ -779,18 +815,14 @@ pub fn World.uses_prop(mut w: World, who: Who, spot: Spot, opp: u64, with: Optio
         w.strain(friend, .Company, -(80 + company_bonus / 3), .None)
         w.strain(who, .Delight, -company_bonus / 4, .None)
         w.strain(friend, .Delight, -company_bonus / 4, .None)
-        let shared = 14 + company_bonus / 25
+        let shared = 6 + company_bonus / 50
         w.tie(who, friend, shared, shared / 2, deed)
         w.tie(friend, who, shared, shared / 2, deed)
-        w.feel(who, .Joy, 70 + company_bonus / 4, .Some(friend), deed)
-        w.feel(friend, .Joy, 70 + company_bonus / 4, .Some(who), deed)
-        if !already_logged { w.seen(deed) }
+        w.feel(who, .Joy, 60 + company_bonus / 5, .Some(friend), deed)
+        w.feel(friend, .Joy, 60 + company_bonus / 5, .Some(who), deed)
         w.warms(who, friend)
         w.warms(friend, who)
         w.gossips(who, friend)
-        w.gossips(friend, who)
-    } else {
-        w.small_talk(who)
     }
     if radiates > 0 && w.has(.Place) {
         let piece = Thing {
@@ -801,7 +833,7 @@ pub fn World.uses_prop(mut w: World, who: Who, spot: Spot, opp: u64, with: Optio
             if listener == who { continue }
             w.strain(listener, .Delight, -radiates * (500 + skill_level / 2) / FULL, .None)
             let fit = w.savours(listener, piece)
-            if fit > 0 { w.tie(listener, who, 25 + fit / 10, 10, deed) }
+            if fit > 0 { w.tie(listener, who, 8 + fit / 25, 5, deed) }
         }
     }
 }
@@ -809,8 +841,9 @@ pub fn World.uses_prop(mut w: World, who: Who, spot: Spot, opp: u64, with: Optio
 priv fn World.warmest_listener(w: World, who: Who, spot: Spot) -> Option<Who> {
     let best: Option<Who> = .None
     let most: i64 = -40
-    for other in w.present(spot) {
-        if other == who { continue }
+    for n in 1..w.souls.len() {
+        let other = Who { n }
+        if other == who || !w.is_person(other) || w.souls[n].at != spot || w.souls[n].asleep { continue }
         let warmth = w.bond(who, other).warmth
         if warmth > most {
             most = warmth
@@ -964,9 +997,9 @@ priv fn World.choose_post(mut w: World, who: Who, mut best: Best) {
     if !w.places.signs_open || !w.has(.Sign) || !w.is_adult(who) { return }
     let .Some(spot) = w.board_spot() else { return }
     let active = w.board_count(spot)
-    if active >= 3 || w.recently_posted(who, 48) { return }
+    if active >= 3 || w.recently_posted(who, 72) { return }
     if w.peek_notice(who).is_none() { return }
-    let worth = std.num.min(105 + w.souls[who.n].nature.openness / 10 - active.to_i64() * 20 - w.sites[spot.n].traits[Trait.Wet.slot()] / 4, 185)
+    let worth = std.num.min(100 + w.souls[who.n].nature.openness / 10 - active.to_i64() * 22 - w.sites[spot.n].traits[Trait.Wet.slot()] / 4, 180)
     if worth > 60 { best.weigh(.Post { spot }, worth + w.dice.range_i64(0, 45)) }
 }
 
@@ -985,34 +1018,38 @@ priv fn World.peek_notice(w: World, who: Who) -> Option<Draft> {
         return .Some(Draft { kind: notice_kind, label: "lost and found", to: .Some(thing.owner), causes })
     }
     let i = w.deeds.len()
-    while i > 0 && w.deeds[i - 1].at + DAY * 2 > w.now {
+    while i > 0 && w.deeds[i - 1].at + DAY > w.now {
         i -= 1
         let deed = w.deeds[i]
-        if deed.to == .Some(who) && deed.who is .Some(helper) && helper != who && w.is_person(helper) && deed.verb.kindness() >= 140 && w.bond(who, helper).warmth > 80 {
+        if deed.to == .Some(who) && deed.who is .Some(helper) && helper != who && w.is_person(helper) && deed.verb.kindness() >= 160 && w.bond(who, helper).warmth > 80 {
             let notice_kind = NoticeKind.Thanks { to: helper, fact: Fact { n: i } }
             if !w.has_active_notice(notice_kind) {
                 return .Some(Draft { kind: notice_kind, label: "thanks", to: .Some(helper), causes: [Because { fact: Fact { n: i }, through: .Relationship }] })
             }
         }
     }
-    if w.sites[home.n].owner == who && w.lack(who, .Company) > 150 {
+    if w.sites[home.n].owner == who && w.lack(who, .Company) + w.lack(who, .Delight) > 160 {
         let mess = w.sites[home.n].traits[Trait.Dirty.slot()] + w.sites[home.n].traits[Trait.Broken.slot()] + w.sites[home.n].traits[Trait.Mouldy.slot()]
         let notice_kind = NoticeKind.Invite { host: who, home }
         if mess < 260 && !w.has_active_notice(notice_kind) {
             let causes: Vec<Because> = []
-            because(mut causes, w.latest(.Cleaned, home, 72), .Place)
+            because(mut causes, w.latest(.Cleaned, home, 96), .Place)
             because(mut causes, w.souls[who.n].body_because[Need.Company.slot()], .Body)
             return .Some(Draft { kind: notice_kind, label: "an invitation", to: .None, causes })
         }
     }
     if w.has(.Skill) && w.has(.Inheritance) {
         for craft in w.souls[who.n].crafts {
-            if craft.skill < 380 || w.recipes[craft.recipe].outcome is .Goods { .. } { continue }
+            if craft.skill < 380 || w.recipes[craft.recipe].outcome is .Goods { .. } | .Plays { .. } { continue }
             let notice_kind = NoticeKind.Lesson { teacher: who, recipe: craft.recipe }
             if w.has_active_notice(notice_kind) { continue }
             let eager = false
-            for other in w.people() {
-                if other != who && !w.crafty(other, craft.recipe) && w.bond(who, other).warmth > -50 { eager = true }
+            for n in 1..w.souls.len() {
+                let other = Who { n }
+                if other != who && w.is_person(other) && !w.crafty(other, craft.recipe) && w.bond(who, other).warmth > -50 {
+                    eager = true
+                    break
+                }
             }
             if eager {
                 let causes: Vec<Because> = []
@@ -1023,10 +1060,12 @@ priv fn World.peek_notice(w: World, who: Who) -> Option<Draft> {
     }
     if w.souls[who.n].nature.openness > 360 {
         let best: Option<Belief> = .None
-        let most: i64 = 180
+        let most: i64 = 170
         for belief in w.souls[who.n].beliefs {
             let .Did { who: doer, fact } = belief.claim else { continue }
+            let verb = w.deeds[fact.n].verb
             if doer == who || w.now - belief.at > DAY * 2 || w.sworn(who, fact) || belief.weight <= most { continue }
+            if verb.harm() > 0 && verb.harm() < 400 { continue }
             if w.has_active_notice(.News { claim: belief.claim }) { continue }
             best = .Some(belief)
             most = belief.weight
@@ -1048,7 +1087,6 @@ pub fn World.posts_notice(mut w: World, who: Who, spot: Spot) {
     let item = w.lay(card, who, spot, .None, 0, 0, 0, .Some(posted))
     if draft.kind is .News { claim } { w.things[item.n].says = .Some(claim) }
     w.places.notices.push(Notice { spot, by: who, kind: draft.kind, posted, until: w.now + 36 * HOUR, readers: [who] })
-    w.seen(posted)
     w.reads_signs(who, spot, FULL)
 }
 
@@ -1070,20 +1108,21 @@ priv fn World.read_one_notice(mut w: World, reader: Who, idx: u64) {
     w.places.notices[idx].readers.push(reader)
     let read = w.record(.Some(reader), .Read, .Some(by), w.deeds[posted.n].kind, notice_spot, [Because { fact: posted, through: .Sign }])
     match kind {
-        .News { claim } => w.learn(reader, claim, 820, .Some(by), read),
-        .Thanks { to, fact } => if reader == to {
-            w.feel(reader, .Joy, 130, .Some(by), read)
-            w.tie(reader, by, 45, 30, read)
+        .News { claim } => w.learn(reader, claim, 520, .Some(by), read),
+        .Thanks { to, .. } => if reader == to {
+            w.feel(reader, .Joy, 90, .Some(by), read)
+            w.tie(reader, by, 20, 15, read)
         } else {
-            w.learn(reader, .Did { who: to, fact }, 820, .Some(by), read)
+            w.tie(reader, to, 18, 12, read)
+            w.feel(reader, .Joy, 40, .Some(to), read)
         },
         .Invite { host, .. } => if reader != host && w.bond(reader, host).warmth > -80 {
-            w.feel(reader, .Joy, 60, .Some(host), read)
-            w.tie(reader, host, 14, 10, read)
+            w.feel(reader, .Joy, 50, .Some(host), read)
+            w.tie(reader, host, 8, 6, read)
         },
         .Lesson { teacher, recipe } => if reader != teacher && !w.crafty(reader, recipe) && w.bond(reader, teacher).warmth > -100 {
-            w.tie(reader, teacher, 22, 16, read)
-            w.feel(reader, .Joy, 55, .Some(teacher), read)
+            w.tie(reader, teacher, 10, 8, read)
+            w.feel(reader, .Joy, 45, .Some(teacher), read)
         },
         .LostFound { owner, at, item_kind } => if reader == owner {
             for thing in mut w.things {
@@ -1093,11 +1132,10 @@ priv fn World.read_one_notice(mut w: World, reader: Who, idx: u64) {
                 }
             }
             w.places.notices[idx].until = w.now
-            w.feel(reader, .Joy, 150, .Some(by), read)
-            w.tie(reader, by, 65, 50, read)
-            w.desire(reader, .Repay { who: by }, 230, read)
+            w.feel(reader, .Joy, 120, .Some(by), read)
+            w.tie(reader, by, 35, 25, read)
         } else {
-            w.learn(reader, .Did { who: by, fact: posted }, 760, .Some(by), read)
+            w.tie(reader, by, 10, 8, read)
         },
         .Closed { owner, reason, .. } => {
             w.learn(reader, .Did { who: owner, fact: reason }, 880, .Some(owner), read)
@@ -1142,7 +1180,7 @@ priv fn World.pass_board_signs(mut w: World) {
         if !spots.contains(notice.spot) { spots.push(notice.spot) }
     }
     for spot in spots {
-        for who in w.present(spot) { w.reads_signs(who, spot, 420) }
+        for who in w.present(spot) { w.reads_signs(who, spot, 260) }
     }
 }
 
@@ -1201,22 +1239,26 @@ priv fn World.name_site_for(mut w: World, spot: Spot, byword: str) {
 priv fn World.pass_circles(mut w: World) {
     if !w.has(.Group) || !w.has(.Place) { return }
     let window = DAY * 14
+    let recent: Vec<u64> = []
+    let scan = w.deeds.len()
+    while scan > 0 && w.deeds[scan - 1].at + window >= w.now {
+        scan -= 1
+        if w.deeds[scan].verb == .Enjoyed { recent.push(scan) }
+    }
+    if recent.is_empty() { return }
     let opp_count = w.places.opportunities.len()
     for opp in 0..opp_count {
         if w.places.opportunities[opp].shows_signs || w.places.opportunities[opp].company == 0 && w.places.opportunities[opp].skill.is_none() { continue }
         let kind = w.places.opportunities[opp].kind
         let byword = w.places.opportunities[opp].byword.clone()
         let has_skill = w.places.opportunities[opp].skill.is_some()
-        for s in 0..w.sites.len() {
-            let spot = Spot { n: s }
-            if !w.site_has_prop(spot, w.places.opportunities[opp].model) { continue }
+        for spot in w.places.opp_sites[opp].clone() {
+            let s = spot.n
             let counts: Vec<(Who, u64, Fact, u64)> = []
             let total: u64 = 0
-            let i = w.deeds.len()
-            while i > 0 && w.deeds[i - 1].at + window >= w.now {
-                i -= 1
-                let deed = w.deeds[i]
-                if deed.verb != .Enjoyed || deed.spot != spot || deed.kind != .Some(kind) { continue }
+            for idx in recent {
+                let deed = w.deeds[idx]
+                if deed.spot != spot || deed.kind != .Some(kind) { continue }
                 total += 1
                 let h = deed.at % DAY / HOUR
                 for who_opt in [deed.who, deed.to] {
@@ -1230,11 +1272,11 @@ priv fn World.pass_circles(mut w: World) {
                             found = true
                         }
                     }
-                    if !found { counts.push((who, 1, Fact { n: i }, h)) }
+                    if !found { counts.push((who, 1, Fact { n: idx }, h)) }
                 }
             }
             if w.sites[s].dwelling && !w.sites[s].nicknamed && total >= 6 { w.name_site_for(spot, byword) }
-            let regulars = [entry.0 for entry in counts if entry.1 >= 3]
+            let regulars = [entry.0 for entry in counts if entry.1 >= 4]
             if w.circle_at(spot, kind) is .Some(ci) {
                 let group = w.places.circles[ci].group
                 let current = [m for m in w.souls[group.n].members if w.is_person(m)]
@@ -1267,7 +1309,7 @@ priv fn World.pass_circles(mut w: World) {
             }
             if regulars.len() < 2 { continue }
             let live_circles = w.places.circles.count({ c => c.live })
-            if live_circles >= 12 { continue }
+            if live_circles >= 6 { continue }
             let members: Vec<Who> = []
             for who in regulars {
                 let friendly = false
@@ -1300,9 +1342,9 @@ priv fn World.pass_circles(mut w: World) {
             w.places.circles.push(Circle { group, spot, kind, hour: avg_hour, formed: gathered, live: true })
             if w.has(.Norm) { w.norms.push(Norm { scope: .Within { group }, verb: .Quarrelled, toward: .None, severity: 320, because: .Some(gathered) }) }
             for a in members {
-                w.feel(a, .Joy, 120, .None, gathered)
+                w.feel(a, .Joy, 90, .None, gathered)
                 for b in members {
-                    if a != b { w.tie(a, b, 35, 25, gathered) }
+                    if a != b { w.tie(a, b, 14, 10, gathered) }
                 }
             }
             w.seen(gathered)
