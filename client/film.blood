@@ -87,6 +87,9 @@ uniform vec2 uInner, uOuter, uNudge;
 uniform vec3 uEye, uAhead, uRight, uUp;
 uniform mat4 uBefore;
 uniform float uExposure, uHasPast;
+uniform vec4 uStands[$MOVERS];
+uniform vec4 uMoved[$MOVERS];
+uniform int uCrowd;
 $LINED_UP
 out vec4 color;
 vec3 parted(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), c.r - c.b, c.g - (c.r + c.b) * 0.5); }
@@ -143,7 +146,20 @@ void main() {
   mean /= 9.0;
   vec3 spread = sqrt(max(square / 9.0 - mean * mean, vec3(0.0)));
   vec3 there = uEye + (uAhead + uRight * vPlace.x + uUp * vPlace.y) * farAway(min(own, deep));
-  vec4 before = uBefore * vec4(there, 1.0);
+  float trust = $REMEMBERED;
+  vec3 gone = vec3(0.0);
+  for (int i = 0; i < uCrowd; i++) {
+    vec3 off = there - uStands[i].xyz, sight = there - uEye, left = uStands[i].xyz - uMoved[i].xyz;
+    if (dot(off.xz, off.xz) < mix(0.1, 0.25, min(off.y * 2.0, 1.0)) && off.y > 0.03 && off.y < 2.1) {
+      gone = uMoved[i].xyz;
+      trust = mix(20.0, 3.5, uMoved[i].w);
+      break;
+    }
+    float along = clamp(dot(left.xz - uEye.xz, sight.xz) / max(dot(sight.xz, sight.xz), 0.0001), 0.0, 1.0);
+    vec3 passed = uEye + sight * along - left;
+    if (dot(passed.xz, passed.xz) < 0.09 && passed.y > 0.0 && passed.y < 1.9) trust = min(trust, mix($REMEMBERED, 7.0, uMoved[i].w));
+  }
+  vec4 before = uBefore * vec4(there - gone, 1.0);
   vec2 from = before.w > 0.01 ? before.xy / before.w * 0.5 + 0.5 : vec2(-9.0);
   float still = exp(-length((from - at) * uOuter) * 0.5);
   float known = 0.0;
@@ -160,7 +176,7 @@ void main() {
       known = min(known, mix($REMEMBERED, 6.0, smoothstep(1.0, 5.0, outside)));
     }
   }
-  known = min(known, mix(9.0, $REMEMBERED, still));
+  known = min(min(known, trust), mix(9.0, $REMEMBERED, still));
   best = max(best, 0.02);
   if (any(isnan(fresh))) fresh = mean = kept = vec3(0.0);
   color = vec4(max(joined(mix(kept, fresh, best / (known + best))), vec3(0.0)), min(known + best, $REMEMBERED) / $REMEMBERED);

@@ -15,6 +15,8 @@ const SHADE_REACH: f64 = 37.0
 const SHADE_DEEP: f64 = 70.0
 const SUN_WAITS: u64 = 4 * town.MINUTE
 const FACES: u64 = 16
+const MOVERS: u64 = 12
+const MOVERS_WITHIN: f64 = 30.0
 const FACES_ACROSS: u64 = 4
 const FACE_SIZE: u32 = 192
 
@@ -26,7 +28,7 @@ struct Shot { sky: Sky, lens: Lens, view: Vec<f32>, sun_view: Vec<f32>, low: Vec
 struct Art {
     things: u32, folk: u32, thing_shade: u32, folk_shade: u32, podium: u32, airs: u32, settles: u32, shrinks: u32, widens: u32, develops: u32, opening: u32,
     no_shade: u32, shade: u32, moving_shade: u32, lamp_shade: u32, moving_lamp_shade: u32, above: u32, open: u32, table: u32, patterns: u32, faces: u32,
-    film: Option<Film>, shaded: Option<u64>, is_above_known: bool, turn: u64,
+    film: Option<Film>, shaded: Option<u64>, is_above_known: bool, turn: u64, stood: Vec<(town.Who, Point)>,
 }
 
 fn numbers(name: str, values: Vec<f32>, size: u32) needs { stage.Stage } { stage.Stage.numbers(name, values, size) }
@@ -47,7 +49,7 @@ fn Art.new() -> Art needs { stage.Stage } {
         lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS), moving_lamp_shade: stage.Stage.shade(LAMP_TILE * LAMPS_ACROSS),
         above: stage.Stage.shade(ABOVE_SIZE), open: stage.Stage.sheet(ABOVE_SIZE * 3, ABOVE_SIZE), table: stage.Stage.table(),
         patterns: stage.Stage.picture(carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_SIZE.to_u32(), carving.TEXTURE_LAYERS.to_u32(), carving.paint_textures()),
-        faces: stage.Stage.sheet(side, side), film: .None, shaded: .None, is_above_known: false, turn: 0,
+        faces: stage.Stage.sheet(side, side), film: .None, shaded: .None, is_above_known: false, turn: 0, stood: [],
     }
 }
 
@@ -241,7 +243,7 @@ fn Art.paints(mut art: Art, mut scene: Scene, mut folk: Folk, mut made: Option<W
     scene.heavens.draws(shot, scene.sheet)
     stage.Stage.begins("panes")
     scene.street.glazes(art, scene, shot)
-    art.finishes(scene, shot)
+    art.finishes(scene, folk, shot)
     stage.Stage.begins("paper")
 }
 
@@ -254,7 +256,27 @@ fn Lens.aims(lens: Lens) needs { stage.Stage } {
     numbers("uUp", lens.up.times(lens.tall).floats(), 3)
 }
 
-fn Art.finishes(mut art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
+/// Tells the film who stands where and how far each of them went since the last picture, so that nobody drags a trail behind.
+fn Art.follows(mut art: Art, folk: Folk, shot: Shot) needs { stage.Stage } {
+    let (stands, moved): (Vec<f32>, Vec<f32>) = ([], [])
+    let near = [(body.who, body.at) for body in folk.bodies if body.at.minus(shot.lens.eye).size() < MOVERS_WITHIN]
+    let count = std.num.min(near.len(), MOVERS)
+    for i in 0..count {
+        let (who, at) = near[i]
+        let way = point(0.0, 0.0, 0.0)
+        for stood in art.stood { if stood.0 == who && at.minus(stood.1).size() < 1.0 { way = at.minus(stood.1) } }
+        for value in [at.x, at.y, at.z, 0.0] { stands.push(value.to_f32()) }
+        for value in [way.x, way.y, way.z, (way.size() * 200.0).min(1.0)] { moved.push(value.to_f32()) }
+    }
+    stage.Stage.whole("uCrowd", count.to_u32())
+    if count > 0 {
+        numbers("uStands", stands, 4)
+        numbers("uMoved", moved, 4)
+    }
+    art.stood = [(body.who, body.at) for body in folk.bodies]
+}
+
+fn Art.finishes(mut art: Art, scene: Scene, folk: Folk, shot: Shot) needs { stage.Stage } {
     let film = art.film ?? return
     let tick: Vec<f32> = [(art.turn % 64).to_f32()]
     let grid = pair(1.0 / film.width, 1.0 / film.height)
@@ -290,6 +312,7 @@ fn Art.finishes(mut art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
     numbers("uHasPast", [if film.before.is_some() { 1.0 } else { 0.0 }], 1)
     let still = Lens { nudge: (0.0, 0.0), ..shot.lens }.matrix()
     numbers("uBefore", film.before ?? still, 16)
+    art.follows(folk, shot)
     scene.sheet.draws()
 
     stage.Stage.begins("gleam")
