@@ -1,0 +1,76 @@
+namespace eye
+
+const STAGE_AT: client.Point = client.Point { x: 4.6, y: 0.0, z: 2.6 }
+const APART: f64 = 0.95
+const FOREVER: u64 = 3600000
+
+/// One actor of a small play: who, what they do to whom, and how they feel, told as `Tomo:court:Ada:Joy-600:Rest-300`. Those without a partner do it to `-`.
+struct Role { who: str, act: str, with: str, moods: Vec<(str, i64)> }
+
+/// From where a play is seen: around and above the actor in the middle, how far off, and how high the middle of the picture is.
+struct Seat { turn: f64 = 0.0, tilt: f64 = 0.06, reach: f64 = 4.0, height: f64 = 1.0, middle: f64 = 0.0 }
+
+fn role_of(words: str) -> Role fails { std.Malformed, std.Overflow } {
+    let parts = words.split(":")
+    if parts.len() < 3 { fail std.Malformed { at: 0 } }
+    let moods: Vec<(str, i64)> = []
+    for part in parts.slice(3, parts.len()) { moods.push((part.split("-")[0].clone(), std.num.parse_i64(part.split("-")[1])?)) }
+    Role { who: parts[0].clone(), act: parts[1].clone(), with: parts[2].clone(), moods }
+}
+
+fn seat_of(words: str) -> Seat fails { std.Malformed } {
+    let seat = Seat {}
+    for word in words.split(":") {
+        let (key, value) = (word.split("-")[0].clone(), std.num.parse_f64(word[word.split("-")[0].len() + 1..word.len()])?)
+        match key { "turn" => seat.turn = value, "tilt" => seat.tilt = value, "reach" => seat.reach = value, "height" => seat.height = value, "middle" => seat.middle = value, _ => fail std.Malformed { at: 0 } }
+    }
+    seat
+}
+
+fn named(w: town.World, name: str) -> Option<town.Who> {
+    for who in w.people() { if w.souls[who.n].name == name { return .Some(who) } }
+    .None
+}
+
+fn act_of(act: str, other: town.Who) -> town.Act {
+    let fact = town.Fact { n: 0 }
+    match act { "court" => .Court(other), "accuse" => .Answer { who: other, fact }, "beg" => .Beg(other), "threaten" => .Extort { who: other, fact }, "thank" => .Repay(other), "wreck" => .Hurt(other), "talk" | "listen" => .Talk(other), _ => .Stay }
+}
+
+/// Holds the actors in their roles, whatever the town would like them to do.
+fn directs(mut game: client.Client, roles: Vec<Role>, seat: Seat) {
+    if game.table.lobby.grants.is_empty() { game.table.lobby.grants.push((game.me, game.table.lobby.town.family(named(game.table.lobby.town, roles[0].who) ?? return))) }
+    let right = client.point(seat.turn.cos(), 0.0, -seat.turn.sin())
+    for i in 0..roles.len() {
+        let role = roles[i]
+        let (who, other) = (named(game.table.lobby.town, role.who) ?? continue, named(game.table.lobby.town, role.with))
+        let at = client.millimetres(STAGE_AT.plus(right.times((i.to_f64() - (roles.len() - 1).to_f64() / 2.0) * APART)))
+        let (n, yard, later) = (who.n, game.table.lobby.town.yard, game.table.lobby.town.now + FOREVER)
+        game.table.lobby.town.souls[n].at = yard
+        game.table.lobby.town.souls[n].pos = at
+        game.table.lobby.town.souls[n].asleep = false
+        game.table.lobby.town.souls[n].doing.stage = if role.act == "listen" { .Listening } else if role.act == "stand" { .Waiting } else { .Busy }
+        game.table.lobby.town.souls[n].doing.act = act_of(role.act, other ?? who)
+        game.table.lobby.town.souls[n].doing.with = other
+        game.table.lobby.town.souls[n].doing.stand = .None
+        game.table.lobby.town.souls[n].doing.until = later
+        game.table.lobby.town.souls[n].feelings = []
+        game.table.lobby.town.souls[n].body = [0; 6]
+        if other is .None && game.folk.find(who) is .Some(body) { game.folk.bodies[body].turn = seat.turn }
+        for mood in role.moods {
+            for which in town.MOODS { if "$which".ends_with(mood.0) { game.table.lobby.town.souls[n].feelings.push(town.Feeling { mood: which, strength: mood.1, toward: other, because: town.Fact { n: 0 } }) } }
+            for need in town.NEEDS { if "$need".ends_with(mood.0) { game.table.lobby.town.souls[n].body[need.slot()] = mood.1 } }
+            if mood.0 == "Bond" && other is .Some(whom) { game.table.lobby.town.souls[n].bonds[whom.n].warmth = mood.1 }
+        }
+    }
+    let aim = STAGE_AT.plus(right.times(seat.middle)).plus(client.point(0.0, seat.height, 0.0))
+    game.camera.staged = .None
+    game.camera.goal = aim
+    game.camera.aim = aim
+    game.camera.turn = seat.turn
+    game.camera.turn_goal = seat.turn
+    game.camera.tilt = seat.tilt
+    game.camera.tilt_goal = seat.tilt
+    game.camera.reach = seat.reach
+    game.camera.reach_goal = seat.reach
+}

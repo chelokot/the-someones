@@ -1,0 +1,108 @@
+namespace people
+
+/// What somebody is saying, as far as a face and hands tell it.
+@derive(Copy, Eq, Show) pub enum Speech { Chat, Accuse, Court, Beg, Excuse, Threaten, Teach, Thank }
+
+const PHRASE: f64 = 2.6
+const TAKES_BREATH: f64 = 0.18
+const TRAILS_OFF: f64 = 0.4
+const GAPS: f64 = 0.17
+
+/// The shape of a mouth in one sound, and how much weight the sound carries.
+@derive(Copy) struct Sound { jaw: f64, pucker: f64, stretch: f64, upper: f64, lower: f64, press: f64, stress: f64 }
+
+const SILENCE: Sound = Sound { jaw: 0.0, pucker: 0.0, stretch: 0.0, upper: 0.0, lower: 0.0, press: 0.0, stress: 0.0 }
+/// ah, ee, oo, oh, eh, uh.
+const VOWELS: [Sound; 6] = [
+    Sound { jaw: 0.85, stretch: 0.12, upper: 0.25, lower: 0.5, ..SILENCE }, Sound { jaw: 0.24, stretch: 0.9, upper: 0.3, lower: 0.55, ..SILENCE }, Sound { jaw: 0.28, pucker: 1.05, ..SILENCE },
+    Sound { jaw: 0.6, pucker: 0.7, lower: 0.25, ..SILENCE }, Sound { jaw: 0.5, stretch: 0.4, upper: 0.25, lower: 0.5, ..SILENCE }, Sound { jaw: 0.4, pucker: 0.15, lower: 0.3, ..SILENCE },
+]
+/// m, b and p shut the lips, f and v raise the lower one, then d, t, n and l, then sh and w. The last one is no consonant at all.
+const CONSONANTS: [Sound; 6] = [
+    Sound { press: 1.0, ..SILENCE }, Sound { press: 0.9, ..SILENCE }, Sound { jaw: 0.08, upper: 0.5, press: 0.35, ..SILENCE }, Sound { jaw: 0.2, upper: 0.2, lower: 0.35, ..SILENCE },
+    Sound { jaw: 0.14, pucker: 0.75, upper: 0.2, lower: 0.2, ..SILENCE }, Sound { jaw: 0.3, lower: 0.2, ..SILENCE },
+]
+
+fn Sound.toward(a: Sound, b: Sound, share: f64) -> Sound {
+    Sound {
+        jaw: mix(a.jaw, b.jaw, share), pucker: mix(a.pucker, b.pucker, share), stretch: mix(a.stretch, b.stretch, share), upper: mix(a.upper, b.upper, share),
+        lower: mix(a.lower, b.lower, share), press: mix(a.press, b.press, share), stress: mix(a.stress, b.stress, share),
+    }
+}
+
+/// A share of one that belongs to a name for good.
+fn chance_of(name: str) -> f64 {
+    let dice = Dice.of(name)
+    dice.roll()
+}
+
+@derive(Copy) struct Phrase { n: i64, since: f64 }
+
+fn phrase_at(now: f64) -> Phrase { Phrase { n: (now / PHRASE).floor().to_i64(), since: now - (now / PHRASE).floor() * PHRASE } }
+
+/// What the mouth of a speaker does at a moment: syllables one after another, some of them stressed, with gaps between words and a breath between phrases.
+fn sound_at(identity: str, now: f64) -> Sound {
+    let phrase = phrase_at(now)
+    let pace = 4.6 + chance_of(identity) * 1.5
+    let beat = (phrase.since * pace).floor()
+    let along = phrase.since * pace - beat
+    let dice = Dice.of("$identity ${phrase.n} ${beat.to_i64()}")
+    let (vowel, consonant, stress): (Sound, Sound, f64) = (dice.pick(VOWELS), dice.pick(CONSONANTS), if dice.roll() < 0.36 { 1.0 } else { 0.0 })
+    if dice.roll() < GAPS { return SILENCE }
+    let sound = consonant.toward(Sound { stress, ..vowel }, smooth(0.2, 0.46, along))
+    SILENCE.toward(sound, smooth(0.0, TAKES_BREATH, phrase.since) * smooth(PHRASE, PHRASE - TRAILS_OFF, phrase.since) * mix(0.72, 1.12, stress))
+}
+
+/// A movement of the hands that goes with words.
+@derive(Copy, Eq) enum Stroke { Offer, Point, Chop, Heart, Plead, Flick, Shrug, Chin, Count, Fist, Neck, Still }
+
+const CHATTING: [Stroke; 8] = [.Offer, .Offer, .Chop, .Flick, .Count, .Shrug, .Chin, .Still]
+const ACCUSING: [Stroke; 5] = [.Point, .Point, .Chop, .Offer, .Fist]
+const COURTING: [Stroke; 5] = [.Heart, .Offer, .Neck, .Shrug, .Still]
+const BEGGING: [Stroke; 4] = [.Plead, .Plead, .Offer, .Heart]
+const EXCUSING: [Stroke; 5] = [.Heart, .Plead, .Neck, .Shrug, .Offer]
+const THREATENING: [Stroke; 4] = [.Point, .Point, .Fist, .Still]
+const TEACHING: [Stroke; 5] = [.Count, .Point, .Offer, .Chop, .Count]
+const THANKING: [Stroke; 3] = [.Heart, .Offer, .Heart]
+
+fn Speech.stroke(speech: Speech, mut dice: Dice) -> Stroke {
+    match speech {
+        .Chat => dice.pick(CHATTING), .Accuse => dice.pick(ACCUSING), .Court => dice.pick(COURTING), .Beg => dice.pick(BEGGING),
+        .Excuse => dice.pick(EXCUSING), .Threaten => dice.pick(THREATENING), .Teach => dice.pick(TEACHING), .Thank => dice.pick(THANKING),
+    }
+}
+
+/// One stroke as it is made now: which one, with which hand, and how far it has come from rest and back.
+@derive(Copy) struct Made { stroke: Stroke, side: f64, since: f64, share: f64 }
+
+const NO_STROKE: Made = Made { stroke: .Still, side: 1.0, since: 0.0, share: 0.0 }
+
+/// The hand goes back a little, strikes, stays while the words are said and falls.
+fn made_at(identity: str, speech: Speech, now: f64) -> Made {
+    let phrase = phrase_at(now)
+    let dice = Dice.of("$identity says ${phrase.n}")
+    let (stroke, side): (Stroke, f64) = (speech.stroke(mut dice), if chance_of(identity) < 0.5 == (dice.roll() < 0.78) { -1.0 } else { 1.0 })
+    let (begins, ends) = (0.1 + dice.roll() * 0.35, 1.7 + dice.roll() * 0.7)
+    Made { stroke, side, since: phrase.since - begins, share: smooth(begins, begins + 0.34, phrase.since) * smooth(ends + 0.42, ends, phrase.since) }
+}
+
+fn Rest.by_head(rest: Rest, x: f64, y: f64, z: f64) -> V3 { v3(x, y, z).times(rest.eye_height / EYE_HEIGHT) }
+
+fn Made.arm(made: Made, rest: Rest, arm: f64) -> Option<ArmPose> {
+    let (is_leading, t) = (arm == made.side, made.since)
+    let beat = (-t * 2.2).exp() * (t * 11.0).sin()
+    match made.stroke {
+        .Offer if is_leading => .Some(ArmPose { at: v3(arm * 0.27, 1.09 - 0.05 * beat, 0.35), elbow_out: 0.3, palm: .Faces(v3(-arm * 0.25, 1.0, 0.1)), fold: 0.1 }),
+        .Point if is_leading => .Some(ArmPose { at: v3(arm * 0.1, 1.23 + 0.035 * beat, 0.47 + 0.05 * beat), elbow_out: 0.35, palm: .Faces(v3(-arm * 0.5, -0.9, 0.0)), fold: 0.45 }),
+        .Chop if is_leading => .Some(ArmPose { at: v3(arm * 0.17, 1.13 - 0.09 * (t * 7.0).sin().max(-0.3), 0.36), elbow_out: 0.3, palm: .Faces(v3(-arm, 0.0, 0.0)), fold: 0.05 }),
+        .Heart if is_leading => .Some(ArmPose { at: v3(-arm * 0.03, 1.19 + 0.006 * (t * 5.0).sin(), 0.155), elbow_out: 0.45, palm: .Faces(v3(0.0, 0.0, -1.0)), fold: 0.08 }),
+        .Plead => .Some(ArmPose { at: v3(arm * 0.035, 1.13 + 0.02 * (t * 8.0).sin(), 0.29 + 0.02 * (t * 8.0).cos()), elbow_out: 0.2, palm: .Faces(v3(-arm, 0.15, 0.0)), fold: 0.12 }),
+        .Flick if is_leading => .Some(ArmPose { at: v3(arm * (0.2 + 0.2 * smooth(0.15, 0.55, t)), 1.12 + 0.06 * (smooth(0.1, 0.5, t) * PI).sin(), 0.3), elbow_out: 0.4, palm: .Faces(v3(arm * 0.4, -0.7, 0.5)), fold: 0.1 }),
+        .Shrug => .Some(ArmPose { at: v3(arm * 0.33, 1.06 + 0.03 * beat, 0.25), elbow_out: 0.18, palm: .Faces(v3(-arm * 0.1, 1.0, 0.25)), fold: 0.12 }),
+        .Chin if is_leading => .Some(ArmPose { at: rest.by_head(arm * 0.02, 0.005, 0.135), is_by_head: true, elbow_out: 0.12, palm: .Faces(v3(-arm * 0.6, 0.4, -0.7)), fold: 0.55 }),
+        .Count => .Some(if is_leading { ArmPose { at: v3(arm * 0.05, 1.13 + 0.03 * (t * 8.0).sin().abs(), 0.32), elbow_out: 0.3, palm: .Faces(v3(-arm * 0.4, -1.0, 0.0)), fold: 0.4 } } else { ArmPose { at: v3(arm * 0.09, 1.08, 0.31), elbow_out: 0.25, palm: .Faces(v3(-arm * 0.3, 1.0, -0.2)), fold: 0.12 } }),
+        .Fist if is_leading => .Some(ArmPose { at: v3(arm * 0.2, 1.2 + 0.03 * (t * 13.0).sin(), 0.34), elbow_out: 0.35, palm: .Faces(v3(-arm, 0.0, -0.3)), fold: 1.0 }),
+        .Neck if is_leading => .Some(ArmPose { at: rest.by_head(arm * 0.045, 0.03 + 0.012 * (t * 6.0).sin(), -0.1), is_by_head: true, elbow_out: 0.6, fold: 0.3 }),
+        .Offer | .Point | .Chop | .Heart | .Flick | .Chin | .Fist | .Neck | .Still => .None,
+    }
+}

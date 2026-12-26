@@ -1,55 +1,82 @@
 namespace people
 
-const BLINK: f64 = 0.17
+const SHUTS_IN: f64 = 0.07
+const OPENS_IN: f64 = 0.16
 const EYE_WIDEST: f64 = 0.55
-const EYE_HIGHEST: f64 = 0.25
-const EYE_SHARE: f64 = 0.075
+const EYE_HIGHEST: f64 = 0.3
 const HEAD_WIDEST: f64 = 1.05
-const HEAD_HIGHEST: f64 = 0.4
-const HEAD_SHARE: f64 = 0.85
-const HEAD_PACE: f64 = 5.0
-const SMILES_FOR: f64 = 1.6
-const SQUINT: f64 = 0.16
+const HEAD_HIGHEST: f64 = 0.42
+const HEAD_SHARE: f64 = 0.8
+const HEAD_PACE: f64 = 7.5
+const FURTHEST_GLANCE: f64 = 2.2
+const NODS_FOR: f64 = 0.95
+const LID_FOLLOWS: f64 = 0.95
+const FACE_PACE: f64 = 11.0
+const LID_PACE: f64 = 26.0
+const LIPS_PACE: f64 = 46.0
+const SPRINGY: f64 = 0.68
+const EYE_SHARE: f64 = 0.075
 const LID_TRAVEL: f64 = LASH_HEIGHT * 2.2
 const LID_LIFT: f64 = 0.005
-const FURTHEST_GLANCE: f64 = 2.2
+const LONGEST_STEP: f64 = 1.0 / 60.0
+const MOST_STEPS: u64 = 6
 
 @derive(Copy) struct Glance { turn: f64, tilt: f64 }
 
 const AHEAD_OF_ONESELF: Glance = Glance { turn: 0.0, tilt: 0.0 }
 
-/// What a face shows right now: how shut the eyes are, how loud the mouth speaks, how much it smiles, where the eyes look.
+fn Glance.plus(a: Glance, b: Glance) -> Glance { Glance { turn: a.turn + b.turn, tilt: a.tilt + b.tilt } }
+
+/// What a face shows right now: how hard every muscle pulls on the left and on the right, and where the eyes look.
 @derive(Copy) pub struct Shown { pub left: [f64; 20], pub right: [f64; 20], pub aside: f64, pub up: f64 }
 
 pub fn Person.shows(person: Person) -> Shown {
     let face = person.face
-    Shown { left: [0.0; 20], right: [0.0; 20], aside: face.gaze.turn / EYE_SHARE, up: -face.gaze.tilt / EYE_SHARE }
+    let (left, right) = (face.pulls.left, face.pulls.right)
+    for side in 0..2 {
+        let lid = held(most(face.blink(), if side == 0 { left[Muscle.Blink.slot()] } else { right[Muscle.Blink.slot()] } + face.gaze.tilt * LID_FOLLOWS), -0.3, 1.0)
+        if side == 0 { left[Muscle.Blink.slot()] = lid } else { right[Muscle.Blink.slot()] = lid }
+    }
+    Shown { left, right, aside: face.gaze.turn, up: -face.gaze.tilt }
 }
+
+/// Everything a face answers to in a moment.
+struct Moved { feeling: Feeling, glance: Option<Glance>, wander: Glance, speech: Option<Speech>, is_listening: bool, is_asleep: bool, chews: f64, yawns: f64, freedom: f64, now: f64 }
 
 struct Expression {
     dice: Dice,
+    identity: str,
+    is_left_strong: bool,
+    phase: f64,
+    pulls: Pulls,
+    speeds: Pulls,
     head: Glance,
+    roll: f64,
+    roll_goal: f64,
     gaze: Glance,
-    dart: Glance,
+    /// Where the eyes wander from whatever they look at, and until when.
+    stray: Glance,
+    until_stray: f64,
+    is_away: bool,
+    nodding: f64,
+    until_nod: f64,
     blinked: f64,
     until_blink: f64,
-    until_dart: f64,
-    pleased_for: f64,
-    smile: f64,
-    voice: f64,
-    shut: f64,
 }
 
 fn Expression.new(identity: str) -> Expression {
     let dice = Dice.of(identity)
-    let until_blink = dice.roll() * 4.4
+    let (until_blink, is_left_strong, phase) = (dice.roll() * 4.0, dice.roll() < 0.5, dice.roll() * 100.0)
     Expression {
-        dice, head: AHEAD_OF_ONESELF, gaze: AHEAD_OF_ONESELF, dart: AHEAD_OF_ONESELF, blinked: std.f64.INFINITY, until_blink, until_dart: 0.0,
-        pleased_for: 0.0, smile: 0.0, voice: 0.0, shut: 0.0,
+        dice, identity: identity.clone(), is_left_strong, phase, pulls: SLACK, speeds: SLACK, head: AHEAD_OF_ONESELF, roll: 0.0, roll_goal: 0.0, gaze: AHEAD_OF_ONESELF, stray: AHEAD_OF_ONESELF, until_stray: 0.0,
+        is_away: false, nodding: NODS_FOR, until_nod: 1.0, blinked: std.f64.INFINITY, until_blink,
     }
 }
 
 fn eased(from: f64, to: f64, rate: f64, dt: f64) -> f64 { mix(from, to, 1.0 - (-rate * dt).exp()) }
+
+/// A slow restless number between -1 and 1 that never repeats.
+fn drift(at: f64) -> f64 { (at.sin() + (at * 1.73 + 1.3).sin() + (at * 0.41 + 4.1).sin()) / 3.0 }
 
 fn glance_at(point: V3, skeleton: Skeleton, root: V3) -> Option<Glance> {
     let body = skeleton.body_frame(root)
@@ -60,39 +87,144 @@ fn glance_at(point: V3, skeleton: Skeleton, root: V3) -> Option<Glance> {
     .Some(Glance { turn, tilt: -away.y.atan2(away.x.hypot(away.z)) })
 }
 
-fn Expression.turn_head(mut face: Expression, mut skeleton: Skeleton, wanted: Glance, freedom: f64, dt: f64) {
-    face.head.tilt = eased(face.head.tilt, held(wanted.tilt * HEAD_SHARE, -HEAD_HIGHEST, HEAD_HIGHEST) * freedom, HEAD_PACE, dt)
-    face.head.turn = eased(face.head.turn, held(wanted.turn * HEAD_SHARE, -HEAD_WIDEST, HEAD_WIDEST) * freedom, HEAD_PACE, dt)
-    skeleton.joints[Bone.Head.slot()].turn = Turn.xyz(face.head.tilt, face.head.turn, 0.0)
+/// How shut a blink has made the eyes: they shut fast and open slower.
+fn Expression.blink(face: Expression) -> f64 {
+    if face.blinked < SHUTS_IN { smooth(0.0, SHUTS_IN, face.blinked) } else { 1.0 - smooth(SHUTS_IN, SHUTS_IN + OPENS_IN, face.blinked) }
 }
 
-fn Expression.step(mut face: Expression, mut skeleton: Skeleton, glance: Option<Glance>, voice: f64, is_pleased: bool, is_asleep: bool, dt: f64) {
-    face.until_dart -= dt
-    if face.until_dart <= 0.0 {
-        face.until_dart = 0.9 + face.dice.roll() * 2.8
-        face.dart = Glance { turn: (face.dice.roll() * 2.0 - 1.0) * 0.28, tilt: (face.dice.roll() * 2.0 - 1.0) * 0.1 }
-    }
-    let aim = match glance { .Some(at) => Glance { turn: at.turn - face.head.turn, tilt: at.tilt - face.head.tilt }, .None => face.dart }
-    face.gaze.turn = eased(face.gaze.turn, held(aim.turn, -EYE_WIDEST, EYE_WIDEST) * EYE_SHARE, 26.0, dt)
-    face.gaze.tilt = eased(face.gaze.tilt, held(aim.tilt, -EYE_HIGHEST, EYE_HIGHEST) * EYE_SHARE, 26.0, dt)
+fn Expression.blinks(mut face: Expression, feeling: Feeling) {
+    face.blinked = 0.0
+    face.until_blink = if face.dice.roll() < 0.15 { SHUTS_IN + OPENS_IN + 0.05 } else { (1.6 + face.dice.roll() * 4.2) * (1.0 - 0.45 * held(feeling.fear + feeling.shame + feeling.grief, 0.0, 1.0)) }
+}
 
-    face.pleased_for = if is_pleased { SMILES_FOR } else { face.pleased_for - dt }
-    face.smile = eased(face.smile, if face.pleased_for > 0.0 { 1.0 } else { 0.0 }, 6.0, dt)
+fn Expression.around(mut face: Expression, turn: f64, tilt: f64) -> Glance { Glance { turn: (face.dice.roll() * 2.0 - 1.0) * turn, tilt: (face.dice.roll() * 2.0 - 1.0) * tilt } }
+
+/// Chooses where to look next. Whoever talks looks away to think, the ashamed look down, those in love hardly look away at all.
+fn Expression.strays(mut face: Expression, moved: Moved) {
+    let feeling = moved.feeling
+    let before = face.stray
+    let low = held(shown(feeling.shame) * 0.4 + shown(feeling.grief) * 0.26 + feeling.tired * 0.16, 0.0, 0.42)
+    if moved.glance.is_some() {
+        let shy = held(if moved.speech.is_some() { 0.42 } else { 0.2 } + feeling.shame * 0.5 + feeling.fear * 0.2 + feeling.envy * 0.2 + most(-feeling.fond, 0.0) * 0.2 - most(feeling.fond, 0.0) * 0.16 - feeling.anger * 0.3, 0.05, 0.85)
+        face.is_away = !face.is_away && face.dice.roll() < shy
+        let side = if face.dice.roll() < 0.5 { -1.0 } else { 1.0 }
+        face.stray = if face.is_away { Glance { turn: side * (0.22 + face.dice.roll() * 0.3), tilt: if low > 0.08 { low } else { -0.16 + face.dice.roll() * 0.26 } } } else { face.around(0.035, 0.03) }
+        face.until_stray = if face.is_away { 0.45 + face.dice.roll() * 0.9 } else { 0.8 + face.dice.roll() * 2.2 }
+    } else {
+        let wide = 0.2 + face.dice.roll() * 0.5
+        face.stray = face.around(wide, 0.14).plus(Glance { turn: 0.0, tilt: low })
+        face.until_stray = (0.9 + face.dice.roll() * 2.6) * (1.0 - 0.6 * feeling.fear)
+    }
+    face.roll_goal = (face.dice.roll() * 2.0 - 1.0) * (0.05 + 0.1 * most(feeling.fond, 0.0) + 0.07 * feeling.grief + if moved.is_listening { 0.06 } else { 0.0 })
+    if (face.stray.turn - before.turn).hypot(face.stray.tilt - before.tilt) > 0.2 && face.blinked > 0.5 { face.blinks(feeling) }
+}
+
+/// Turns the head after the eyes. A listener nods now and then, a speaker marks the stressed words.
+fn Expression.turn_head(mut face: Expression, mut skeleton: Skeleton, wanted: Glance, moved: Moved, stress: f64, dt: f64) {
+    let feeling = moved.feeling
+    face.nodding += dt
+    face.until_nod -= dt
+    if moved.is_listening && face.until_nod < 0.0 {
+        face.nodding = 0.0
+        face.until_nod = 1.6 + face.dice.roll() * 3.2
+    }
+    let nod = if face.nodding < NODS_FOR { (face.nodding * 13.0).sin().max(-0.3) * smooth(NODS_FOR, 0.3, face.nodding) * 0.13 } else { 0.0 }
+    let shakes = if moved.speech.is_some() { feeling.anger * 0.09 * (moved.now * 9.0).sin() * most(0.0, drift(moved.now * 1.3 + face.phase)) } else { 0.0 }
+    let sway = Glance { turn: 0.025 * drift(moved.now * 0.8 + face.phase), tilt: 0.02 * drift(moved.now * 0.63 + face.phase * 2.0) }
+    let droop = held(shown(feeling.grief) * 0.16 + shown(feeling.shame) * 0.22 + shown(feeling.tired) * 0.12 - feeling.joy * 0.06, -0.08, 0.32)
+    face.head.tilt = eased(face.head.tilt, (held(wanted.tilt * HEAD_SHARE, -HEAD_HIGHEST, HEAD_HIGHEST) + sway.tilt + droop + stress * 0.075) * moved.freedom, HEAD_PACE, dt)
+    face.head.turn = eased(face.head.turn, (held(wanted.turn * HEAD_SHARE, -HEAD_WIDEST, HEAD_WIDEST) + sway.turn) * moved.freedom, HEAD_PACE * 0.8, dt)
+    face.roll = eased(face.roll, face.roll_goal * moved.freedom, 3.0, dt)
+    skeleton.joints[Bone.Head.slot()].turn = Turn.xyz(face.head.tilt + nod * moved.freedom - moved.yawns * 0.22, face.head.turn + shakes, face.roll)
+}
+
+fn pace_of(muscle: Muscle, is_speaking: bool) -> f64 {
+    match muscle {
+        .Blink | .Wide => LID_PACE,
+        .Jaw | .Pucker | .Stretch | .Upper | .Lower | .Press => if is_speaking { LIPS_PACE } else { FACE_PACE },
+        .BrowIn | .BrowOut | .BrowDown => FACE_PACE * 1.35,
+        .Squint | .Cheek | .Sneer | .Smile | .Frown | .Pout | .Puff | .Aside | .Flare => FACE_PACE,
+    }
+}
+
+/// Pulls the muscles toward a goal. They swing a little past it, the way flesh does.
+fn Expression.moves(mut face: Expression, goal: Pulls, is_speaking: bool, dt: f64) {
+    let steps = std.num.min((dt / LONGEST_STEP).ceil().to_u64(), MOST_STEPS)
+    let step = least(dt / steps.to_f64(), LONGEST_STEP)
+    for muscle in ALL_MUSCLES {
+        let (i, pace) = (muscle.slot(), pace_of(muscle, is_speaking))
+        for _ in 0..steps {
+            face.speeds.left[i] += ((goal.left[i] - face.pulls.left[i]) * pace * pace - 2.0 * SPRINGY * pace * face.speeds.left[i]) * step
+            face.speeds.right[i] += ((goal.right[i] - face.pulls.right[i]) * pace * pace - 2.0 * SPRINGY * pace * face.speeds.right[i]) * step
+            face.pulls.left[i] += face.speeds.left[i] * step
+            face.pulls.right[i] += face.speeds.right[i] * step
+        }
+    }
+}
+
+/// Which of the resting faces is theirs for good.
+fn Expression.resting(face: Expression, temper: f64) -> [(Muscle, f64, f64); 5] { RESTS[if temper > 0.72 { SOLID } else { (chance_of("${face.identity} at rest") * RESTS.len().to_f64()).to_u64() }] }
+
+/// The goal of every muscle: the feeling as it swells and ebbs, small stirrings that never stop, and the words.
+fn Expression.wants(face: Expression, moved: Moved, sound: Sound) -> Pulls {
+    if moved.is_asleep {
+        let asleep = SLACK
+        asleep.pulls(.Blink, 1.0)
+        asleep.pulls(.Jaw, 0.1 + 0.03 * (moved.now * 1.5).sin())
+        return asleep
+    }
+    let feeling = moved.feeling
+    let swell = mix(0.66, 1.12, smooth(-0.35, 0.45, drift(moved.now * 0.55 + face.phase)))
+    let goal = feeling.face(face.resting(feeling.temper), swell, face.is_left_strong)
+    for (muscle, size, rate) in [(Muscle.BrowIn, 0.09f64, 1.1f64), (.BrowOut, 0.09, 0.9), (.Smile, 0.08, 0.7), (.Squint, 0.07, 1.4), (.Press, 0.06, 0.8), (.Aside, 0.07, 0.5), (.Cheek, 0.05, 1.0)] {
+        let i = muscle.slot()
+        goal.left[i] += size * drift(moved.now * rate + face.phase + i.to_f64() * 7.0)
+        goal.right[i] += size * drift(moved.now * rate + face.phase + i.to_f64() * 7.0 + 0.6)
+    }
+    if moved.is_listening { goal.pulls(.BrowOut, 0.12 + 0.14 * most(0.0, drift(moved.now * 1.2 + face.phase * 3.0))) }
+    if moved.speech.is_some() {
+        for muscle in SPOKEN { goal.fades(muscle, 0.35) }
+        for muscle in [Muscle.Frown, .Smile, .Pout, .Aside] { goal.fades(muscle, 0.72) }
+        let loud = held(1.0 + feeling.anger * 0.4 + feeling.joy * 0.25 - feeling.shame * 0.35 - feeling.grief * 0.3 - feeling.tired * 0.2, 0.5, 1.4)
+        for (muscle, pull) in [(Muscle.Jaw, sound.jaw), (.Pucker, sound.pucker), (.Stretch, sound.stretch), (.Upper, sound.upper), (.Lower, sound.lower)] { goal.pulls(muscle, pull * loud * 0.8) }
+        goal.pulls(.Press, sound.press)
+        goal.pulls(if feeling.anger > 0.35 { .BrowDown } else { .BrowOut }, sound.stress * 0.4)
+        if feeling.anger <= 0.35 { goal.pulls(.BrowIn, sound.stress * 0.2) }
+    }
+    if moved.chews > 0.0 {
+        goal.pulls(.Jaw, moved.chews * (0.14 + 0.14 * (moved.now * 9.5).sin()))
+        goal.pulls(.Press, moved.chews * 0.35)
+        goal.left[Muscle.Puff.slot()] += moved.chews * 0.5
+        goal.pulls(.Aside, moved.chews * 0.35 * (moved.now * 4.75).sin())
+    }
+    if moved.yawns > 0.0 {
+        for (muscle, pull) in [(Muscle.Jaw, 1.25f64), (.Blink, 0.85), (.BrowIn, 0.5), (.BrowOut, 0.6), (.Squint, 0.5), (.Flare, 0.8)] { goal.pulls(muscle, pull * moved.yawns) }
+        goal.fades(.Smile, 1.0 - moved.yawns)
+    }
+    goal
+}
+
+fn Expression.step(mut face: Expression, mut skeleton: Skeleton, moved: Moved, dt: f64) {
+    face.until_stray -= dt
+    if face.until_stray <= 0.0 { face.strays(moved) }
+    let sound = if moved.speech.is_some() { sound_at(face.identity, moved.now) } else { SILENCE }
+    let wanted = (moved.glance ?? moved.wander).plus(face.stray)
+    face.turn_head(mut skeleton, if face.is_away { wanted.plus(Glance { turn: -face.stray.turn * 0.4, tilt: -face.stray.tilt * 0.3 }) } else { wanted }, moved, sound.stress, dt)
+    face.gaze.turn = eased(face.gaze.turn, held(wanted.turn - face.head.turn, -EYE_WIDEST, EYE_WIDEST), 30.0, dt)
+    face.gaze.tilt = eased(face.gaze.tilt, held(wanted.tilt - face.head.tilt, -EYE_HIGHEST, EYE_HIGHEST), 30.0, dt)
     face.until_blink -= dt
     face.blinked += dt
-    if face.until_blink <= 0.0 {
-        face.blinked = 0.0
-        face.until_blink = if face.dice.roll() < 0.18 { BLINK * 1.6 } else { 1.8 + face.dice.roll() * 4.4 }
-    }
-    let blink = if face.blinked < BLINK { (face.blinked / BLINK * PI).sin() } else { 0.0 }
-    let shut = most(most(if is_asleep { 1.0 } else { 0.0 }, face.smile * SQUINT), blink)
-    face.shut = shut
-    face.voice = eased(face.voice, voice, 20.0, dt)
+    if face.until_blink <= 0.0 { face.blinks(moved.feeling) }
+    face.moves(face.wants(moved, sound), moved.speech.is_some(), dt)
+}
 
-    skeleton.joints[Bone.Gaze.slot()].turn = Turn.xyz(face.gaze.tilt, face.gaze.turn, 0.0)
+/// The simple face of a figure without muscles: eyes, lashes and a mouth that are bones.
+fn Shown.draws(face: Shown, mut skeleton: Skeleton) {
+    let (shut, voice, smile) = (face.left[Muscle.Blink.slot()], face.left[Muscle.Jaw.slot()], most(face.left[Muscle.Smile.slot()], 0.0))
+    skeleton.joints[Bone.Gaze.slot()].turn = Turn.xyz(-face.up * EYE_SHARE, face.aside * EYE_SHARE, 0.0)
     skeleton.are_eyes_seen = shut < 0.6
-    skeleton.joints[Bone.Smile.slot()].scale = v3(1.0 + face.smile * 0.2, 1.0 + face.smile * 0.75, 1.0)
+    skeleton.joints[Bone.Smile.slot()].scale = v3(1.0 + smile * 0.2, 1.0 + smile * 0.75, 1.0)
     skeleton.joints[Bone.Lashes.slot()].at = v3(0.0, skeleton.rest.eye_height - shut * LID_TRAVEL, shut * LID_LIFT)
-    skeleton.joints[Bone.Mouth.slot()].scale = v3(0.55 + face.voice * 0.6, 0.2 + face.voice * 1.25, 0.5)
-    skeleton.is_mouth_seen = face.voice > 0.04
+    skeleton.joints[Bone.Mouth.slot()].scale = v3(0.55 + voice * 0.6, 0.2 + voice * 1.25, 0.5)
+    skeleton.is_mouth_seen = voice > 0.15
 }
