@@ -2,8 +2,8 @@ namespace town
 
 pub fn Act.needs_company(act: Act) -> bool {
     match act {
-        .Beg(_) | .Answer { .. } | .Repay(_) | .Extort { .. } | .Teach { .. } | .Talk(_) | .Court(_) => true,
-        .Stay | .Sleep | .Eat(_) | .Buy(_) | .Wait(_) | .Steal(_) | .Work(_) | .Visit(_) | .Walk(_) | .Hurt(_) | .Mend { .. } | .Play { .. } => false,
+        .Beg(_) | .Answer { .. } | .Repay(_) | .Extort { .. } | .Teach { .. } | .Talk(_) | .Court(_) | .Invite { .. } | .Help(_) | .AskLesson { .. } | .MakePeace(_) => true,
+        .Stay | .Sleep | .Eat(_) | .Buy(_) | .Wait(_) | .Steal(_) | .Work(_) | .Visit(_) | .Walk(_) | .Hurt(_) | .Mend { .. } | .Play { .. } | .Keep(_) => false,
     }
 }
 
@@ -32,6 +32,11 @@ pub fn World.perform(mut w: World, who: Who, act: Act) -> Option<Act> {
         .Teach { who: pupil, craft } => w.teaches(who, pupil, craft),
         .Talk(other) => w.talks(who, other),
         .Court(other) => w.courts(who, other),
+        .Invite { who: other, spot, at } => w.invites(who, other, spot, at),
+        .Keep(vow) => w.keeps(who, vow),
+        .Help(other) => w.helps(who, other),
+        .AskLesson { who: master, recipe } => w.asks_lesson(who, master, recipe),
+        .MakePeace(other) => w.makes_peace(who, other),
     }
     .None
 }
@@ -155,10 +160,12 @@ priv fn World.begs(mut w: World, who: Who, other: Who) {
     let begged = w.record(.Some(who), .Begged, .Some(other), .None, w.souls[who.n].at, move causes)
     let answer: Vec<Because> = [Because { fact: begged, through: .Relationship }]
     because(mut answer, bond.because, .Relationship)
-    if w.souls[other.n].purse > 70 && bond.warmth > 60 {
+    let joy = w.mood(other, .Joy, .None)
+    if w.souls[other.n].purse > 70 && bond.warmth > 60 || joy > 160 && w.souls[other.n].purse > 55 && bond.warmth > 20 {
+        if joy > 160 { because(mut answer, w.joy_because(other, .None), .Emotion) }
         w.earn(other, -30, .None)
         w.earn(who, 30, .None)
-        let is_gift = bond.warmth > 300 || !w.has(.Promise)
+        let is_gift = bond.warmth > 300 || joy > 180 || !w.has(.Promise)
         let gave = w.record(.Some(other), if is_gift { .Gave } else { .Lent }, .Some(who), .None, w.souls[who.n].at, move answer)
         if !is_gift { let _ = w.promise(who, other, .Pay { coins: 30 }, 7 * DAY, .UntilKept, .Some(gave)) }
         w.felt(gave)
@@ -197,7 +204,9 @@ priv fn World.works(mut w: World, who: Who, vow: Vow) {
             let item = w.lay(kind, w.sites[spot.n].owner, spot, .Some(who), craft.style, quality, hot, .Some(made))
             w.things[item.n].traits[Trait.Contagious.slot()] = w.souls[who.n].traits[Trait.Contagious.slot()]
         }
+        let old = craft.skill
         w.practises(who, c)
+        w.on_practised(who, c, old, made, quality)
         return
     }
 }
@@ -240,6 +249,8 @@ priv fn World.answers(mut w: World, who: Who, doer: Who, fact: Fact) {
         w.earn(who, amends, .None)
         w.settles(doer, .Hide { fact })
         w.settles(who, .Hurt { who: doer })
+        w.settles(who, .Peace { who: doer })
+        w.settles(doer, .Peace { who })
         w.felt(sorry)
         for feeling in mut w.souls[who.n].feelings {
             if feeling.mood == .Anger && feeling.toward == .Some(doer) { feeling.strength /= 3 }
@@ -251,7 +262,8 @@ priv fn World.answers(mut w: World, who: Who, doer: Who, fact: Fact) {
             Because { fact: accused, through: .Desire }, Because { fact, through: .Norm },
         ])
         w.unsure(who, fact, 350)
-        w.learn(who, .Did { who: innocent, fact }, 380 + w.bond(who, doer).trust / 3, .Some(doer), lied)
+        let sure = 360 + w.bond(who, doer).trust / 3 - std.num.max(w.bond(who, innocent).trust, 0) / 5
+        if sure >= 150 { w.learn(who, .Did { who: innocent, fact }, sure, .Some(doer), lied) }
         w.learn(doer, .Did { who: doer, fact: lied }, FULL, .None, lied)
         return
     }
@@ -271,7 +283,7 @@ priv fn World.unsure(mut w: World, who: Who, fact: Fact, by: i64) {
 priv fn World.remembers_punishment(mut w: World, fact: Fact) {
     let verb = w.deeds[fact.n].verb
     for norm in mut w.norms {
-        if norm.verb == verb { norm.severity = level(norm.severity + 12) }
+        if norm.verb == verb && norm.severity > 0 { norm.severity = level(norm.severity + 12) }
     }
 }
 
@@ -335,19 +347,24 @@ priv fn World.mends(mut w: World, who: Who, spot: Spot, c: u64) {
     let causes: Vec<Because> = []
     because(mut causes, w.sites[spot.n].traits_because[which.slot()], .Property)
     because(mut causes, craft.because, .Inheritance)
+    let free_favour = owner != who && (w.mood(who, .Joy, .None) > 200 && w.bond(who, owner).warmth > 80 || w.wants_any(who, .Peace { who: owner }))
+    if free_favour { because(mut causes, w.joy_because(who, .None), .Emotion) }
     w.taint(spot, which, -FULL, .None)
     let mended = w.record(.Some(who), .Mended, .Some(owner), .None, spot, move causes)
-    if owner != who {
+    if owner != who && !free_favour {
         w.earn(owner, -fee, .Some(mended))
         w.earn(who, fee, .None)
     }
+    let old = craft.skill
     w.practises(who, c)
+    w.on_practised(who, c, old, mended, craft.skill)
     w.felt(mended)
 }
 
 priv fn World.extorts(mut w: World, who: Who, doer: Who, fact: Fact) {
     let .Some(belief) = w.knows(who, fact) else { return }
     let causes: Vec<Because> = [Because { fact: belief.because, through: .Knowledge }, Because { fact, through: .Norm }]
+    w.add_extort_motive(who, doer, mut causes)
     let extorted = w.record(.Some(who), .Extorted, .Some(doer), .None, w.souls[who.n].at, move causes)
     if !w.is_true(belief.claim) {
         w.felt(extorted)
@@ -369,7 +386,9 @@ priv fn World.plays(mut w: World, who: Who, spot: Spot, c: u64) {
     because(mut causes, w.souls[who.n].purse_because, .Flow)
     because(mut causes, craft.because, .Inheritance)
     let played = w.record(.Some(who), .Played, .None, .None, spot, move causes)
+    let old = craft.skill
     w.practises(who, c)
+    w.on_practised(who, c, old, played, craft.skill)
     let song = Thing {
         kind: Kind { n: 0 }, owner: who, place: .Gone, traits: [0; 6], style: craft.style, quality: craft.skill,
         born: w.now, maker: .Some(who), says: .None, because: .Some(played),
@@ -391,7 +410,7 @@ priv fn World.song_about(w: World, who: Who) -> Option<Belief> {
     let best: Option<Belief> = .None
     let most: i64 = 300
     for belief in w.souls[who.n].beliefs {
-        if belief.claim is .Did { who: doer, fact } && doer != who && belief.weight > most && !w.sworn(who, fact) && w.now - belief.at < DAY * 10 {
+        if belief.claim is .Did { who: doer, fact } && doer != who && w.deeds[fact.n].verb != .Played && belief.weight > most && !w.sworn(who, fact) && w.now - belief.at < DAY * 10 {
             best = .Some(belief)
             most = belief.weight
         }
