@@ -21,12 +21,15 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 - **Threads** tie the person you lead to those who matter most to them right now: who they owe, who knows their secret, who they love.
 - **Order:** click a place or a neighbour to see what your person can do there. The right button walks there at once. With Shift the order waits its turn.
 - **Be someone:** `through their eyes` puts you behind their eyes. Mouse, WASD, a click on a person or a place, and Q to step out.
+- **Looks:** `looks` opens the table where a person is made: more than 300 sliders for the face, hair, beard, body and clothes, with haircuts, beards and strangers to start from. Give it a photo and the sliders move until the face matches. The photo stays on your computer and no pixel of it ends up on the face.
 - **News:** click a line to see why it happened.
 - **Time** is one for everybody.
 
 The server listens on your own computer only. To invite friends, put a tunnel or a proxy in front of it.
 
 ![What Tomo can do about Kenji](docs/talk.jpg)
+
+![Choosing a haircut](docs/looks.jpg)
 
 ## How it is built
 
@@ -35,7 +38,9 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 - `yard` puts the parts together and checks them, `measure` measures them.
 - `lobby` is the players: who leads which family, who is inside whom, and how they agree on the pace of time.
 - `wire` is the language between players and the server, `server` is the server.
-- `people`, `carving`, `houses` and `nature` are the looks of the world: bodies and their motion, furniture, houses, plants and sky.
+- `carving`, `houses` and `nature` are the looks of the world: furniture, houses, plants and sky.
+- `people` is how somebody walks, sits, talks and rests. `bodies` is the body that moves and what it wears, `faces` is the head: its sliders, skin, hair and beard.
+- `seeing` runs small neural networks on the processor, `likeness` turns a photo into sliders with them: it finds the face, then bends, colours and combs the head until its picture matches.
 - `office/*` is what came from [T3 Office](https://github.com/Chipi-Chapa-Corp/t3-office), rewritten in Blood: models, layouts and first interactions. The game does not use them yet. They wait to be tied to the twenty words with care.
 - `client` draws the yard and runs the interface. It knows nothing about browsers or windows: `stage` lists what it needs from a machine, and `letters` turns a font into shapes it can draw.
 - `web`, `desk` and `eye` are the machines: a browser page, a window, and a painter of single pictures for tests and for agents. The last two share `glass`, which speaks OpenGL ES.
@@ -43,6 +48,8 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 **Time is continuous.** Everything people do has a start and a length: they walk the path at 1.4 m/s, sit down, eat for 12 to 22 minutes, talk to a neighbour who listens all that while. An hour of the yard takes a minute.
 
 **Only commands cross the network.** The server stamps a command with the time and gives it to everybody, and every player's machine works out the yard itself. All of it is integer arithmetic, so the yards agree. Checked with two players: after a vote and four hours of the yard at top speed, people stood at the same points of the screen.
+
+**Looks are a word.** Somebody's face, body and clothes are one line of about 1,200 letters. That line is what the server keeps and what the other players get.
 
 **A save is the number of the yard and the list of commands.** The server lives it again when it starts, so after the rules change an old save leads to another yard.
 
@@ -131,4 +138,5 @@ The measure counts quarrels, favours, dismissals, weddings and other turns. It d
 - Building houses and moving furniture.
 - Phones: the controls expect a mouse and a keyboard.
 - After the third day much less happens, and the numbers were tuned on one yard.
-- A child is a smaller adult, and babies do not crawl.
+- Babies do not crawl.
+- A likeness is close, not perfect: it is weakest with hats, glasses and faces turned far aside. Clothes are not read from the photo, only their colour.

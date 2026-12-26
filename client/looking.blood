@@ -1,0 +1,102 @@
+namespace client
+
+const SCREEN_HAIRS: faces.Thickness = faces.Thickness { has_many_guides: true, hairs: 60000, beard: 30000, brows: 15000, steps: 48, stride: 1 }
+const CARD_HAIRS: faces.Thickness = faces.Thickness { has_many_guides: false, hairs: 7000, beard: 4000, brows: 3000, steps: 24, stride: 2 }
+
+/// Where people are made: the painter of heads, the wardrobe, and the eye for photos.
+struct Workroom {
+    easel: faces.Easel
+    kit: bodies.Kit
+    on_screen: u64
+    on_cards: u64
+    in_yard: u64
+    portrait: u32
+    has_skins: bool
+    workshop: Option<likeness.Workshop>
+    /// The table where looks are made, while nobody sits there.
+    studio: Option<Studio>
+}
+
+fn Client.unpacks(mut c: Client, name: str, bytes: Vec<u8>) needs { stage.Stage } {
+    if name == "faces.bin" { c.easel = .Some(faces.Easel.read(bytes, head_light()) catch { _ => return }) }
+    if name == "bodies.bin" { c.kit = .Some(bodies.Kit.read(bytes.clone()) catch { _ => return }) }
+    if name.ends_with(".net") { c.nets.insert(name.clone(), seeing.Net.read(bytes) catch { _ => return }) }
+    if c.easel.is_none() || c.kit.is_none() { return }
+    if c.easel.take() is .Some(easel) && c.kit.take() is .Some(kit) {
+        let (on_screen, on_cards, in_yard) = (easel.plants(SCREEN_HAIRS), easel.plants(CARD_HAIRS), easel.plants(YARD_HAIRS))
+        c.room = .Some(Workroom { easel, kit, on_screen, on_cards, in_yard, portrait: stage.Stage.study(FACE_SIZE, FACE_SIZE, 4), has_skins: false, workshop: .None, studio: .None })
+    }
+}
+
+/// Makes everything ready that a photo needs, once all the nets are here.
+fn Client.opens_the_workshop(mut c: Client) needs { stage.Stage } {
+    let .Some(room) = c.room.take() else { return }
+    if room.workshop.is_none() && c.nets.len() == 3 {
+        let nets = std.mem.replace(mut c.nets, Map.new<str, seeing.Net>())
+        if nets.remove("parts.net") is .Some(parts) && nets.remove("landmarks.net") is .Some(marks) && nets.remove("beard.net") is .Some(beard) {
+            room.workshop = .Some(likeness.Workshop.opens(mut room.easel, likeness.Nets { parts, marks, beard }))
+        }
+    }
+    c.room = .Some(room)
+}
+
+/// The head on the table begins to take the shape of a face in a photo.
+fn Client.resembles(mut c: Client, photo: image.Image) needs { stage.Stage } {
+    if c.studio.is_none() { return }
+    c.opens_the_workshop()
+    c.studies { mut studio, mut room, _paper => studio.resembles(room.easel, photo) }
+}
+
+/// Lets something be done at the table where looks are made, when somebody sits there.
+fn Client.studies(mut c: Client, does: |mut Studio, mut Workroom, Paper| -> ()) {
+    let .Some(studio) = c.studio.take() else { return }
+    let .Some(room) = c.room.take() else { return }
+    does(mut studio, mut room, c.paper)
+    c.room = .Some(room)
+    c.studio = .Some(studio)
+}
+
+fn Client.sits_down(mut c: Client, who: town.Who) needs { stage.Stage } {
+    let .Some(room) = c.room.take() else { return }
+    let studio = room.studio.take() ?? Studio.new(mut room)
+    studio.welcomes(mut room.easel, c.table, who)
+    c.studio = .Some(studio)
+    c.room = .Some(room)
+}
+
+fn Client.minds_the_studio(mut c: Client, words: Vec<str>) needs { stage.Stage } {
+    match words[1] {
+        "photo" => stage.Stage.asks_picture(),
+        "done" => if c.studio.take() is .Some(studio) {
+            if studio.someone != studio.before { stage.Stage.says("look ${studio.who.n} ${studio.someone.encode()}") }
+            let .Some(room) = c.room.take() else { return }
+            room.studio = .Some(studio)
+            c.room = .Some(room)
+        },
+        _ => c.studies { mut studio, mut room, _paper => studio.does(mut room.easel, words) },
+    }
+}
+
+/// Paints the table where looks are made instead of the yard. Says whether somebody sits there.
+fn Client.draws_studio(mut c: Client, now: f64, dt: f64) -> bool needs { stage.Stage } {
+    let .Some(room) = c.room.take() else { return false }
+    let .Some(studio) = c.studio.take() else {
+        c.room = .Some(room)
+        return false
+    }
+    if !room.has_skins { studio.painted = .Stale }
+    if room.workshop.take() is .Some(workshop) {
+        studio.watches(mut room.easel, mut workshop, now)
+        room.workshop = .Some(workshop)
+    }
+    studio.turns(dt, now)
+    if room.has_skins { studio.paints_card(mut room.easel) }
+    if studio.is_dressing() { studio.paints_whole(mut room, mut c.art, mut c.scene, c.table, c.paper, now, dt) } else { studio.paints(mut room.easel, c.camera.width, c.camera.height, c.paper.rem, c.sharpness, now) }
+    c.paper.clears()
+    studio.draws(mut c.paper, room.easel, name_of(c.table.lobby.town, studio.who))
+    c.paper.lands(studio.cards)
+    c.reaches_out()
+    c.room = .Some(room)
+    c.studio = .Some(studio)
+    true
+}

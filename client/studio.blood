@@ -1,0 +1,504 @@
+namespace client
+
+const STUDIO_SHEET: f64 = 25.0
+const TABS: [(str, str, str, str); 10] = [
+    ("shape", "Head|Forehead|Cheeks|Jaw|Ears", "", "Forehead|Cheeks|Jaw|Chin|Neck"), ("eyes", "Eyes|Brows", "Eyes|Eyebrows", "Eyelids|Eyes|Brow bone"), ("nose", "Nose", "", "Nose"), ("mouth", "Mouth", "Teeth", "Mouth"),
+    ("skin", "", "Skin|Lines", ""), ("hair", "", "Hair colour|Hair length|Hairline|Hair direction|Hair volume|Locks|Waves|Tied hair|Hair here", ""), ("beard", "", "Beard", ""), ("body", "", "", ""), ("clothes", "", "", ""), ("light", "", "Light|Background|Clothes", ""),
+]
+const HAIR_TAB: u64 = 5
+const BEARD_TAB: u64 = 6
+const BODY_TAB: u64 = 7
+const CLOTHES_TAB: u64 = 8
+const LIGHT_TAB: u64 = 9
+const WAY_REACH: f32 = 2.6
+const PULL_REACH: f32 = 4.0
+const MOST_ACTING: f32 = 1.5
+const STRANGERS: u64 = 12
+const CARD: u32 = 144
+const CARDS_ACROSS: u64 = 8
+const CARDS_DOWN: u64 = 5
+const SETTLES_AFTER: f64 = 220.0
+const BUSY_SHARE: f64 = 0.16
+const INVITES: str = "a picture can also be dropped here"
+const FACELESS: str = "No face to be seen there. Try a picture of one person looking this way."
+const SHOWS_EVERY: f64 = 450.0
+/// A likeness does more at a time while frames come quicker than this, and never more than so many steps.
+const BRISK: f64 = 45.0
+const MOST_STEPS: u64 = 8
+const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
+
+@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Acting, Frame(u64), Dye(u64) }
+
+struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32 }
+
+struct Group { title: str, rows: Vec<Row>, is_open: bool }
+
+@derive(Copy) struct Track { group: u64, row: u64, x: f64, y: f64, half: f64 }
+
+/// How finely the head on the table is painted: not at all yet, quickly while something moves, or as well as we can.
+@derive(Copy, Eq) enum Painted { Stale, Rough, Fine }
+
+/// The table where somebody's looks are made.
+struct Studio {
+    who: town.Who
+    years: u64
+    is_womanly: bool
+    someone: Someone
+    before: Someone
+    /// The colours of all clothes as their sliders stand.
+    dyes: Vec<f64>
+    /// The whole person on the podium, and whether something about them has changed since they were dressed.
+    whole: Folk
+    is_undressed: bool
+    acts: Vec<f32>
+    acting: f32
+    sitter: faces.Sitter
+    model: faces.Sitter
+    groups: Vec<Vec<Group>>
+    tab: u64
+    scroll: f64
+    tracks: Vec<Track>
+    held: Option<Track>
+    turn: f64
+    turn_goal: f64
+    high: f64
+    reach: f64
+    /// How far the head moves up to make room for the cards below it.
+    rise: f64
+    reach_goal: f64
+    painted: Painted
+    moved_at: f64
+    study: Option<(u32, u32, u32)>
+    rough: Option<(u32, u32, u32)>
+    small: u32
+    cards: u32
+    waiting: Vec<u64>
+    strangers: u64
+    likeness: Option<likeness.Likeness>
+    looked_at: f64
+    stepped_at: f64
+    steps: u64
+    note: str
+}
+
+fn row_of(name: str, part: str, slot: Slot, reach: f32) -> Option<Row> {
+    let from = part.len() + 2
+    if !name.starts_with("$part: ") { return .None }
+    .Some(Row { title: name[from..name.len()].clone(), slot, low: -reach, high: reach, rest: 0.0 })
+}
+
+fn groups_of(easel: faces.Easel, tab: (str, str, str, str)) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    let names = easel.mould.names
+    for part in tab.1.split("|") {
+        let rows: Vec<Row> = []
+        for i in 0..faces.NAMED { if row_of(names[i], part, .Way(i), WAY_REACH) is .Some(row) { rows.push(move row) } }
+        if !rows.is_empty() { groups.push(Group { title: part.clone(), rows: move rows, is_open: groups.is_empty() || tab.0 != "shape" }) }
+    }
+    for part in tab.2.split("|") {
+        let rows: Vec<Row> = []
+        for i in 0..easel.style.knobs.len() {
+            let knob = easel.style.knobs[i]
+            if knob.part == part { rows.push(Row { title: knob.title.clone(), slot: .Knob(i), low: 0.0, high: 1.0, rest: knob.usual }) }
+        }
+        if !rows.is_empty() { groups.push(Group { title: part.clone(), rows: move rows, is_open: groups.len() < 2 }) }
+    }
+    for part in tab.3.split("|") {
+        let rows: Vec<Row> = []
+        for i in faces.NAMED..names.len() { if row_of(names[i], part, .Way(faces.WAYS - faces.PULLS + i - faces.NAMED), PULL_REACH) is .Some(row) { rows.push(move row) } }
+        if !rows.is_empty() { groups.push(Group { title: "$part, spot by spot", rows: move rows, is_open: false }) }
+    }
+    if tab.0 == "mouth" { groups[0].rows.push(Row { title: "Expression", slot: .Acting, low: 0.0, high: MOST_ACTING, rest: 0.0 }) }
+    groups
+}
+
+fn points_of(easel: faces.Easel, face: faces.Features) -> faces.Cast { easel.mould.casts(easel.mould.bent(face.ways, face.gaze)) }
+
+fn acts_of(face: faces.Features) -> Vec<f32> { face.ways.slice(faces.NAMED + faces.FINE, faces.WAYS - faces.PULLS) }
+
+fn sits(easel: faces.Easel, face: faces.Features, planting: u64) -> faces.Sitter needs { stage.Stage } { easel.sits(points_of(easel, face), face.look, face.tone, planting) }
+
+fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
+    let easel: view faces.Easel = room.easel
+    let nobody = Someone { face: faces.Features.usual(easel), shape: bodies.Shape.usual(), wear: bodies.NAKED }
+    let groups = [groups_of(easel, tab) for tab in TABS]
+    groups[BODY_TAB] = frame_groups()
+    groups[CLOTHES_TAB] = clothes_groups()
+    Studio {
+        who: town.Who { n: 0 }, years: 0, is_womanly: false, before: nobody.clone(), acts: [], acting: 1.0, sitter: sits(easel, nobody.face, room.on_screen), model: sits(easel, nobody.face, room.on_cards), someone: nobody, dyes: [], whole: Folk { bodies: [], rows: [] }, is_undressed: true,
+        groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, painted: .Stale, moved_at: 0.0,
+        study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, likeness: .None, looked_at: 0.0, stepped_at: 0.0, steps: 1, note: INVITES,
+    }
+}
+
+/// Seats a person at the table, just as they look now.
+fn Studio.welcomes(mut studio: Studio, mut easel: faces.Easel, table: wire.Table, who: town.Who) needs { stage.Stage } {
+    let w = table.lobby.town
+    let someone = someone_of(easel, table, who)
+    studio.who = who
+    studio.years = w.years(who)
+    studio.is_womanly = is_woman(w.souls[who.n].name, who)
+    studio.strangers = who.n * 1000 + 17
+    studio.tab = 0
+    studio.scroll = 0.0
+    studio.turn_goal = 0.35
+    studio.reach = 1.15
+    studio.reach_goal = 1.0
+    studio.high = 0.03
+    studio.likeness = .None
+    studio.note = INVITES
+    studio.before = someone.clone()
+    studio.becomes(mut easel, someone)
+    studio.lays_cards(easel)
+}
+
+fn Studio.becomes(mut studio: Studio, mut easel: faces.Easel, someone: Someone) needs { stage.Stage } {
+    studio.takes(mut easel, someone.face)
+    studio.someone = someone.clone()
+    studio.dyes = dyes_of(someone.wear)
+    studio.is_undressed = true
+}
+
+fn Studio.value(studio: Studio, slot: Slot) -> f32 {
+    match slot { .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Acting => studio.acting, .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32() }
+}
+
+fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f32) needs { stage.Stage } {
+    match slot {
+        .Way(i) => { studio.someone.face.ways[i] = value }
+        .Knob(i) => { studio.someone.face.look[i] = value }
+        .Acting => {
+            studio.acting = value
+            for i in 0..studio.acts.len() { studio.someone.face.ways[faces.NAMED + faces.FINE + i] = studio.acts[i] * value }
+        }
+        .Frame(i) => {
+            studio.someone.shape.at[i] = value.to_f64()
+            studio.is_undressed = true
+            return
+        }
+        .Dye(i) => {
+            studio.dyes[i] = value.to_f64()
+            studio.someone.dyes(studio.dyes)
+            studio.is_undressed = true
+            return
+        }
+    }
+    if slot is .Knob(_) { studio.sitter.look = studio.someone.face.look.clone() } else { easel.reshapes(mut studio.sitter, points_of(easel, studio.someone.face)) }
+    studio.painted = .Stale
+}
+
+/// Puts a whole other face on the table.
+fn Studio.takes(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
+    studio.acts = acts_of(face)
+    studio.acting = 1.0
+    studio.shows(mut easel, face)
+}
+
+fn Studio.shows(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
+    studio.someone.face = face.clone()
+    easel.reshapes(mut studio.sitter, points_of(easel, face))
+    easel.tints(studio.sitter, face.tone)
+    studio.sitter.look = face.look.clone()
+    studio.painted = .Stale
+    studio.is_undressed = true
+}
+
+fn Studio.resembles(mut studio: Studio, easel: faces.Easel, photo: image.Image) {
+    studio.turn_goal = 0.0
+    studio.likeness = .Some(likeness.Likeness.starts(easel, photo.clone()))
+}
+
+/// Does a little more of the work on a likeness and shows from time to time how far it is.
+fn Studio.watches(mut studio: Studio, mut easel: faces.Easel, mut workshop: likeness.Workshop, now: f64) needs { stage.Stage } {
+    let .Some(work) = studio.likeness.take() else { return }
+    studio.steps = if now - studio.stepped_at < BRISK { std.num.min(studio.steps + 1, MOST_STEPS) } else { std.num.max(studio.steps / 2, 1) }
+    studio.stepped_at = now
+    let state = work.steps(mut easel, mut workshop)
+    for _ in 1..studio.steps { if state == .Busy { state = work.steps(mut easel, mut workshop) } }
+    if state == .Faceless {
+        studio.note = FACELESS
+        return
+    }
+    studio.note = "${work.busy}…"
+    if state == .Done || now > studio.looked_at + SHOWS_EVERY {
+        studio.looked_at = now
+        if work.face != studio.someone.face && work.face.ways.any({ way => way != 0.0 }) {
+            studio.takes(mut easel, work.face)
+            studio.turn_goal = work.stands().0[1].to_f64()
+        }
+    }
+    if state == .Done {
+        studio.note = INVITES
+        studio.lays_cards(easel)
+        return
+    }
+    studio.likeness = .Some(work)
+}
+
+fn Studio.card_count(studio: Studio, easel: faces.Easel) -> u64 {
+    match studio.tab { HAIR_TAB => easel.style.haircuts.len(), BEARD_TAB => easel.style.beards.len(), BODY_TAB | CLOTHES_TAB | LIGHT_TAB => 0, _ => STRANGERS }
+}
+
+fn Studio.lays_cards(mut studio: Studio, easel: faces.Easel) { studio.waiting = [i for i in 0..studio.card_count(easel)] }
+
+fn Studio.card(studio: Studio, easel: faces.Easel, n: u64) -> faces.Features {
+    if studio.tab != HAIR_TAB && studio.tab != BEARD_TAB {
+        let seed = studio.strangers + n
+        return faces.Features.born(easel, faces.Birth { seed, is_woman: seed % 2 == 0, years: studio.years, melanin: [0.12f32, 0.25, 0.2, 0.42, 0.3, 0.68, 0.16][seed % 7] })
+    }
+    let face = studio.someone.face.clone()
+    if studio.tab == HAIR_TAB { easel.style.wears(easel.style.haircuts[n], mut face.look) } else { easel.style.wears(easel.style.beards[n], mut face.look) }
+    face
+}
+
+/// Paints one of the waiting cards, so that a page of them fills up while everything else goes on.
+fn Studio.paints_card(mut studio: Studio, mut easel: faces.Easel) needs { stage.Stage } {
+    if studio.waiting.is_empty() || studio.is_at_work() { return }
+    let n = studio.waiting.remove(0) catch { _ => return }
+    let face = studio.card(easel, n)
+    let is_hair = studio.tab == HAIR_TAB || studio.tab == BEARD_TAB
+    if !is_hair || n == 0 {
+        easel.reshapes(mut studio.model, points_of(easel, face))
+        easel.tints(studio.model, face.tone)
+    }
+    studio.model.look = calm_light(easel, face.look)
+    let (tall, middle) = if studio.tab == BEARD_TAB { (0.118f32, 0.235f32) } else { (0.155f32, 0.272f32) }
+    easel.paints(mut studio.model, studio.small, view_of(0.42, 0.04, 1.3, tall, 1.0, 0.0, CARD, middle), faces.Mien {}, .Quick, 512, 1.0)
+    stage.Stage.patches(studio.cards, (n % CARDS_ACROSS).to_u32() * CARD, (n / CARDS_ACROSS).to_u32() * CARD, CARD, CARD)
+    stage.Stage.frames((n % CARDS_ACROSS).to_u32() * CARD, (n / CARDS_ACROSS).to_u32() * CARD, CARD, CARD)
+    easel.prints(studio.small, studio.model.look)
+}
+
+fn calm_light(easel: faces.Easel, look: Vec<f32>) -> Vec<f32> {
+    let calm = look.clone()
+    let paper = [("back_bright", 0.86f32), ("back_hue", 0.1), ("back_vivid", 0.3), ("contrast", 0.35)]
+    for i in 0..easel.style.knobs.len() {
+        if easel.style.knobs[i].part == "Light" || easel.style.knobs[i].part == "Background" { calm[i] = easel.style.knobs[i].usual }
+    }
+    for tint in paper { calm[easel.style.place(tint.0)] = tint.1 }
+    calm
+}
+
+/// A view of a head from `turn` around and `high` above, moved aside by a share of the picture.
+fn view_of(turn: f32, high: f32, far: f32, tall: f32, shape: f32, aside: f32, pixels: u32, middle: f32) -> faces.View {
+    let at = faces.spot_at(HEAD_AT.x, middle, HEAD_AT.z)
+    let eye = faces.spot_at(at.x + turn.sin() * high.cos() * far, at.y + high.sin() * far, at.z + turn.cos() * high.cos() * far)
+    let tan = tall / far
+    faces.View { eye, place: faces.looking(eye, at), lens: faces.lens(tan * shape, tan, (aside, 0.0)), pixel: 2.0 * tan / pixels.to_f32() }
+}
+
+fn study_of(known: Option<(u32, u32, u32)>, wide: u32, tall: u32) -> (u32, u32, u32) needs { stage.Stage } {
+    if known is .Some(old) {
+        if old.1 == wide && old.2 == tall { return old }
+        stage.Stage.burns(old.0)
+    }
+    (stage.Stage.study(wide, tall, 4), wide, tall)
+}
+
+fn Studio.is_at_work(studio: Studio) -> bool { studio.likeness.is_some() }
+
+fn Studio.turns(mut studio: Studio, dt: f64, now: f64) {
+    let before = (studio.turn, studio.reach, studio.rise)
+    studio.rise += (if studio.tab == HAIR_TAB { 1.0 } else { 0.0 } - studio.rise) * follow(dt, 10.0)
+    studio.turn += (studio.turn_goal - studio.turn) * follow(dt, 14.0)
+    studio.reach += (studio.reach_goal - studio.reach) * follow(dt, 12.0)
+    if (studio.turn - before.0).abs() + (studio.reach - before.1).abs() + (studio.rise - before.2).abs() > 0.0004 { studio.painted = .Stale }
+    if studio.painted == .Stale { studio.moved_at = now }
+}
+
+/// The eyes follow whoever looks, as far as eyes comfortably turn.
+fn Studio.glances(studio: Studio) -> faces.Mien { faces.Mien { aside: held(studio.turn, -0.45, 0.45).to_f32(), up: held(studio.high, -0.25, 0.25).to_f32() } }
+
+/// Paints the head on the whole screen: quickly while something moves, properly as soon as it rests.
+fn Studio.paints(mut studio: Studio, mut easel: faces.Easel, wide: f64, tall: f64, rem: f64, sharpness: f64, now: f64) needs { stage.Stage } {
+    let is_moving = studio.is_at_work() || studio.painted == .Stale || now < studio.moved_at + SETTLES_AFTER
+    let goal: Painted = if is_moving { .Rough } else { .Fine }
+    let aside = (STUDIO_SHEET * rem / wide).to_f32()
+    let share = if goal == .Rough { 0.62 } else { sharpness }
+    let (w, h) = ((wide * share).to_u32(), (tall * share).to_u32())
+    if studio.painted != goal && !(studio.painted == .Rough && is_moving) {
+        let made = if goal == .Rough { study_of(studio.rough, w, h) } else { study_of(studio.study, w, h) }
+        if goal == .Rough { studio.rough = .Some(made) } else { studio.study = .Some(made) }
+        let view = view_of(studio.turn.to_f32(), studio.high.to_f32(), 1.25, (0.20 * studio.reach).to_f32(), (wide / tall).to_f32(), aside, h, (HEAD_AT.y.to_f64() - 0.022 * studio.rise * studio.reach).to_f32())
+        easel.paints(mut studio.sitter, made.0, view, studio.glances(), if goal == .Rough { .Quick } else { .Fine }, if goal == .Rough { 512 } else { 1024 }, if goal == .Rough { BUSY_SHARE } else { 1.0 })
+        studio.painted = goal
+    }
+    stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
+    let shown = if studio.painted == .Fine { studio.study } else { studio.rough }
+    if shown is .Some(made) { easel.prints(made.0, studio.someone.face.look) }
+}
+
+fn Studio.presses(mut studio: Studio, mut easel: faces.Easel, x: f64, y: f64, rem: f64) -> bool needs { stage.Stage } {
+    for track in studio.tracks {
+        if (x - track.x).abs() < track.half + rem * 0.7 && (y - track.y).abs() < rem * 0.75 {
+            studio.held = .Some(track)
+            studio.drags(mut easel, x)
+            return true
+        }
+    }
+    false
+}
+
+fn Studio.drags(mut studio: Studio, mut easel: faces.Easel, x: f64) needs { stage.Stage } {
+    let track = studio.held ?? return
+    let share = held((x - track.x) / track.half * 0.5 + 0.5, 0.0, 1.0).to_f32()
+    let (slot, low, high) = {
+        let row = studio.groups[studio.tab][track.group].rows[track.row]
+        (row.slot, row.low, row.high)
+    }
+    studio.sets(mut easel, slot, low + (high - low) * share)
+}
+
+fn Studio.spins(mut studio: Studio, dx: f64, dy: f64) {
+    studio.turn_goal -= dx * 0.008
+    studio.high = held(studio.high + dy * 0.004, -0.6, 0.9)
+    studio.painted = .Stale
+}
+
+fn Studio.rolls(mut studio: Studio, by: f64, paper: Paper) {
+    if paper.mouse.0 > paper.width - STUDIO_SHEET * paper.rem { studio.scroll = (studio.scroll + by / 14.0).max(0.0) } else { studio.reach_goal = held(studio.reach_goal * (by * 0.0012).exp(), 0.34, 1.9) }
+}
+
+/// What the person asked for by touching a word on the paper.
+fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>) needs { stage.Stage } {
+    let n = if words.len() > 2 { std.num.parse_u64(words[2]) ?? 0 } else { 0 }
+    match words[1] {
+        "tab" => {
+            studio.tab = n
+            studio.scroll = 0.0
+            studio.lays_cards(easel)
+        }
+        "fold" => { studio.groups[studio.tab][n].is_open = !studio.groups[studio.tab][n].is_open }
+        "card" => {
+            let face = studio.card(easel, n)
+            if studio.tab == HAIR_TAB || studio.tab == BEARD_TAB { studio.shows(mut easel, face) } else { studio.takes(mut easel, face) }
+        }
+        "others" => if studio.is_dressing() { studio.tries_something() } else {
+            studio.strangers += STRANGERS
+            studio.lays_cards(easel)
+        }
+        "before" => {
+            let before = studio.before.clone()
+            studio.becomes(mut easel, before)
+        }
+        "wears" => {
+            studio.someone.wears(n, std.num.parse_u64(words[3]) ?? 0)
+            studio.is_undressed = true
+        }
+        "weaves" => {
+            studio.someone.weaves(n, CLOTHS[std.num.parse_u64(words[3]) ?? 0].1)
+            studio.is_undressed = true
+        }
+        _ => {}
+    }
+}
+
+const CARD_WIDE: f64 = 5.6
+
+fn Studio.draws(mut studio: Studio, mut paper: Paper, easel: faces.Easel, name: str) {
+    studio.tracks = []
+    studio.draws_sheet(mut paper)
+    studio.draws_cards(mut paper, easel)
+    let rem = paper.rem
+    paper.shouts(name, rem * 1.6, rem * 3.6, rem * 2.8, WHITE)
+    let x = rem * 1.4
+    for word in [("a photo of a face", "studio photo", MARIGOLD), ("as before", "studio before", WHITE), ("done", "studio done", MINT)] {
+        x += paper.slips(word.0, x, rem * 5.6, word.1, word.2) + rem * 0.5
+    }
+    paper.writes(studio.note, rem * 1.6, rem * 8.3, rem * 0.95, WHITE)
+}
+
+fn Studio.draws_cards(studio: Studio, mut paper: Paper, easel: faces.Easel) {
+    let rem = paper.rem
+    let count = studio.card_count(easel)
+    let wide = paper.width - (STUDIO_SHEET + 3.0) * rem
+    if studio.is_dressing() {
+        let words = if studio.tab == CLOTHES_TAB { "something else to wear" } else { "another body" }
+        let _ = paper.slips(words, rem * 1.6 + wide / 2.0 - paper.slip_width(words) / 2.0, paper.height - rem * 3.0, "studio others", WHITE)
+    }
+    if count == 0 { return }
+    let step = CARD_WIDE * rem
+    let across = std.num.max((wide / step).to_u64(), 1)
+    let rows = (count + across - 1) / across
+    let is_named = studio.tab == HAIR_TAB || studio.tab == BEARD_TAB
+    if !is_named {
+        let words = "other people"
+        let _ = paper.slips(words, rem * 1.6 + wide / 2.0 - paper.slip_width(words) / 2.0, paper.height - rem * 2.0 - rows.to_f64() * step, "studio others", WHITE)
+    }
+    let places = [{
+        let in_row = if n / across + 1 == rows { count - (rows - 1) * across } else { across }
+        let x = rem * 1.6 + wide / 2.0 + ((n % across).to_f64() - (in_row - 1).to_f64() / 2.0) * step
+        (n, x, paper.height - rem * 1.2 - (rows - n / across).to_f64() * step + step / 2.0)
+    } for n in 0..count if !studio.waiting.contains(n)]
+    let ordered_places = [place for place in places if !paper.is_over(place.1, place.2, step / 2.0, step / 2.0)]
+    let resting = ordered_places.len()
+    for place in places { if paper.is_over(place.1, place.2, step / 2.0, step / 2.0) { ordered_places.push(place) } }
+    for i in 0..ordered_places.len() {
+        let (n, x, y) = ordered_places[i]
+        let is_over = i >= resting
+        let radius = step * if is_over { 0.85 } else { 0.45 }
+        paper.cuts(Shape { x, y, half_x: radius, half_y: radius, round: radius, color: if is_over { MARIGOLD } else { WHITE }, seed: n.to_f64() * 1.7 })
+        paper.puts(Shape { x, y, half_x: radius * 0.92, half_y: radius * 0.92, round: radius * 0.92, kind: PICTURE, u: (n % CARDS_ACROSS).to_f64() / CARDS_ACROSS.to_f64(), v: (n / CARDS_ACROSS).to_f64() / CARDS_DOWN.to_f64(), span: 1.0 / CARDS_ACROSS.to_f64(), seed: CARDS_ACROSS.to_f64() / CARDS_DOWN.to_f64() })
+        paper.listens(x, y, step / 2.0, step / 2.0, "studio card $n")
+        if is_over && is_named { paper.notes(if studio.tab == HAIR_TAB { easel.style.haircuts[n].name } else { easel.style.beards[n].name }, x, y - radius - rem * 0.4, MARIGOLD) }
+    }
+}
+
+fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
+    let rem = paper.rem
+    let (wide, left) = (STUDIO_SHEET * rem, paper.width - STUDIO_SHEET * rem)
+    for i in 0..TABS.len() {
+        let is_open = i == studio.tab
+        let size = rem * 1.15
+        let y = rem * (4.0 + 3.0 * i.to_f64())
+        let half = paper.font.width(TABS[i].0) * size / 2.0 + rem * 1.3
+        let is_over = !is_open && paper.is_over(left - half, y, half, rem * 1.3)
+        paper.cuts(Shape { x: left - half + rem * 1.6, y, half_x: half, half_y: rem * 1.25, round: rem * 0.5, color: if is_open { WHITE } else if is_over { MARIGOLD } else { PLUM_LIGHT }, seed: i.to_f64() * 2.0 + 1.0 })
+        paper.writes_amid(TABS[i].0, left - half + rem * 0.6, y + size * 0.33, size, if is_open || is_over { PLUM } else { WHITE })
+        paper.listens(left - half, y, half, rem * 1.3, "studio tab $i")
+    }
+    paper.cuts(Shape { x: left + wide / 2.0 + rem, y: paper.height / 2.0, half_x: wide / 2.0 + rem * 0.8, half_y: paper.height / 2.0 + rem, round: rem * 0.4, color: WHITE, seed: 31.0 })
+    let y = rem * (2.6 - studio.scroll)
+    let from = left + rem * 1.4
+    for g in 0..studio.groups[studio.tab].len() {
+        let (title, is_open) = (studio.groups[studio.tab][g].title.clone(), studio.groups[studio.tab][g].is_open)
+        let picks = if studio.tab == CLOTHES_TAB { studio.someone.picks(g) } else { [] }
+        let count = if picks.is_empty() { studio.groups[studio.tab][g].rows.len() } else { studio.someone.dyes_shown(g) }
+        if y > 0.0 && y < paper.height + rem {
+            let is_over = paper.is_over(left + wide / 2.0, y - rem * 0.4, wide / 2.0, rem * 0.95)
+            paper.inks(title, from + rem * 1.2, y, rem * 1.35, if is_over { CORAL } else { PLUM }, 0.05)
+            paper.puts(Shape { x: from + rem * 0.35, y: y - rem * 0.45, half_x: rem * 0.42, half_y: rem * 0.42, kind: ARROW, turn: if is_open { PI / 2.0 } else { 0.0 }, color: CORAL })
+            paper.listens(left + wide / 2.0, y - rem * 0.4, wide / 2.0, rem * 0.95, "studio fold $g")
+        }
+        y += rem * 1.75
+        if !is_open { continue }
+        if !picks.is_empty() { y = draws_picks(mut paper, picks, from, y, left + wide - rem) }
+        for r in 0..count {
+            if y > 0.0 && y < paper.height + rem { studio.draws_slider(mut paper, g, r, from, y, wide) }
+            y += rem * 1.62
+        }
+        y += rem * 0.7
+    }
+    studio.scroll = std.f64.min(studio.scroll, ((y - rem * 3.0) / rem + studio.scroll - paper.height / rem + 5.0).max(0.0))
+}
+
+/// Where a value lies on its slider, from -1 on the left to 1 on the right.
+fn Row.place(row: Row, value: f32) -> f64 { held(((value - row.low) / (row.high - row.low)).to_f64(), 0.0, 1.0) * 2.0 - 1.0 }
+
+fn Studio.draws_slider(mut studio: Studio, mut paper: Paper, group: u64, r: u64, from: f64, y: f64, wide: f64) {
+    let rem = paper.rem
+    let (title, share, rest) = {
+        let row = studio.groups[studio.tab][group].rows[r]
+        (row.title.clone(), row.place(studio.value(row.slot)), row.place(row.rest))
+    }
+    let (half, x) = (wide * 0.21, from + wide * 0.68)
+    let is_held = studio.held is .Some(track) && track.group == group && track.row == r
+    let is_over = is_held || paper.is_over(x, y - rem * 0.3, half + rem * 0.7, rem * 0.75)
+    paper.writes(title, from, y, rem * 0.98, if is_over { PLUM } else { INK_FAINT })
+    paper.puts(Shape { x, y: y - rem * 0.32, half_x: half + rem * 0.2, half_y: rem * 0.15, round: rem * 0.15, color: 0xe2d6c4 })
+    let (low, high) = (rest.min(share), rest.max(share))
+    paper.puts(Shape { x: x + (low + high) / 2.0 * half, y: y - rem * 0.32, half_x: (high - low) / 2.0 * half + rem * 0.1, half_y: rem * 0.15, round: rem * 0.15, color: LAGOON })
+    let size = rem * if is_over { 0.62 } else { 0.5 }
+    paper.cuts(Shape { x: x + share * half, y: y - rem * 0.32, half_x: size, half_y: size, round: size, color: if is_over { CORAL } else { MARIGOLD }, seed: r.to_f64() })
+    studio.tracks.push(Track { group, row: r, x, y: y - rem * 0.32, half })
+}

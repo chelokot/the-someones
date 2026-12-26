@@ -1,0 +1,154 @@
+namespace client
+
+const YARD_HAIRS: faces.Thickness = faces.Thickness { has_many_guides: false, hairs: 6000, beard: 3000, brows: 1500, steps: 16, stride: 3 }
+const OWN_SHADE_WITHIN: f64 = 4.5
+const FINE_HEAD_WITHIN: f64 = 3.0
+const EVEN_WITHIN: f64 = 7.0
+const ALL_HAIRS_WITHIN: f64 = 2.4
+const HEAD_REACH: f64 = 0.3
+const HEAD_MIDDLE: f64 = 0.27
+const PORTRAIT_LASTS: f64 = 1500.0
+const NEVER: f64 = -1000000.0
+const PORTRAITS_REST: f64 = 250.0
+
+/// A head as it stands in the yard: whose it is, how far from the eye, and everything that is needed to paint it from there.
+struct Seen { body: u64, far: f64, outing: faces.Outing }
+
+fn Workroom.hangs(mut room: Workroom) needs { stage.Stage } {
+    if !room.has_skins { room.has_skins = try { room.easel.hangs()? } catch { _ => true } }
+}
+
+/// One bone of a row, moved from the measures of the body to those of the head: a matrix, column by column.
+fn carried(rows: Vec<f32>, from: u64, head: bodies.HeadPlace) -> Vec<f32> {
+    let size = head.size.to_f32()
+    let at = [head.at.x.to_f32(), head.at.y.to_f32(), head.at.z.to_f32()]
+    let cells = Vec.filled<f32>(16, 0.0)
+    for k in 0..3 {
+        let row = rows[from + k * 4..from + k * 4 + 4]
+        for i in 0..3 { cells[i * 4 + k] = row[i] * size }
+        cells[12 + k] = row[0] * at[0] + row[1] * at[1] + row[2] * at[2] + row[3]
+    }
+    cells[15] = 1.0
+    cells
+}
+
+/// How something carried by one bone moves for whoever sits on another one, as three rows.
+fn beside(own: Vec<f32>, other: Vec<f32>) -> [f32; 12] {
+    let size = own[0] * own[0] + own[1] * own[1] + own[2] * own[2]
+    let away = [other[12] - own[12], other[13] - own[13], other[14] - own[14]]
+    let rows: [f32; 12] = [0.0; 12]
+    for i in 0..3 {
+        for k in 0..3 {
+            for j in 0..3 { rows[i * 4 + j] += own[i * 4 + k] * other[j * 4 + k] / size }
+            rows[i * 4 + 3] += own[i * 4 + k] * away[k] / size
+        }
+    }
+    rows
+}
+
+/// The lens of the yard the way painters of heads want it: where things are from the eye, and how that lands on the picture.
+fn view_through(lens: Lens, tall: f64) -> faces.View {
+    let (right, up, ahead, eye) = (lens.right, lens.up, lens.ahead, lens.eye)
+    let deep = (FAR + NEAR) / (FAR - NEAR)
+    faces.View {
+        eye: faces.spot_at(eye.x.to_f32(), eye.y.to_f32(), eye.z.to_f32()),
+        place: rows_of([row_along(right, 1.0, eye, 0.0), row_along(up, 1.0, eye, 0.0), row_along(ahead, -1.0, eye, 0.0), [0.0, 0.0, 0.0, 1.0]]),
+        lens: rows_of([[1.0 / lens.wide, 0.0, 0.0, 0.0], [0.0, 1.0 / lens.tall, 0.0, 0.0], [0.0, 0.0, -deep, -2.0 * FAR * NEAR / (FAR - NEAR)], [0.0, 0.0, -1.0, 0.0]]),
+        pixel: (2.0 * lens.tall / tall).to_f32(),
+    }
+}
+
+/// How a head on a body looks from a lens. `rows` are the bones of everybody, `n` is whose of them.
+fn Body.head_from(body: Body, rows: Vec<f32>, n: u64, shot: Shot, tall: f64) -> Seen {
+    let place = body.fit().bones.head
+    let row = n * bodies.ROW_TEXELS
+    let (head, neck) = (carried(rows, (row + bodies.HEAD_BONE * 3) * 4, place), carried(rows, (row + bodies.NECK_BONE * 3) * 4, place))
+    let middle = point(head[12].to_f64() + head[4].to_f64() * HEAD_MIDDLE, head[13].to_f64() + head[5].to_f64() * HEAD_MIDDLE, head[14].to_f64() + head[6].to_f64() * HEAD_MIDDLE)
+    let (far, sun) = (middle.minus(shot.lens.eye).size(), shot.sky.sun)
+    let moves = beside(head, neck)
+    Seen { body: n, far, outing: faces.Outing {
+        head, view: view_through(shot.lens, tall), sun: faces.spot_at(sun.x.to_f32(), sun.y.to_f32(), sun.z.to_f32()), from_sun: shot.sun_view.clone(), mien: body.mien(),
+        share: held((ALL_HAIRS_WITHIN / far).pow(1.5), 0.04, 1.0), neck: faces.Neck { moves, girth: place.neck_girth.to_f32(), rise: place.neck_rise.to_f32() },
+        hat: if body.is_abed { .None } else { body.hat },
+    } }
+}
+
+/// Everybody's head, ready to be painted.
+fn Workroom.sees(mut room: Workroom, mut folk: Folk, shot: Shot, tall: f64) -> Vec<Seen> needs { stage.Stage } {
+    if !room.has_skins { return [] }
+    for body in mut folk.bodies { room.easel.readies(mut body.sitter) }
+    [folk.bodies[n].head_from(folk.rows, n, shot, tall) for n in 0..folk.bodies.len()]
+}
+
+fn Workroom.casts(mut room: Workroom, mut folk: Folk, seen: Vec<Seen>) needs { stage.Stage } {
+    for one in seen { room.easel.casts(mut folk.bodies[one.body].sitter, one.outing) }
+}
+
+fn Workroom.shades(mut room: Workroom, mut folk: Folk, seen: Vec<Seen>) needs { stage.Stage } {
+    for one in seen { if one.far < OWN_SHADE_WITHIN { room.easel.shades(mut folk.bodies[one.body].sitter, one.outing) } }
+}
+
+fn Workroom.draws(mut room: Workroom, mut folk: Folk, seen: Vec<Seen>, art: Art, scene: Scene, shot: Shot, inside: Option<town.Who>) needs { stage.Stage } {
+    room.easel.lights { => art.lights_heads(scene, shot) }
+    for one in seen {
+        let at = one.outing.head
+        if inside == .Some(folk.bodies[one.body].who) || !shot.lens.catches(point(at[12].to_f64(), at[13].to_f64(), at[14].to_f64()), HEAD_REACH) { continue }
+        let coat = if one.far < FINE_HEAD_WITHIN { 0 } else if one.far < EVEN_WITHIN { 1u64 } else { 2 }
+        room.easel.stands(mut folk.bodies[one.body].sitter, one.outing, coat, one.far < OWN_SHADE_WITHIN)
+    }
+}
+
+/// A colour taken apart: its hue, how vivid it is and how bright.
+fn parted(tone: Point) -> (f64, f64, f64) {
+    let (most, least) = (tone.x.max(tone.y).max(tone.z), tone.x.min(tone.y).min(tone.z))
+    let spread = (most - least).max(0.0001)
+    let turn = if most == tone.x { (tone.y - tone.z) / spread } else if most == tone.y { 2.0 + (tone.z - tone.x) / spread } else { 4.0 + (tone.x - tone.y) / spread }
+    ((turn / 6.0).rem_euclid(1.0), (most - least) / most.max(0.0001), most)
+}
+
+/// A colour as the sliders of a look tell it: its hue, how vivid it is and how light.
+fn hue_of(color: u32) -> (f64, f64, f64) {
+    let tone = linear(color)
+    let (hue, vivid, _) = parted(tone)
+    (hue, vivid, tone.dot(point(0.3, 0.6, 0.1)))
+}
+
+/// The look of a face in front of a wall of some colour, in the clothes it wears.
+fn before_wall(easel: faces.Easel, look: Vec<f32>, wall: u32, cloth: u32) -> Vec<f32> {
+    let ((hue, vivid, light), (cloth_hue, cloth_vivid, cloth_light)) = (hue_of(wall), hue_of(cloth))
+    let before = look.clone()
+    for knob in [
+        ("back_hue", hue), ("back_vivid", vivid), ("back_bright", held((light / 0.0015).ln() / 6.8, 0.0, 1.0)), ("back_lit", 0.06), ("sun_bright", 0.58), ("sun_hard", 0.4),
+        ("cloth_hue", cloth_hue), ("cloth_vivid", cloth_vivid), ("cloth_bright", held((cloth_light / 0.01).ln() / 4.25, 0.0, 1.0)),
+    ] { before[easel.style.place(knob.0)] = knob.1.to_f32() }
+    before
+}
+
+/// Paints one face of those that the paper shows: a new one at once, the others in turn.
+fn Workroom.takes_portrait(mut room: Workroom, mut tiles: Vec<Tile>, sheet: u32, mut folk: Folk, now: f64) needs { stage.Stage } {
+    if !room.has_skins { return }
+    let (oldest, since): (Option<u64>, f64) = (.None, now - PORTRAIT_LASTS)
+    let latest: f64 = 0.0
+    for i in 0..tiles.len() {
+        if !tiles[i].is_shown { continue }
+        let painted = tiles[i].painted_at ?? NEVER
+        latest = std.f64.max(latest, painted)
+        if painted < since {
+            oldest = .Some(i)
+            since = painted
+        }
+    }
+    let n = oldest ?? return
+    if tiles[n].painted_at.is_some() && now < latest + PORTRAITS_REST { return }
+    let i = folk.find(tiles[n].who) ?? return
+    let look = folk.bodies[i].sitter.look.clone()
+    folk.bodies[i].sitter.look = before_wall(room.easel, look, tiles[n].tone, folk.bodies[i].someone.wear.shown_cloth().color)
+    let mien = faces.Mien { aside: 0.35, ..folk.bodies[i].mien() }
+    room.easel.paints(mut folk.bodies[i].sitter, room.portrait, view_of(0.42, 0.04, 1.3, 0.155, 1.0, 0.0, FACE_SIZE, 0.272), mien, .Quick, 512, 1.0)
+    let (x, y) = ((n % FACES_ACROSS).to_u32() * FACE_SIZE, (n / FACES_ACROSS).to_u32() * FACE_SIZE)
+    stage.Stage.patches(sheet, x, y, FACE_SIZE, FACE_SIZE)
+    stage.Stage.frames(x, y, FACE_SIZE, FACE_SIZE)
+    room.easel.prints(room.portrait, folk.bodies[i].sitter.look)
+    folk.bodies[i].sitter.look = look
+    tiles[n].painted_at = .Some(now)
+}

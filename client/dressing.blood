@@ -1,0 +1,220 @@
+namespace client
+
+const PLACES: [str; 9] = ["Top", "Bottom", "Over it", "Shoes", "Hat", "Glasses", "Scarf", "Bag", "Headphones"]
+const DYES: [str; 6] = ["Hue", "Colour", "Light", "Second hue", "Second colour", "Second light"]
+const CLOTHS: [(str, bodies.Fabric); 9] = [("woven", .Weave), ("jersey", .Jersey), ("knitted", .Knit), ("denim", .Denim), ("twill", .Twill), ("leather", .Leather), ("striped", .Stripes), ("checked", .Check), ("dotted", .Dots)]
+const PODIUM: Point = Point { x: 100.0, y: 0.0, z: 0.0 }
+const PODIUM_REACH: f64 = 1.7
+const PODIUM_DEEP: f64 = 4.0
+const PODIUM_HOUR: u64 = 13 * town.HOUR
+const STANDS_OFF: f64 = 4.2
+
+/// Something that can be put on at a place, as the word on the slip that puts it on.
+struct Pick { word: str, action: str, is_on: bool, begins_row: bool }
+
+fn picks_of<T: Copy + Eq>(words: str, all: [T], worn: T, place: u64) -> Vec<Pick> {
+    let named = words.split("|")
+    [Pick { word: named[i].clone(), action: "studio wears $place $i", is_on: all[i] == worn, begins_row: false } for i in 0..all.len()]
+}
+
+fn Someone.picks(someone: Someone, place: u64) -> Vec<Pick> {
+    let wear = someone.wear
+    let yes_or_no = [false, true]
+    let picks = match place {
+        0 => picks_of("nothing|T-shirt|shirt|sweater|hoodie|dress", bodies.TOPS, wear.top, place),
+        1 => picks_of("nothing|jeans|chinos|shorts|skirt", bodies.BOTTOMS, wear.bottom, place),
+        2 => picks_of("nothing|overalls|jacket|blazer|coat|apron", bodies.OUTERS, wear.outer, place),
+        3 => picks_of("barefoot|sneakers|boots|loafers|flats", bodies.SHOES, wear.shoes, place),
+        4 => picks_of("no hat|beanie|cap", bodies.HATS, wear.hat, place),
+        5 => picks_of("none|round|square", bodies.GLASSES, wear.glasses, place),
+        6 => picks_of("no scarf|a scarf", yes_or_no, wear.has_scarf, place),
+        7 => picks_of("no bag|a bag", yes_or_no, wear.has_bag, place),
+        _ => picks_of("none|headphones", yes_or_no, wear.has_headphones, place),
+    }
+    if place > 2 || !picks.any({ pick => pick.is_on && pick.action != "studio wears $place 0" }) { return picks }
+    let fabric = wear.cloths()[place].fabric
+    for i in 0..CLOTHS.len() { picks.push(Pick { word: CLOTHS[i].0.clone(), action: "studio weaves $place $i", is_on: CLOTHS[i].1 == fabric, begins_row: i == 0 }) }
+    picks
+}
+
+fn Someone.wears(mut someone: Someone, place: u64, n: u64) {
+    let wear = someone.wear
+    someone.wear = match place {
+        0 => bodies.Wear { top: bodies.TOPS[n], ..wear },
+        1 => bodies.Wear { bottom: bodies.BOTTOMS[n], ..wear },
+        2 => bodies.Wear { outer: bodies.OUTERS[n], ..wear },
+        3 => bodies.Wear { shoes: bodies.SHOES[n], ..wear },
+        4 => bodies.Wear { hat: bodies.HATS[n], ..wear },
+        5 => bodies.Wear { glasses: bodies.GLASSES[n], ..wear },
+        6 => bodies.Wear { has_scarf: n == 1, ..wear },
+        7 => bodies.Wear { has_bag: n == 1, ..wear },
+        _ => bodies.Wear { has_headphones: n == 1, ..wear },
+    }
+}
+
+/// How many sliders of colour the clothes at a place need: none when nothing is worn there.
+fn Someone.dyes_shown(someone: Someone, place: u64) -> u64 {
+    if someone.picks(place)[0].is_on { return 0 }
+    let fabric = someone.wear.cloths()[place].fabric
+    if place == 3 || fabric == .Stripes || fabric == .Check || fabric == .Dots { 6 } else { 3 }
+}
+
+/// Lays out words to choose from, row after row, and tells where the next thing on the sheet can begin.
+fn draws_picks(mut paper: Paper, picks: Vec<Pick>, left: f64, top: f64, right: f64) -> f64 {
+    let rem = paper.rem
+    let (x, y) = (left, top + rem * 0.3)
+    for pick in picks {
+        let wide = paper.tag_width(pick.word)
+        if pick.begins_row || x + wide > right {
+            x = left
+            y += rem * if pick.begins_row { 2.8 } else { 2.3 }
+        }
+        x += paper.tag(pick.word, x, y, pick.action, if pick.is_on { MARIGOLD } else { PLUM_LIGHT }) + rem * 0.4
+    }
+    y + rem * 2.6
+}
+
+fn Someone.weaves(mut someone: Someone, place: u64, fabric: bodies.Fabric) {
+    let cloths = someone.wear.cloths()
+    cloths[place] = bodies.Cloth { fabric, ..cloths[place] }
+    someone.wear = someone.wear.sewn_of(cloths)
+}
+
+/// How a colour is told by three sliders: its hue, how much colour there is and how much light.
+fn dye_of(color: u32) -> Vec<f64> {
+    let (hue, vivid, bright) = parted(point(((color >> 16) & 255).to_f64() / 255.0, ((color >> 8) & 255).to_f64() / 255.0, (color & 255).to_f64() / 255.0))
+    [hue, vivid, bright]
+}
+
+fn dyed(hue: f64, vivid: f64, bright: f64) -> u32 {
+    let color: u32 = 0
+    for turn in [0.0f64, 2.0 / 3.0, 1.0 / 3.0] {
+        let part = held((((hue + turn) % 1.0) * 6.0 - 3.0).abs() - 1.0, 0.0, 1.0)
+        color = (color << 8) | (held(mix(1.0, part, vivid) * bright, 0.0, 1.0) * 255.0).round().to_u32()
+    }
+    color
+}
+
+fn dyes_of(wear: bodies.Wear) -> Vec<f64> {
+    let dyes: Vec<f64> = []
+    for cloth in wear.cloths() { for color in [cloth.color, cloth.second] { dyes.append_copy(dye_of(color)) } }
+    dyes
+}
+
+fn Someone.dyes(mut someone: Someone, dyes: Vec<f64>) {
+    let cloths = someone.wear.cloths()
+    for i in 0..cloths.len() {
+        let dye = dyes[i * 6..i * 6 + 6]
+        cloths[i] = bodies.Cloth { color: dyed(dye[0], dye[1], dye[2]), second: dyed(dye[3], dye[4], dye[5]), fabric: cloths[i].fabric }
+    }
+    someone.wear = someone.wear.sewn_of(cloths)
+}
+
+fn frame_groups() -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for i in 1..bodies.SLIDERS.len() {
+        let slider = bodies.SLIDERS[i]
+        if groups.is_empty() || groups[groups.len() - 1].title != slider.group { groups.push(Group { title: slider.group.clone(), rows: [], is_open: groups.len() < 2 }) }
+        groups[groups.len() - 1].rows.push(Row { title: slider.label.clone(), slot: .Frame(i), low: 0.0, high: 1.0, rest: slider.usual.to_f32() })
+    }
+    groups
+}
+
+fn clothes_groups() -> Vec<Group> {
+    [Group { title: PLACES[place].clone(), is_open: place < 2, rows: [Row { title: DYES[i].clone(), slot: .Dye(place * 6 + i), low: 0.0, high: 1.0, rest: 0.0 } for i in 0..DYES.len()] } for place in 0..PLACES.len()]
+}
+
+fn Studio.is_dressing(studio: Studio) -> bool { studio.tab == BODY_TAB || studio.tab == CLOTHES_TAB }
+
+/// Other clothes, or another body, as chance has them.
+fn Studio.tries_something(mut studio: Studio) {
+    studio.strangers += 1
+    let look = people.Look.of("someone ${studio.strangers}")
+    if studio.tab == CLOTHES_TAB {
+        studio.someone.wear = bodies.Wear.of(if studio.is_womanly { look } else { manly(look) })
+        studio.dyes = dyes_of(studio.someone.wear)
+    } else {
+        let before = studio.someone.shape
+        studio.someone.shape = bodies.Shape.of(look, "someone ${studio.strangers}", studio.years.to_f64())
+        studio.someone.shape.at[bodies.MASCULINE] = before.at[bodies.MASCULINE]
+    }
+    studio.is_undressed = true
+}
+
+/// Paints the whole person on a podium, in their clothes, breathing and looking around.
+fn Studio.paints_whole(mut studio: Studio, mut room: Workroom, mut art: Art, mut scene: Scene, table: wire.Table, paper: Paper, now: f64, dt: f64) needs { stage.Stage } {
+    let film = art.film ?? return
+    if studio.whole.bodies.is_empty() { studio.whole.bodies.push(Body.new(room, table, studio.who, "", studio.years)) }
+    if studio.is_undressed {
+        studio.whole.bodies[0].years = studio.years
+        studio.whole.bodies[0].becomes(room, studio.someone)
+        studio.is_undressed = false
+    }
+    let body = studio.whole.bodies[0]
+    let tall = body.tall
+    studio.whole.rows.clear()
+    for body in mut studio.whole.bodies {
+        body.person.step(.Standing, people.Place { at: people.v3(PODIUM.x, PODIUM.y, PODIUM.z), yaw: 0.0 }, now / 1000.0, dt)
+        body.shod.bones.write(body.person, body.flesh, mut studio.whole.rows)
+    }
+    stage.Stage.table_rows(art.table, bodies.ROW_TEXELS.to_u32(), studio.whole.rows)
+    let half = tall * 0.6 * studio.reach / STANDS_OFF
+    let wide = half * paper.width / paper.height
+    let high = mix(tall * 0.93, tall * 0.5, held((studio.reach - 0.3) / 0.7, 0.0, 1.0))
+    let nod = held(studio.high, -0.08, 0.7)
+    let away = point(studio.turn.sin() * nod.cos(), nod.sin(), studio.turn.cos() * nod.cos())
+    let aside = point(studio.turn.cos(), 0.0, -studio.turn.sin()).times(STUDIO_SHEET * paper.rem / paper.width * wide * STANDS_OFF)
+    let lens = Lens.new(PODIUM.plus(point(0.0, high, 0.0)).plus(aside).plus(away.times(STANDS_OFF)), studio.turn, nod, wide, half)
+    let sun = point(-0.5, 0.75, 0.62).unit()
+    let sky = Sky { sun, sun_tone: point(2.9, 2.7, 2.45), sky_tone: point(1.0, 1.1, 1.3), earth_tone: point(0.75, 0.7, 0.64), ..Sky.at(PODIUM_HOUR) }
+    let shot = Shot {
+        sky, lens, view: lens.matrix(), sun_view: Lens.new(PODIUM.plus(point(0.0, tall * 0.5, 0.0)), sun.x.atan2(sun.z), sun.y.asin(), PODIUM_REACH, PODIUM_REACH).flat_matrix(PODIUM_DEEP),
+        low: [0.0, 0.0, 0.0, 0.0], seconds: now / 1000.0, hour: 13.0, watched: .None, is_inside: false, is_alone: true, flash: 0.0,
+    }
+    let look = studio.someone.face.look
+    let back = [look[room.easel.style.place(name)].to_f64() for name in ["back_hue", "back_vivid", "back_bright"]]
+    let pure = linear(dyed(back[0], 1.0, 1.0))
+    let wall = point(1.0, 1.0, 1.0).toward(pure.times(1.0 / pure.dot(point(0.3, 0.6, 0.1)).max(0.12)), back[1] * back[1] * 0.8 + back[1] * 0.2)
+    let bright = 0.0015 * 900.0f64.pow(back[2]) / sky.exposure
+    let seen = room.sees(mut studio.whole, shot, film.height)
+    art.casts_folk(studio.whole, shot.sun_view)
+    room.casts(mut studio.whole, seen)
+    room.shades(mut studio.whole, seen)
+    stage.Stage.opens(film.seen, 0.0, 0.0, 0.0)
+    stage.Stage.uses(art.podium)
+    art.lights(scene, shot)
+    numbers("uRight", lens.right.times(wide).floats(), 3)
+    numbers("uUp", lens.up.times(half).floats(), 3)
+    numbers("uAhead", lens.ahead.floats(), 3)
+    numbers("uWall", wall.times(bright).floats(), 3)
+    numbers("uPodium", PODIUM.floats(), 3)
+    scene.sheet.draws()
+    art.draws_folk(studio.whole, scene, shot, .None)
+    room.draws(mut studio.whole, seen, art, scene, shot, .None)
+    stage.Stage.develops(film.seen)
+    art.finishes(film, scene, shot)
+}
+
+/// A floor that turns into the wall behind it, with the shadow of whoever stands there.
+const PODIUM_FRAGMENT: str = "$VERSION
+$SURROUNDINGS
+in vec2 vPlace;
+uniform mat4 uView, uSunView;
+uniform vec3 uRight, uUp, uAhead, uWall, uPodium;
+out vec4 color;
+void main() {
+  vec3 way = uAhead + uRight * vPlace.x + uUp * vPlace.y;
+  float shut = 1.0;
+  gl_FragDepth = 0.99999;
+  if (way.y < -0.0001) {
+    vec3 spot = uEye - way * uEye.y / way.y;
+    vec4 seen = uView * vec4(spot, 1.0);
+    float near = smoothstep(2.6, 0.5, length(spot.xz - uPodium.xz));
+    if (near > 0.0) {
+      shut = mix(1.0, 0.42 + 0.58 * sunlit((uSunView * vec4(spot, 1.0)).xyz), near) * (1.0 + 0.25 * near);
+      gl_FragDepth = seen.z / seen.w * 0.5 + 0.5;
+    }
+  }
+  color = vec4(uWall * shut * mix(1.25, 0.55, smoothstep(0.0, 1.5, length(vPlace * vec2(0.8, 0.7)))), 1.0);
+}
+"

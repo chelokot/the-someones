@@ -2,12 +2,12 @@ namespace wire
 
 pub struct Line { pub clock_ms: u64, pub player: lobby.Player, pub say: Say }
 
-pub struct Table { pub lobby: lobby.Lobby, pub names: Vec<str> }
+pub struct Table { pub lobby: lobby.Lobby, pub names: Vec<str>, pub looks: Map<u64, str> }
 
 pub fn Table.open(seed: u64) -> Table {
     let l = lobby.Lobby.open(yard.furnish(seed, yard.everything()))
     l.leaves(lobby.HOST)
-    Table { lobby: l, names: [] }
+    Table { lobby: l, names: [], looks: Map.new<u64, str>() }
 }
 
 pub fn Line.write(line: Line) -> str { "${line.clock_ms} ${line.player.n} ${line.say.write()}" }
@@ -46,6 +46,10 @@ pub fn Table.hears(mut t: Table, line: Line) fails { lobby.Denied } {
         .Order { who, command, when } => t.lobby.orders(player, who, command, when)?,
         .Enter(who) => t.lobby.enters(player, who)?,
         .Out => t.lobby.steps_out(player),
+        .Look { who, look } => {
+            if !t.lobby.controls(player, who) { fail lobby.Denied.NoRight }
+            t.looks.insert(who.n, look.clone())
+        }
     }
 }
 
@@ -67,7 +71,7 @@ priv fn Table.is_real(t: Table, say: Say) -> bool {
         .Role { player, .. } => player.n < players,
         .Grant { player, family } | .Withdraw { player, family } => player.n < players && family.n < souls,
         .Claim(family) => family.n < souls,
-        .Enter(who) => who.n < souls,
+        .Enter(who) | .Look { who, .. } => who.n < souls,
         .Order { who, command, .. } => who.n < souls && match command {
             .Rest | .Eat | .Work | .Walk(_) => true,
             .Go(spot) | .Steal(spot) | .Mend(spot) | .Play(spot) => spot.n < sites,

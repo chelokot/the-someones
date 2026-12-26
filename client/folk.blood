@@ -5,33 +5,12 @@ const SPEAKS_FOR: u64 = 2600
 const GROWN: f64 = 1.72
 const NEAR_BY: f64 = 1.3
 
-struct Body { who: town.Who, years: u64, look: people.Look, shod: Garb, barefoot: Garb, is_abed: bool, person: people.Person, sitter: people.Person, at: Point, turn: f64, tall: f64 }
+/// Clothes on the card and the bones that move them.
+struct Fitted { garb: Garb, bones: bodies.Bones }
+
+struct Body { who: town.Who, code: str, years: u64, someone: Someone, flesh: bodies.Flesh, shod: Fitted, barefoot: Fitted, sitter: faces.Sitter, hat: Option<faces.HatRoom>, is_abed: bool, person: people.Person, at: Point, turn: f64, tall: f64 }
 
 struct Folk { bodies: Vec<Body>, rows: Vec<f32> }
-
-fn look_of(w: town.World, who: town.Who) -> people.Look {
-    let name = w.souls[who.n].name
-    let look = people.Look.of("$name ${who.n}")
-    match name {
-        "Kenji" => people.Look {
-            skin: 0xe3b48c, build: .Sturdy, hair: .Crop, hair_color: 0x22252c, beard: .Stubble, top: .Tee, top_color: 0x3f5563, top_pattern: .Plain, bottom: .Chinos,
-            bottom_color: 0x24304a, outer: .Apron, outer_color: 0xb9503c, hat: .Without, bag: .Without, has_headphones: false, glasses: .Without, ..look
-        },
-        "Mika" => people.Look {
-            hair: .Ponytail, beard: .Shaven, top: .Hoodie, top_color: 0xe2a63d, outer: .Without, bottom: .Jeans, hat: .Without, bag: .Without, ..look
-        },
-        "Tomo" => people.Look { hair: .Tousled, beard: .Shaven, top: .Tee, outer: .Denim, bottom: .Shorts, hat: .Beanie, has_headphones: true, bag: .Satchel, ..look },
-        "Ada" => people.Look {
-            hair: .Bun, hair_color: 0xb9bcc2, beard: .Shaven, glasses: .Round, top: .Knit, top_color: 0x5c8468, bottom: .Skirt, bottom_color: 0x6f5a8c,
-            outer: .Without, hat: .Without, bag: .Without, has_headphones: false, has_scarf: true, ..look
-        },
-        "Boris" => people.Look {
-            build: .Broad, hair: .Bald, beard: .Full, top: .Shirt, top_pattern: .Check, bottom: .Overalls, bottom_color: 0x2f4a78, outer: .Without, hat: .Cap,
-            bag: .Without, has_headphones: false, shoes: .Boots, ..look
-        },
-        _ => if w.years(who) < 16 { people.Look { beard: .Shaven, ..look } } else { look },
-    }
-}
 
 fn Folk.find(folk: Folk, who: town.Who) -> Option<u64> {
     for i in 0..folk.bodies.len() {
@@ -55,54 +34,112 @@ fn Folk.walkers(folk: Folk, focus: Point) -> Vec<f32> {
     spots
 }
 
-fn Folk.moves(mut folk: Folk, w: town.World, photo: Option<Photo>, dt: f64) needs { stage.Stage } {
+/// Lets in one person who is missing or looks different now, so that a crowd fills up without a stop.
+fn Folk.gathers(mut folk: Folk, table: wire.Table, room: Workroom) needs { stage.Stage } {
+    let w = table.lobby.town
     folk.bodies.retain { body => w.is_person(body.who) }
     for who in w.people() {
-        if folk.find(who).is_none() { folk.bodies.push(Body.new(w, who)) }
+        let (code, years) = (table.looks.lookup(who.n) ?? "", w.years(who))
+        let .Some(i) = folk.find(who) else {
+            folk.bodies.push(Body.new(room, table, who, code, years))
+            return
+        }
+        if folk.bodies[i].code == code && folk.bodies[i].years == years { continue }
+        folk.bodies[i].code = code.clone()
+        folk.bodies[i].years = years
+        folk.bodies[i].becomes(room, someone_of(room.easel, table, who))
+        return
     }
+}
+
+fn Folk.moves(mut folk: Folk, w: town.World, photo: Option<Photo>, dt: f64) {
     let now = w.now.to_f64() / 1000.0
     folk.rows.clear()
     for body in mut folk.bodies {
-        body.grows(w)
         let stance = if photo is .Some(taken) && taken.place(body.who) is .Some(place) { body.poses(taken, place, w, dt) } else {
             body.person.looks_at = gaze(w, body.who)
             body.settles(w)
         }
         body.is_abed = stance is .Lying { .. }
         body.person.step(stance, people.Place { at: people.v3(body.at.x, body.at.y, body.at.z), yaw: body.turn }, now, dt)
-        body.person.write(mut folk.rows)
-    }
-    for body in mut folk.bodies {
-        body.sitter.step(if speaks(w, body.who) { .Talking } else { .Standing }, people.Place { at: people.v3(0.0, 0.0, 0.0), yaw: 0.0 }, now, dt)
-        body.sitter.write(mut folk.rows)
+        body.fit().bones.write(body.person, body.flesh, mut folk.rows)
     }
 }
 
-fn Body.new(w: town.World, who: town.Who) -> Body needs { stage.Stage } {
-    let look = look_of(w, who)
-    let years = w.years(who)
-    let size = people.stature(years.to_f64())
+fn spot_of(at: faces.Spot) -> people.V3 { people.v3(at.x.to_f64(), at.y.to_f64(), at.z.to_f64()) }
+
+fn list_of(at: people.V3) -> [f32; 3] { [at.x.to_f32(), at.y.to_f32(), at.z.to_f32()] }
+
+/// How a face changes the clothes: the skull a hat and glasses sit on.
+fn skull_of(easel: faces.Easel, cast: faces.Cast) -> bodies.Skull {
+    let (size, bridge) = easel.mould.skull(cast)
+    bodies.Skull { size: spot_of(size), bridge: spot_of(bridge) }
+}
+
+fn hat_room(wear: bodies.Wear, skull: bodies.Skull) -> Option<faces.HatRoom> {
+    let room = wear.hat.room(skull) ?? return .None
+    .Some(faces.HatRoom { middle: list_of(room.middle), reach: list_of(room.reach), rim: room.rim.to_f32(), slope: room.slope.to_f32() })
+}
+
+fn flesh_of(easel: faces.Easel, look: Vec<f32>) -> bodies.Flesh {
+    bodies.Flesh { melanin: look[easel.style.place("melanin")].to_f64(), blood: look[easel.style.place("blood")].to_f64(), warm: look[easel.style.place("warm")].to_f64() }
+}
+
+/// Puts clothes on the card, into the mesh `id`.
+fn fitted(kit: bodies.Kit, id: u32, shape: bodies.Shape, wear: bodies.Wear, skull: bodies.Skull) -> Fitted needs { stage.Stage } {
+    let bodies.Dressed { figure, bones } = kit.dress(shape, wear, skull)
+    Fitted { garb: land_figure(id, figure), bones }
+}
+
+fn Body.new(room: Workroom, table: wire.Table, who: town.Who, code: str, years: u64) -> Body needs { stage.Stage } {
+    let someone = someone_of(room.easel, table, who)
+    let face = someone.face.aged(room.easel, years.to_f32())
+    let cast = points_of(room.easel, face)
+    let skull = skull_of(room.easel, cast)
+    let shod = fitted(room.kit, stage.Stage.mesh(), someone.shape, someone.wear, skull)
+    let barefoot = fitted(room.kit, stage.Stage.mesh(), someone.shape, someone.wear.in_bed(), skull)
+    let (person, tall) = (people.Person.of("${who.n}", shod.bones.rest.clone()), shod.bones.rest.tall)
     Body {
-        who, years, look, shod: land_figure(people.sew_figure(look, false, false)), is_abed: false,
-        barefoot: land_figure(people.sew_figure(people.Look { hat: .Without, outer: .Without, bag: .Without, has_headphones: false, ..look }, false, true)), person: people.Person.new("${who.n}", look, years.to_f64()), sitter: people.Person.new("${who.n}", look, years.to_f64()),
-        at: metres(w.stands_at(who, w.now)), turn: 0.0, tall: size.scale * GROWN,
+        who, code: code.clone(), years, flesh: flesh_of(room.easel, face.look), hat: hat_room(someone.wear, skull), shod, barefoot, sitter: room.easel.sits(move cast, calm_light(room.easel, face.look), face.tone, room.in_yard),
+        someone, is_abed: false, person, at: metres(table.lobby.town.stands_at(who, table.lobby.town.now)), turn: 0.0, tall,
     }
 }
 
-fn Body.draws(body: Body, is_rough: bool) needs { stage.Stage } { if body.is_abed { body.barefoot.draws(is_rough) } else { body.shod.draws(is_rough) } }
+/// Gives a person other looks: another face, another shape or other clothes.
+fn Body.becomes(mut body: Body, room: Workroom, someone: Someone) needs { stage.Stage } {
+    let face = someone.face.aged(room.easel, body.years.to_f32())
+    let cast = points_of(room.easel, face)
+    let skull = skull_of(room.easel, cast)
+    body.shod = fitted(room.kit, body.shod.garb.id, someone.shape, someone.wear, skull)
+    body.barefoot = fitted(room.kit, body.barefoot.garb.id, someone.shape, someone.wear.in_bed(), skull)
+    body.flesh = flesh_of(room.easel, face.look)
+    body.hat = hat_room(someone.wear, skull)
+    room.easel.reshapes(mut body.sitter, move cast)
+    room.easel.tints(body.sitter, face.tone)
+    body.sitter.look = calm_light(room.easel, face.look)
+    body.person.reshape(body.shod.bones.rest.clone())
+    body.tall = body.shod.bones.rest.tall
+    body.someone = Someone { face: someone.face.clone(), shape: someone.shape, wear: someone.wear }
+}
+
+/// Is at a place at once, without a way there.
+fn Body.appears(mut body: Body, at: Point) {
+    body.at = at
+    body.person = people.Person.of("${body.who.n}", body.fit().bones.rest.clone())
+}
+
+fn Body.fit(body: Body) -> view Fitted { if body.is_abed { body.barefoot } else { body.shod } }
+
+fn Body.draws(body: Body, is_rough: bool) needs { stage.Stage } { body.fit().garb.draws(is_rough) }
+
+fn Body.mien(body: Body) -> faces.Mien {
+    let face = body.person.shows()
+    faces.Mien { blink: face.shut.to_f32(), speech: face.voice.to_f32() * 0.6, smile: face.smile.to_f32(), aside: face.aside.to_f32(), up: face.up.to_f32() }
+}
 
 fn Body.crown(body: Body) -> Point {
     let head = body.person.head_at()
-    point(head.x, head.y + 0.44 * body.tall / GROWN, head.z)
-}
-
-fn Body.grows(mut body: Body, w: town.World) {
-    let years = w.years(body.who)
-    if years == body.years { return }
-    body.years = years
-    body.person.fit(body.look, years.to_f64())
-    body.sitter.fit(body.look, years.to_f64())
-    body.tall = people.stature(years.to_f64()).scale * GROWN
+    point(head.x, head.y + 0.28 * body.tall / GROWN, head.z)
 }
 
 fn facing(from: Point, to: Point) -> f64 { (to.x - from.x).atan2(to.z - from.z) }

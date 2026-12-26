@@ -9,6 +9,8 @@ const AHEAD: u64 = 24
 const STEPS_EVERY: f64 = 1300.0
 const LONGEST_NAME: u64 = 24
 const ROWS_IN_SIGHT: f64 = 54.0
+const FLASH: f64 = 22.0
+const STALE: str = "?"
 const SHOWROOM: u64 = 5
 const SHOWROOM_FROM: u64 = 463000
 
@@ -42,6 +44,11 @@ pub struct Client {
     stepped: f64
     pace: Pace
     sharpness: f64
+    kit: Option<bodies.Kit>
+    easel: Option<faces.Easel>
+    room: Option<Workroom>
+    studio: Option<Studio>
+    nets: Map<str, seeing.Net>
 }
 
 pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
@@ -52,7 +59,7 @@ pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
     Client {
         table, me: lobby.HOST, name: name.clone(), is_known: !name.is_empty(), is_here: false, later: [], heard: 0.0, clock: SHOWROOM_FROM.to_f64(), drawn: 0.0,
         art: Art.new(), paper: Paper.new(letters), scene, folk: Folk { bodies: [], rows: [] }, camera: Camera.new(), screen: Screen.new(),
-        picked: .None, candidate: .None, is_posing: false, is_following: false, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0,
+        picked: .None, candidate: .None, is_posing: false, is_following: false, inside: .None, keys: [], pressed: .None, moved: 0.0, is_held: false, hand: .Free, strides: .None, stepped: 0.0, pace: Pace.new(), sharpness: 1.0, kit: .None, easel: .None, room: .None, studio: .None, nets: Map.new<str, seeing.Net>(),
     }
 }
 
@@ -71,9 +78,11 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         .Down { button } => {
             c.pressed = .Some(button)
             c.moved = 0.0
+            let (x, y) = c.paper.mouse
+            c.studies { mut studio, mut room, paper => let _ = studio.presses(mut room.easel, x, y, paper.rem) }
         }
         .Up { button } => c.releases(button),
-        .Wheel { by } => c.camera.zooms(by),
+        .Wheel { by } => if c.studio is .Some(_) { c.studies { mut studio, mut _room, paper => studio.rolls(by, paper) } } else { c.camera.zooms(by) }
         .Key { name } => c.presses(name),
         .Unkey { name } => c.keys.retain { key => key != name },
         .Type { text } => {
@@ -81,6 +90,8 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         }
         .Lost => { c.screen.hail = "The yard is out of reach, trying again" }
         .Steady => { c.pace.is_steady = true }
+        .File { name, bytes } => c.unpacks(name, bytes),
+        .Picture { width, height, pixels } => c.resembles(image.Image { w: width, h: height, pixels: pixels.clone() }),
     }
 }
 
@@ -131,7 +142,7 @@ fn Client.arrives(mut c: Client, words: str) needs { stage.Stage } fails { wire.
     for i in 1..rows.len() { let _ = try c.table.hears(wire.read_line(rows[i])?) }
     c.table.runs_until(c.clock.to_u64())
     c.later = []
-    c.folk = Folk { bodies: [], rows: [] }
+    for body in mut c.folk.bodies { body.code = STALE.clone() }
     c.screen = Screen.new()
     c.screen.looks_back(c.table.lobby.town)
     c.is_here = true
@@ -162,7 +173,16 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     c.drawn = now
     let dt = dt_ms / 1000.0
     let played = c.lives(dt_ms)
+    if c.room.take() is .Some(room) {
+        room.hangs()
+        if room.has_skins { c.folk.gathers(c.table, room) }
+        c.room = .Some(room)
+    }
+    if c.draws_studio(now, dt) { return }
     let photo = c.photo()
+    if photo is .Some(taken) && !c.is_posing {
+        for body in mut c.folk.bodies { if taken.place(body.who) is .Some(place) { body.appears(place) } }
+    }
     c.is_posing = photo.is_some()
     c.folk.moves(c.table.lobby.town, photo, if c.is_posing { dt } else { played })
     c.minds_the_body()
@@ -177,18 +197,23 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     c.screen.reads(c.table.lobby.town, now)
     c.paper.clears()
     if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now }, photo) } else { c.paper.welcomes(c.name, now) }
-    stage.Stage.table_rows(c.art.table, people.ROW_TEXELS.to_u32(), c.folk.rows)
+    if c.folk.bodies.is_empty() { draws_hail(mut c.paper, "People are getting dressed") }
+    stage.Stage.table_rows(c.art.table, bodies.ROW_TEXELS.to_u32(), c.folk.rows)
     stage.Stage.begins("portraits")
-    c.art.takes_portraits(c.scene, c.folk, c.paper.faces, now / 1000.0)
+    if c.room.take() is .Some(room) {
+        room.takes_portrait(mut c.paper.tiles, c.art.faces, mut c.folk, now)
+        c.room = .Some(room)
+    }
     let watched = if c.inside.is_some() || c.is_posing { Option<Point>.None } else if c.talks_to() is .Some(other) { c.folk.spot(other) } else if c.picked is .Some(who) { c.folk.spot(who) } else { Option<Point>.None }
     let shot = Shot.new(c.camera, watched, c.table.lobby.town.now, now / 1000.0)
-    c.art.paints(mut c.scene, c.folk, shot, c.table.lobby.town.now, Marks { picked: c.picked, inside: c.inside })
+    if c.is_posing { shot.flash = shot.sky.night * FLASH }
+    c.art.paints(mut c.scene, mut c.folk, mut c.room, shot, c.table.lobby.town.now, Marks { picked: c.picked, inside: c.inside })
     c.paper.lands(c.art.faces)
     c.reaches_out()
 }
 
 fn Client.photo(c: Client) -> Option<Photo> {
-    if !c.is_here || c.inside.is_some() || !mine_of(c.table.lobby, c.me).is_empty() { return .None }
+    if !c.is_here || c.folk.bodies.len() < c.table.lobby.town.people().len() || c.inside.is_some() || !mine_of(c.table.lobby, c.me).is_empty() { return .None }
     Photo.of(c.table.lobby, c.candidate)
 }
 
@@ -290,11 +315,15 @@ fn walk_words(to: Point) -> str {
     "${place.x} ${place.z}"
 }
 
-fn Client.points(mut c: Client, x: f64, y: f64) {
+fn Client.points(mut c: Client, x: f64, y: f64) needs { stage.Stage } {
     let (dx, dy) = (x - c.paper.mouse.0, y - c.paper.mouse.1)
     c.paper.mouse = (x, y)
     let held_button = c.pressed ?? return
     c.moved += dx.abs() + dy.abs()
+    if c.studio.is_some() {
+        c.studies { mut studio, mut room, _paper => if studio.held.is_some() { studio.drags(mut room.easel, x) } else { studio.spins(dx, dy) } }
+        return
+    }
     if c.moved < CLICK || c.inside.is_some() || c.camera.staged.is_some() { return }
     if held_button == 0 {
         c.is_following = false
@@ -304,13 +333,18 @@ fn Client.points(mut c: Client, x: f64, y: f64) {
 
 fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
     c.pressed = .None
-    if c.moved >= CLICK { return }
+    let was_held = false
+    c.studies { mut studio, mut _room, _paper =>
+        was_held = studio.held.is_some()
+        studio.held = .None
+    }
+    if was_held || c.moved >= CLICK { return }
     if !c.is_held && c.paper.touched() is .Some(action) {
         c.screen.menu = .None
         c.chooses(action)
         return
     }
-    if !c.is_here || c.is_posing { return }
+    if !c.is_here || c.is_posing || c.studio.is_some() { return }
     if c.screen.menu.is_some() {
         c.screen.menu = .None
         if c.inside.is_some() { stage.Stage.holds(.Held) }
@@ -391,6 +425,10 @@ fn Client.when(c: Client) -> str { if c.keys.contains("ShiftLeft") { "0" } else 
 
 fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     if words == "enter" { c.enters() }
+    if words.starts_with("studio ") {
+        c.minds_the_studio(words.split(" "))
+        return
+    }
     if words.starts_with("say ") {
         stage.Stage.says(words[4..words.len()].clone())
         if words.starts_with("say claim") && c.photo() is .Some(taken) { c.leads(taken.chosen) }
@@ -405,6 +443,7 @@ fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     let parts = words.split(" ")
     if parts.len() < 2 { return }
     let n = std.num.parse_u64(parts[1]) catch { _ => return }
+    if parts[0] == "looks" { c.sits_down(town.Who { n }) }
     if parts[0] == "pick" { c.leads(town.Who { n }) }
     if parts[0] == "meet" {
         c.candidate = .Some(town.Who { n })

@@ -1,0 +1,140 @@
+namespace client
+
+const MELANINS: [f32; 7] = [0.2, 0.12, 0.3, 0.45, 0.16, 0.7, 0.25]
+const FINEST: f64 = 4095.0
+
+/// Everything that makes a person look like themselves: the face, the shape of the body, the clothes.
+@derive(Eq) struct Someone { face: faces.Features, shape: bodies.Shape, wear: bodies.Wear }
+
+struct Pen { code: str }
+
+fn Pen.writes(mut pen: Pen, value: u64, letters: u64) { for i in 0..letters { pen.code.push(faces.LETTERS[value >> (6 * i) & 63..(value >> (6 * i) & 63) + 1]) } }
+
+struct Reader { code: str, at: u64 }
+
+fn Reader.reads(mut reader: Reader, letters: u64) -> u64 fails { wire.Rubbish } {
+    if reader.at + letters > reader.code.len() { fail wire.Rubbish {} }
+    let value: u64 = 0
+    for i in 0..letters { value |= (faces.LETTERS.find(reader.code[reader.at + i..reader.at + i + 1]) catch { _ => fail wire.Rubbish {} }) << (6 * i) }
+    reader.at += letters
+    value
+}
+
+fn Reader.chooses<T: Copy>(mut reader: Reader, all: [T]) -> T fails { wire.Rubbish } {
+    let n = reader.reads(1)?
+    if n < all.len() { all[n] } else { fail wire.Rubbish {} }
+}
+
+fn Pen.chosen<T: Eq>(mut pen: Pen, all: [T], one: T) { for i in 0..all.len() { if all[i] == one { pen.writes(i, 1) } } }
+
+fn Someone.encode(someone: Someone) -> str {
+    let pen = Pen { code: someone.face.encode() }
+    for value in someone.shape.at { pen.writes((held(value, 0.0, 1.0) * FINEST).round().to_u64(), 2) }
+    let wear = someone.wear
+    pen.chosen(bodies.TOPS, wear.top)
+    pen.chosen(bodies.BOTTOMS, wear.bottom)
+    pen.chosen(bodies.OUTERS, wear.outer)
+    pen.chosen(bodies.SHOES, wear.shoes)
+    pen.chosen(bodies.HATS, wear.hat)
+    pen.chosen(bodies.GLASSES, wear.glasses)
+    for has in [wear.has_scarf, wear.has_bag, wear.has_headphones] { pen.writes(if has { 1 } else { 0 }, 1) }
+    for cloth in wear.cloths() {
+        pen.writes(cloth.color.to_u64(), 4)
+        pen.writes(cloth.second.to_u64(), 4)
+        pen.chosen(bodies.FABRICS, cloth.fabric)
+    }
+    pen.code
+}
+
+fn decoded(easel: faces.Easel, code: str) -> Someone fails { wire.Rubbish } {
+    let long = easel.code_size()
+    if code.len() < long { fail wire.Rubbish {} }
+    let made = try faces.Features.decode(easel, code[0..long])
+    let .Ok(face) = made else { fail wire.Rubbish {} }
+    let reader = Reader { code: code.clone(), at: long }
+    let shape = bodies.Shape.usual()
+    for i in 0..shape.at.len() { shape.at[i] = reader.reads(2)?.to_f64() / FINEST }
+    let wear = bodies.Wear {
+        top: reader.chooses(bodies.TOPS)?, bottom: reader.chooses(bodies.BOTTOMS)?, outer: reader.chooses(bodies.OUTERS)?, shoes: reader.chooses(bodies.SHOES)?,
+        hat: reader.chooses(bodies.HATS)?, glasses: reader.chooses(bodies.GLASSES)?, has_scarf: reader.reads(1)? == 1, has_bag: reader.reads(1)? == 1, has_headphones: reader.reads(1)? == 1, ..bodies.NAKED
+    }
+    let cloths = wear.cloths()
+    for i in 0..cloths.len() { cloths[i] = bodies.Cloth { color: reader.reads(4)?.to_u32() & 0xffffff, second: reader.reads(4)?.to_u32() & 0xffffff, fabric: reader.chooses(bodies.FABRICS)? } }
+    Someone { face, shape, wear: wear.sewn_of(cloths) }
+}
+
+/// A person as they were made for the yard, or as chance made them.
+fn someone_of(easel: faces.Easel, table: wire.Table, who: town.Who) -> Someone {
+    let w = table.lobby.town
+    let years = w.years(who).to_f64()
+    if table.looks.lookup(who.n) is .Some(code) {
+        let made = try decoded(easel, code)
+        if made is .Ok(someone) { return Someone { shape: someone.shape.aged(years), ..someone } }
+    }
+    let look = look_of(w, who)
+    let shape = bodies.Shape.of(look, "${who.n}", years)
+    let manly = shape.with("masculine", if is_woman(w.souls[who.n].name, who) { 0.06 } else { 0.94 })
+    Someone { face: face_of(easel, table, who), shape: manly, wear: bodies.Wear.of(look) }
+}
+
+fn is_woman(name: str, who: town.Who) -> bool {
+    match name {
+        "Ada" | "Mika" => true,
+        "Kenji" | "Tomo" | "Boris" => false,
+        _ => who.n % 2 == 0,
+    }
+}
+
+fn face_of(easel: faces.Easel, table: wire.Table, who: town.Who) -> faces.Features {
+    let w = table.lobby.town
+    let soul = w.souls[who.n]
+    if known_face(easel, soul.name) is .Some(face) { return face }
+    let birth = faces.Birth { seed: who.n * 7919 + soul.name.len(), is_woman: is_woman(soul.name, who), years: w.years(who), melanin: MELANINS[who.n % 7] }
+    if soul.parents is .Some(parents) { return faces.Features.child(easel, someone_of(easel, table, parents.0).face, someone_of(easel, table, parents.1).face, birth) }
+    faces.Features.born(easel, birth)
+}
+
+/// The people a new yard begins with have faces made by hand: a birth, a haircut, a beard and a few sliders.
+fn known_face(easel: faces.Easel, name: str) -> Option<faces.Features> {
+    let (birth, cut, beard, sliders): (faces.Birth, str, str, [(str, f32); 3]) = match name {
+        "Kenji" => (faces.Birth { seed: 41, is_woman: false, years: 38, melanin: 0.3 }, "Textured crop", "Stubble", [("hair_dark", 1.0f32), ("hair_red", 0.05), ("iris_dark", 1.0)]),
+        "Mika" => (faces.Birth { seed: 12, is_woman: true, years: 24, melanin: 0.16 }, "Ponytail", "None", [("hair_dark", 0.5), ("hair_red", 0.75), ("freckles", 0.7)]),
+        "Tomo" => (faces.Birth { seed: 27, is_woman: false, years: 30, melanin: 0.66 }, "Short coils", "None", [("hair_dark", 1.0), ("hair_red", 0.15), ("iris_dark", 0.9)]),
+        "Ada" => (faces.Birth { seed: 8, is_woman: true, years: 60, melanin: 0.42 }, "Bun", "None", [("hair_dark", 0.9), ("hair_red", 0.1), ("iris_dark", 0.95)]),
+        "Boris" => (faces.Birth { seed: 19, is_woman: false, years: 50, melanin: 0.13 }, "Shaved", "Full beard", [("hair_dark", 0.55), ("hair_red", 0.6), ("iris_dark", 0.1)]),
+        _ => return .None,
+    }
+    let face = faces.Features.born(easel, birth)
+    if easel.style.haircut(cut) is .Some(preset) { easel.style.wears(preset, mut face.look) }
+    for preset in easel.style.beards { if preset.name == beard { easel.style.wears(preset, mut face.look) } }
+    for slider in sliders { face.look[easel.style.place(slider.0)] = slider.1 }
+    .Some(face)
+}
+
+fn look_of(w: town.World, who: town.Who) -> people.Look {
+    let name = w.souls[who.n].name
+    let look = people.Look.of("$name ${who.n}")
+    match name {
+        "Kenji" => people.Look {
+            skin: 0xe3b48c, build: .Sturdy, hair: .Crop, hair_color: 0x22252c, beard: .Stubble, top: .Tee, top_color: 0x3f5563, top_pattern: .Plain, bottom: .Chinos,
+            bottom_color: 0x24304a, outer: .Apron, outer_color: 0xb9503c, hat: .Without, bag: .Without, has_headphones: false, glasses: .Without, ..look
+        },
+        "Mika" => people.Look {
+            hair: .Ponytail, beard: .Shaven, top: .Hoodie, top_color: 0xe2a63d, outer: .Without, bottom: .Jeans, hat: .Without, bag: .Without, ..look
+        },
+        "Tomo" => people.Look { hair: .Tousled, beard: .Shaven, top: .Tee, outer: .Denim, bottom: .Shorts, hat: .Beanie, has_headphones: true, bag: .Satchel, ..look },
+        "Ada" => people.Look {
+            hair: .Bun, hair_color: 0xb9bcc2, beard: .Shaven, glasses: .Round, top: .Knit, top_color: 0x5c8468, bottom: .Skirt, bottom_color: 0x6f5a8c,
+            outer: .Without, hat: .Without, bag: .Without, has_headphones: false, has_scarf: true, ..look
+        },
+        "Boris" => people.Look {
+            build: .Broad, hair: .Bald, beard: .Full, top: .Shirt, top_pattern: .Check, bottom: .Overalls, bottom_color: 0x2f4a78, outer: .Without, hat: .Cap,
+            bag: .Without, has_headphones: false, shoes: .Boots, ..look
+        },
+        _ => if is_woman(name, who) { people.Look { beard: .Shaven, ..look } } else { manly(look) },
+    }
+}
+
+fn manly(look: people.Look) -> people.Look {
+    people.Look { top: if look.top == .Dress { .Shirt } else { look.top }, bottom: if look.bottom == .Skirt { .Chinos } else { look.bottom }, ..look }
+}

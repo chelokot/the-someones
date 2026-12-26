@@ -14,21 +14,24 @@ const FAMILY_TONES: [u32; 7] = [0xff8a5b, 0x5bb8c9, 0xf2b63c, 0x9b87dd, 0x6fbf73
 
 const PAPER: f64 = 0.0
 const LETTER: f64 = 1.0
-const FACE: f64 = 2.0
 const PETAL: f64 = 3.0
 const ARROW: f64 = 4.0
 const ROPE: f64 = 5.0
+const PICTURE: f64 = 6.0
 const KNOTS: u64 = 26
 const INK_FAINT: u32 = 0x75668a
 
 @derive(Copy) struct Shape { x: f64, y: f64, half_x: f64, half_y: f64, round: f64 = 0.0, kind: f64 = PAPER, turn: f64 = 0.0, color: u32 = WHITE, ink: f64 = 1.0, soft: f64 = 0.0, seed: f64 = 0.0, bold: f64 = 0.0, u: f64 = 0.0, v: f64 = 0.0, span: f64 = 0.0 }
+
+/// A place on the sheet of faces, kept by one person for as long as nobody else needs it.
+struct Tile { who: town.Who, tone: u32, is_shown: bool, painted_at: Option<f64> }
 
 struct Hit { x: f64, y: f64, half_x: f64, half_y: f64, action: str }
 
 struct Paper {
     font: letters.Font, letter_sheet: u32, program: u32, mesh: u32,
     places: Vec<f32>, shapes: Vec<f32>, extras: Vec<f32>, prints: Vec<f32>, tones: Vec<u8>, corners: Vec<u32>,
-    hits: Vec<Hit>, faces: Vec<(town.Who, u32)>, width: f64, height: f64, rem: f64, mouse: (f64, f64),
+    hits: Vec<Hit>, tiles: Vec<Tile>, width: f64, height: f64, rem: f64, mouse: (f64, f64),
 }
 
 fn Paper.new(file: [u8]) -> Paper needs { stage.Stage } {
@@ -36,7 +39,7 @@ fn Paper.new(file: [u8]) -> Paper needs { stage.Stage } {
     let letter_sheet = stage.Stage.picture(letters.SHEET.to_u32(), letters.SHEET.to_u32(), 1, font.sheet)
     Paper {
         font, letter_sheet, program: stage.Stage.program(PAPER_VERTEX, paper_fragment()), mesh: stage.Stage.mesh(),
-        places: [], shapes: [], extras: [], prints: [], tones: [], corners: [], hits: [], faces: [], width: 1.0, height: 1.0, rem: 16.0, mouse: (0.0, 0.0),
+        places: [], shapes: [], extras: [], prints: [], tones: [], corners: [], hits: [], tiles: [], width: 1.0, height: 1.0, rem: 16.0, mouse: (0.0, 0.0),
     }
 }
 
@@ -48,7 +51,7 @@ fn Paper.clears(mut paper: Paper) {
     paper.tones.clear()
     paper.corners.clear()
     paper.hits = []
-    paper.faces.clear()
+    for tile in mut paper.tiles { tile.is_shown = false }
 }
 
 fn Paper.puts(mut paper: Paper, shape: Shape) {
@@ -60,7 +63,7 @@ fn Paper.puts(mut paper: Paper, shape: Shape) {
         for value in [shape.x + x * cos - y * sin, shape.y + x * sin + y * cos, x, y] { paper.places.push(value.to_f32()) }
         for value in [shape.half_x, shape.half_y, shape.round, shape.kind] { paper.shapes.push(value.to_f32()) }
         for value in [shape.soft, shape.seed, shape.bold, paper.rem] { paper.extras.push(value.to_f32()) }
-        paper.prints.append_copy([(shape.u + (corner.0 * 0.5 + 0.5) * shape.span).to_f32(), (shape.v + (corner.1 * 0.5 + 0.5) * shape.span).to_f32()])
+        paper.prints.append_copy([(shape.u + (corner.0 * 0.5 + 0.5) * shape.span).to_f32(), (shape.v + if shape.kind == PICTURE { (0.5 - corner.1 * 0.5) * shape.span * shape.seed } else { (corner.1 * 0.5 + 0.5) * shape.span }).to_f32()])
         paper.tones.append_copy([(shape.color >> 16).to_u8(), ((shape.color >> 8) & 255).to_u8(), (shape.color & 255).to_u8(), (shape.ink * 255.0).round().to_u8()])
     }
     paper.corners.append_copy([first, first + 1, first + 2, first, first + 2, first + 3])
@@ -140,21 +143,31 @@ fn Paper.tag(mut paper: Paper, words: str, x: f64, y: f64, action: str, color: u
 
 fn Paper.tag_width(paper: Paper, words: str) -> f64 { (paper.font.width(words) + 1.5) * paper.rem }
 
-fn Paper.shows_face(mut paper: Paper, who: town.Who, x: f64, y: f64, radius: f64, tone: u32) {
-    let n: Option<u64> = .None
-    for i in 0..paper.faces.len() {
-        if paper.faces[i].0 == who { n = .Some(i) }
+fn Paper.tile_of(mut paper: Paper, who: town.Who, tone: u32) -> Option<u64> {
+    let free: Option<u64> = .None
+    for i in 0..paper.tiles.len() {
+        if paper.tiles[i].who == who && paper.tiles[i].tone == tone { return .Some(i) }
+        if !paper.tiles[i].is_shown { free = .Some(i) }
     }
-    if n.is_none() && paper.faces.len() < FACES {
-        n = .Some(paper.faces.len())
-        paper.faces.push((who, tone))
+    let tile = Tile { who, tone, is_shown: true, painted_at: .None }
+    if paper.tiles.len() < FACES {
+        paper.tiles.push(tile)
+        return .Some(paper.tiles.len() - 1)
     }
-    let .Some(cell) = n else { return }
-    let span = 1.0 / FACES_ACROSS.to_f64()
-    paper.puts(Shape { x, y, half_x: radius, half_y: radius, round: radius, kind: FACE, seed: who.n.to_f64() * 3.1, u: (cell % FACES_ACROSS).to_f64() * span, v: (cell / FACES_ACROSS).to_f64() * span, span })
+    if free is .Some(i) { paper.tiles[i] = tile }
+    free
 }
 
-fn Paper.lands(paper: Paper, faces: u32) needs { stage.Stage } {
+fn Paper.shows_face(mut paper: Paper, who: town.Who, x: f64, y: f64, radius: f64, tone: u32) {
+    let cell = paper.tile_of(who, tone) ?? return
+    paper.tiles[cell].is_shown = true
+    if paper.tiles[cell].painted_at.is_none() { return }
+    let span = 1.0 / FACES_ACROSS.to_f64()
+    paper.puts(Shape { x, y, half_x: radius, half_y: radius, round: radius, kind: PICTURE, seed: 1.0, u: (cell % FACES_ACROSS).to_f64() * span, v: (cell / FACES_ACROSS).to_f64() * span, span })
+}
+
+/// Prints everything on the screen. The pictures among it come from one sheet.
+fn Paper.lands(paper: Paper, pictures: u32) needs { stage.Stage } {
     stage.Stage.floats(paper.mesh, stage.POSITION, paper.places, 4)
     stage.Stage.floats(paper.mesh, stage.NORMAL, paper.shapes, 4)
     stage.Stage.floats(paper.mesh, stage.SKIN, paper.extras, 4)
@@ -164,7 +177,7 @@ fn Paper.lands(paper: Paper, faces: u32) needs { stage.Stage } {
     stage.Stage.uses(paper.program)
     numbers("uSize", pair(paper.width, paper.height), 2)
     stage.Stage.sees("uLetters", paper.letter_sheet, 0)
-    stage.Stage.sees("uFaces", faces + 1, 1)
+    stage.Stage.sees("uPictures", pictures, 1)
     stage.Stage.draws(paper.mesh, 0, paper.corners.len().to_u32(), 1, .Over)
 }
 
@@ -200,9 +213,8 @@ flat in vec4 vShape;
 flat in vec4 vExtra;
 in vec4 vTone;
 uniform sampler2DArray uLetters;
-uniform sampler2D uFaces;
+uniform sampler2D uPictures;
 out vec4 color;
-$FILMED
 float grain(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float cloud(vec2 p) {
   vec2 cell = floor(p);
@@ -242,9 +254,8 @@ void main() {
   }
   float blur = max(length(vec2(dFdx(edge), dFdy(edge))), 0.0001);
   float inside = clamp(0.5 - edge / blur, 0.0, 1.0);
-  if (vShape.w == 2.0) {
-    vec3 seen = filmed(texture(uFaces, vec2(vPrint.x, floor(vPrint.y * 4.0 - 0.0001) / 4.0 + 0.25 - fract(vPrint.y * 4.0) / 4.0)).rgb);
-    color = vec4(seen * smoothstep(0.5, -vShape.x * 0.12, edge), vTone.a * inside);
+  if (vShape.w == 6.0) {
+    color = vec4(texture(uPictures, vPrint).rgb * smoothstep(0.5, -vShape.x * 0.1, edge), vTone.a * inside);
     return;
   }
   if (vShape.w == 5.0) {
