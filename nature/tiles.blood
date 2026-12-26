@@ -9,7 +9,9 @@ const TURF_SPAN: f64 = 2.0
 const STONE_SPAN: f64 = 4.0
 const TURF_BLADES: u64 = 44000
 const TURF_TOP: f64 = 0.07
+const TAPERS: u64 = 64
 const STONES_ACROSS: u64 = 9
+const STONES_AROUND: u64 = STONES_ACROSS + 4
 const SEAM_REACH: f64 = 0.1
 const HEART_REACH: f64 = 0.8
 const HEART_GRID: f64 = 32.0
@@ -25,10 +27,11 @@ fn Tile.new(span: f64, light: f64) -> Tile {
     Tile { span, high: Vec.filled<f32>(TILE_SIZE * TILE_SIZE, 0.0), pixels }
 }
 
-fn Tile.texel(tile: Tile, metres: f64) -> u64 { (metres / tile.span * TILE_SIZE.to_f64()).floor().rem_euclid(TILE_SIZE.to_f64()).to_u64() }
+fn Tile.texel(tile: Tile, metres: f64) -> u64 { ((metres + tile.span) * (TILE_SIZE.to_f64() / tile.span)).to_u64() % TILE_SIZE }
 
-fn Tile.dabs(mut tile: Tile, x: f64, z: f64, dab: Dab) {
-    let at = tile.texel(z) * TILE_SIZE + tile.texel(x)
+fn Tile.dabs(mut tile: Tile, x: f64, z: f64, dab: Dab) { tile.puts(tile.texel(z) * TILE_SIZE + tile.texel(x), dab) }
+
+fn Tile.puts(mut tile: Tile, at: u64, dab: Dab) {
     if dab.high.to_f32() < tile.high[at] { return }
     tile.high[at] = dab.high.to_f32()
     let parts = [dab.light, dab.hue, dab.slope.0 * 0.5 + 0.5, dab.slope.1 * 0.5 + 0.5]
@@ -40,6 +43,7 @@ fn turf_tile() -> Tile {
     let tile = Tile.new(TURF_SPAN, 0.0)
     let dice = carving.Dice.new(303)
     let fine = TURF_SPAN / TILE_SIZE.to_f64()
+    let tapers: Vec<f64> = [(1.0 - (i.to_f64() / TAPERS.to_f64()).pow(1.7)).pow(0.72) for i in 0..=TAPERS]
     let (tuft_x, tuft_z, hue) = (0.0f64, 0.0f64, 0.0f64)
     for i in 0..TURF_BLADES {
         if i % 13 == 0 {
@@ -54,12 +58,14 @@ fn turf_tile() -> Tile {
         for step in 0..=steps {
             let t = step.to_f64() / steps.to_f64()
             let lean = bend * t
-            let (reach, high) = (long * (1.0 - lean.cos()) / bend, long * lean.sin() / bend)
-            let wide = half * (1.0 - t.pow(1.7)).max(0.0).pow(0.72)
-            for side in -2i64..=2 {
-                let across = side.to_f64() / 2.0
+            let steep = lean.cos()
+            let (reach, high) = (long * (1.0 - steep) / bend, long * lean.sin() / bend)
+            let wide = half * tapers[step * TAPERS / steps]
+            let lanes = (wide * 2.0 / fine).to_u64() + 1
+            for lane in 0..=lanes {
+                let across = lane.to_f64() / lanes.to_f64() * 2.0 - 1.0
                 let aside = across * wide
-                let slope = (-east * lean.cos() * 0.8 - south * across * 0.5, -south * lean.cos() * 0.8 + east * across * 0.5)
+                let slope = (-east * steep * 0.8 - south * across * 0.5, -south * steep * 0.8 + east * across * 0.5)
                 tile.dabs(tuft_x + east * (out + reach) - south * aside, tuft_z + south * (out + reach) + east * aside, Dab { high, light: high / TURF_TOP, hue, slope })
             }
         }
@@ -79,12 +85,14 @@ fn litter_tile() -> Tile {
         let long = if is_pebble { mix(0.003, 0.011, dice.roll() * dice.roll()) } else { mix(0.022, 0.044, dice.roll()) }
         let wide = long * if is_pebble { mix(0.6, 1.0, dice.roll()) } else { mix(0.42, 0.62, dice.roll()) }
         let (pale, lie, lobes) = (dice.roll(), dice.roll() * 0.5 - 0.25, mix(5.0, 9.0, dice.roll()))
-        let reach = (long / fine).ceil().to_i64()
+        let (reach, reach_aside) = ((long / fine).ceil().to_i64(), (wide / fine).ceil().to_i64())
         for row in -reach..=reach {
-            for column in -reach..=reach {
-                let (along_leaf, across) = (row.to_f64() * fine / long, column.to_f64() * fine / wide)
-                let edge = if is_pebble { 1.0 - along_leaf * along_leaf } else { (1.0 - along_leaf * along_leaf) * (0.82 + 0.18 * (along_leaf * lobes).cos()) * (1.0 - 0.25 * along_leaf) }
-                if across.abs() > edge.max(0.0).pow(if is_pebble { 0.5 } else { 0.7 }) || edge <= 0.0 { continue }
+            let along_leaf = row.to_f64() * fine / long
+            let oval = (1.0 - along_leaf * along_leaf).max(0.0)
+            let edge = if is_pebble { oval } else { oval * (0.76 + 0.24 * (along_leaf * lobes).cos()) * (1.0 - 0.3 * along_leaf) }
+            for column in -reach_aside..=reach_aside {
+                let across = column.to_f64() * fine / wide
+                if across * across >= edge { continue }
                 let (at_x, at_z) = (x + (east * along_leaf * long - south * across * wide), z + (south * along_leaf * long + east * across * wide))
                 let rib = if is_pebble { 0.0 } else { 1.0 - std.f64.smoothstep(0.04, 0.16, across.abs()) }
                 let fold = if is_pebble { across } else { across.signum() * 0.35 + lie }
@@ -99,12 +107,32 @@ fn litter_tile() -> Tile {
     tile
 }
 
-fn wrapped(cell: i64) -> i64 { (cell + STONES_ACROSS.to_i64() * 2) % STONES_ACROSS.to_i64() }
+/// A stone and its walls: the way out to each of them and how far it is from the origin.
+struct Stone { heart: (f64, f64), hue: f64, walls: Vec<(f64, f64, f64)> }
 
-fn stone_heart(hearts: [(f64, f64)], column: i64, row: i64) -> (f64, f64) {
-    let across = STONES_ACROSS.to_i64()
-    let (x, z) = hearts[(wrapped(row) * across + wrapped(column)).to_u64()]
-    (column.to_f64() + x, row.to_f64() + z)
+/// Stones of a tile and two rows around it, in a square `STONES_AROUND` wide.
+fn stones(hearts: [(f64, f64)]) -> Vec<Stone> {
+    let spots: Vec<(f64, f64)> = [
+        {
+            let (x, z) = hearts[(i / STONES_AROUND + STONES_ACROSS - 2) % STONES_ACROSS * STONES_ACROSS + (i % STONES_AROUND + STONES_ACROSS - 2) % STONES_ACROSS]
+            ((i % STONES_AROUND).to_f64() - 2.0 + x, (i / STONES_AROUND).to_f64() - 2.0 + z)
+        }
+        for i in 0..STONES_AROUND * STONES_AROUND
+    ]
+    [
+        Stone {
+            heart: spots[i], hue: (((i % STONES_AROUND + STONES_ACROSS - 2) % STONES_ACROSS * 37 + (i / STONES_AROUND + STONES_ACROSS - 2) % STONES_ACROSS * 61) % 97).to_f64() / 96.0,
+            walls: [
+                {
+                    let away = (other.0 - spots[i].0).hypot(other.1 - spots[i].1)
+                    let (x, z) = ((other.0 - spots[i].0) / away, (other.1 - spots[i].1) / away)
+                    (x, z, (x * (spots[i].0 + other.0) + z * (spots[i].1 + other.1)) / 2.0)
+                }
+                for other in spots if other != spots[i] && (other.0 - spots[i].0).hypot(other.1 - spots[i].1) < 2.0
+            ],
+        }
+        for i in 0..spots.len()
+    ]
 }
 
 /// Hearts stand on a grid, so that every point of a stone finds exactly the same one and a stone is never paved in part.
@@ -119,38 +147,35 @@ fn stone_tile() -> Tile {
         (on_heart_grid(i % STONES_ACROSS, mix(0.14, 0.86, dice.roll()), cell), on_heart_grid(i / STONES_ACROSS, mix(0.14, 0.86, dice.roll()), cell))
         for i in 0..STONES_ACROSS * STONES_ACROSS
     ]
+    let known = stones(hearts)
+    let turns: Vec<f64> = [(i.to_f64() + 0.5) / TILE_SIZE.to_f64() * TAU for i in 0..TILE_SIZE]
     for row in 0..TILE_SIZE {
+        let (v, bow) = (turns[row], (turns[row] * 2.0).sin() * 2.0)
         for column in 0..TILE_SIZE {
-            let (u, v) = ((column.to_f64() + 0.5) / TILE_SIZE.to_f64() * TAU, (row.to_f64() + 0.5) / TILE_SIZE.to_f64() * TAU)
+            let u = turns[column]
             let (straight_x, straight_z) = (u / TAU * STONES_ACROSS.to_f64(), v / TAU * STONES_ACROSS.to_f64())
-            let x = straight_x + 0.035 * (v * 11.0 + (u * 3.0).sin()).sin()
-            let z = straight_z + 0.035 * (u * 13.0 + (v * 2.0).sin() * 2.0).sin()
-            let (left, low) = (x.floor().to_i64(), z.floor().to_i64())
-            let (nearest, heart, own) = (100.0f64, (0.0f64, 0.0f64), (0i64, 0i64))
-            for spot in 0..9i64 {
-                let place = (left + spot % 3 - 1, low + spot / 3 - 1)
-                let at = stone_heart(hearts, place.0, place.1)
-                let away = (at.0 - x) * (at.0 - x) + (at.1 - z) * (at.1 - z)
-                if away < nearest {
-                    nearest = away
-                    heart = at
-                    own = place
+            let x = straight_x + 0.035 * (v * 11.0 + u).sin()
+            let z = straight_z + 0.035 * (u * 13.0 + bow).sin()
+            let corner = (z + 1.0).to_u64() * STONES_AROUND + (x + 1.0).to_u64()
+            let (nearest, own) = (100.0f64, corner)
+            for down in 0..3u64 {
+                for i in corner + down * STONES_AROUND..corner + down * STONES_AROUND + 3 {
+                    let (dx, dz) = (known[i].heart.0 - x, known[i].heart.1 - z)
+                    if dx * dx + dz * dz < nearest {
+                        nearest = dx * dx + dz * dz
+                        own = i
+                    }
                 }
             }
             let seam = 100.0f64
-            for spot in 0..25i64 {
-                let place = (own.0 + spot % 5 - 2, own.1 + spot / 5 - 2)
-                if place == own { continue }
-                let other = stone_heart(hearts, place.0, place.1)
-                let (dx, dz) = (other.0 - heart.0, other.1 - heart.1)
-                let gap = ((heart.0 + other.0) / 2.0 - x) * dx + ((heart.1 + other.1) / 2.0 - z) * dz
-                let away = gap / dx.hypot(dz)
+            for (east, south, far) in known[own].walls {
+                let away = far - east * x - south * z
                 let round = (0.09 - (seam - away).abs()).max(0.0)
                 seam = seam.min(away) - round * round / 0.36
             }
-            let hue = ((wrapped(own.0) * 37 + wrapped(own.1) * 61) % 97).to_f64() / 96.0
-            tile.dabs((column.to_f64() + 0.5) / TILE_SIZE.to_f64() * STONE_SPAN, (row.to_f64() + 0.5) / TILE_SIZE.to_f64() * STONE_SPAN, Dab {
-                high: 1.0, light: seam * cell / SEAM_REACH, hue, slope: ((heart.0 - straight_x) * cell / HEART_REACH * 2.0, (heart.1 - straight_z) * cell / HEART_REACH * 2.0),
+            let heart = known[own].heart
+            tile.puts(row * TILE_SIZE + column, Dab {
+                high: 1.0, light: seam * cell / SEAM_REACH, hue: known[own].hue, slope: ((heart.0 - straight_x) * cell / HEART_REACH * 2.0, (heart.1 - straight_z) * cell / HEART_REACH * 2.0),
             })
         }
     }
