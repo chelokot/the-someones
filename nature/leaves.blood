@@ -1,9 +1,10 @@
 namespace nature
 
 pub const WALKERS: u64 = 6
-pub const LEAF_CARD_SIZE: u64 = 128
+pub const LEAF_CARD_SIZE: u64 = 256
 pub const LEAF_CARD_LAYERS: u64 = 32
 const VARIANTS: u64 = 4
+const PARTED_WITHIN: f64 = 24.0
 
 fn sizes_glsl() -> str { std.text.join(["${size.to_f64() / 32767.0}" for size in LEAF_SIZES], ", ") }
 
@@ -14,6 +15,16 @@ float softNoise(vec2 p) {
   vec2 f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float grainOf(vec2 p, float blur) {
+  float grain = 0.5;
+  float weight = 0.36;
+  for (float fine = 1.0; fine * blur < 0.8 && fine < 60.0; fine *= 3.3) {
+    p = mat2(0.8, 0.6, -0.6, 0.8) * p + 3.7;
+    grain += (softNoise(p * fine) - 0.5) * weight * smoothstep(0.8, 0.25, blur * fine);
+    weight *= 0.94;
+  }
+  return grain;
 }
 "
 }
@@ -45,11 +56,11 @@ flat out vec4 vGrown;
 flat out vec2 vFade;
 const float LEAF_SIZES[8] = float[8](${sizes_glsl()});
 const vec2 LEAF_CORNERS[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-vec3 leanInWind(vec3 spot, vec3 foot, float flex, float seed, float time) {
+vec3 leanInWind(vec3 spot, vec3 foot, float flex, float gust, float seed, float time) {
   float rise = max(0.0, spot.y - foot.y);
-  vec3 lean = vec3(0.82, 0.0, 0.57) * rise * rise * 0.0017 * (0.2 + gustAt(foot.xz, time) + 0.24 * sin(time * 0.9 + seed * 6.283));
+  vec3 lean = vec3(0.82, 0.0, 0.57) * rise * rise * 0.0017 * (0.2 + gust + 0.24 * sin(time * 0.9 + seed * 6.283));
   vec3 beat = sin(time * vec3(1.7, 2.3, 1.9) + dot(spot, vec3(0.8, 0.5, 0.6)) + seed * vec3(6.0, 9.0, 12.0));
-  return lean + beat * vec3(0.07, 0.035, 0.07) * flex * (0.35 + gustAt(spot.xz, time));
+  return lean + beat * vec3(0.07, 0.035, 0.07) * flex * (0.35 + gust);
 }
 vec3 growApart(float rise, float seed) {
   return vec3(sin(rise * 0.9 + seed * 6.283), 0.0, cos(rise * 1.1 + seed * 17.0)) * 0.12 * smoothstep(1.4, 3.6, rise);
@@ -99,9 +110,11 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
   vLeaf = corner;
   vFade = self.zw;
   float swaying = max(0.0, float(code - $MATTE));
-  if (skin > 0) spot += leanInWind(spot, foot, isCard ? mod(swaying - 1.0, 5.0) / 4.0 : max(0.0, swaying - 1.0) / 14.0, seed, time);
+  float gust = skin > 0 ? gustAt(spot.xz, time) : 0.0;
+  float reach = distance(eye, foot);
+  if (skin > 0) spot += leanInWind(spot, foot, isCard ? mod(swaying - 1.0, 5.0) / 4.0 : max(0.0, swaying - 1.0) / 14.0, gust, seed, time);
   else spot = swayed(spot, code, seed, time);
-  if (swaying > 0.0) {
+  if (swaying > 0.0 && reach < $PARTED_WITHIN && spot.y < foot.y + 2.1) {
     vec2 parted = partedBy(spot, 0.95) * min(1.0, swaying * 0.36);
     float isLow = 1.0 - smoothstep(0.8, 1.3, spot.y - foot.y);
     spot.xz += parted * 0.22;
@@ -114,27 +127,26 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
     int kind = isDrift ? $KINDS : (skin - $LEAF) / 32;
     grain = fract(sin(dot(floor(middle * 32767.0 + 0.5), vec3(0.0127, 0.0311, 0.0533)) + seed) * 43758.5453);
     size *= 32.0 * scale * (0.84 + 0.22 * fract(grain * 7.0));
-    vTone *= mix(vec3(0.9, 0.97, 0.88), vec3(1.1, 1.04, 0.96), fract(seed * 7.0 + grain * 0.4));
+    vTone *= mix(vec3(0.7, 0.9, 1.0), vec3(1.22, 1.04, 0.72), fract(seed * 3.0) * 0.45 + fract(grain * 13.0) * 0.55);
     if (isDrift) {
       float life = fract(time * (0.055 + 0.04 * grain) + grain * 7.0);
       float down = min(life * 1.25, 1.0);
       float fall = max(spot.y - foot.y - 0.05, 0.0) * down;
-      spot.xz += vec2(0.82, 0.57) * fall * (0.35 + 0.5 * grain) + vec2(sin(time * 1.9 + grain * 40.0), cos(time * 1.5 + grain * 60.0)) * (0.1 + 0.3 * gustAt(foot.xz, time)) * sin(down * 3.1416);
+      spot.xz += vec2(0.82, 0.57) * fall * (0.35 + 0.5 * grain) + vec2(sin(time * 1.9 + grain * 40.0), cos(time * 1.5 + grain * 60.0)) * (0.1 + 0.3 * gust) * sin(down * 3.1416);
       spot.y -= fall;
       size *= 0.5 * smoothstep(0.0, 0.04, life) * smoothstep(1.0, 0.94, life);
     }
     vec3 outward = normalize(facing);
     facing = outward;
     vec3 toEye = normalize(eye - spot);
-    float reach = distance(eye, foot);
     size *= smoothstep(-0.26, -0.02, dot(outward, toEye) + smoothstep(0.1, -0.2, toEye.y) * smoothstep(16.0, 10.0, reach));
     if (casts) size *= 1.6;
     else {
       size *= thinning((code - $MATTE - 1) / 5, reach) * smoothstep(0.4, 1.5, distance(eye, spot));
-      if (!isDrift) size *= 1.0 - max(openedAt(middle, spot, foot, seed, vFade.x), hidingFocus(spot, eye, focus, vFade.x));
+      if (!isDrift && vFade.x > 0.0) size *= 1.0 - max(openedAt(middle, spot, foot, seed, vFade.x), hidingFocus(spot, eye, focus, vFade.x));
     }
     shaded = spot + outward * size * 0.6;
-    float flutter = sin(time * (4.0 + grain * 3.0) + grain * 40.0) * (0.05 + 0.13 * gustAt(spot.xz, time));
+    float flutter = sin(time * (4.0 + grain * 3.0) + grain * 40.0) * (0.05 + 0.13 * gust);
     vec3 across;
     vec3 along;
     if (kind == $SPRIG) {
@@ -168,7 +180,7 @@ float fiveRays(vec2 p) {
 float leafShape(vec2 q, int kind) {
   float across = abs(q.x);
   float taper = 1.0 - q.y * q.y;
-  if (kind == $LOBED) return taper < 0.001 ? -1.0 : 0.52 * sqrt(taper) * (0.79 + 0.21 * cos(q.y * 9.5)) * (1.0 + 0.32 * q.y) - across;
+  if (kind == $LOBED) return taper < 0.001 ? -1.0 : 0.6 * sqrt(taper) * (0.72 + 0.28 * cos(q.y * 11.0 - across * 3.0)) * (0.9 + 0.4 * q.y) - across;
   if (kind == $STAR) {
     vec2 s = q + vec2(0.0, 0.4);
     float ray = fiveRays(s);
@@ -201,7 +213,7 @@ vec4 hangingCard(vec2 p, float seed) {
 vec4 leafCard(vec2 p, int kind, float seed) {
   if (kind == $KINDS) return vec4(0.75 - length(p * vec2(1.7, 1.0)), 1.06, 0.2, 0.0);
   if (kind == $SPRIG) return hangingCard(p, seed);
-  float cells = kind == $PETAL ? 3.4 : kind == $NEEDLE ? 2.8 : kind == $FEATHER ? 2.6 : 3.5;
+  float cells = kind == $PETAL ? 3.4 : kind == $NEEDLE ? 2.8 : kind == $FEATHER ? 3.0 : kind == $LOBED ? 5.2 : kind == $STAR ? 4.4 : 4.6;
   vec2 base = floor(p * cells - 0.5);
   vec4 best = vec4(-1.0, 1.0, 0.0, 0.0);
   float top = -1.0;
@@ -217,7 +229,7 @@ vec4 leafCard(vec2 p, int kind, float seed) {
     if (inside < 0.0 ? inside < best.x : pick.y < top) continue;
     if (inside >= 0.0) top = pick.y;
     float rib = 1.0 - smoothstep(0.02, 0.09, abs(q.x));
-    float shade = kind == $PETAL ? 1.04 + 0.1 * pick.y - 0.3 * (1.0 - smoothstep(0.1, 0.24, length(q))) : 0.7 + 0.46 * pick.y + 0.1 * q.y - 0.12 * rib;
+    float shade = kind == $PETAL ? 1.04 + 0.1 * pick.y - 0.3 * (1.0 - smoothstep(0.1, 0.24, length(q))) : 0.56 + 0.62 * pick.y + 0.16 * q.y - 0.16 * rib;
     vec2 fold = vec2(grows.y, -grows.x) * sign(q.x) * 0.32;
     best = vec4(inside, shade, (pick - 0.5) * 1.5 + fold);
   }
@@ -253,15 +265,21 @@ vec4 leafCardAt(vec2 leaf, int kind, float grain) {
 }
 
 fn bark_glsl() -> str {
-    "vec4 barkAt(vec3 tone, int bark, vec3 spot, vec3 normal) {
-  float turn = atan(normal.z, normal.x);
-  float up = spot.y;
-  float calm = smoothstep(0.35, 1.2, fwidth(up) * 14.0);
+    "vec4 barkAt(vec3 tone, int bark, vec3 spot, vec3 normal, bool isLimb) {
+  float turn = isLimb ? acos(clamp(normal.y, -1.0, 1.0)) : atan(normal.z, normal.x);
+  float up = isLimb ? dot(spot, vec3(0.6, 0.8, 0.5)) : spot.y;
+  float turning = length(vec2(length(dFdx(normal)), length(dFdy(normal))));
+  float calm = smoothstep(0.35, 1.2, max(fwidth(up) * 14.0, turning * 5.0));
   float grain = softNoise(vec2(turn * 13.0, up * 21.0));
   if (bark == $FURROWED) {
-    float ridge = softNoise(vec2(turn * 7.0, up * 3.6) + softNoise(vec2(turn * 2.0, up * 2.6)) * 1.6);
-    ridge = smoothstep(0.24, 0.66, ridge) * 0.8 + grain * 0.2;
-    return vec4(tone * mix(0.42 + 0.86 * ridge, 1.0, calm), ridge * 0.03);
+    float winds = softNoise(vec2(turn * 1.7, up * 1.9)) * 1.7;
+    float furrow = abs(softNoise(vec2(turn * 5.5 + winds, up * 1.3)) - 0.5) * 2.0;
+    float crack = abs(softNoise(vec2(turn * 12.0 + winds * 2.0, up * 5.0 + winds)) - 0.5) * 2.0;
+    float fibre = grainOf(vec2(turn * 26.0 + winds, up * 9.0), max(fwidth(up) * 12.0, turning * 26.0));
+    float plate = smoothstep(0.02, 0.3, furrow) * mix(0.6, 1.0, smoothstep(0.02, 0.24, crack));
+    float moss = smoothstep(0.62, 0.8, softNoise(vec2(turn * 1.4 + 4.0, up * 1.1)) * 0.6 + fibre * 0.5) * smoothstep(0.1, 0.5, plate);
+    vec3 dry = tone * mix(0.3, 1.16, plate) * (0.5 + fibre);
+    return vec4(mix(mix(dry, vec3(0.12, 0.15, 0.055) * (0.4 + 1.2 * fibre), moss * 0.7), tone * 0.8, calm), (plate * 0.02 + fibre * 0.012) * (1.0 - calm));
   }
   if (bark == $BIRCH) {
     float row = floor(up * 17.0);
@@ -322,7 +340,7 @@ vec3 roughened(vec3 normal, vec3 spot, float height) {
   vec3 up = dFdy(spot);
   vec3 rises = dFdx(height) * cross(up, normal) + dFdy(height) * cross(normal, across);
   float area = dot(across, cross(up, normal));
-  return normalize(abs(area) * normal - sign(area) * rises);
+  return normalize(normal - sign(area) * rises / max(abs(area), 2.0 * length(rises)));
 }
 bool isPlantHole() {
   int skin = int(vGrown.x);
@@ -342,7 +360,7 @@ PlantPaint paintPlant(vec3 spot, vec3 facing, vec3 eye) {
   PlantPaint paint = PlantPaint(vTone, normalize(facing), vOpen, 0.0);
   if (skin > 0 && skin != $LEAFY) {
     if (isSlimmed(paint.normal, toEye, vRest.y - vGrown.w)) discard;
-    vec4 bark = barkAt(vTone, skin % $BRANCH, vRest, paint.normal);
+    vec4 bark = barkAt(vTone, skin % $BRANCH, vRest, paint.normal, skin > $BRANCH);
     paint.color = bark.rgb;
     paint.normal = roughened(paint.normal, vRest, bark.a);
   } else if (vGrown.z > $MATTE.5) {

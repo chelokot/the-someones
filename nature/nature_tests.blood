@@ -27,6 +27,10 @@ fn tree_at(name: str, seed: u64, age: f64) -> Plant { aged_tree(name, seed, age)
 
 fn everywhere(_: (f64, f64, f64), _: (f64, f64, f64)) -> bool { true }
 
+fn Tile.along(tile: Tile, at: u64, part: u64, cell: u64) -> f64 { (tile.pixels[at * 4 + part].to_f64() / 255.0 - 0.5) * HEART_REACH + cell.to_f64() * tile.span / TILE_SIZE.to_f64() }
+
+fn Tile.heart_of(tile: Tile, at: u64) -> (f64, f64) { (tile.along(at, 2, at % TILE_SIZE), tile.along(at, 3, at / TILE_SIZE)) }
+
 fn blades(swaths: [Swath]) -> u64 {
     let sum: u64 = 0
     for swath in swaths { sum += swath.corners / (swath.steps * 2 - 1) / 3 * (swath.cells.len() / 2) }
@@ -92,29 +96,54 @@ test "a flower bed fills the size it is given" {
 }
 
 test "no grass grows on a path and a bare patch is not drawn" {
-    let lawn = Lawn.new((-8.0, -8.0), 16.0, Turf { tall: 0.6 })
-    let whole = blades(lawn.swaths(YARD_EYE, everywhere))
+    let lawn = Lawn.new((-32.0, -32.0), Turf { tall: 1.0 })
+    lawn.settles()
+    let whole = blades(lawn.swaths(YARD_EYE, 1.0, everywhere))
     lawn.path((-8.0, 0.5), (8.0, 0.5), 1.0)
-    let across = (8.5 * FINE).to_u64() * lawn.texels()
-    assert lawn.mask[across + 10] == 0 && lawn.mask[10] > STILL_GRASS
-    assert blades(lawn.swaths(YARD_EYE, everywhere)) == whole
-    lawn.field((-6.0, -6.0), (2.0, 2.0), Turf { tall: 0.0 })
-    assert blades(lawn.swaths(YARD_EYE, everywhere)) < whole
-    assert blades(lawn.swaths(YARD_EYE) { _, _ => false }) == 0
+    lawn.settles()
+    assert lawn.turf_at(0.0, 0.5).1 > 0.4 && lawn.turf_at(0.0, 1.3).1 < 0.0
+    assert blades(lawn.swaths(YARD_EYE, 1.0, everywhere)) == whole
+    lawn.plaza((6.0, 6.0), 1.0, 5.0)
+    lawn.settles()
+    let paved = blades(lawn.swaths(YARD_EYE, 1.0, everywhere))
+    assert paved < whole
+    lawn.field((-6.0, -6.0), (2.0, 2.0), 0.0, Turf { tall: 0.0 })
+    lawn.settles()
+    assert blades(lawn.swaths(YARD_EYE, 1.0, everywhere)) < paved
+    assert blades(lawn.swaths(YARD_EYE, 1.0) { _, _ => false }) == 0
 }
 
-test "grass gets thinner with distance and ends" {
-    let mown = Lawn.new((0.0, 0.0), 4.0, Turf { tall: 0.6 })
-    assert blades(mown.swaths((1.0 - MOWN_WITHIN, 0.0, 2.0), everywhere)) > 0
-    assert blades(mown.swaths((-MOWN_WITHIN - 1.0, 0.0, 2.0), everywhere)) == 0
-    let lawn = Lawn.new((0.0, 0.0), 4.0, Turf { tall: 0.6, shag: 0.6 })
-    let last = BLADES + 1
-    for away in [5.0f64, 15.0, 30.0, 50.0, 70.0] {
-        let now = blades(lawn.swaths((-away, 0.0, 2.0), everywhere))
+test "grass gets thinner with distance, keeps its density under a lens and ends" {
+    let lawn = Lawn.new((0.0, 0.0), Turf { tall: 0.0 })
+    lawn.field((PATCH / 2.0, PATCH / 2.0), (PATCH / 2.0, PATCH / 2.0), 0.0, Turf { tall: 1.0 })
+    lawn.settles()
+    let last = BLADES * 5
+    for away in [0.5f64, 9.0, 20.0, 30.0, FURTHEST - 1.0] {
+        let now = blades(lawn.swaths((-away, 0.0, 1.0), 1.0, everywhere))
         assert now > 0 && now < last
+        assert blades(lawn.swaths((-away * 2.0, 0.0, 1.0), 2.0, everywhere)) == now
         last = now
     }
-    assert blades(lawn.swaths((-FURTHEST - 1.0, 0.0, 2.0), everywhere)) == 0
+    assert blades(lawn.swaths((-FURTHEST - 1.0, 0.0, 1.0), 1.0, everywhere)) == 0
+}
+
+test "turf seen from above leaves hardly any bald ground" {
+    let turf = turf_tile()
+    let bald = 0u64
+    for high in turf.high { if high == 0.0 { bald += 1 } }
+    assert bald * 12 < turf.high.len()
+}
+
+test "every point of a stone knows the same heart" {
+    let stones = stone_tile()
+    for at in 0..TILE_SIZE * TILE_SIZE - TILE_SIZE - 1 {
+        if stones.pixels[at * 4] < 90 || at % TILE_SIZE == TILE_SIZE - 1 { continue }
+        for next in [at + 1, at + TILE_SIZE] {
+            if stones.pixels[next * 4] < 90 { continue }
+            let (here, there) = (stones.heart_of(at), stones.heart_of(next))
+            assert (here.0 * HEART_GRID).round() == (there.0 * HEART_GRID).round() && (here.1 * HEART_GRID).round() == (there.1 * HEART_GRID).round()
+        }
+    }
 }
 
 test "every tuft holds whole blades for each reach" {
