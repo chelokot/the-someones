@@ -73,10 +73,9 @@ fn wall_of(site: town.Site, heading: u64) -> (Place, f64) {
 fn sheltered(w: town.World) -> Vec<town.Site> { [site.clone() for site in w.sites if site.sheltered] }
 
 test "every mesh can be drawn whole or part by part" {
-    let (_, built) = yard_homes()
-    let town = street()
-    assert built.walls.is_sound() && built.roofs.is_sound() && built.glass.is_sound() && town.ground.is_sound()
-    assert [i for i in 0..town.rows.len() if !town.rows[i].mesh.is_sound()].len() == 0
+    let (w, built) = yard_homes()
+    assert built.walls.is_sound() && built.ceilings.is_sound() && built.glass.is_sound()
+    assert [1u64 for row in court(w) if !row.mesh.is_sound()].is_empty()
 }
 
 test "a person passes through the door of the site and through nothing else" {
@@ -112,7 +111,7 @@ test "whatever stands above the floor sinks with the wall it belongs to" {
         let spot = built.walls.spot(corner)
         let code = built.walls.position[corner.to_u64() * 4 + 3]
         if code == 0 {
-            if spot.y > 0.05 { stuck += 1 }
+            if spot.y > STUMP + 0.01 { stuck += 1 }
             continue
         }
         let nearest = 0u64
@@ -142,36 +141,31 @@ test "no two homes share a wall, a floor and a wallpaper" {
     assert looks.len() >= 7
 }
 
-test "the town keeps off the yard and costs what was agreed" {
-    let (_, built) = yard_homes()
-    let town = street()
-    let inside = 0u64
-    let corners = built.walls.corners.len() + built.roofs.corners.len() + built.glass.corners.len() + town.ground.corners.len()
-    for row in town.rows { corners += row.mesh.corners.len() }
-    for i in 0..town.ground.corners.len() / 3 {
-        let spots = [town.ground.spot(town.ground.corners[i * 3 + k]) for k in 0..3u64]
-        let is_off = false
-        for way in [1.0f64, -1.0] {
-            if [s for s in spots if s.x * way < EDGE_X - 0.6].is_empty() || [s for s in spots if s.z * way < EDGE_Z - 0.6].is_empty() { is_off = true }
-        }
-        if !is_off { inside += 1 }
-    }
-    assert inside == 0
-    assert [i for i in 0..town.rows.len() if town.rows[i].low.0 < EDGE_X && town.rows[i].high.0 > -EDGE_X && town.rows[i].low.2 < EDGE_Z && town.rows[i].high.2 > -EDGE_Z].len() == 0
-    assert corners / 3 < 350000
-}
-
-test "no house stands between the eye and the yard" {
-    let town = street()
-    assert town.seen_from((0.0, 12.0, 0.0)).len() == town.rows.len()
-    for eye in [(4.0f64, 26.0f64, 58.0f64), (60.0, 22.0, 6.0), (-52.0, 30.0, -48.0)] {
-        let seen = town.seen_from(eye)
-        assert seen.len() < town.rows.len()
-        for i in 1..seen.len() { assert town.rows[seen[i - 1].row].away(eye) <= town.rows[seen[i].row].away(eye) }
-        for sight in seen {
-            for to in [(0.0f64, 0.0f64), (20.0, 14.0), (-20.0, -14.0)] {
-                assert town.rows[sight.row].mesh.first_hit(point(eye.0, eye.1, eye.2), point(to.0, 0.0, to.1)).is_none()
+test "the city keeps off the yard, lights its streets and costs what was agreed" {
+    provide { std.sys.SystemFs } {
+        let (w, built) = yard_homes()
+        let town = street(city.City.read(std.sys.Fs.read("web/city.bin")?)?)
+        let rows = court(w)
+        assert town.near.is_sound() && town.far.is_sound() && [1u64 for row in town.rows if !row.mesh.is_sound()].is_empty()
+        for x in [-15.0f64, 0.0, 15.0] {
+            for z in [-12.0f64, 0.0, 12.0] {
+                assert town.near.first_hit(point(x, 9.0, z), point(x, -1.0, z)).is_none()
+                assert [1u64 for row in town.rows if row.mesh.first_hit(point(x, 90.0, z), point(x, -1.0, z)).is_some()].is_empty()
             }
         }
+        assert town.lamps.len() > 20
+        for (x, z) in town.lamps { assert town.near.first_hit(point(x + 0.2, 2.0, z + 0.2), point(x + 0.2, -0.05, z + 0.2)).is_some() }
+        let corners = built.walls.corners.len() + built.ceilings.corners.len() + built.glass.corners.len() + town.near.corners.len() + town.far.corners.len()
+        for row in rows { corners += row.mesh.corners.len() }
+        for row in town.rows { corners += row.mesh.corners.len() }
+        assert corners / 3 < 1600000
     }
+}
+
+test "a house is in the way only when it stands between" {
+    let (low, high) = ([10.0f64, 0.0, -5.0], [20.0f64, 14.0, 5.0])
+    assert crosses(low, high, [40.0, 6.0, 0.0], [0.0, 1.0, 0.0])
+    assert !crosses(low, high, [40.0, 80.0, 0.0], [0.0, 1.0, 0.0])
+    assert !crosses(low, high, [0.0, 6.0, 0.0], [5.0, 1.0, 0.0])
+    assert crosses(low, high, [40.0, 6.0, 0.0], [15.0, 1.0, 0.0])
 }

@@ -18,6 +18,7 @@ pub fn World.pass_promises(mut w: World) {
         match vow.duty {
             .Work { spot, .. } => w.closes_shift(Vow { n: i }, spot),
             .Pay { coins } => w.pays(Vow { n: i }, coins),
+            .Return { item } => w.checks_return(Vow { n: i }, item),
             .Silence { .. } | .Marriage | .Meet { .. } | .Help { .. } | .Bring { .. } => {}
         }
     }
@@ -91,33 +92,33 @@ pub fn World.warms(mut w: World, who: Who, other: Who) {
     if !w.has(.Relationship) { return }
     let gap = w.souls[who.n].taste - w.souls[other.n].taste
     let alike = if w.has(.Taste) { 5 - std.num.max(gap, -gap) / 120 } else { 2 }
-    let warmth = w.souls[who.n].bonds[other.n].warmth
-    if warmth < 500 && w.chance(350) { w.souls[who.n].bonds[other.n].warmth = std.num.max(warmth + alike, -FULL) }
+    if w.souls[who.n].bonds[other.n].warmth < 500 && w.chance(350) { w.adjust_bond(who, other, alike, 0, .None) }
 }
 
 pub fn World.gossips(mut w: World, who: Who, other: Who) {
-    if w.chance(550) && w.praise_news(who, other) { return }
+    if w.souls[who.n].beliefs.is_empty() || !w.chance(150 + w.souls[who.n].nature.openness / 2) { return }
+    if w.chance(400) && w.praise_news(who, other) { return }
     let best: Option<Belief> = .None
     let most: i64 = 140
-    for belief in w.souls[who.n].beliefs {
+    let i = w.souls[who.n].beliefs.len()
+    while i > 0 {
+        i -= 1
+        let belief = w.souls[who.n].beliefs[i]
         let .Did { who: doer, fact } = belief.claim else { continue }
-        if doer == who || doer == other || w.deeds[fact.n].to == .Some(other) && w.deeds[fact.n].verb.kindness() > 0 { continue }
         let age = ((w.now - belief.at) / HOUR).to_i64()
+        if FULL - age / 2 <= most { break }
         let worth = belief.weight - age / 2
-        if worth > most && w.knows(other, fact) is .None {
+        if worth <= most || doer == who || doer == other || w.deeds[fact.n].to == .Some(other) && w.deeds[fact.n].verb.kindness() > 0 { continue }
+        if w.knows(other, fact) is .None {
             best = .Some(belief)
             most = worth
         }
     }
-    let .Some(belief) = best else {
-        let _ = w.praise_news(who, other)
-        return
-    }
+    let .Some(belief) = best else { return }
     let .Did { who: doer, fact } = belief.claim else { return }
-    if !w.chance(150 + w.souls[who.n].nature.openness / 2) { return }
     let secret = w.sworn(who, fact)
     if secret && w.chance(700 + w.souls[who.n].nature.honesty / 4) { return }
-    if !secret && w.souls[who.n].nature.conscience <= 380 && w.breach(fact) >= 200 && w.deeds[fact.n].to != .Some(who) && w.bond(who, doer).warmth > -220 { return }
+    if !secret && w.souls[who.n].nature.conscience <= 360 && w.breach(fact) >= 200 && w.deeds[fact.n].to != .Some(who) && w.bond(who, doer).warmth > -140 && w.now < w.deeds[fact.n].at + 10 * DAY { return }
     let verb = if secret { Verb.Blabbed } else { Verb.Told }
     let spot = w.souls[who.n].at
     let causes: Vec<Because> = [Because { fact: belief.because, through: .Knowledge }]
@@ -139,7 +140,7 @@ pub fn World.pass_signs(mut w: World) {
             if who == thing.owner || !w.chance(140) { continue }
             let .Some(left) = thing.because else { continue }
             w.learn(who, claim, 780, .None, left)
-            w.things[i].place = .Gone
+            if w.sorts[thing.kind.n].lasts.is_none() { w.things[i].place = .Gone }
         }
     }
 }
@@ -268,7 +269,8 @@ pub fn World.pass_groups(mut w: World) {
 }
 
 priv fn World.resents(w: World, who: Who, target: Who) -> bool {
-    w.mood(who, .Anger, .Some(target)) > 90 || w.bond(who, target).warmth < -180
+    let bond = w.bond(who, target)
+    bond.warmth < -85 || bond.warmth < -35 && (w.mood(who, .Anger, .Some(target)) > 100 || bond.trust < -40) || bond.warmth < 0 && w.mood(who, .Anger, .Some(target)) > 180
 }
 
 priv fn World.gets_on(w: World, who: Who, others: Vec<Who>) -> bool {
@@ -373,9 +375,7 @@ priv fn World.dies(mut w: World, who: Who) {
     for i in 0..w.sites.len() {
         if w.sites[i].owner == who && home != (Spot { n: i }) { w.sites[i].owner = next }
     }
-    for thing in mut w.things {
-        if thing.owner == who { thing.owner = next }
-    }
+    w.inherits_things(who, next, inherited)
     for right in mut w.rights {
         if right.who == who && right.spot != home { right.who = next; right.because = .Some(inherited) }
     }
@@ -443,7 +443,7 @@ priv fn World.earns_outside(mut w: World, next: Who, gone: Who) {
     let found = false
     let is_free = !w.souls[gone.n].alive
     for flow in mut w.flows {
-        if is_free && flow.target == (Target.To { who: gone }) {
+        if is_free && flow.cargo is .Coins { .. } && flow.target == (Target.To { who: gone }) {
             flow.target = .To { who: next }
             found = true
         }
@@ -468,6 +468,7 @@ pub fn World.pass_hour(mut w: World) {
     w.pass_flows()
     w.pass_growth()
     w.pass_traits()
+    w.pass_making()
     w.pass_body()
     w.pass_promises()
     w.pass_signs()
@@ -475,6 +476,7 @@ pub fn World.pass_hour(mut w: World) {
     w.pass_posts()
     w.pass_groups()
     w.pass_rules()
+    w.pass_places()
     w.pass_lives()
     w.pass_families()
     w.pass_newcomers()

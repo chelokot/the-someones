@@ -4,11 +4,15 @@ pub fn Deed.is_turn(deed: Deed) -> bool {
     match deed.verb {
         .Stole | .Refused | .Skipped | .Cheated | .Hired | .Dismissed | .Quit | .Inherited | .Lied | .Blabbed | .Accused => true,
         .Quarrelled | .Apologised | .Wrecked | .Mended | .Taught | .Extorted | .Banded | .Parted | .Forbade | .Died | .Gave | .Lent => true,
-        .Married | .Divorced | .Born | .LeftHome | .TookIn | .Balked => true,
-        .Met | .Missed | .Celebrated | .Helped | .Brought | .Praised | .Reconciled | .Mastered => true,
-        .Courted | .Urged | .Invited | .Turned => false,
+        .Married | .Divorced | .Born | .LeftHome | .TookIn | .Balked | .Entrusted | .Neglected | .Posted | .Gathered | .Returned => true,
+        .Met | .Missed | .Celebrated | .Helped | .Praised | .Reconciled | .Mastered => true,
+        .Made | .Harvested => deed.to.is_some(),
+        .Courted | .Urged | .Planted | .Tended | .Invited | .Turned => false,
         .Rained | .Sprouted | .Spoiled | .Broke | .Delivered | .FellShort | .Caught | .Recovered | .Arrived => false,
-        .Made | .Ate | .Bought | .Waited | .Begged | .Worked | .Paid | .Told | .Shunned | .Played => false,
+        .Ate | .Bought | .Waited | .Begged | .Worked | .Paid | .Told | .Shunned | .Played | .Read => false,
+        .Enjoyed => deed.to.is_some(),
+        .Cleaned => deed.to.is_some() || deed.because.any({ b => b.through == .Emotion }),
+        .Welcomed => deed.because.any({ b => b.through == .Sign || b.through == .Relationship }),
     }
 }
 
@@ -62,16 +66,53 @@ pub fn World.tells_to(w: World, fact: Fact, listener: Option<Who>) -> str {
         .Caught => if who == to || who == "" { "$to fell ill" } else { "$to caught a cold from $who" },
         .FellShort => "no $kind for $to",
         .Rained => "it rained",
-        .Broke => "the pipe burst at $whose place",
+        .Broke => if kind == "" { "the pipe burst at $whose place" } else { "$whose $kind wore out" },
         .Sprouted => "mould grew at $whose place",
-        .Spoiled => "$whose $kind spoiled",
+        .Spoiled => if to == "" { "$kind withered" } else if deed.kind is .Some(sort) && w.sorts[sort.n].form is .Plant { .. } { "$whose $kind withered" } else { "$whose $kind spoiled" },
         .Stole | .Bought => "$who ${deed.verb.name()} $whose $kind",
-        .Made => "$who made $kind",
+        .Made => {
+            let dish = match w.origin_of(fact) { .Some(origin) => "${w.called(.Some(origin), listener)}'s $kind", .None => kind }
+            if to == "" { "$who made $dish" } else { "$who made $dish for $to" }
+        },
+        .Gave => if kind == "" { "$who gave money to $to" } else { "$who gave $kind to $to" },
+        .Lent => if kind == "" { "$who lent money to $to" } else { "$who lent $kind to $to" },
+        .Returned => "$who returned $kind to $to",
+        .Mended => if kind == "" { "$who mended the place of $to" } else if deed.who == deed.to { "$who mended a $kind" } else { "$who mended $whose $kind" },
+        .Taught => match deed.kind {
+            .Some(sort) => match w.sorts[sort.n].form {
+                .Plant { crop, .. } => "$who taught $to to grow ${w.sorts[crop.n].name}",
+                _ => match w.origin_of(fact) {
+                    .Some(origin) => "$who taught $to ${w.called(.Some(origin), listener)}'s $kind",
+                    .None => "$who taught $to to make $kind",
+                },
+            },
+            .None => "$who taught $to",
+        },
+        .Cheated => if kind == "" { "$who did not pay $to" } else { "$who did not return $whose $kind" },
+        .Planted => "$who planted $kind",
+        .Tended => if to == "" { "$who tended $kind" } else { "$who tended $whose $kind" },
+        .Harvested => if to == "" { "$who harvested $kind" } else { "$who harvested $whose $kind" },
         .Played => "$who played music",
+        .Enjoyed => {
+            let action = match deed.kind {
+                .Some(sort) => match w.opp_by_kind(sort) { .Some(opp) => w.places.opportunities[opp].past.clone(), .None => "enjoyed $kind" },
+                .None => "spent time",
+            }
+            if deed.to.is_some() { "$who $action with $to" } else { "$who $action" }
+        }
+        .Entrusted => "$who gave $to a key to ${w.sites[deed.spot.n].name}",
+        .Cleaned => if deed.to.is_some() { "$who cleaned ${w.sites[deed.spot.n].name} for $to" } else { "$who cleaned ${w.sites[deed.spot.n].name}" },
+        .Neglected => "$to found ${w.sites[deed.spot.n].name} neglected",
+        .Posted => if deed.to.is_some() { "$who posted $kind for $to" } else { "$who posted $kind" },
+        .Read => "$who read $kind",
+        .Gathered => "$who became regulars of $kind",
+        .Parted => if deed.to.is_some() { "$who made peace with $to" } else { "$who drifted apart" },
         .Urged => "a player asked $to",
         .Turned => "$who had a birthday",
-        .Mastered => if kind.is_empty() { "$who grew skilled" } else { "$who made a fine $kind" },
-        .Brought => if kind.is_empty() { "$who brought a gift to $to" } else { "$who brought $kind to $to" },
+        .Mastered => match deed.kind {
+            .Some(sort) => if w.sorts[sort.n].price > 0 { "$who made a fine $kind" } else { "$who grew skilled at $kind" },
+            .None => "$who grew skilled",
+        },
         .Celebrated => if to.is_empty() { "$who held a celebration" } else { "$who celebrated with $to" },
         _ => "$who ${deed.verb.name()} $to",
     }

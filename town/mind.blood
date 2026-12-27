@@ -23,14 +23,51 @@ pub fn World.closeness(w: World, from: Who, to: Who) -> i64 {
     std.num.max(w.bond(from, to).warmth, 0) * 7 / 10
 }
 
+priv fn sat(x: i64, cap: i64) -> i64 { if x <= 0 { 0 } else { cap * x / (cap + x) } }
+
 pub fn World.tie(mut w: World, from: Who, to: Who, warmth: i64, trust: i64, because: Fact) {
+    w.adjust_bond(from, to, warmth, trust, .Some(because))
+}
+
+pub fn World.adjust_bond(mut w: World, from: Who, to: Who, warmth: i64, trust: i64, because: Option<Fact>) {
     if !w.has(.Relationship) || from == to { return }
     let bond = w.souls[from.n].bonds[to.n]
-    w.souls[from.n].bonds[to.n] = Bond {
-        warmth: std.num.clamp(bond.warmth + warmth, -FULL, FULL),
-        trust: std.num.clamp(bond.trust + trust, -FULL, FULL),
-        because: if std.num.max(warmth, -warmth) >= 40 { .Some(because) } else { bond.because },
+    let instant = w.now == 0 || match because { .Some(f) => w.deeds[f.n].verb is .Born | .Reconciled, .None => false }
+    let (dw, dt) = (warmth, trust)
+    if !instant {
+        let today = w.day() + 1
+        if bond.day != today {
+            bond.day = today
+            bond.gained = 0
+            bond.lost = 0
+        }
+        let up = std.num.max((20 + std.num.min(bond.days.to_i64(), 25)) * (FULL - std.num.max(bond.warmth, 0)) / FULL, 3)
+        let down = std.num.max((if warmth <= -40 { 180 } else { 75 }) * (FULL - std.num.max(-bond.warmth, 0)) / FULL, 12)
+        if warmth > 0 {
+            if bond.gained == 0 { bond.days += 1 }
+            dw = sat(bond.gained + warmth, up) - sat(bond.gained, up)
+            dt = if trust > 0 { sat(bond.gained + trust, up) - sat(bond.gained, up) } else { trust }
+            bond.gained += warmth
+        } else if warmth < 0 {
+            let raw = -warmth
+            dw = -(sat(bond.lost + raw, down) - sat(bond.lost, down))
+            dt = if trust < 0 { -(sat(bond.lost - trust, down) - sat(bond.lost, down)) } else { trust }
+            bond.lost += raw
+        } else if trust > 0 {
+            dt = sat(bond.gained + trust, up) - sat(bond.gained, up)
+            bond.gained += trust
+        } else if trust < 0 {
+            let raw = -trust
+            dt = -(sat(bond.lost + raw, down) - sat(bond.lost, down))
+            bond.lost += raw
+        }
     }
+    bond.warmth = std.num.clamp(bond.warmth + dw, -FULL, FULL)
+    bond.trust = std.num.clamp(bond.trust + dt, -FULL, FULL)
+    if because is .Some(fact) && dw != 0 && (std.num.max(warmth, -warmth) >= 40 || std.num.max(dw, -dw) >= 12 || bond.because.is_none()) {
+        bond.because = .Some(fact)
+    }
+    w.souls[from.n].bonds[to.n] = bond
 }
 
 pub fn World.feel(mut w: World, who: Who, mood: Mood, strength: i64, toward: Option<Who>, because: Fact) {
@@ -65,7 +102,10 @@ pub fn World.desire(mut w: World, who: Who, want: Want, strength: i64, because: 
 }
 
 pub fn World.knows(w: World, who: Who, fact: Fact) -> Option<Belief> {
-    for belief in w.souls[who.n].beliefs {
+    let i = w.souls[who.n].beliefs.len()
+    while i > 0 {
+        i -= 1
+        let belief = w.souls[who.n].beliefs[i]
         if belief.claim is .Did { fact: known, .. } && known == fact { return .Some(belief) }
     }
     .None
@@ -79,8 +119,13 @@ pub fn World.believes(w: World, who: Who, claim: Claim) -> bool {
 }
 
 pub fn World.recalls(w: World, who: Who, doer: Who, verb: Verb, within: u64) -> bool {
-    for belief in w.souls[who.n].beliefs {
-        if belief.claim is .Did { who: blamed, fact } && blamed == doer && w.deeds[fact.n].verb == verb && w.now - belief.at < within * HOUR { return true }
+    let limit = within * HOUR
+    let i = w.souls[who.n].beliefs.len()
+    while i > 0 {
+        i -= 1
+        let belief = w.souls[who.n].beliefs[i]
+        if w.now - belief.at >= limit { return false }
+        if belief.claim is .Did { who: blamed, fact } && blamed == doer && w.deeds[fact.n].verb == verb { return true }
     }
     false
 }
@@ -153,10 +198,11 @@ priv fn World.appraise(mut w: World, who: Who, doer: Who, fact: Fact, sure: i64,
         return
     }
     if harm > 0 && !w.forgives_small(who, doer, fact, harm, because) {
+        let blow = if verb.harm() >= 250 { harm / 2 } else { harm / 3 }
         w.feel(who, .Anger, harm * (500 + nature.temper) / FULL, .Some(doer), because)
-        w.tie(who, doer, -harm / 3, -harm / 3, because)
-        if harm > 125 && !verb.is_words() && (near >= 220 || harm >= 195 && nature.conscience > 480 && sure >= 500) && !w.already_accused(who, doer, fact) { w.desire(who, .Answer { who: doer, fact }, harm, because) }
-        if harm > 380 && nature.temper > 550 { w.desire(who, .Hurt { who: doer }, harm * nature.temper / FULL, because) }
+        w.tie(who, doer, -blow, -blow, because)
+        if harm > 110 && !verb.is_words() && !w.already_accused(who, doer, fact) { w.desire(who, .Answer { who: doer, fact }, harm, because) }
+        if harm > 380 && nature.temper > 550 && w.bond(who, doer).warmth < 60 { w.desire(who, .Hurt { who: doer }, harm * nature.temper / FULL, because) }
         if verb == .Wrecked || verb == .Extorted { w.feel(who, .Fear, harm / 2, .Some(doer), because) }
     }
     w.appraise_good(who, doer, fact, sure, near, because)
@@ -227,7 +273,7 @@ pub fn World.savours(mut w: World, who: Who, thing: Thing) -> i64 {
     let taste = w.souls[who.n].taste
     let fit = w.fit(who, thing)
     let pull = match thing.maker { .Some(maker) => 15 + std.num.max(w.bond(who, maker).warmth, 0) / 25, .None => 5 }
-    w.souls[who.n].taste = level(taste + (thing.style - taste) * pull / FULL)
+    if fit > -50 { w.souls[who.n].taste = level(taste + (thing.style - taste) * pull / FULL) }
     if thing.maker is .Some(maker) && maker != who && thing.because is .Some(made) {
         w.souls[who.n].taste_because = .Some(made)
         w.tie(who, maker, fit / 40, 0, made)

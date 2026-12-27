@@ -50,7 +50,7 @@ priv fn World.means(mut w: World, who: Who, command: Command) -> Option<Act> {
 
 pub fn World.can(w: World, who: Who, command: Command) -> bool { command == .Eat || w.way_to(who, command).is_some() }
 
-priv fn World.way_to(w: World, who: Who, command: Command) -> Option<Act> {
+pub fn World.way_to(w: World, who: Who, command: Command) -> Option<Act> {
     match command {
         .Rest => .Some(.Sleep),
         .Eat => .None,
@@ -66,6 +66,11 @@ priv fn World.way_to(w: World, who: Who, command: Command) -> Option<Act> {
         .Steal(spot) => w.loot(who, spot),
         .Mend(spot) => w.repair(who, spot),
         .Play(spot) => w.concert(who, spot),
+        .Use { spot, opp } => if w.can_use(who, spot, opp) { .Some(.Use { spot, opp, with: w.partner_at(who, spot, opp) }) } else { .None },
+        .Entrust(other) => if w.can_entrust(who, other) { .Some(.Entrust { who: other }) } else { .None },
+        .Clean(spot) => if w.can_clean(who, spot) { .Some(.Clean { spot }) } else { .None },
+        .Post(spot) => if w.can_post(who, spot) { .Some(.Post { spot }) } else { .None },
+        .Make(_) | .Tend(_) | .Harvest(_) | .Gift(_) | .Lend(_) | .Return(_) => w.way_to_make(who, command),
         .Invite(other) => if w.is_person(other) && other != who && w.years(other) >= TODDLER {
             let (spot, at) = w.pick_meeting(who, other)
             .Some(.Invite { who: other, spot, at })
@@ -76,7 +81,7 @@ priv fn World.way_to(w: World, who: Who, command: Command) -> Option<Act> {
     }
 }
 
-priv fn World.shift(w: World, who: Who) -> Option<Act> {
+fn World.shift(w: World, who: Who) -> Option<Act> {
     for i in 0..w.promises.len() {
         let vow = w.promises[i]
         if vow.live && vow.from == who && vow.duty is .Work { from, to, .. } && w.hour() >= from && w.hour() < to { return .Some(.Work { vow: Vow { n: i } }) }
@@ -104,7 +109,7 @@ priv fn World.grievance(w: World, who: Who, other: Who) -> Option<Act> {
 }
 
 pub fn World.lesson_for(w: World, who: Who, pupil: Who) -> Option<str> {
-    if w.lesson(who, pupil) is .Some(.Teach { craft, .. }) { .Some(w.recipes[w.souls[who.n].crafts[craft].recipe].name.clone()) } else { .None }
+    if w.lesson(who, pupil) is .Some(.Teach { craft, .. }) { .Some(w.craft_name(w.souls[who.n].crafts[craft])) } else { .None }
 }
 
 pub fn World.charge_against(w: World, who: Who, other: Who) -> Option<Fact> { if w.grievance(who, other) is .Some(.Answer { fact, .. }) { .Some(fact) } else { .None } }
@@ -119,9 +124,10 @@ priv fn World.loot(w: World, who: Who, spot: Spot) -> Option<Act> {
 
 priv fn World.repair(w: World, who: Who, spot: Spot) -> Option<Act> {
     for c in 0..w.souls[who.n].crafts.len() {
-        if w.recipes[w.souls[who.n].crafts[c].recipe].outcome is .Mends { which, .. } && w.sites[spot.n].traits[which.slot()] > 0 { return .Some(.Mend { spot, craft: c }) }
+        let craft = w.souls[who.n].crafts[c]
+        if w.recipes[craft.recipe].tool.is_empty() && w.recipes[craft.recipe].outcome is .Mends { which, .. } && w.sites[spot.n].traits[which.slot()] > 0 { return .Some(.Mend { spot, craft: c }) }
     }
-    .None
+    if w.mend_job(who, .Some(spot)) is .Some(job) { .Some(job.0) } else { .None }
 }
 
 priv fn World.concert(w: World, who: Who, spot: Spot) -> Option<Act> {
@@ -141,12 +147,17 @@ priv fn World.touches(w: World, act: Act) -> Option<(Verb, Who)> {
         .Court(who) => .Some((.Courted, who)),
         .Talk(who) => .Some((.Told, who)),
         .Mend { spot, .. } => .Some((.Mended, w.sites[spot.n].owner)),
+        .MendThing { item, .. } => if w.is_there(item) { .Some((.Mended, w.things[item.n].owner)) } else { .None },
+        .GiveThing { to, lend, .. } => .Some((if lend { .Lent } else { .Gave }, to)),
+        .Return { vow } => .Some((.Returned, w.promises[vow.n].to)),
         .Work(vow) => .Some((.Worked, w.promises[vow.n].to)),
+        .Entrust(who) => .Some((.Entrusted, who)),
+        .Clean(spot) => .Some((.Cleaned, w.sites[spot.n].owner)),
         .Invite { who, .. } => .Some((.Invited, who)),
         .Help(who) => .Some((.Helped, who)),
         .AskLesson { who, .. } => .Some((.Taught, who)),
         .MakePeace(who) => .Some((.Reconciled, who)),
-        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Walk { .. } | .Extort { .. } | .Play { .. } | .Keep(_) => .None,
+        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Walk { .. } | .Extort { .. } | .Play { .. } | .Use { .. } | .Post(_) | .Make { .. } | .Tend { .. } | .Harvest { .. } | .Keep(_) => .None,
     }
 }
 

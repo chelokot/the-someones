@@ -1,6 +1,6 @@
 # The Someones
 
-![Evening in the yard: Tomo goes home to bed, pays Boris for silence and owes Ada 40 coins](docs/yard.jpg)
+![The yard in Aldermouth, a city by a river](docs/yard.jpg)
 
 A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
@@ -16,7 +16,7 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 ./look.sh out=look.png        # a picture of the yard and what each part of it costs the card
 ```
 
-- **Camera:** drag with the left button to move, with the right button to turn, scroll to come closer. WASD, Q and E do the same.
+- **Camera:** drag with the left button to move, with the right button to turn, scroll to come closer or to rise until the whole city is below you. WASD, Q and E do the same.
 - **People:** click anybody to see what they do, what they need and who matters to them: whom they owe, who knows their secret, whom they love. The first order you give makes their family yours, the others live their own lives.
 - **Order:** click a place or a neighbour to see what your person can do there. The right button walks there at once. With Shift the order waits its turn.
 - **Be someone:** `step in` puts you behind somebody's eyes. Mouse, WASD to run, a click on a person or a place, and Q to step out.
@@ -33,11 +33,12 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 ## How it is built
 
 - `town` is the core: the words, deeds, reasons, families, orders, choices, houses and paths. It knows none of the parts.
-- `parts/*` are the parts of the yard: the ramen bar, the cold, the rain, the pipes, the busker, the homes, the pharmacy, the past of the people. Each is a package that sees only `town`; the compiler does not let it import a neighbour.
+- `parts/*` are the parts of the yard: the ramen bar, the cold, the rain, the pipes, the busker, the homes, the pharmacy, the past of the people, chess under the tree, the notice board, housekeeping, home cooking, the garden, clothes and the workshop. Each is a package that sees only `town`; the compiler does not let it import a neighbour.
 - `yard` puts the parts together and checks them, `measure` measures them.
 - `lobby` is the players: who leads which family, who is inside whom, and how they agree on the pace of time.
 - `wire` is the language between players and the server, `server` is the server.
-- `carving`, `houses` and `nature` are the looks of the world: furniture, houses, plants and sky.
+- `city` is the plan of [Aldermouth](city/README.md), the city around the yard: 9 thousand houses, streets, trams, a river and a port, planned by rules of real cities and read from one file.
+- `carving`, `houses` and `nature` are the looks of the world: furniture, houses, streets, plants and sky.
 - `people` is how somebody walks, sits, talks and rests. `bodies` is the body that moves and what it wears, `faces` is the head: its sliders, skin, hair and beard.
 - `seeing` runs small neural networks on the processor, `likeness` turns a photo into sliders with them: it finds the face, then bends, colours and combs the head until its picture matches.
 - `office/*` is what came from [T3 Office](https://github.com/Chipi-Chapa-Corp/t3-office), rewritten in Blood: models, layouts and first interactions. The game does not use them yet. They wait to be tied to the twenty words with care.
@@ -135,6 +136,7 @@ The measure counts quarrels, favours, dismissals, weddings and other turns. It d
 
 ## Not there yet
 
+- The city is there to be seen: people do not leave the yard yet, and nobody walks or drives in the streets.
 - Building houses and moving furniture.
 - Phones: the controls expect a mouse and a keyboard.
 - After the third day much less happens, and the numbers were tuned on one yard.

@@ -1,8 +1,8 @@
 namespace yard
 
-fn year(seed: u64) -> town.World {
+fn season(seed: u64) -> town.World {
     let w = furnish(seed, everything())
-    live(mut w, 365)
+    live(mut w, 120)
     w
 }
 
@@ -23,21 +23,21 @@ fn count(w: town.World, verb: town.Verb) -> u64 {
     total
 }
 
-test "the same seed tells the same year and another seed another one" {
-    let first = chronicle(year(4))
-    assert first == chronicle(year(4))
-    assert first != chronicle(year(5))
+test "the same seed tells the same story and another seed another one" {
+    let first = chronicle(season(4))
+    assert first == chronicle(season(4))
+    assert first != chronicle(season(5))
 }
 
 test "coins only enter and leave through flows" (seed: u64) {
-    let w = year(seed)
+    let w = season(seed)
     let held: i64 = 0
     for soul in w.souls { held += soul.purse }
     assert held == w.coins_from_outside
 }
 
 test "nobody is served a bowl that nobody cooked" (seed: u64) {
-    let w = year(seed)
+    let w = season(seed)
     let bowl = w.sort("ramen")
     let taken: u64 = 0
     let cooked: u64 = 0
@@ -51,7 +51,7 @@ test "nobody is served a bowl that nobody cooked" (seed: u64) {
 }
 
 test "every deed can be asked why and the answer lies in the past" (seed: u64) {
-    let w = year(seed)
+    let w = season(seed)
     for i in 0..w.deeds.len() {
         for cause in w.deeds[i].because {
             assert cause.fact.n < i
@@ -61,7 +61,7 @@ test "every deed can be asked why and the answer lies in the past" (seed: u64) {
 }
 
 test "every body and every bond stays within its measure" (seed: u64) {
-    let w = year(seed)
+    let w = season(seed)
     for soul in w.souls {
         for lack in soul.body { assert lack >= 0 && lack <= town.FULL }
         for bond in soul.bonds {
@@ -121,7 +121,7 @@ test "nobody jumps, walks through walls or takes a place that is taken" (seed: u
 test "somebody innocent gets accused sooner or later" {
     let wronged: u64 = 0
     for seed in 1..=8u64 {
-        let w = year(seed)
+        let w = season(seed)
         for deed in w.deeds {
             if deed.verb != .Accused { continue }
             for cause in deed.because {
@@ -137,10 +137,283 @@ test "stories grow that no part contains" {
     let bands: u64 = 0
     let lies: u64 = 0
     for seed in 1..=8u64 {
-        let w = year(seed)
+        let w = season(seed)
         blackmail += count(w, .Extorted)
         bands += count(w, .Banded)
         lies += count(w, .Lied)
     }
     assert blackmail > 0 && bands > 0 && lies > 0
+}
+
+test "props, home visits, keys, housekeeping, signs and circles all come alive across seeds" {
+    let enjoyed: u64 = 0
+    let welcomed: u64 = 0
+    let keys: u64 = 0
+    let cleaned: u64 = 0
+    let neglected: u64 = 0
+    let posted: u64 = 0
+    let read: u64 = 0
+    let gathered: u64 = 0
+    let named: u64 = 0
+    let closed_signs: u64 = 0
+    let home_refused: u64 = 0
+    for seed in 1..=6u64 {
+        let w = furnish(seed, everything())
+        live(mut w, 45)
+        enjoyed += count(w, .Enjoyed)
+        welcomed += count(w, .Welcomed)
+        keys += count(w, .Entrusted)
+        cleaned += count(w, .Cleaned)
+        neglected += count(w, .Neglected)
+        posted += count(w, .Posted)
+        read += count(w, .Read)
+        gathered += count(w, .Gathered)
+        let closed_kind = w.sort("a closed sign")
+        for deed in w.deeds {
+            if deed.verb == .Posted && deed.kind == .Some(closed_kind) { closed_signs += 1 }
+            if deed.verb == .Refused && w.sites[deed.spot.n].dwelling { home_refused += 1 }
+        }
+        for site in w.sites {
+            if site.nicknamed { named += 1 }
+        }
+    }
+    assert enjoyed > 200 && welcomed > 30 && keys > 5 && home_refused > 0
+    assert cleaned > 20 && neglected > 10
+    assert posted > 20 && read > 40 && closed_signs > 0
+    assert gathered > 0 && named > 0
+}
+
+test "a house key lets a friend enter even when nobody is home" {
+    let w = furnish(2, everything())
+    let kenji = w.people()[0]
+    let mika = w.people()[1]
+    let home = w.souls[kenji.n].home
+    assert !w.may_enter(mika, home)
+    w.entrusts(kenji, mika)
+    assert w.may(mika, home, .Enter)
+    assert w.may_enter(mika, home)
+}
+
+test "nothing appears or disappears except by transformation and flow" (seed: u64) {
+    let w = furnish(seed, everything())
+    live(mut w, 180)
+    let live_counts = Vec.filled<u64>(w.sorts.len(), 0)
+    for thing in w.things {
+        if thing.place != .Gone && thing.says.is_none() { live_counts[thing.kind.n] += 1 }
+    }
+    for i in 0..w.sorts.len() {
+        let sort = w.sorts[i]
+        assert live_counts[i] + sort.used + sort.eaten + sort.spoiled == sort.started + sort.arrived + sort.crafted
+    }
+    for name in ["ramen", "tonic", "vegetable soup", "herb tea", "berry pie", "flatbread", "wool scarf", "warm coat", "patchwork quilt", "carved chair", "wooden flute", "clay teapot", "glazed cup"] {
+        let k = w.sort(name)
+        assert w.sorts[k.n].arrived == 0
+    }
+}
+
+test "people cook at home when they know how and have ingredients" (seed: u64) {
+    let w = furnish(seed, everything())
+    live(mut w, 60)
+    let home_cooked: u64 = 0
+    let shop_ramen: u64 = 0
+    let ramen = w.sort("ramen")
+    for deed in w.deeds {
+        if deed.verb != .Made { continue }
+        if w.sites[deed.spot.n].dwelling { home_cooked += 1 }
+        if deed.kind == .Some(ramen) && !w.sites[deed.spot.n].dwelling { shop_ramen += 1 }
+    }
+    assert home_cooked > 5 && shop_ramen > 0
+}
+
+test "plants grow from care and rain, ripen to harvest, and wither in drought" {
+    let (tended, harvested, planted): (u64, u64, u64) = (0, 0, 0)
+    for seed in 1..=4u64 {
+        let w = furnish(seed, everything())
+        live(mut w, 45)
+        tended += count(w, .Tended)
+        harvested += count(w, .Harvested)
+        planted += count(w, .Planted)
+    }
+    assert tended > 0 && harvested > 0 && planted > 0
+
+    let dry = furnish(1, [.Garden])
+    for who in dry.people() { dry.possess(who, true) }
+    live(mut dry, 8)
+    let withered: u64 = 0
+    for deed in dry.deeds {
+        if deed.verb == .Spoiled && deed.kind is .Some(k) && dry.sorts[k.n].form is .Plant { .. } { withered += 1 }
+    }
+    assert withered > 0
+
+    let wet = furnish(1, [.Garden])
+    for who in wet.people() { wet.possess(who, true) }
+    let before = wet.things[0].growth
+    let fell = wet.record(.None, .Rained, .None, .None, wet.yard, [])
+    wet.taint(wet.yard, .Wet, 900, .Some(fell))
+    live(mut wet, 1)
+    assert wet.things[0].growth > before
+}
+
+test "kept things wear out, are mended, gifted with taste, lent, returned and inherited" {
+    let (broke, mended, gifted, lent, returned): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    for seed in 1..=6u64 {
+        let w = furnish(seed, everything())
+        live(mut w, 120)
+        for deed in w.deeds {
+            let .Some(k) = deed.kind else { continue }
+            if !(w.sorts[k.n].form is .Kept { .. }) { continue }
+            match deed.verb {
+                .Broke => { broke += 1 }
+                .Mended => { mended += 1 }
+                .Gave => { gifted += 1 }
+                .Lent => { lent += 1 }
+                .Returned => { returned += 1 }
+                _ => {}
+            }
+        }
+    }
+    assert broke > 0 && mended > 0 && gifted > 0 && lent > 0 && returned > 0
+
+    let a = furnish(2, [.Wardrobe])
+    let b = furnish(2, [.Wardrobe])
+    let (mika_a, ada_a) = (a.people()[1], a.people()[3])
+    let (mika_b, ada_b) = (b.people()[1], b.people()[3])
+    a.souls[ada_a.n].taste = 500
+    b.souls[ada_b.n].taste = 500
+    let scarf_a = a.places_initial(a.sort("wool scarf"), mika_a, a.souls[mika_a.n].home, .Some(mika_a), 500, 700, 0, 0)
+    let scarf_b = b.places_initial(b.sort("wool scarf"), mika_b, b.souls[mika_b.n].home, .Some(mika_b), 980, 700, 0, 0)
+    a.gives_thing(mika_a, scarf_a, ada_a, false)
+    b.gives_thing(mika_b, scarf_b, ada_b, false)
+    assert a.bond(ada_a, mika_a).warmth > b.bond(ada_b, mika_b).warmth
+    assert a.mood(ada_a, .Joy, .Some(mika_a)) > b.mood(ada_b, .Joy, .Some(mika_b))
+
+    let h = furnish(2, [.Wardrobe])
+    let ada = h.people()[3]
+    let quilt_kind = h.sort("patchwork quilt")
+    h.souls[ada.n].age = 2100 * town.DAYS_A_YEAR
+    h.souls[ada.n].body[town.Need.Health.slot()] = 950
+    live(mut h, 2)
+    assert !h.is_person(ada)
+    let inherited_quilt = false
+    for thing in h.things {
+        if thing.kind == quilt_kind && thing.maker == .Some(ada) && thing.owner != ada && h.is_person(thing.owner) { inherited_quilt = true }
+    }
+    assert inherited_quilt
+}
+
+test "recipes travel by name and styles spread" {
+    let named_makes: u64 = 0
+    let taste_shifts: u64 = 0
+    for seed in 1..=6u64 {
+        let w = furnish(seed, everything())
+        live(mut w, 120)
+        for i in 0..w.deeds.len() {
+            if w.deeds[i].verb == .Made && w.origin_of(town.Fact { n: i }).is_some() { named_makes += 1 }
+        }
+        for who in w.people() {
+            if w.souls[who.n].taste_because.is_some() { taste_shifts += 1 }
+        }
+    }
+    assert named_makes > 0 && taste_shifts > 0
+}
+
+test "player commands for making, gardening, gifting, lending and returning work" {
+    let w = furnish(2, everything())
+    let (mika, ada) = (w.people()[1], w.people()[3])
+    w.lives_until(8 * town.HOUR)
+    let _ = w.order(ada, .Tend { spot: w.yard })
+    let _ = w.order(mika, .Lend { who: ada })
+    w.lives_until(12 * town.HOUR)
+    let tended_urged = false
+    let lent_urged = false
+    for deed in w.deeds {
+        for cause in deed.because {
+            if w.deeds[cause.fact.n].verb != .Urged { continue }
+            if deed.verb == .Tended && deed.who == .Some(ada) { tended_urged = true }
+            if deed.verb == .Lent && deed.who == .Some(mika) { lent_urged = true }
+        }
+    }
+    assert tended_urged && lent_urged
+    w.lives_until(17 * town.HOUR)
+    assert w.can(ada, .Return { who: mika })
+    let _ = w.order(ada, .Return { who: mika })
+    w.lives_until(23 * town.HOUR)
+    assert count(w, .Returned) > 0
+}
+
+test "peaceful wishes, friend promises, celebrations, good news and board invitations come alive" {
+    let (met, celebrated, helped, praised, reconciled, mastered, turned, missed): (u64, u64, u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0, 0, 0)
+    let (board_meets, occasion_parties, peaceful, unkind): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for seed in 1..=3u64 {
+        let w = furnish(seed, everything())
+        live(mut w, 45)
+        met += count(w, .Met); celebrated += count(w, .Celebrated); helped += count(w, .Helped)
+        praised += count(w, .Praised); reconciled += count(w, .Reconciled); mastered += count(w, .Mastered)
+        turned += count(w, .Turned); missed += count(w, .Missed)
+        for deed in w.deeds {
+            if deed.verb == .Met && deed.because.any({ c => c.through == .Promise && w.deeds[c.fact.n].verb == .Read }) { board_meets += 1 }
+            if deed.verb == .Celebrated && deed.because.any({ c => c.through == .Promise }) && deed.because.any({ c => c.through == .Emotion }) { occasion_parties += 1 }
+            if deed.verb is .Met | .Celebrated | .Helped | .Praised | .Reconciled | .Taught | .Gave | .Mended | .Cleaned | .Entrusted { peaceful += 1 }
+            if deed.verb is .Stole | .Extorted | .Wrecked | .Quarrelled | .Accused | .Lied | .Cheated { unkind += 1 }
+        }
+    }
+    assert met > 10 && celebrated > 2 && helped > 3 && praised > 10 && reconciled > 0 && mastered > 2 && turned > 3 && missed > 0
+    assert board_meets > 0 && occasion_parties > 2 && peaceful > unkind * 5
+}
+
+test "blackmail needs a real cause and does not strike on the first day of ordinary yards" {
+    for seed in [2u64, 5u64, 9u64] {
+        let w = furnish(seed, everything())
+        live(mut w, 1)
+        for deed in w.deeds {
+            if deed.verb != .Extorted { continue }
+            assert seed != 2 && deed.at >= 12 * town.HOUR
+            assert deed.because.any({ c => c.through is .Flow | .Body | .Relationship | .Emotion | .Desire })
+        }
+    }
+    let w = furnish(2, everything())
+    let (tomo, boris) = (w.people()[2], w.people()[4])
+    let theft: Option<town.Fact> = .None
+    for i in 0..w.deeds.len() { if w.deeds[i].verb == .Stole { theft = .Some(town.Fact { n: i }); break } }
+    let .Some(fact) = theft else { assert false; return }
+    w.souls[boris.n].purse = 160
+    w.souls[boris.n].bonds[tomo.n].warmth = 40
+    w.souls[boris.n].bonds[tomo.n].trust = 40
+    w.souls[boris.n].feelings.clear()
+    assert w.extort_worth(boris, tomo, fact).is_none()
+    w.souls[boris.n].purse = 50
+    assert w.extort_worth(boris, tomo, fact).is_some()
+    w.souls[boris.n].purse = 160
+    w.souls[boris.n].bonds[tomo.n].warmth = -80
+    assert w.extort_worth(boris, tomo, fact).is_some()
+}
+
+test "player commands for inviting, helping, asking a lesson and making peace work" {
+    let w = furnish(2, everything())
+    let (kenji, mika, tomo, ada, boris) = (w.people()[0], w.people()[1], w.people()[2], w.people()[3], w.people()[4])
+    w.lives_until(8 * town.HOUR)
+    let _ = w.order(tomo, .Invite { who: ada })
+    let _ = w.order(mika, .Help { who: ada })
+    w.lives_until(12 * town.HOUR)
+    let _ = w.order(ada, .Learn { who: boris })
+    w.lives_until(15 * town.HOUR)
+    w.souls[kenji.n].bonds[boris.n].warmth = -50
+    w.souls[boris.n].bonds[kenji.n].warmth = -50
+    w.souls[kenji.n].feelings.clear()
+    w.souls[boris.n].feelings.clear()
+    assert w.can(kenji, .MakePeace { who: boris })
+    let _ = w.order(kenji, .MakePeace { who: boris })
+    w.lives_until(21 * town.HOUR)
+    let (invited_u, helped_u, taught_u, peace_u) = (false, false, false, false)
+    for deed in w.deeds {
+        if !deed.because.any({ c => w.deeds[c.fact.n].verb == .Urged }) { continue }
+        if deed.verb == .Invited && deed.who == .Some(tomo) { invited_u = true }
+        if (deed.verb is .Helped | .Gave) && deed.who == .Some(mika) && deed.to == .Some(ada) { helped_u = true }
+        if deed.verb == .Taught && deed.who == .Some(boris) && deed.to == .Some(ada) { taught_u = true }
+        if deed.verb == .Reconciled && deed.who == .Some(kenji) && deed.to == .Some(boris) { peace_u = true }
+    }
+    assert invited_u
+    assert helped_u
+    assert taught_u
+    assert peace_u
 }

@@ -10,6 +10,7 @@ The game itself is under the GPL 3. The files below were made from the work of o
 | `web/landmarks.net` | the landmark network of GNM, packed by `seeing/tools/pack.py` | Apache 2.0 |
 | `web/parts.net` | the selfie segmentation network of [MediaPipe](https://ai.google.dev/edge/mediapipe) by Google, packed the same way | Apache 2.0 |
 | `web/beard.net` | trained by us on pictures the game painted | GPL 3 |
+| `web/city.bin` | drawn by our own rules in `city/tools`, no map of a real place is in it | GPL 3 |
 | `web/bodies.bin` | bodies, clothes and shoes of MakeHuman and its community, by the makers named in [bodies/LICENCES.md](../../bodies/LICENCES.md) | CC0 |
 | `web/bodies.bin` | the neck of the head of GNM, fitted to those bodies | Apache 2.0 |
 

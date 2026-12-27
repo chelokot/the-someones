@@ -1,6 +1,10 @@
 namespace houses
 
+pub const LAMP_CELLS: u64 = 128
+const LAMP_CELL: f64 = 2.5
+
 const GLSL_TOOLS: str = "struct HouseSpot { vec3 tone; int code; vec3 at; vec4 bed; vec2 reach; vec3 normal; vec3 eye; vec3 sky; float night; float hour; };
+uniform highp sampler2D uStreetLamps;
 float houseWhim(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float houseCloud(vec2 p) {
   vec2 cell = floor(p);
@@ -35,23 +39,19 @@ vec3 houseRay(HouseSpot s) {
 }
 float housePx(vec2 at) { return max(length(fwidth(at)) * 0.7, 0.0008); }
 float houseLamps(vec3 spot, vec3 normal) {
-  vec2 p = abs(spot.xz);
-  vec2 face = normal.xz * sign(spot.xz);
-  vec2 off = p.yx - HOUSE_LANES;
-  bool isAlongX = abs(off.x) < abs(off.y);
-  if (!isAlongX) { p = p.yx; face = face.yx; off = off.yx; }
-  if (abs(off.x) > 14.0) return 0.0;
-  float pace = isAlongX ? HOUSE_LAMPS.y : HOUSE_LAMPS.z;
-  vec2 way = vec2((floor(p.x / pace) + 0.5) * pace - p.x, HOUSE_LAMP_HIGH - spot.y);
+  vec2 cell = spot.xz / HOUSE_LAMP_CELL + HOUSE_LAMP_CELLS * 0.5;
+  if (min(cell.x, cell.y) < 0.0 || max(cell.x, cell.y) >= HOUSE_LAMP_CELLS) return 0.0;
+  vec4 lamps = texelFetch(uStreetLamps, ivec2(cell), 0);
   float light = 0.0;
   for (int i = 0; i < 2; i++) {
-    vec3 gap = vec3(way, (i == 0 ? HOUSE_LAMPS.x : -HOUSE_LAMPS.x) - off.x);
+    vec2 at = i == 0 ? lamps.xy : lamps.zw;
+    vec3 gap = vec3(at.x, HOUSE_LAMP_HIGH, at.y) - spot;
     float far = dot(gap, gap);
-    light += (0.3 + 0.7 * max(0.0, dot(vec3(face.x, normal.y, face.y), gap) * inversesqrt(far))) * (1.0 - smoothstep(12.0, 81.0, far)) / (1.2 + far * 0.5);
+    light += (0.3 + 0.7 * max(0.0, dot(normal, gap) * inversesqrt(far))) * (1.0 - smoothstep(16.0, 140.0, far)) / (1.2 + far * 0.5);
   }
   return light;
 }
-vec3 houseStreetlight(vec3 spot, vec3 normal, vec3 tone, float night) { return night > 0.0 ? tone * vec3(1.0, 0.66, 0.36) * houseLamps(spot, normal) * night * 2.6 : vec3(0.0); }
+vec3 houseStreetlight(vec3 spot, vec3 normal, vec3 tone, float night) { return night > 0.0 ? tone * vec3(1.0, 0.66, 0.36) * houseLamps(spot, normal) * night * 5.0 : vec3(0.0); }
 "
 
 const GLSL_GLASS: str = "vec4 houseGlassAt(vec3 tone, vec3 spot, vec2 bed, vec3 normal, vec3 eye, vec3 sun, vec3 sunTone, vec3 sky, float night, float lamp) {
@@ -70,7 +70,7 @@ const GLSL_GLASS: str = "vec4 houseGlassAt(vec3 tone, vec3 spot, vec2 bed, vec3 
 }
 "
 
-const GLSL_ANY: str = "bool isHouse(int code) { return code >= 37 && code <= 73 || code == 240; }
+const GLSL_ANY: str = "bool isHouse(int code) { return code >= 37 && code <= 76 || code == 240; }
 Surface houseHome(HouseSpot s) {
   if (s.code >= 63 && s.code <= 70) return houseInner(s);
   if (s.code == 48 && s.normal.y > 0.5) return houseFloor(s);
@@ -85,10 +85,27 @@ Surface houseAt(HouseSpot s) {
 "
 
 pub fn surface_glsl() -> str {
-    "const vec2 HOUSE_LANES = vec2($LANE_Z, $LANE_X);
-const vec3 HOUSE_LAMPS = vec3($LAMP_LINE, $LAMP_STEP_X, $LAMP_STEP_Z);
+    "const float HOUSE_LAMP_CELLS = $LAMP_CELLS.0;
+const float HOUSE_LAMP_CELL = $LAMP_CELL;
 const float HOUSE_LAMP_HIGH = $LAMP_HIGH;
 $GLSL_TOOLS$GLSL_WINDOWS$GLSL_FABRIC$GLSL_ANY"
 }
 
 pub fn glass_glsl() -> str { GLSL_GLASS }
+
+/// For every spot of the streets the two lamps that stand nearest to it.
+pub fn Street.lamp_table(street: Street) -> Vec<f32> {
+    let table: Vec<f32> = []
+    for row in 0..LAMP_CELLS {
+        for column in 0..LAMP_CELLS {
+            let (x, z) = ((column.to_f64() + 0.5) * LAMP_CELL - LAMP_CELLS.to_f64() * LAMP_CELL / 2.0, (row.to_f64() + 0.5) * LAMP_CELL - LAMP_CELLS.to_f64() * LAMP_CELL / 2.0)
+            let best = [(9999.0f64, 9999.0f64, 9999.0f64), (9999.0, 9999.0, 9999.0)]
+            for lamp in street.lamps {
+                let far = (lamp.0 - x).hypot(lamp.1 - z)
+                if far < best[0].0 { best = [(far, lamp.0, lamp.1), best[0]] } else if far < best[1].0 { best[1] = (far, lamp.0, lamp.1) }
+            }
+            for (_, at, along) in best { table.append_copy([at.to_f32(), along.to_f32()]) }
+        }
+    }
+    table
+}

@@ -1,0 +1,84 @@
+namespace town
+
+@derive(Copy)
+pub struct Circle { pub group: Who, pub spot: Spot, pub kind: Kind, pub hour: u64, pub formed: Fact, pub live: bool }
+
+priv fn World.my_circle(w: World, who: Who, spot: Spot, kind: Kind) -> Option<Circle> {
+    if !w.has(.Group) { return .None }
+    for c in w.places.circles { if c.live && c.spot == spot && c.kind == kind && w.souls[c.group.n].members.contains(who) { return .Some(c) } }
+    .None
+}
+
+pub fn World.circle_fact(w: World, who: Who, spot: Spot, kind: Kind) -> Option<Fact> { match w.my_circle(who, spot, kind) { .Some(c) => .Some(c.formed), .None => .None } }
+pub fn World.circle_pull(w: World, who: Who, spot: Spot, kind: Kind) -> bool { match w.my_circle(who, spot, kind) { .Some(c) => { let d = (w.hour().to_i64() - c.hour.to_i64()).abs(); d <= 2 || d >= 22 }, .None => false } }
+
+priv fn World.name_site_for(mut w: World, spot: Spot, byword: str) {
+    if w.sites[spot.n].nicknamed || byword.is_empty() { return }
+    w.sites[spot.n].nicknamed = true
+    if w.sites[spot.n].dwelling && w.is_person(w.sites[spot.n].owner) { w.sites[spot.n].name = "${w.souls[w.sites[spot.n].owner.n].name}'s $byword" }
+    else if spot == w.yard { w.sites[spot.n].name = "the $byword courtyard" }
+}
+
+pub fn World.pass_circles(mut w: World) {
+    if !w.has(.Group) || !w.has(.Place) { return }
+    let (recent, scan): (Vec<u64>, u64) = ([], w.deeds.len())
+    while scan > 0 && w.deeds[scan - 1].at + DAY * 14 >= w.now {
+        scan -= 1
+        if w.deeds[scan].verb == .Enjoyed { recent.push(scan) }
+    }
+    if recent.is_empty() { return }
+    for opp in 0..w.places.opportunities.len() {
+        if w.places.opportunities[opp].shows_signs || w.places.opportunities[opp].company == 0 && w.places.opportunities[opp].skill.is_none() { continue }
+        let (kind, byword, has_skill) = (w.places.opportunities[opp].kind, w.places.opportunities[opp].byword.clone(), w.places.opportunities[opp].skill.is_some())
+        for si in 0..w.places.opp_sites[opp].len() {
+            let spot = w.places.opp_sites[opp][si]
+            let (counts, total): (Vec<(Who, u64, Fact, u64)>, u64) = ([], 0)
+            for idx in recent {
+                let d = w.deeds[idx]
+                if d.spot != spot || d.kind != .Some(kind) { continue }
+                total += 1
+                let h = d.at % DAY / HOUR
+                for opt in [d.who, d.to] {
+                    let .Some(who) = opt else { continue }
+                    if !w.is_person(who) { continue }
+                    let found = false
+                    for e in mut counts { if e.0 == who { e.1 += 1; e.3 += h; found = true } }
+                    if !found { counts.push((who, 1, Fact { n: idx }, h)) }
+                }
+            }
+            if w.sites[spot.n].dwelling && !w.sites[spot.n].nicknamed && total >= 6 { w.name_site_for(spot, byword) }
+            let regulars = [e.0 for e in counts if e.1 >= 5]
+            let existing: Option<u64> = .None
+            for i in 0..w.places.circles.len() { if w.places.circles[i].live && w.places.circles[i].spot == spot && w.places.circles[i].kind == kind { existing = .Some(i) } }
+            if existing is .Some(ci) {
+                let group = w.places.circles[ci].group
+                let current = [m for m in w.souls[group.n].members if w.is_person(m)]
+                let active = [m for m in current if counts.any({ e => e.0 == m }) && current.any({ o => o != m && w.bond(m, o).warmth > -100 })]
+                for reg in regulars { if !active.contains(reg) && active.any({ m => w.bond(m, reg).warmth > 60 && w.bond(reg, m).warmth > 60 }) { active.push(reg) } }
+                if active.len() < 2 {
+                    let formed = w.places.circles[ci].formed
+                    w.places.circles[ci].live = false; w.souls[group.n].alive = false
+                    w.norms.retain { norm => norm.scope != (Scope.Within { group }) }
+                    let _ = w.record(.Some(group), .Parted, .None, .Some(kind), spot, [Because { fact: formed, through: .Group }])
+                } else { w.souls[group.n].members = move active }
+                continue
+            }
+            if regulars.len() < 2 || w.places.circles.count({ c => c.live }) >= 6 { continue }
+            let members = [who for who in regulars if regulars.any({ o => o != who && w.bond(who, o).warmth > 40 && w.bond(o, who).warmth > 40 })]
+            if members.len() < 2 { continue }
+            let (causes, hours, visits): (Vec<Because>, u64, u64) = ([], 0, 0)
+            for m in members {
+                for e in counts { if e.0 == m { causes.push(Because { fact: e.2, through: .Place }); if has_skill { causes.push(Because { fact: e.2, through: .Skill }) }; hours += e.3; visits += e.1 } }
+            }
+            let names: Vec<str> = [w.souls[m.n].name.clone() for m in members]
+            let group = w.settle_as("${std.text.join(names[0..names.len() - 1].to_vec(), ", ")} and ${names[names.len() - 1]}", spot, w.souls[members[0].n].nature)
+            w.souls[group.n].members = members.clone()
+            w.name_site_for(spot, byword)
+            let gathered = w.record(.Some(group), .Gathered, .None, .Some(kind), spot, move causes)
+            w.places.circles.push(Circle { group, spot, kind, hour: if visits > 0 { hours / visits } else { 18 }, formed: gathered, live: true })
+            if w.has(.Norm) { w.norms.push(Norm { scope: .Within { group }, verb: .Quarrelled, toward: .None, severity: 320, because: .Some(gathered) }) }
+            for a in members { w.feel(a, .Joy, 90, .None, gathered); for b in members { if a != b { w.tie(a, b, 14, 10, gathered) } } }
+            w.seen(gathered)
+        }
+    }
+}
