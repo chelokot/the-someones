@@ -61,20 +61,22 @@ fn Sky.at(moment: u64, rain: f64 = 0.0) -> Sky {
     let above = linear(from.sky).toward(linear(to.sky), share).times(mix(from.ambient, to.ambient, share))
     let sky_tone = above.plus(sun_tone.toward(point(1.0, 1.0, 1.0).times(sun_tone.size() * 0.55), 0.5).times(THROWN_BACK))
     let night = 1.0 - std.f64.smoothstep(5.0, 6.6, hour) * (1.0 - std.f64.smoothstep(18.3, 19.6, hour))
-    let air = nature.Sky.at(1.0 - night, rain)
+    let daylight = std.f64.smoothstep(4.4, 7.15, hour) * (1.0 - std.f64.smoothstep(18.0, 20.85, hour))
+    let air = nature.Sky.at(daylight, rain)
     let storm = rain * (1.0 - night * 0.85)
     let fog = linear(from.fog).toward(linear(to.fog), share)
     let glow = linear(from.glow).toward(linear(to.glow), share)
     let horizon = linear(from.horizon).toward(linear(to.horizon), share).toward(fog, storm * 0.7).toward(glow, sunset * 0.39)
     let zenith = linear(from.zenith).toward(linear(to.zenith), share).toward(fog, storm * 0.65)
-    let cloud_sun = beam.toward(glow, sunset * 0.54).times((0.2 + 0.8 * twilight) * (1.0 - rain * 0.65))
+    let cloud_sun = beam.toward(glow, sunset * 0.54).times((0.12 + 0.88 * twilight) * (1.0 - rain * 0.65))
+    let clouds = above.toward(zenith, 0.42).toward(horizon, sunset * 0.24)
     Sky {
         sun: luminary(((moment - moment % SUN_WAITS) % town.DAY).to_f64() / town.HOUR.to_f64()), orb: luminary(hour), phase, rain,
         sun_tone, sky_tone, earth_tone: linear(from.ground).toward(linear(to.ground), share).times(mix(from.ambient, to.ambient, share)),
         room_tone: above.times(0.42).plus(sun_tone.times(0.1)), haze: fog.toward(horizon, 0.18), night,
         exposure: mix(from.exposure, to.exposure, share), dust: mix(from.dust, to.dust, share) + 0.002 * rain,
         disc: (risen + moon_up) * (1.0 - rain),
-        air: nature.Sky { zenith: zenith.triple(), horizon: horizon.triple(), glow: glow.triple(), sun: cloud_sun.triple(), ..air },
+        air: nature.Sky { zenith: zenith.triple(), horizon: horizon.triple(), glow: glow.triple(), sun: cloud_sun.triple(), clouds: clouds.triple(), ..air },
     }
 }
 
@@ -87,6 +89,12 @@ test "the light changes smoothly through the whole day" {
         assert sky.sun_tone.minus(before.sun_tone).size() < 0.3
         assert (sky.night - before.night).abs() < 0.05
         assert (sky.disc - before.disc).abs() < 0.09
+        assert (sky.air.mix.2 - before.air.mix.2).abs() < 0.06
+        assert (sky.air.clouds.2 - before.air.clouds.2).abs() < 0.04
+        if sky.disc > 0.0 {
+            let hour = (minute * town.MINUTE).to_f64() / town.HOUR.to_f64()
+            if hour >= SUNRISE && hour <= SUNSET { assert sky.air.mix.2 == 0.0 } else { assert sky.air.mix.0 == 0.0 }
+        }
         assert sky.orb.minus(before.orb).size() < 0.01 || sky.disc == 0.0 && before.disc == 0.0
         assert sky.sun.minus(before.sun).size() < 0.1 || sky.disc < 0.1 && sky.sun_tone.size() < 0.4
         before = sky
