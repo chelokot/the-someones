@@ -85,12 +85,13 @@ vec3 river(vec4 surface, vec2 at, float depth) {
   float pier = surface.g;
   vec2 current = p - vec2(0.64, 0.16) * uTime;
   vec2 wind = p + vec2(0.39, 0.15) * uTime;
-  vec2 swell = waves(current * vec2(0.014, 0.024), 0.21);
-  vec2 chop = waves(wind * vec2(0.067, 0.19) + swell * 0.07, 0.54);
-  vec2 ripple = waves(current.yx * vec2(0.64, 0.24) + chop * 0.12, 0.87);
-  vec2 fine = waves(wind * vec2(0.74, 1.96) + ripple * 0.12, 0.32);
-  vec2 slope = 0.1 * swell + 0.17 * chop * (1.0 - smoothstep(0.4, 1.5, pixel));
-  slope += 0.14 * ripple * (1.0 - smoothstep(0.08, 0.45, pixel)) + 0.105 * fine * (1.0 - smoothstep(0.025, 0.13, pixel));
+  vec2 bars = waves(mat2(0.0016, -0.0012, 0.0009, 0.0045) * p, dot(p, vec2(0.0021, 0.0013)));
+  vec2 swell = waves(mat2(0.011, -0.006, 0.004, 0.021) * current + bars * 0.19, 0.21 + current.y * 0.004);
+  vec3 resolved = 1.0 - smoothstep(vec3(0.14, 0.04, 0.012), vec3(0.66, 0.2, 0.065), vec3(pixel));
+  vec2 chop = waves(mat2(0.067, -0.024, 0.013, 0.19) * wind + swell * 0.14, 0.54 + wind.x * 0.031) * resolved.x;
+  vec2 ripple = waves(current.yx * vec2(0.64, 0.24) + chop * 0.12, 0.87 + current.y * 0.078) * resolved.y;
+  vec2 fine = waves(wind * vec2(0.74, 1.96) + ripple * 0.12, 0.32 - wind.x * 0.37) * resolved.z;
+  vec2 slope = 0.1 * swell * (1.0 - smoothstep(0.65, 3.2, pixel)) + 0.17 * chop + 0.14 * ripple + 0.105 * fine;
   slope *= vec2(0.68, 1.0) * (0.87 + swell.y + 0.4 * uRain);
   slope += vec2(0.01, 0.03) * sin(29.0 * shoal - uTime * 3.2 + 5.0 * chop.x) * (shoal + pier);
   if (uRain > 0.0 && pixel < 0.045) slope += rings(p * 1.8) * uRain * 0.14 * (1.0 - smoothstep(0.01, 0.045, pixel));
@@ -102,7 +103,9 @@ vec3 river(vec4 surface, vec2 at, float depth) {
   float facing = clamp(dot(eye, n), 0.0, 1.0);
   float silver = 0.065 + 0.85 * pow(1.0 - facing, 3.8);
   vec3 light = uSkyTone * 0.7 + uSunTone * max(uSun.y, 0.0) * surface.b * 0.18;
-  vec3 deep = vec3(0.026, 0.134, 0.123) * light * (0.98 + swell.x + 0.42 * chop.y);
+  float silt = smoothstep(-0.3, 0.32, bars.x + bars.y * 0.42 + shoal * 0.38 + swell.y * 0.22);
+  vec3 deep = mix(vec3(0.032, 0.13, 0.16), vec3(0.084, 0.254, 0.19), silt) * light;
+  deep *= 1.0 + 0.88 * swell.x + 0.42 * chop.y;
   float foam = 0.0;
   if (shoal > 0.0) {
     float shore = shoal + 0.075 * chop.x + 0.053 * ripple.y;
@@ -118,8 +121,10 @@ vec3 river(vec4 surface, vec2 at, float depth) {
     deep *= 1.0 - 0.56 * smoothstep(0.84, 1.0, shoal);
   }
   vec3 water = mix(deep, mirror * vec3(0.79, 0.89, 0.95), silver);
-  float gleam = max(dot(n, normalize(eye + uSun)), 0.0);
-  water += uSunTone * surface.b * (pow(gleam, 850.0) * 2.6 + pow(gleam, 72.0) * 0.052);
+  float gleam = clamp(dot(n, normalize(eye + uSun)), 0.0, 1.0);
+  float variance = 0.00019 + dot(1.0 - resolved * resolved, vec3(0.00078, 0.00056, 0.00032));
+  float glitter = 0.00023 / variance * exp((gleam - 1.0) / variance);
+  water += uSunTone * surface.b * (glitter + pow(gleam, 90.0) * 0.012);
   water = mix(water, light * vec3(0.67, 0.8, 0.77), foam * 0.83);
   return mix(water, uHaze, 1.0 - exp(-max(away - uHazy.x, 0.0) * uHazy.y));
 }
