@@ -6,7 +6,7 @@ const PARK_TREES: [str; 8] = ["oak_a", "birch", "plane", "oak_b", "pine_a", "map
 const STREET_TREES: [str; 4] = ["linden", "robinia", "street_tree", "maple"]
 const GARDEN_TREES: [str; 5] = ["birch", "oak_b", "cherry", "linden", "maple"]
 
-struct Grove { middle: Point, trees: Vec<Stand>, mesh: u32 }
+struct Grove { middle: Point, trees: Vec<Stand>, undergrowth: Vec<Stand>, mesh: u32 }
 struct Woods { groves: Vec<Grove>, canopy: Canopy }
 struct PlotTrees { middle: Point, trees: Vec<city.Tree>, houses: Vec<city.House> }
 
@@ -69,8 +69,10 @@ fn Garden.grows(mut garden: Garden, map: city.City) needs { stage.Stage } {
     let n = Nursery { kinds: std.mem.replace(mut garden.kinds, []), stands: std.mem.replace(mut garden.stands, []), dice: carving.Dice.new(43) }
     let kinds: Vec<u64> = []
     let groves: Vec<Grove> = []
+    let beds = [n.raises("undergrowth_$i", nature.undergrowth(i)) for i in 1..4u64]
     for row in districts(map) {
         let trees: Vec<Stand> = []
+        let undergrowth: Vec<Stand> = []
         let places: Vec<f32> = []
         let turns: Vec<f32> = []
         for tree in row.trees {
@@ -92,14 +94,17 @@ fn Garden.grows(mut garden: Garden, map: city.City) needs { stage.Stage } {
             trees.push(Stand { kind, at, turn, scale, seed, cover: .None })
             places.append_copy([at.x.to_f32(), half.to_f32(), at.z.to_f32(), (grown.radius() * scale).to_f32()])
             turns.append_copy([turn.to_f32(), (page.to_u32() * VIEWS).to_f32(), half.to_f32(), seed.to_f32()])
-            if kerb { n.plants("tree_pit", at, 0.0, 1.1) }
+            if kerb { n.plants("tree_pit", at, 0.0, 1.1) } else if tree.reach > 3.6 && room > 2.0 {
+                let bed = beds[(seed * beds.len().to_f64()).to_u64()]
+                undergrowth.push(Stand { kind: bed, at, turn, scale: (room * 0.26).min(1.3), seed, cover: .None })
+            }
         }
         if trees.is_empty() { continue }
         let mesh = stage.Stage.mesh()
         stage.Stage.corners(mesh, [0, 1, 2, 2, 1, 3])
         stage.Stage.copies(mesh, stage.STANDS, places, 4)
         stage.Stage.copies(mesh, stage.SELF, turns, 4)
-        groves.push(Grove { middle: row.middle, trees, mesh })
+        groves.push(Grove { middle: row.middle, trees, undergrowth, mesh })
     }
     for thing in map.things {
         if thing.what == .Shrub {
@@ -136,6 +141,12 @@ fn Woods.draws(woods: Woods, art: Art, scene: Scene, shot: Shot, mut standing: V
         if away > FAR + GROVE_RADIUS || !shot.lens.catches(grove.middle, GROVE_RADIUS) { continue }
         grove.draws()
         if away > LAST_TREE + GROVE_RADIUS { continue }
+        for bed in grove.undergrowth {
+            let distance = bed.at.minus(eye).size()
+            if distance < LAST_TREE && shot.lens.catches(bed.at, 2.5 * bed.scale) {
+                standing.push((distance, Stand { fade: std.f64.smoothstep(FULL_TREE, LAST_TREE, distance), ..bed }))
+            }
+        }
         for tree in grove.trees {
             let distance = tree.at.minus(eye).size()
             if distance < LAST_TREE && shot.lens.catches(tree.at, scene.garden.kinds[tree.kind].tall * tree.scale * 1.2) {
