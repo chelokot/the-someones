@@ -1,0 +1,142 @@
+namespace houses
+
+const BALLAST_ROOF: Coat = Coat { color: 0x6d6963, code: GRAVEL }
+const ZINC: Coat = Coat { color: 0x526372, code: SLATE }
+const COPPER_ROOF: Coat = Coat { color: 0x48776d, code: SLATE }
+
+fn Mason.hip(mut m: Mason, edge: city.Edge, deep: f64, y: f64, rise: f64, roof: Coat, stacks: bool) {
+    let (at, half) = (edge.middle(), edge.long() / 2.0)
+    m.within(at.x, y, at.z, edge.turn()) { mut m =>
+        let ridge = half - deep * 0.4
+        m.lofts(-deep / 2.0, [Tier { half, deep: deep / 2.0, y: 0.0 }, Tier { half: ridge, deep: 0.0, y: rise }], roof, roof)
+        m.box(0.0, rise - 0.1, -deep / 2.0, ridge * 2.0 + 0.2, 0.24, 0.35, IRON)
+        if stacks {
+            for side in SIDES { m.stack(side * ridge * 0.68, 0.0, -deep / 2.0, rise + 1.65, 1.6, 0x884735) }
+        }
+    }
+}
+
+fn Mason.roof_light(mut m: Mason, long: f64, deep: f64, rise: f64) {
+    let glass = Coat { color: 0x7299a5, code: GRID }
+    m.housing(0.0, 0.0, 0.0, long, 0.48, deep, ZINC, ZINC)
+    m.lofts(0.0, [Tier { half: long / 2.0, deep: deep / 2.0, y: 0.48 }, Tier { half: long / 2.0, deep: 0.0, y: rise + 0.48 }], glass, glass)
+    m.box(0.0, rise + 0.41, 0.0, long + 0.2, 0.2, 0.28, IRON)
+    let bays = (long / 2.4).ceil()
+    for i in 0..=bays.to_u64() {
+        m.within(long * (i.to_f64() / bays - 0.5), 0.48, 0.0, PI / 2.0) { mut m =>
+            for s in SIDES { m.beam((0.0, rise), (s * deep / 2.0, 0.0), 0.18, 0.16, IRON) }
+        }
+    }
+}
+
+fn Mason.plant_room(mut m: Mason, wall: Coat) {
+    m.housing(0.0, 0.0, 0.0, 4.2, 2.8, 5.2, wall, BALLAST_ROOF)
+    m.box(0.0, 2.8, 0.0, 4.6, 0.2, 5.6, ZINC.color)
+    m.relief(-0.88, 0.0, 1.2, 2.25, 0.16, IRON, 2.6)
+    for i in 0..5u64 { m.relief(0.94, 1.42 + i.to_f64() * 0.18, 1.44, 0.1, 0.22, ZINC.color, 2.6) }
+    for s in SIDES {
+        m.box(s * 2.9, 0.0, -3.8, 0.7, 0.7, 6.4, 0x93968d)
+        m.box(s * 2.0, 0.0, -0.94, 1.2, 0.72, 0.74, 0x93968d)
+        m.box(s * 2.9, 0.0, -8.0, 2.6, 1.35, 4.6, 0xa2a89f)
+        for z in [-9.0f64, -7.0] {
+            m.tube(s * 2.9, 1.35, z, 0.18, 0.95, 0.95, 12, IRON)
+            for i in 0..4u64 {
+                m.within(s * 2.9, 1.53, z, i.to_f64() * PI / 4.0) { mut m => m.box(0.0, 0.0, 0.0, 1.88, 0.1, 0.1, ZINC.color) }
+            }
+        }
+    }
+}
+
+fn Mason.civic_roof(mut m: Mason, mark: city.Landmark, y: f64, wall: Coat) {
+    let r = mark.rings[0]
+    let school = mark.name == "Foundry Street School"
+    let college = mark.name == "University"
+    let pitch = school || college || mark.name == "Bath House" || mark.name == "Opera"
+    for ring in mark.rings {
+        for i in 0..ring.len() {
+            let edge = city.Edge { a: ring[i], b: ring[(i + 1) % ring.len()] }
+            let mid = edge.middle()
+            m.within(mid.x, y, mid.z, edge.turn()) { mut m =>
+                if pitch {
+                    m.box(0.0, -0.16, 0.14, edge.long() + 0.28, 0.24, 0.32, IRON)
+                } else {
+                    m.box(0.0, 0.0, -0.18, edge.long(), 0.76, 0.36, wall.color, wall.code)
+                    m.box(0.0, 0.76, -0.18, edge.long() + 0.14, 0.16, 0.54, ZINC.color)
+                }
+            }
+        }
+    }
+    let front = city.Edge { a: r[r.len() - 1], b: r[0] }
+    if school || college {
+        let depth = r[0].away(r[1]) - r[2].away(r[3])
+        m.hip(front, depth, y, 5.6, ZINC, true)
+        for i in 1..r.len() - 1 {
+            if i % 4 != 1 { continue }
+            let end = city.Edge { a: r[i], b: r[i + 1] }
+            let length = r[i + 1].away(r[i + 2]).min(r[i].away(r[i - 1])) + depth * 0.5
+            let side = along(end)
+            m.hip(city.Edge { a: side.finds(0.0, -length), b: end.a }, end.long(), y, 4.8, ZINC, true)
+        }
+    } else if mark.name == "Bath House" || mark.name == "Opera" {
+        let opera = mark.name == "Opera"
+        let face = if opera { city.Edge { a: r[6], b: r[7] } } else { front }
+        let (mid, deep) = (face.middle(), if opera { r[5].away(r[6]) } else { r[0].away(r[1]) })
+        let roof = if opera { COPPER_ROOF } else { ZINC }
+        m.within(mid.x, y, mid.z, face.turn()) { mut m =>
+            let half = face.long() / 2.0
+            m.lofts(-deep / 2.0, [Tier { half, deep: deep / 2.0, y: 0.0 }, Tier { half: half - 6.0, deep: deep / 2.0 - 6.0, y: 5.0 }], roof, roof)
+            m.level(6.0 - half, half - 6.0, 5.0, 6.0 - deep, -6.0, BALLAST_ROOF)
+            for s in SIDES {
+                m.within(0.0, 5.0, -deep * 0.5 + s * 6.0, 0.0) { mut m => m.roof_light(face.long() - 17.0, 8.0, 2.45) }
+                m.stack(s * (half - 4.0), 0.0, -deep * 0.7, 6.5, 2.2, 0x89503e)
+            }
+            if opera {
+                let width = r[2].away(r[3])
+                m.housing(0.0, 0.0, -deep - 2.0, width, 11.0, 20.0, wall, roof)
+                m.box(0.0, 10.4, -deep - 2.0, width + 1.2, 0.62, 21.2, TRIM)
+                m.lofts(-deep - 2.0, [Tier { half: width / 2.0, deep: 10.0, y: 11.0 }, Tier { half: 6.0, deep: 0.0, y: 16.0 }], roof, roof)
+            }
+        }
+    } else if mark.name == "Hospital" {
+        for i in [0u64, 4, 8] {
+            let edge = city.Edge { a: r[i], b: r[i + 1] }
+            let mid = edge.middle()
+            m.within(mid.x, y, mid.z, edge.turn()) { mut m =>
+                m.within(0.0, 0.0, -8.0, 0.0) { mut m => m.plant_room(wall) }
+                for z in [-25.0f64, -43.0] { m.within(0.0, 0.0, z, PI / 2.0) { mut m => m.roof_light(12.0, 5.4, 1.1) } }
+            }
+        }
+    } else if mark.name == "Power Station" && r.len() == 4 {
+        let edge = city.Edge { a: r[0], b: r[1] }
+        let mid = edge.middle()
+        m.within(mid.x, y, mid.z, edge.turn()) { mut m =>
+            for z in [-11.0f64, -27.5, -44.0] { m.within(0.0, 0.0, z, 0.0) { mut m => m.roof_light(92.0, 11.0, 3.6) } }
+            for side in SIDES { m.within(side * 53.0, 0.0, -21.0, 0.0) { mut m => m.plant_room(wall) } }
+        }
+    } else if mark.name == "The Castle" {
+        for i in [1u64, 5, 27] {
+            m.hip(city.Edge { a: r[i], b: r[i + 1] }, 12.0, y, 5.8, ZINC, true)
+        }
+    } else if mark.name == "Stadium" {
+        let centre = r[0].toward(r[r.len() / 2], 0.5)
+        for i in 0..r.len() {
+            let (a, b) = (r[i], r[(i + 1) % r.len()])
+            let (c, d) = (b.toward(centre, 0.32), a.toward(centre, 0.32))
+            m.quad(point(a.x, y + 0.8, a.z), point(b.x, y + 0.8, b.z), point(c.x, y + 7.0, c.z), point(d.x, y + 7.0, d.z), if i % 4 == 0 { COPPER_ROOF } else { ZINC })
+            m.tube(d.x, y, d.z, 7.0, 0.28, 0.22, 6, IRON)
+        }
+    } else if mark.name == "The Gasworks" || mark.name == "Power Station" {
+        let centre = r[0].toward(r[r.len() / 2], 0.5)
+        let radius = r[0].away(centre)
+        m.tube(centre.x, y, centre.z, radius * 0.24, radius, 1.8, r.len(), ZINC.color, false, SLATE)
+        m.tube(centre.x, y + radius * 0.24, centre.z, 1.0, 1.8, 1.8, 12, IRON)
+        m.tube(centre.x, y + radius * 0.24 + 1.0, centre.z, 0.8, 2.2, 0.0, 12, COPPER_ROOF.color)
+    } else if mark.name == "Observatory" {
+        let centre = r[3].toward(r[19], 0.5)
+        for i in 0..8u64 {
+            let (a, b) = (i.to_f64() * PI / 16.0, (i + 1).to_f64() * PI / 16.0)
+            m.tube(centre.x, y + 12.0 * a.sin(), centre.z, 12.0 * (b.sin() - a.sin()), 12.0 * a.cos(), 12.0 * b.cos(), 24, COPPER_ROOF.color, false)
+        }
+        m.hip(city.Edge { a: r[0], b: r[1] }, 20.0, y, 4.0, ZINC, false)
+    }
+}
