@@ -1,0 +1,59 @@
+namespace houses
+
+pub const LAMP_CELLS: u64 = 960
+const LAMP_ROWS: u64 = 704
+const LAMP_CELL: f64 = 4.0
+const LAMP_WEST: f64 = 2304.0
+const LAMP_NORTH: f64 = 1408.0
+
+/// Beyond the surveyed kerbs only the outside edges of road triangles have no opposite.
+pub fn outer_lamps(c: city.City) -> Vec<(f64, f64)> {
+    let lamps: Vec<(f64, f64)> = []
+    for far in [false, true] {
+        let road = if far { c.far.road } else { c.near.road }
+        let sides = Map.new<u64, bool>()
+        let count = road.corners.len()
+        for i in 0..road.index.len() {
+            let a = road.index[i].to_u64()
+            let b = road.index[i - i % 3 + (i + 1) % 3].to_u64()
+            sides.insert(a * count + b, true)
+        }
+        for i in 0..road.index.len() {
+            let a = road.index[i].to_u64()
+            let b = road.index[i - i % 3 + (i + 1) % 3].to_u64()
+            if sides.get_view(b * count + a).is_some() { continue }
+            let edge = city.Edge { a: road.corners[a], b: road.corners[b] }
+            if (edge.a.x.hypot(edge.a.z) - 240.0).abs() < 0.6 && (edge.b.x.hypot(edge.b.z) - 240.0).abs() < 0.6 { continue }
+            for at in lamp_sites(edge) {
+                if at.x.hypot(at.z) > 150.0 { lamps.push((at.x, at.z)) }
+            }
+        }
+    }
+    lamps
+}
+
+pub fn lamp_table(lamps: [(f64, f64)]) -> Vec<f32> {
+    let table = [9999.0f32 for _ in 0..LAMP_CELLS * LAMP_ROWS * 4]
+    for (x, z) in lamps {
+        let column = ((x + LAMP_WEST) / LAMP_CELL).to_u64()
+        let row = ((z + LAMP_NORTH) / LAMP_CELL).to_u64()
+        for j in row - 3..row + 4 {
+            for i in column - 3..column + 4 {
+                let p = (j * LAMP_CELLS + i) * 4
+                let cx = (i.to_f64() + 0.5) * LAMP_CELL - LAMP_WEST
+                let cz = (j.to_f64() + 0.5) * LAMP_CELL - LAMP_NORTH
+                let distance = (x - cx).hypot(z - cz)
+                if distance < (table[p].to_f64() - cx).hypot(table[p + 1].to_f64() - cz) {
+                    table[p + 2] = table[p]
+                    table[p + 3] = table[p + 1]
+                    table[p] = x.to_f32()
+                    table[p + 1] = z.to_f32()
+                } else if distance < (table[p + 2].to_f64() - cx).hypot(table[p + 3].to_f64() - cz) {
+                    table[p + 2] = x.to_f32()
+                    table[p + 3] = z.to_f32()
+                }
+            }
+        }
+    }
+    table
+}
