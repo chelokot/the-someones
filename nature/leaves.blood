@@ -110,7 +110,7 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
   vLeaf = corner;
   vFade = self.zw;
   float swaying = max(0.0, float(code - $MATTE));
-  float gust = skin > 0 ? gustAt(spot.xz, time) : 0.0;
+  float gust = skin > 0 ? gustAt(mix(foot.xz, spot.xz, 0.28), time) : 0.0;
   float reach = distance(eye, foot);
   if (skin > 0) spot += leanInWind(spot, foot, isCard ? mod(swaying - 1.0, 5.0) / 4.0 : max(0.0, swaying - 1.0) / 14.0, gust, seed, time);
   else spot = swayed(spot, code, seed, time);
@@ -138,7 +138,7 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
     }
     vec3 outward = normalize(facing);
     facing = outward;
-    vec3 toEye = normalize(eye - spot);
+    vec3 toEye = normalize(eye - vRest);
     size *= smoothstep(-0.26, -0.02, dot(outward, toEye) + (1.0 - smoothstep(-0.2, 0.1, toEye.y)) * (1.0 - smoothstep(10.0, 16.0, reach)));
     if (casts) size *= 1.6;
     else {
@@ -146,21 +146,26 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
       if (!isDrift && vFade.x > 0.0) size *= 1.0 - max(openedAt(middle, spot, foot, seed, vFade.x), hidingFocus(spot, eye, focus, vFade.x));
     }
     shaded = spot + outward * size * 0.6;
-    float flutter = sin(time * (4.0 + grain * 3.0) + grain * 40.0) * (0.05 + 0.13 * gust);
+    float flutter = sin(time * (4.0 + grain * 3.0) + grain * 40.0) * (0.025 + 0.09 * gust);
     vec3 across;
     vec3 along;
     if (kind == $SPRIG) {
-      along = normalize(vec3(outward.x * 0.1 + flutter * 0.5, 1.0, outward.z * 0.1));
-      across = normalize(cross(along, toEye)) * 0.62;
+      along = normalize(vec3(outward.x * 0.1, 1.0, outward.z * 0.1));
+      across = normalize(cross(along, toEye + outward * 0.35)) * 0.62;
+      along = normalize(mix(along, cross(toEye, across), smoothstep(0.65, 0.95, abs(toEye.y))));
     } else {
-      vec3 front = normalize(toEye * 0.8 + outward * 0.6);
-      float turn = grain * 6.283 + flutter;
-      across = normalize(cross(vec3(sin(turn), 0.8 * cos(turn * 2.0), cos(turn)), front));
+      vec3 front = normalize(toEye + outward * 0.72);
+      vec3 axis = abs(outward.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+      vec3 tangent = normalize(cross(axis, outward));
+      float turn = grain * 6.283;
+      vec3 blade = tangent * cos(turn) + cross(outward, tangent) * sin(turn);
+      across = blade - (outward + front) * dot(blade, front) / max(0.001, 1.0 + dot(outward, front));
       along = cross(front, across);
     }
     if (kind < $KINDS && kind != $SPRIG) corner *= 0.9;
     vLeaf = corner;
-    vec3 reached =(across * corner.x + along * corner.y) * size;
+    vec3 reached = (across * corner.x + along * corner.y) * size;
+    reached += vec3(0.82, -0.46, 0.57) * flutter * size * (1.0 - corner.y);
     spot += reached;
     shaded += reached * 0.6;
     skin = kind + $LEAF;
@@ -324,7 +329,7 @@ ${bark_glsl()}
 struct PlantPaint { vec3 color; vec3 normal; float open; float leaf; };
 bool isSlimmed(vec3 outward, vec3 toEye, float rise) {
   float bare = vGrown.x > $BRANCH.5 ? vLeaf.x : 0.0;
-  float fade = max(bare, 0.9 * vFade.y * smoothstep(0.05, 1.0, rise));
+  float fade = max(bare, 0.9 * max(vFade.y, 0.0) * smoothstep(0.05, 1.0, rise));
   if (bare > 0.97) return true;
   vec3 along = dFdx(outward);
   vec3 down = dFdy(outward);
@@ -371,7 +376,11 @@ PlantPaint paintPlant(vec3 spot, vec3 facing, vec3 eye) {
   }
   return paint;
 }
-vec3 litPlant(PlantPaint paint, vec3 toEye, vec3 toSun, vec3 sun, vec3 sky, vec3 earth) {
+${plant_light_glsl()}"
+}
+
+pub fn plant_light_glsl() -> str {
+    "vec3 litPlant(PlantPaint paint, vec3 toEye, vec3 toSun, vec3 sun, vec3 sky, vec3 earth) {
   float slope = dot(paint.normal, toSun);
   float open = mix(paint.open, 1.0, max(paint.leaf * 0.3, 0.26));
   vec3 around = mix(earth, sky, paint.normal.y * 0.5 + 0.5) * open * mix(0.75, 1.15, open);

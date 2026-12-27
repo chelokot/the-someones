@@ -31,7 +31,14 @@ vec3 houseWall(HouseSpot s, int wall, vec2 at, float px, float drift) {
   if (wall == 38) return tone * (0.94 + 0.12 * drift) * (1.0 + 0.26 * grit + 0.05 * (houseCloud(at * vec2(4.0, 7.0) + 2.0 * drift) - 0.5));
   if (wall == 39) {
     vec2 laid = houseLaid(at, vec2(0.78, 0.39), 0.5, 0.01, px);
-    return tone * mix(0.92, 1.07, laid.x) * (1.0 - 0.34 * laid.y) * (1.0 + 0.4 * grit);
+    tone *= mix(0.86, 1.12, laid.x) * (1.0 - 0.42 * laid.y) * (1.0 + 0.4 * grit);
+    if (s.at.y < 0.0) {
+      float high = s.at.y - ($WATER_Y) + 0.28 * (drift - 0.5) + 0.1 * grit;
+      float stain = houseCloud(at * vec2(3.1, 1.2));
+      tone *= 0.37 + 0.63 * smoothstep(0.08, 0.4 + stain * 0.6, high);
+      tone = mix(tone, vec3(0.043, 0.064, 0.018) * (0.8 + grit), 0.76 * smoothstep(0.28, 0.64, stain - high * 0.46));
+    }
+    return tone;
   }
   if (px < 0.02) tone *= 0.4 + 0.65 * houseGrain(vec2(at.x * 0.5, at.y), houseWhim(vec2(floor(at.y / 0.17), 5.0)), px);
   return tone * mix(1.0, 0.8 + 0.28 * smoothstep(0.0, 0.05, fract(at.y / 0.17) * 0.17), 1.0 - smoothstep(0.04, 0.12, px));
@@ -64,7 +71,11 @@ vec3 houseAsphalt(HouseSpot s, vec2 at, float px, float bedPx) {
   tone *= 1.0 - 0.45 * houseFill(abs(length(cover) * 11.0 - 0.3) - 0.03, px);
   return tone * (0.66 + 0.34 * smoothstep(0.0, 0.5, s.bed.w - abs(s.bed.y)));
 }
+Surface houseInside(HouseSpot s);
 Surface houseFabric(HouseSpot s) {
+#ifndef FAR_AWAY
+  if (s.code >= $DAMASK && s.code <= $NOSING_STONE) return houseInside(s);
+#endif
   vec2 at = housePlane(s.at, s.normal);
   float px = housePx(at);
   float bedPx = housePx(s.bed.xy);
@@ -110,11 +121,6 @@ Surface houseFabric(HouseSpot s) {
     tone *= 1.0 - 0.3 * houseFill(hatch, fine) * (1.0 - smoothstep(0.1, 0.4, fine));
     return Surface(vec3(0.0), 0.95, tone * (s.sky * 0.16 + 0.01));
   }
-  else if (s.code == 75) {
-    float wave = houseCloud(at * vec2(0.22, 0.5) + s.hour * 40.0) + 0.6 * houseCloud(at * vec2(0.9, 1.7) - s.hour * 90.0);
-    float facing = 1.0 - max(0.0, normalize(s.eye - s.at).y);
-    return Surface(mix(tone, s.sky * 0.6, 0.15 + 0.5 * pow(facing, 3.0)) * (0.8 + 0.25 * wave), 0.3, vec3(0.0));
-  }
   return Surface(tone, 0.86, vec3(0.0));
 }
 Surface houseGlazed(HouseSpot s) {
@@ -127,16 +133,20 @@ Surface houseGlazed(HouseSpot s) {
   vec3 glow = vec3(0.0);
   vec3 tone = houseWall(s, s.code - 4, at, housePx(at), drift);
   vec3 trim = s.code == 42 || s.code == 44 ? s.tone * 1.15 + 0.04 : vec3(0.6, 0.51, 0.37);
-  float up = s.bed.y + s.bed.w;
-  float columns = max(1.0, floor(s.bed.z * 2.0 / 2.3));
-  vec2 lot = vec2((s.bed.x + s.bed.z) / (s.bed.z * 2.0) * columns, up / $STOREY);
+  float up = s.bed.y + s.reach.y;
+  float columns = s.bed.z < 0.0 ? round(-s.bed.z) : max(1.0, floor(s.reach.x * 2.0 / 2.3));
+  float bay = s.reach.x * 2.0 / columns;
+  bool shop = s.bed.w < 0.0 && up < $DOOR_ZONE;
+  s.bed.w = s.reach.y;
+  vec2 lot = vec2((s.bed.x + s.reach.x) / bay, up < $DOOR_ZONE ? up / $DOOR_ZONE : 1.0 + (up - $DOOR_ZONE) / $STOREY);
   vec2 cell = floor(lot);
-  vec2 q = (fract(lot) - vec2(0.5, 0.49)) * vec2(s.bed.z * 2.0 / columns, $STOREY);
-  vec2 hole = vec2(0.52, 1.0);
+  vec2 q = (fract(lot) - vec2(0.5, 0.51)) * vec2(bay, $STOREY);
+  vec2 hole = shop ? vec2(bay * 0.43, 1.14) : vec2(min(0.56, bay * 0.36), 1.0);
   float seed = houseWhim(cell + floor(dot(s.at, s.normal) * 0.7) + floor(s.bed.zw * 3.0));
   float d = houseBox(q, hole);
-  tone = mix(tone, trim, houseFill(abs(up - floor(up / $STOREY + 0.5) * $STOREY) - 0.05, bedPx));
-  if (seed > 0.08) {
+  tone = mix(tone, trim, houseFill(abs(fract(lot.y + 0.5) - 0.5) * $STOREY - 0.05, bedPx));
+  if (shop) tone = mix(vec3(0.08, 0.15, 0.16), trim, step(3.3, up));
+  if (s.bed.z < 0.0 || seed > 0.08) {
     tone *= 1.0 - 0.22 * step(abs(q.x), hole.x + 0.1) * smoothstep(-0.42, 0.0, q.y + hole.y) * step(q.y, -hole.y);
     tone = mix(tone, trim, houseFill(d - 0.1, bedPx));
     if (d < bedPx) {
@@ -147,7 +157,7 @@ Surface houseGlazed(HouseSpot s) {
       vec3 pane = houseGlass(mix(paper * 0.3, cloth * 0.55, hung) * mix(1.0, 0.22, s.night), q, ray, s.sky, s.night, seed) * (1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.16, hole.y - q.y)));
       float lit = houseFill(d, bedPx);
       tone = mix(tone, mix(vec3(0.72, 0.68, 0.58), pane, bars), lit);
-      glow = mix(paper * 0.8 + 0.12, cloth * 0.5, hung) * houseEvening(seed, s.night, s.hour) * bars * lit * 0.6;
+      glow = mix(paper * 0.56 + 0.21, cloth * 0.36 + 0.09, hung) * houseEvening(seed, s.night, s.hour) * bars * lit * 0.5;
       roughness = mix(roughness, 0.2, bars * lit);
     }
   }
@@ -200,8 +210,10 @@ Surface houseFloor(HouseSpot s) {
   if (s.code == 67 || s.code == 48) {
     vec2 along = at;
     if (s.code == 67) {
-      vec2 cell = floor(at / 0.72);
-      if (mod(cell.x + cell.y, 2.0) > 0.5) along = at.yx;
+      vec2 q = mat2(1,1,-1,1)*at*0.70710678/0.09;
+      float stepAt = mod(floor(q.x)-floor(q.y),16.0);
+      along = stepAt<8.0 ? vec2(q.x-floor(q.y),q.y) : vec2(q.y-floor(q.x)-1.0,q.x);
+      along *= 0.09;
     }
     vec3 tone = houseBoards(s.tone, along, s.code == 67 ? vec2(0.72, 0.09) : vec2(1.7, 0.15), s.code == 67 ? 0.0 : 0.37, px);
     return Surface(mix(tone, tone * vec3(1.1, 1.08, 1.04), worn * 0.6), 0.44 + 0.2 * worn, vec3(0.0));
@@ -236,18 +248,26 @@ vec3 housePaper(HouseSpot s, float px) {
     float sprig = min(length(bud * vec2(1.0, 0.7)) - 0.011, min(houseLeaf(vec2(bud.x, bud.y + 0.03) * 4.0, -0.9), abs(bud.x) - 0.0014) / 4.0);
     return mix(tone, mix(deep, vec3(0.6, 0.42, 0.2), 0.35), houseFill(sprig, px) * 0.6 * seen);
   }
-  vec2 motif = p / (s.code == 70 ? 0.3 : 0.19);
+  vec2 motif = p / (s.code == 70 ? 0.39 : 0.19);
   motif.x += mod(floor(motif.y), 2.0) * 0.5;
   vec2 q = fract(motif) - 0.5;
   float whim = houseWhim(floor(motif));
   if (s.code == 70) {
-    float round = atan(q.y - 0.12, q.x);
-    float far = length(q - vec2(0.0, 0.12));
-    float bloom = far - 0.13 - 0.03 * cos(round * 5.0 + whim * 6.0);
-    float stem = min(max(abs(q.x - 0.03 * sin(q.y * 9.0)) - 0.008, q.y - 0.08), min(houseLeaf(q - vec2(0.0, -0.32), 0.9), houseLeaf(q - vec2(0.0, -0.26), -0.9)));
-    tone = mix(tone, vec3(0.2, 0.3, 0.17), houseFill(stem * 0.3, px) * 0.62 * seen);
-    vec3 petal = mix(mix(vec3(0.62, 0.2, 0.17), vec3(0.72, 0.42, 0.2), step(0.5, whim)), vec3(0.86, 0.7, 0.6), smoothstep(0.02, 0.15, far) * 0.6);
-    return mix(tone, mix(petal, vec3(0.75, 0.5, 0.12), step(far, 0.035)), houseFill(bloom * 0.3, px) * 0.72 * seen);
+    vec2 vine = vec2(abs(q.x), q.y);
+    float arc = abs(length(vine-vec2(0.48,-0.05))-0.46)-0.005;
+    float leaves = min(houseLeaf(vine-vec2(0.065,-0.26),1.39),houseLeaf(vine-vec2(0.14,0.27),1.12));
+    leaves = min(leaves, houseLeaf(vine-vec2(0.24,-0.44),0.21));
+    float stem = min(max(arc,abs(q.y+0.05)-0.455),leaves);
+    tone = mix(tone,vec3(0.09,0.21,0.15),houseFill(stem*0.39,px)*0.54*seen);
+    tone = mix(tone,pale,houseFill((abs(leaves+0.012)-0.003)*0.39,px)*0.7*seen);
+    vec2 bud = q-vec2(0,0.08);
+    float a = atan(bud.y,bud.x)+whim*0.4;
+    float r = length(bud);
+    float bloom = r-0.14-0.033*cos(a*8.0);
+    vec3 petal = mix(vec3(0.48,0.083,0.055),vec3(0.88,0.52,0.33),smoothstep(0.04,0.15,r)+0.1*whim);
+    petal = mix(petal,pale,houseFill((abs(bloom+0.024)-0.005)*0.39,px)*0.88);
+    petal = mix(petal,vec3(0.79,0.47,0.09),houseFill((r-0.051)*0.39,px));
+    return mix(tone,petal,houseFill(bloom*0.39,px)*0.72*seen);
   }
   float twig = min(max(abs(q.x) - 0.012, abs(q.y) - 0.34), min(min(houseLeaf(q - vec2(0.0, -0.22), 0.85), houseLeaf(q - vec2(0.0, -0.22), -0.85)), min(houseLeaf(q - vec2(0.0, 0.02), 0.7), houseLeaf(q - vec2(0.0, 0.02), -0.7))));
   return mix(tone, mix(deep, pale, step(0.5, whim) * 0.4), houseFill(min(twig, length(q - vec2(0.0, 0.36)) - 0.035) * 0.19, px) * 0.42 * seen);
@@ -276,4 +296,4 @@ Surface houseInner(HouseSpot s) {
   if (s.code == 66) tone = mix(tone, vec3(0.36, 0.44, 0.52), houseFill(abs(up - 1.415) - 0.015, px));
   return Surface(tone * (0.84 + 0.16 * smoothstep(0.0, 0.5, s.bed.z - abs(s.bed.x))) * (0.88 + 0.12 * smoothstep(0.0, 0.35, up)), roughness, vec3(0.0));
 }
-"
+$FINISHES"

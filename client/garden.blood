@@ -8,7 +8,6 @@ const BARE: nature.Turf = nature.Turf { tall: 0.0 }
 const PORCH: [str; 6] = ["box_ball", "topiary", "hydrangea", "box_cone", "bush_a", "dogwood"]
 /// The trees of the yard besides the old one in its middle.
 const CORNER_TREES: [(str, f64, f64); 4] = [("birch", -17.2, 5.2), ("cherry", 16.4, 8.8), ("birch_gold", 17.0, -10.8), ("linden", -16.6, -11.4)]
-const PIT_TREES: [str; 4] = ["linden", "robinia", "street_tree", "maple"]
 const SHADED_WITHIN: f64 = 38.0
 const TREE_BED: f64 = 1.25
 const PLOT: f64 = 4.0
@@ -16,11 +15,12 @@ const HERBS_FULL_WITHIN: f64 = 5.0
 const HERBS_SEEN: f64 = 64.0
 const HERBS_END: f64 = 38.0
 
-struct Grown { name: str, mesh: Mesh, corners: Vec<u32>, reach: f64, tall: f64 }
+struct Grown { name: str, mesh: Mesh, corners: Vec<u32>, reach: f64, tall: f64, width: f64 }
 
-@derive(Copy) struct Stand { kind: u64, at: Point, turn: f64, scale: f64, seed: f64, cover: Option<nature.Cover> }
+@derive(Copy) struct Stand { kind: u64, at: Point, turn: f64, scale: f64, seed: f64, cover: Option<nature.Cover>, fade: f64 = 0.0 }
 
 struct Garden {
+    woods: Option<Woods> = .None
     plants: u32, plant_shade: u32, grass: u32, ground: u32,
     kinds: Vec<Grown>, stands: Vec<Stand>, plots: Vec<Plot>, lawn: nature.Lawn, tufts: Vec<Mesh>, earth: Mesh, leaves: u32, turf: u32, tiles: u32,
 }
@@ -45,7 +45,7 @@ fn Nursery.raises(mut n: Nursery, name: str, plant: nature.Plant) -> u64 needs {
     let reach = model.low.0.abs().max(model.high.0).hypot(model.low.2.abs().max(model.high.2))
     n.kinds.push(Grown {
         name: name.clone(), mesh: Mesh { id, corners: model.index.len().to_u32() }, corners: [plant.corners[i].to_u32() for i in 0..3],
-        reach, tall: model.high.1,
+        reach, tall: model.high.1, width: model.low.0.abs().max(model.high.0).max(model.low.2.abs()).max(model.high.2),
     })
     n.kinds.len() - 1
 }
@@ -172,18 +172,6 @@ fn Garden.new(w: town.World, sheet: Mesh) -> Garden needs { stage.Stage } {
     }
 }
 
-/// Plants the trees of the streets around, each in its own square of earth.
-fn Garden.grows(mut garden: Garden, map: city.City) needs { stage.Stage } {
-    let n = Nursery { kinds: std.mem.replace(mut garden.kinds, []), stands: std.mem.replace(mut garden.stands, []), dice: carving.Dice.new(43) }
-    let trees = houses.planted(map)
-    for i in 0..trees.len() {
-        let at = point(trees[i].at.x, 0.0, trees[i].at.z)
-        if houses.is_kerbside(map, trees[i].at) { n.plants("tree_pit", at, 0.0, 1.1) }
-        n.plants(PIT_TREES[i % 4], at, n.dice.roll() * PI * 2.0, 0.9 + n.dice.roll() * 0.4)
-    }
-    garden.kinds = n.kinds
-    garden.stands = n.stands
-}
 
 fn Garden.shows(garden: Garden, standing: Vec<(f64, Stand)>, level: f64 -> u64, fades: Stand -> (f64, f64)) needs { stage.Stage } {
     let groups: Vec<Vec<f32>> = [[] for _ in 0..garden.kinds.len() * 3]
@@ -192,7 +180,7 @@ fn Garden.shows(garden: Garden, standing: Vec<(f64, Stand)>, level: f64 -> u64, 
         let group = stand.kind * 3 + level(away)
         let (crown, trunk) = fades(stand)
         groups[group].append_copy([stand.at.x.to_f32(), stand.at.y.to_f32(), stand.at.z.to_f32(), stand.scale.to_f32()])
-        turns[group].append_copy([stand.turn.to_f32(), stand.seed.to_f32(), crown.to_f32(), trunk.to_f32()])
+        turns[group].append_copy([stand.turn.to_f32(), stand.seed.to_f32(), crown.to_f32(), (trunk - stand.fade).to_f32()])
     }
     for group in 0..groups.len() {
         let times = (groups[group].len() / 4).to_u32()
@@ -213,6 +201,12 @@ fn Garden.casts(garden: Garden, view: Vec<f32>, sun: Point) needs { stage.Stage 
     numbers("uFocus", [0.0, -500.0, 0.0], 3)
     stage.Stage.sees("uLeafCards", garden.leaves, 6)
     let standing: Vec<(f64, Stand)> = [(0.0, stand) for stand in garden.stands if stand.at.size() < SHADED_WITHIN]
+    if garden.woods is .Some(woods) {
+        for grove in woods.groves {
+            if grove.middle.size() > SHADED_WITHIN + GROVE_RADIUS { continue }
+            for tree in grove.trees { if tree.at.size() < SHADED_WITHIN { standing.push((0.0, tree)) } }
+        }
+    }
     garden.shows(standing, { _ => 2 }, { _ => (0.0, 0.0) })
 }
 
@@ -237,6 +231,10 @@ fn Garden.draws(garden: Garden, art: Art, scene: Scene, shot: Shot, folk: Folk) 
     let focus = shot.watched ?? point(0.0, -500.0, 0.0)
     let walkers = folk.walkers(shot.watched ?? eye)
     let standing: Vec<(f64, Stand)> = []
+    if garden.woods is .Some(woods) {
+        stage.Stage.begins("woods")
+        woods.draws(art, scene, shot, mut standing)
+    }
     for stand in garden.stands {
         let kind = garden.kinds[stand.kind]
         let half = kind.tall * stand.scale / 2.0
@@ -340,6 +338,7 @@ ${nature.noise_glsl()}
 ${nature.plant_fragment_glsl()}
 centroid in float vLit;
 void main() {
+  if (vFade.y < 0.0 && jitter(gl_FragCoord.xy) < -vFade.y) discard;
   PlantPaint paint = paintPlant(vSpot, vNormal, uEye);
   vec3 lamps = lampsAt(vSpot, paint.normal);
   vec3 sky = uSkyTone + lamps;

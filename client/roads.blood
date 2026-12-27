@@ -1,0 +1,170 @@
+namespace client
+
+const FLEET: [str; 12] = ["bambino", "escargot", "cooper", "teardrop", "quatrelle", "wagon", "taxi", "camper", "bakery_van", "spider", "woody", "pickup"]
+
+@derive(Copy) struct Casting { id: u32, levels: [Span; 3], glass: Span, reach: f64 }
+
+@derive(Copy) struct Parked { casting: Casting, at: Point, turn: f64, paint: Point, dust: f64 }
+
+struct Roads { program: u32, parked: Vec<Parked> }
+
+fn Heap.fits(mut heap: Heap, model: carving.Model, frame: carving.Frame, radius: f64 = 0.0) {
+    let first = (heap.position.len() / 4).to_u32()
+    for i in 0..model.position.len() / 4 {
+        let n = i * 4
+        let (x, y, z) = frame.puts(model.spot(i))
+        let (nx, ny, nz) = frame.turns((model.normal[n].to_f64(), model.normal[n + 1].to_f64(), model.normal[n + 2].to_f64()))
+        let scale = 127.0 / nx.hypot(ny).hypot(nz).max(1.0)
+        heap.position.append_copy([packed(x, UNIT), packed(y, UNIT), packed(z, UNIT), packed(radius, UNIT)])
+        heap.normal.append_copy([(nx * scale).round().to_i8(), (ny * scale).round().to_i8(), (nz * scale).round().to_i8(), 0])
+        heap.bed.append_copy([0, packed(frame.at.1, UNIT), packed(frame.at.2, UNIT), 0])
+    }
+    heap.tone.append_copy(model.tone)
+    for vertex in model.index { heap.corners.push(first + vertex) }
+}
+
+fn Heap.motor(mut heap: Heap, make: vehicles.Make) -> Option<carving.Model> {
+    let vehicle = make.vehicle()
+    heap.stands(vehicle.body, point(0.0, 0.0, 0.0), 0.0, 1.0)
+    let wheel = vehicles.Piece.Wheel(make.wheels.tread).model()
+    for part in make.parts(vehicles.AT_REST) {
+        match part.piece {
+            .Wheel(_) => heap.fits(wheel, part.at, make.wheels.radius),
+            .Door(leaf) => heap.fits(vehicle.doors[leaf], part.at),
+            .Helm => if vehicle.helm is .Some(helm) { heap.fits(helm, part.at) },
+            _ => {},
+        }
+    }
+    vehicle.glass
+}
+
+fn Casting.new(name: str) -> Option<Casting> needs { stage.Stage } {
+    let heap = Heap.new(UNIT)
+    let glass: Option<carving.Model> = if vehicles.make(name) is .Some(make) { heap.motor(make) } else {
+        let model = carving.model(name) ?? pavement.model(name)?
+        heap.stands(model, point(0.0, 0.0, 0.0), 0.0, 1.0)
+        .None
+    }
+    let fine = Span { from: 0, count: heap.corners.len().to_u32() }
+    let levels = [fine; 3]
+    let seams = seams_of(heap.tone)
+    for k in 0..2u64 {
+        let span = levels[k]
+        let coarse = roughened(heap.position, heap.normal, seams, heap.corners[span.from.to_u64()..(span.from + span.count).to_u64()], if k == 0 { 44 } else { 147 })
+        levels[k + 1] = Span { from: heap.corners.len().to_u32(), count: coarse.len().to_u32() }
+        heap.corners.append_copy(coarse)
+    }
+    let from = heap.corners.len().to_u32()
+    if vehicles.make(name) is .Some(make) {
+        let (w, d) = (make.size.half + 0.28, make.size.long * 0.5 + 0.25)
+        heap.quad([point(-w, 0.028, d), point(w, 0.028, d), point(w, 0.028, -d), point(-w, 0.028, -d)], Paint { color: 0, code: 201 })
+    }
+    if glass is .Some(model) { heap.stands(model, point(0.0, 0.0, 0.0), 0.0, 1.0) }
+    let mesh = heap.lands()
+    .Some(Casting { id: mesh.id, levels, glass: Span { from, count: mesh.corners - from }, reach: if name == "street_lamp" || name == "tram_section" { 4.5 } else { 2.8 } })
+}
+
+fn Roads.new(map: city.City, lamps: Vec<(f64, f64)>) -> Roads needs { stage.Stage } {
+    let parked: Vec<Parked> = []
+    let dice = carving.Dice.new(5215)
+    let known = Map.new<str, Casting>()
+    for prop in houses.roadside(map, lamps) {
+        let name = if prop.name == "car" { FLEET[(dice.roll() * FLEET.len().to_f64()).to_u64()].clone() } else { prop.name.clone() }
+        let casting = if known.get_view(name) is .Some(found) { found.to_owned() } else {
+            let model = Casting.new(name) ?? continue
+            known.insert(name.clone(), model)
+            model
+        }
+        let color = if vehicles.make(name) is .Some(make) { make.paints[(dice.roll() * make.paints.len().to_f64()).to_u64()] } else if name == "bicycle" { [0x964a34u32, 0x356780, 0xe7d5a5, 0x3e7357][parked.len() % 4] } else { 0xffffff }
+        parked.push(Parked { casting, at: point(prop.at.x, prop.y, prop.at.z), turn: prop.turn, paint: linear(color), dust: (dice.roll() - 0.75).max(0.0) * 3.2 })
+    }
+    Roads { program: stage.Stage.program(road_vertex(), road_fragment()), parked }
+}
+
+fn Parked.draws(p: Parked, away: f64, is_glass: bool) needs { stage.Stage } {
+    let span = if is_glass { p.casting.glass } else { p.casting.levels[if away < 12.0 { 0 } else if away < 28.0 { 1 } else { 2 }] }
+    places(p.at, UNIT)
+    numbers("uTurn", [p.turn.cos().to_f32(), p.turn.sin().to_f32(), 0.0, if is_glass { 1.0 } else { 0.0 }], 4)
+    numbers("uPaint", [p.paint.x.to_f32(), p.paint.y.to_f32(), p.paint.z.to_f32(), p.dust.to_f32()], 4)
+    stage.Stage.draws(p.casting.id, span.from, span.count, 1, if is_glass { .Over } else { .Solid })
+}
+
+fn Roads.draws(roads: Roads, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
+    stage.Stage.begins("roads")
+    stage.Stage.uses(roads.program)
+    scene.street.lights(art, scene, shot)
+    stage.Stage.sees("uTextures", art.patterns, 2)
+    let windows: Vec<(f64, Parked)> = []
+    for p in roads.parked {
+        if !shot.lens.catches(p.at, p.casting.reach) { continue }
+        let away = shot.lens.eye.minus(p.at).size()
+        if away > 105.0 { continue }
+        p.draws(away, false)
+        if p.casting.glass.count > 0 { windows.push((away, p)) }
+    }
+    windows.sort_by { (a: (f64, Parked), b: (f64, Parked)) -> std.Ordering => nearer(b.0, a.0) }
+    for (away, p) in windows { p.draws(away, true) }
+}
+
+fn road_vertex() -> str {
+    "$VERSION
+in vec4 position, normal, tone, bed;
+uniform vec4 uPlace, uTurn;
+out vec3 vTone, vLocal;
+flat out float vCode;
+$VIEW
+${carving.vertex_glsl()}
+void main() {
+  vec3 local = position.xyz * uPlace.w;
+  vec3 axis = normal.xyz;
+  if (position.w > 0.0) {
+    float a = uTurn.z / (position.w * uPlace.w);
+    mat2 roll = mat2(cos(a), sin(a), -sin(a), cos(a));
+    vec2 hub = bed.yz * uPlace.w;
+    local.yz = hub + roll * (local.yz - hub);
+    axis.yz = roll * axis.yz;
+  }
+  vLocal = local;
+  mat2 yaw = mat2(uTurn.x, -uTurn.y, uTurn.y, uTurn.x);
+  local.xz = yaw * local.xz;
+  axis.xz = yaw * axis.xz;
+  vTone = toneOf(tone);
+  vCode = float(codeOf(tone));
+  if (vCode == 201.0) vLocal.xz = sign(vLocal.xz);
+  lands(local + uPlace.xyz, axis);
+}
+"
+}
+
+fn road_fragment() -> str {
+    "$VERSION
+#define FAR_AWAY
+${light()}
+in vec3 vTone, vLocal;
+flat in float vCode;
+uniform vec4 uPaint, uTurn;
+${carving.surface_glsl()}
+${nature.noise_glsl()}
+void main() {
+  if (uTurn.w > 0.5) {
+    if (vCode == 201.0) {
+      vec2 edge = smoothstep(vec2(0.52, 0.65), vec2(1.0), abs(vLocal.xz));
+      color = vec4(0.004, 0.006, 0.012, 0.78 * (1.0 - edge.x) * (1.0 - edge.y));
+      return;
+    }
+    vec3 sight = normalize(uEye - vSpot);
+    float rim = pow(1.0 - abs(dot(sight, normalize(vNormal))), 3.0);
+    color = vec4(mix(vec3(0.025, 0.06, 0.095), uSkyTone, 0.18 + rim * 0.55), 0.42 + rim * 0.45);
+    return;
+  }
+  int code = int(vCode + 0.5);
+  Surface s = surfaceAt(vTone, uPaint.rgb, code, vSpot, vLocal, vNormal, uEye, uSkyTone, uNight, uPaint.w, int(uTurn.z > 0.0));
+  if (code == 237 && uPaint.w > 0.0) {
+    float grime = uPaint.w * (1.0 - smoothstep(0.12, 0.8, vLocal.y + 0.1 * sin(vLocal.z * 16.0)));
+    s.color = mix(s.color, vec3(0.28, 0.21, 0.14), grime);
+    s.roughness += 0.16 * grime;
+  }
+  shine(s.color, s.roughness, s.glow * 2.6);
+}
+"
+}
