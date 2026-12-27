@@ -17,16 +17,10 @@ const QUAY_LIGHTS: u64 = 8
 fn Scene.reflects(scene: Scene, shot: Shot) needs { stage.Stage } {
     let h = scene.heavens
     let sky = shot.sky
-    let (from, to, blend) = h.clouds.shown()
     stage.Stage.sees("uSwell", h.noise, 4)
-    stage.Stage.sees("uCloudsFrom", h.domes[from], 5)
-    stage.Stage.sees("uCloudsTo", h.domes[to], 6)
-    numbers("uCloudBlend", [blend.to_f32()], 1)
-    numbers("uSun", sky.orb.floats(), 3)
+    h.colours(shot, 5)
     numbers("uSunTone", sky.sun_tone.floats(), 3)
     numbers("uSkyTone", sky.sky_tone.floats(), 3)
-    numbers("uHorizon", floats_of(sky.air.horizon, AIR * (1.0 - 0.5 * sky.night)), 3)
-    numbers("uZenith", floats_of(sky.air.zenith, AIR), 3)
     numbers("uHaze", sky.haze.floats(), 3)
     numbers("uHazy", pair(HAZE_FROM.max(shot.distance), (0.003 + sky.dust * 1.6) * (HAZE_FROM / shot.distance.max(HAZE_FROM)).sqrt()), 2)
     numbers("uTime", [shot.seconds.to_f32()], 1)
@@ -46,21 +40,13 @@ fn Scene.reflects(scene: Scene, shot: Shot) needs { stage.Stage } {
 
 fn water_glsl() -> str {
     "uniform highp sampler3D uSwell;
-uniform sampler2D uCloudsFrom, uCloudsTo;
-uniform vec3 uSun, uSunTone, uSkyTone, uHaze, uZenith, uHorizon;
-uniform float uCloudBlend, uTime, uRain;
+uniform vec3 uSun, uSunTone, uSkyTone, uHaze;
+uniform float uTime, uRain;
 uniform vec2 uHazy;
 uniform int uQuays;
 uniform vec4 uQuay[$QUAY_LIGHTS];
 ${nature.noise_glsl()}
-vec3 riverSky(vec3 ray) {
-  float up = abs(ray.y);
-  vec2 uv = vec2(atan(ray.z, ray.x) / 6.2831853 + 0.5, pow(up, 0.75));
-  vec4 cloud = mix(textureLod(uCloudsFrom, uv, 0.0), textureLod(uCloudsTo, uv, 0.0), uCloudBlend);
-  vec3 air = mix(uHorizon, uZenith, 1.0 - pow(max(1.0 - up, 0.0), 2.6));
-  vec3 lit = uSkyTone * cloud.g + uSunTone * cloud.r * cloud.r * 0.47;
-  return mix(air, lit, cloud.a * smoothstep(0.0, 0.08, up));
-}
+${nature.air_glsl()}
 vec3 mirrored(vec2 at, float depth, vec3 ray, vec3 sky) {
   float forward = dot(ray, uAhead);
   vec2 side = vec2(dot(ray, uRight), dot(ray, uUp)) / (uLensShape.xy * uLensShape.xy);
@@ -140,7 +126,7 @@ vec3 river(vec4 surface, vec2 at, float depth) {
   vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
   vec3 ray = reflect(-eye, n);
   ray.y = abs(ray.y);
-  vec3 sky = riverSky(ray);
+  vec3 sky = clouded(airTowards(ray, uSun), ray, uSun, 0.5);
   vec3 mirror = eye.y < 0.8 ? mirrored(at, depth, ray, sky) : sky;
   float facing = clamp(dot(eye, n), 0.0, 1.0);
   float silver = 0.065 + 0.85 * pow(1.0 - facing, 3.8);
