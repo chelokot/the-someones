@@ -4,11 +4,13 @@ const QUAY: u32 = 0x928979
 const COPING: u32 = 0xc3b9a3
 const RIVER: Coat = Coat { color: 0, code: WATER }
 
-/// The first bed coordinate falls to zero six metres off the bank. The second marks a pier.
-fn Mason.shallows(mut m: Mason, x0: f64, x1: f64, z: f64, wide: f64, pier: f64) {
+/// Distances across and along the shallows, with the bank normal or the radius of a pier.
+fn Mason.shallows(mut m: Mason, x0: f64, x1: f64, wide: f64, pier: f64) {
     let y = WATER_Y + 0.065
-    m.spreads([point(x0, y, z), point(x0, WATER_Y, z + wide), point(x1, WATER_Y, z + wide), point(x1, y, z)],
-        [(1.0, pier), (0.0, 0.0), (0.0, 0.0), (1.0, pier)], ENDLESS, RIVER, ALWAYS)
+    let span = if pier > 0.0 { x1 } else { 0.0 }
+    let normal: (f64, f64) = if pier > 0.0 { (-pier, 0.0) } else { (m.place.sin, m.place.cos) }
+    m.spreads([point(x0, y, 0.0), point(x0, WATER_Y, wide), point(x1, WATER_Y, wide), point(x1, y, 0.0)],
+        [(-span, 0.0), (-span, wide), (span, wide), (span, 0.0)], normal, RIVER, ALWAYS)
 }
 
 fn Mason.river(mut m: Mason, c: city.City) {
@@ -18,7 +20,7 @@ fn Mason.river(mut m: Mason, c: city.City) {
         let w = edge.long()
         m.sheet(0.0, w, WATER_Y - 0.3, 0.0, 0.0, Coat { color: QUAY, code: STONE })
         m.box(w / 2.0, -0.18, -0.27, w, 0.24, 0.8, COPING, STONE)
-        m.shallows(0.0, w, 0.0, 6.0, 0.0)
+        m.shallows(0.0, w, 6.0, 0.0)
     }
 }
 
@@ -39,7 +41,7 @@ fn Mason.bridge(mut m: Mason, line: city.Line) {
             m.tube(x, WATER_Y - 0.3, side * 10.6, 1.34, 1.17, 1.08, 10, QUAY, true, STONE)
             m.box(x, 0.08, side * 10.0, 1.05, 1.24, 0.93, COPING, STONE)
             m.within(x, 0.0, side * 10.6, if side < 0.0 { PI } else { 0.0 }) { mut m =>
-                m.shallows(-2.2, 2.2, 0.0, 4.0, 1.0)
+                m.shallows(-4.2, 4.2, 4.2, 1.16)
             }
         }
     }
@@ -67,8 +69,8 @@ fn moorings_of(c: city.City) -> Vec<Mooring> {
 }
 
 /// The lamps along the water: one at every mooring, and two over the pier of a bridge.
-fn quay_lamps(c: city.City) -> Vec<Roadside> {
-    let all = [Roadside { name: "street_lamp", at: along(m.edge).finds(m.edge.a.away(m.at), -1.1), turn: m.edge.turn() } for m in moorings_of(c)]
+pub fn quay_lamps(c: city.City) -> Vec<Roadside> {
+    let all = [Roadside { name: "street_lamp", at: along(m.edge).finds(m.edge.a.away(m.at) + 3.8, -1.1), turn: m.edge.turn() } for m in moorings_of(c)]
     for edge in bridges_of(c) {
         if edge.long() < 15.0 { continue }
         for side in SIDES { all.push(Roadside { name: "street_lamp", at: along(edge).finds(edge.long() / 2.0, side * 10.0), turn: edge.turn(), y: 1.32 }) }
@@ -116,5 +118,15 @@ fn Mason.mooring_ring(mut m: Mason, x: f64) {
         let a = i.to_f64() * PI / 5.0
         let b = a + PI / 5.0
         m.beam((x + a.sin() * 0.18, -0.67 + a.cos() * 0.18), (x + b.sin() * 0.18, -0.67 + b.cos() * 0.18), 0.065, 0.075, IRON, 0.11)
+    }
+}
+
+test "a long bridge has a pier in the water, two clear channels and raised parapets" {
+    let m = Mason.new(CITY_UNIT)
+    m.bridge(city.Line { way: .Bridge, width: 0.0, points: [city.Spot { x: 0.0, z: 0.0 }, city.Spot { x: 30.0, z: 0.0 }] })
+    m.mesh.settles()
+    for x in [7.0f64, 15.0, 23.0] {
+        assert m.mesh.first_hit(point(x, WATER_Y + 0.28, -13.0), point(x, WATER_Y + 0.28, 13.0)).is_some() == (x == 15.0)
+        assert m.mesh.first_hit(point(x, 0.82, 0.0), point(x, 0.82, 11.0)).is_some()
     }
 }
