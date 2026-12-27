@@ -72,6 +72,61 @@ test "what the pointer is on stays under it through every zoom and every drag, i
     }
 }
 
+test "the closest zoom stops above the surface of every piece of furniture" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.paper.mouse = (800.0, 450.0)
+            let missed: Vec<str> = []
+            for n in 0..guest.game.scene.shapes.things.len() {
+                let focus = focus_of(guest.game.table.lobby.town, town.Spot { n })
+                for thing in guest.game.scene.shapes.things[n] {
+                    let box = thing.bounds
+                    let aim = point(box.middle.x, box.middle.y - box.half.y, box.middle.z)
+                    let reach = box.half.y * 2.0 + 1.0
+                    guest.game.camera = Camera { width: 1600.0, height: 900.0, focus, aim, goal: aim, reach, reach_goal: reach, tilt: PI / 2.0, tilt_goal: PI / 2.0, ..Camera.new() }
+                    guest.game.scene.street.makes_way(guest.game.camera, guest.game.table.lobby.town, 2.0)
+                    let ray = guest.game.camera.lens().ray(0.0, 0.0)
+                    let hit = guest.game.scene.shapes.met(ray, thing)
+                    guest.game.zoom_view(-9000.0)
+                    guest.game.camera.eases(3.0)
+                    if guest.game.camera.lens().eye.y < ray.from.y - hit + CLOSEST - 0.001 {
+                        missed.push(guest.game.table.lobby.town.sites[n].props[thing.prop].model.clone())
+                    }
+                }
+            }
+            assert std.text.join(missed, " ") == ""
+        }
+    }
+}
+
+test "the first frame after the menu already shows a sleeping resident in the open room" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.lets_go()
+            guest.game.steps_back()
+            guest.waits(30)
+            guest.game.hears(.Past { text: "5 0 1080000\n1080000 0 come Eye" })
+            guest.game.hears(.Key { name: "Enter" })
+            guest.game.hears(.Frame { at_ms: guest.now + 16.0 })
+            let Some(who) = guest.game.picked else { assert false; return }
+            let w = guest.game.table.lobby.town
+            assert w.souls[who.n].asleep
+            let Some(home) = focus_of(w, w.souls[who.n].home) else { assert false; return }
+            let Some(at) = guest.game.folk.spot(who) else { assert false; return }
+            assert guest.game.camera.focus == .Some(home)
+            assert guest.game.scene.street.court[home.house].shell.lifted > LIFTED
+            assert guest.game.scene.street.is_in_sight(at)
+            assert guest.game.camera.aim.minus(at).size() < 1.0
+        }
+    }
+}
+
 test "the camera never moves unless the player moves it or follows somebody" {
     provide { std.sys.SystemFs } {
         let said = std.sync.Shared.new_mutex<Vec<str>>([])
@@ -112,6 +167,29 @@ test "the room stays closed until the eye rises above the ceiling" {
                 camera.settles(w, guest.game.scene.street, 0.1)
                 assert camera.has_roofs() == (gap < 0.0)
             }
+        }
+    }
+}
+
+test "stepping under the arch restores the ceiling even while looking upstairs" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let w = guest.game.table.lobby.town
+            let eye = point((town.GATE.0 + town.GATE.1).to_f64() / 2000.0, 1.6, -22.0)
+            let Some(house) = building_at(w, eye) else { assert false; return }
+            let focus = Focus { house, level: 1, site: w.yard }
+            guest.game.connects(focus)
+            guest.game.camera.eases(3.0)
+            guest.game.scene.street.makes_way(guest.game.camera, w, 3.0)
+            assert guest.game.scene.street.court[house].shell.lifted > LIFTED
+            let camera = Camera { focus: .Some(focus), aim: eye.plus(point(0.0, 3.0, 3.0)), tilt: -PI / 4.0, reach: 3.0 * 2.0f64.sqrt(), turn: PI, ..Camera.new() }
+            camera.settles(w, guest.game.scene.street, 0.016)
+            guest.game.scene.street.makes_way(camera, w, 0.016)
+            assert camera.has_roofs()
+            assert guest.game.scene.street.court[house].shell.lifted == 0.0
         }
     }
 }
@@ -175,6 +253,32 @@ test "first person walks up and down every flight from its landing" {
             }
             assert std.text.join(lost, "\n") == ""
         }
+    }
+}
+
+test "a walker leaves the flat, passes the arch, follows all three pavements and comes home" {
+    let w = wire.Table.open(SHOWROOM).lobby.town
+    let who = soul_named(w, "Tomo")
+    let home = w.souls[who.n].home
+    let Some(bed) = w.sites[home.n].stands.find({ s => s.use_ == .Bed }) else { assert false; return }
+    let gate = (town.GATE.0 + town.GATE.1) / 2
+    let street = town.Pos { x: gate, z: -30400 }
+    let outside = town.Pos { x: gate, z: -14000 }
+    let corner = town.Pos { x: -33300, z: -30400 }
+    let bend = town.Pos { x: -33300, z: 29300 }
+    w.possess(who, true)
+    for stop in [bed.from, town.Pos { x: 0, z: 3000 }, outside, street, town.Pos { x: 31000, z: street.z }, corner, bend, town.Pos { x: 31000, z: bend.z }, bend, corner, street, outside, bed.from] {
+        let _ = w.order(who, .Walk(stop))
+        let at = w.stands_at(who, w.now)
+        let end = w.now + 90000
+        while at.gap(stop) > 5 && w.now < end {
+            let speed = w.pace(who)
+            w.lives_until(w.now + 50)
+            let next = w.stands_at(who, w.now)
+            assert next.gap(at) <= speed / 20 + 5
+            at = next
+        }
+        assert at == stop
     }
 }
 
