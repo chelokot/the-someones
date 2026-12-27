@@ -1,0 +1,160 @@
+namespace client
+
+const DRIVE_MS: u64 = 100
+const DRIVE_STEP: f64 = 0.1
+
+@derive(Copy) struct Motor { casting: Casting, base: f64, half: f64, paint: Point }
+
+@derive(Copy) struct Driver { motor: Motor, distance: f64, speed: f64, braking: bool = false }
+
+struct Lane { path: Vec<Point>, limits: Vec<f64>, cars: Vec<Driver> = [], priority: bool }
+
+struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tick: u64 = 0, seen: Vec<Parked> = [] }
+
+fn Lane.at(lane: Lane, distance: f64) -> Point {
+    let d = held(distance, 0.0, (lane.path.len() - 1).to_f64())
+    let i = std.num.min(d.to_u64(), lane.path.len() - 2)
+    lane.path[i].toward(lane.path[i + 1], d - i.to_f64())
+}
+
+fn Lane.ahead(lane: Lane, d: f64) -> Point { lane.at(d + 2.0).minus(lane.at(d - 2.0)).unit() }
+
+fn Lane.bend(lane: Lane, d: f64) -> f64 {
+    lane.ahead(d - 2.0).cross(lane.ahead(d + 2.0)).y / 4.0
+}
+
+fn Lane.new(line: city.Line, reverse: bool, junctions: [city.Edge]) -> Lane {
+    let lane = Lane { path: [], limits: [], priority: line.width >= 18.0 }
+    let next = 0.0f64
+    for i in 1..line.points.len() {
+        let a = line.points[if reverse { line.points.len() - i } else { i - 1 }]
+        let b = line.points[if reverse { line.points.len() - i - 1 } else { i }]
+        let edge = city.Edge { a, b }
+        if edge.away(city.Spot { x: 0.0, z: 0.0 }) > 190.0 { continue }
+        while next < edge.long() {
+            let p = a.toward(b, next / edge.long())
+            if p.x.hypot(p.z) < 190.0 { lane.path.push(point(p.x, houses.ROAD_Y, p.z)) }
+            next += 1.0
+        }
+        next -= edge.long()
+    }
+    let shifted: Vec<Point> = []
+    for i in 0..lane.path.len() {
+        let d = i.to_f64()
+        let dir = lane.ahead(d)
+        let at = lane.at(d - 2.0).toward(lane.at(d + 2.0), 0.5).toward(lane.path[i], 0.5)
+        shifted.push(at.plus(point(-dir.z, 0.0, dir.x).times(houses.TRACK)))
+        let near = junctions.any({ edge => edge.away(city.Spot { x: at.x, z: at.z }) < 12.0 })
+        let limit: f64 = if near { if lane.priority { 5.2 } else { 3.6 } } else { 8.5 }
+        lane.limits.push(limit.min((0.9 / lane.bend(d).abs().max(0.001)).sqrt()))
+    }
+    lane.path = shifted
+    for k in 1..lane.limits.len() {
+        let i = lane.limits.len() - k
+        let slow = lane.limits[i]
+        lane.limits[i - 1] = lane.limits[i - 1].min((slow * slow + 4.0).sqrt())
+    }
+    lane
+}
+
+fn Traffic.new(map: city.City, known: Map<str, Casting>) -> Traffic {
+    let motors: Vec<Motor> = []
+    for name in FLEET {
+        let .Some(model) = known.get_view(name) else { continue }
+        let .Some(make) = vehicles.make(name) else { continue }
+        motors.push(Motor { casting: model.to_owned(), base: make.wheel_base(), half: make.size.long / 2.0, paint: linear(make.paints[motors.len() % make.paints.len()]) })
+    }
+    let lanes: Vec<Lane> = []
+    for line in map.lines {
+        if line.way != .Street || line.width < 12.0 || !line.edges().any({ e => e.away(city.Spot { x: 0.0, z: 0.0 }) < 120.0 }) { continue }
+        let junctions: Vec<city.Edge> = []
+        for other in map.lines {
+            if other.way == .Street && other.width != line.width { junctions.append_copy(other.edges()) }
+        }
+        for reverse in [false, true] { lanes.push(Lane.new(line, reverse, junctions)) }
+    }
+    Traffic { lanes, motors }
+}
+
+fn Driver.clearance(car: Driver, at: Point, dir: Point, walkers: [Point]) -> f64 {
+    let gap = 100.0f64
+    for p in walkers {
+        let delta = p.minus(at)
+        let ahead = dir.dot(delta)
+        if ahead > 0.0 && delta.y.abs() < 1.0 && dir.cross(delta).y.abs() < 1.65 {
+            gap = gap.min(ahead - car.motor.half - 1.45)
+        }
+    }
+    gap
+}
+
+fn Lane.advance(mut lane: Lane, walkers: [Point], crossing: [(Point, Point)]) {
+    let tail = 10000.0f64
+    for i in 0..lane.cars.len() {
+        let car = lane.cars[i]
+        let at = lane.at(car.distance)
+        let dir = lane.ahead(car.distance)
+        let gap = car.clearance(at, dir, walkers).min(tail - car.distance - car.motor.half - 1.8)
+        for (p, velocity) in crossing {
+            let delta = p.minus(at)
+            let ahead = dir.dot(delta)
+            if ahead < 4.0 || ahead > 24.0 { continue }
+            let side = dir.cross(delta).y
+            let approaching = dir.cross(velocity).y
+            if side.abs() < 6.5 || (side * approaching < 0.0 && side.abs() < 6.5 + 3.5 * approaching.abs()) {
+                gap = gap.min(ahead - 7.5 - car.motor.half)
+            }
+        }
+        tail = car.distance - car.motor.half
+        let target = lane.limits[car.distance.to_u64()].min((5.0 * gap.max(0.0)).sqrt()).min(gap.max(0.0) * 1.6)
+        car.braking = target + 0.05 < car.speed || target < 0.2
+        car.speed = target.min(car.speed + 1.8 * DRIVE_STEP)
+        car.distance += car.speed * DRIVE_STEP
+        lane.cars[i] = car
+    }
+    let end = lane.path.len().to_f64() - 3.0
+    lane.cars.retain { car => car.distance < end }
+}
+
+fn Traffic.step(mut flow: Traffic, walkers: [Point]) {
+    let crossing: Vec<(Point, Point)> = []
+    for lane in flow.lanes {
+        if !lane.priority { continue }
+        for car in lane.cars { crossing.push((lane.at(car.distance), lane.ahead(car.distance).times(car.speed))) }
+    }
+    for i in 0..flow.lanes.len() {
+        let departure = flow.tick + 53 * i
+        let spacing: u64 = if flow.lanes[i].priority { 127 } else { 187 }
+        if departure % spacing == 0 && !flow.lanes[i].cars.any({ c => c.distance < 20.0 }) {
+            let motor = flow.motors[(departure / spacing + i * 5) % flow.motors.len()]
+            flow.lanes[i].cars.push(Driver { motor, distance: 0.0, speed: 7.0 })
+        }
+        if flow.lanes[i].priority { flow.lanes[i].advance(walkers, []) } else { flow.lanes[i].advance(walkers, crossing) }
+    }
+    flow.tick += 1
+}
+
+fn Traffic.runs(mut flow: Traffic, w: town.World) {
+    let tick = w.now / DRIVE_MS
+    if tick < flow.tick || tick > flow.tick + 900 {
+        for lane in mut flow.lanes { lane.cars.clear() }
+        flow.tick = tick - std.num.min(tick, 900u64)
+    }
+    while flow.tick < tick {
+        let walkers: Vec<Point> = []
+        for who in w.people() {
+            let time = std.num.max(flow.tick * DRIVE_MS, w.souls[who.n].doing.since)
+            walkers.push(metres(w.stands_at(who, time)))
+            walkers.push(metres(w.stands_at(who, time + 700)))
+        }
+        flow.step(walkers)
+    }
+    flow.seen.clear()
+    for lane in flow.lanes {
+        for car in lane.cars {
+            let d = car.distance + car.speed * (w.now % DRIVE_MS).to_f64() / 1000.0
+            let dir = lane.ahead(d)
+            flow.seen.push(Parked { casting: car.motor.casting, at: lane.at(d), turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: d, steer: (lane.bend(d) * car.motor.base).atan(), signals: if car.braking { 3.0 } else { 1.0 } })
+        }
+    }
+}

@@ -4,9 +4,9 @@ const FLEET: [str; 12] = ["bambino", "escargot", "cooper", "teardrop", "quatrell
 
 @derive(Copy) struct Casting { id: u32, levels: [Span; 3], glass: Span, reach: f64 }
 
-@derive(Copy) struct Parked { casting: Casting, at: Point, turn: f64, paint: Point, dust: f64 }
+@derive(Copy) struct Parked { casting: Casting, at: Point, turn: f64, paint: Point, dust: f64, travelled: f64 = 0.0, steer: f64 = 0.0, signals: f64 = 0.0 }
 
-struct Roads { program: u32, parked: Vec<Parked> }
+struct Roads { program: u32, parked: Vec<Parked>, traffic: Traffic }
 
 fn Heap.fits(mut heap: Heap, model: carving.Model, frame: carving.Frame, radius: f64 = 0.0) {
     let first = (heap.position.len() / 4).to_u32()
@@ -17,7 +17,7 @@ fn Heap.fits(mut heap: Heap, model: carving.Model, frame: carving.Frame, radius:
         let scale = 127.0 / nx.hypot(ny).hypot(nz).max(1.0)
         heap.position.append_copy([packed(x, UNIT), packed(y, UNIT), packed(z, UNIT), packed(radius, UNIT)])
         heap.normal.append_copy([(nx * scale).round().to_i8(), (ny * scale).round().to_i8(), (nz * scale).round().to_i8(), 0])
-        heap.bed.append_copy([0, packed(frame.at.1, UNIT), packed(frame.at.2, UNIT), 0])
+        heap.bed.append_copy([packed(frame.at.0, UNIT), packed(frame.at.1, UNIT), packed(frame.at.2, UNIT), 0])
     }
     heap.tone.append_copy(model.tone)
     for vertex in model.index { heap.corners.push(first + vertex) }
@@ -78,13 +78,14 @@ fn Roads.new(map: city.City, lamps: Vec<(f64, f64)>) -> Roads needs { stage.Stag
         let color = if vehicles.make(name) is .Some(make) { make.paints[(dice.roll() * make.paints.len().to_f64()).to_u64()] } else if name == "bicycle" { [0x964a34u32, 0x356780, 0xe7d5a5, 0x3e7357][parked.len() % 4] } else { 0xffffff }
         parked.push(Parked { casting, at: point(prop.at.x, prop.y, prop.at.z), turn: prop.turn, paint: linear(color), dust: (dice.roll() - 0.75).max(0.0) * 3.2 })
     }
-    Roads { program: stage.Stage.program(road_vertex(), road_fragment()), parked }
+    Roads { program: stage.Stage.program(road_vertex(), road_fragment()), parked, traffic: Traffic.new(map, known) }
 }
 
 fn Parked.draws(p: Parked, away: f64, is_glass: bool) needs { stage.Stage } {
     let span = if is_glass { p.casting.glass } else { p.casting.levels[if away < 12.0 { 0 } else if away < 28.0 { 1 } else { 2 }] }
     places(p.at, UNIT)
-    numbers("uTurn", [p.turn.cos().to_f32(), p.turn.sin().to_f32(), 0.0, if is_glass { 1.0 } else { 0.0 }], 4)
+    numbers("uTurn", [p.turn.cos().to_f32(), p.turn.sin().to_f32(), p.travelled.to_f32(), if is_glass { -1.0 } else { p.signals.to_f32() }], 4)
+    if p.signals > 0.0 && !is_glass { numbers("uSteer", [p.steer.to_f32()], 1) }
     numbers("uPaint", [p.paint.x.to_f32(), p.paint.y.to_f32(), p.paint.z.to_f32(), p.dust.to_f32()], 4)
     stage.Stage.draws(p.casting.id, span.from, span.count, 1, if is_glass { .Over } else { .Solid })
 }
@@ -96,7 +97,8 @@ fn Roads.draws(roads: Roads, art: Art, scene: Scene, shot: Shot) needs { stage.S
     stage.Stage.sees("uTextures", art.patterns, 2)
     for prop in scene.street.shops.seen { prop.draws(shot.lens.eye.minus(prop.at).size(), false) }
     let windows: Vec<(f64, Parked)> = []
-    for p in roads.parked {
+    for i in 0..roads.parked.len() + roads.traffic.seen.len() {
+        let p = if i < roads.parked.len() { roads.parked[i] } else { roads.traffic.seen[i - roads.parked.len()] }
         if !shot.lens.catches(p.at, p.casting.reach) { continue }
         let away = shot.lens.eye.minus(p.at).size()
         if away > 105.0 { continue }
@@ -111,6 +113,7 @@ fn road_vertex() -> str {
     "$VERSION
 in vec4 position, normal, tone, bed;
 uniform vec4 uPlace, uTurn;
+uniform float uSteer;
 out vec3 vTone, vLocal;
 flat out float vCode;
 $VIEW
@@ -121,9 +124,14 @@ void main() {
   if (position.w > 0.0) {
     float a = uTurn.z / (position.w * uPlace.w);
     mat2 roll = mat2(cos(a), sin(a), -sin(a), cos(a));
-    vec2 hub = bed.yz * uPlace.w;
-    local.yz = hub + roll * (local.yz - hub);
+    vec3 hub = bed.xyz * uPlace.w;
+    local.yz = hub.yz + roll * (local.yz - hub.yz);
     axis.yz = roll * axis.yz;
+    if (uTurn.w > 0.0 && hub.z > 0.0) {
+      mat2 steer = mat2(cos(uSteer), -sin(uSteer), sin(uSteer), cos(uSteer));
+      local.xz = hub.xz + steer * (local.xz - hub.xz);
+      axis.xz = steer * axis.xz;
+    }
   }
   vLocal = local;
   mat2 yaw = mat2(uTurn.x, -uTurn.y, uTurn.y, uTurn.x);
@@ -147,7 +155,7 @@ uniform vec4 uPaint, uTurn;
 ${carving.surface_glsl()}
 ${nature.noise_glsl()}
 void main() {
-  if (uTurn.w > 0.5) {
+  if (uTurn.w < 0.0) {
     if (vCode == 201.0) {
       vec2 edge = smoothstep(vec2(0.52, 0.65), vec2(1.0), abs(vLocal.xz));
       color = vec4(0.004, 0.006, 0.012, 0.78 * (1.0 - edge.x) * (1.0 - edge.y));
@@ -159,7 +167,7 @@ void main() {
     return;
   }
   int code = int(vCode + 0.5);
-  Surface s = surfaceAt(vTone, uPaint.rgb, code, vSpot, vLocal, vNormal, uEye, uSkyTone, uNight, uPaint.w, int(uTurn.z > 0.0));
+  Surface s = surfaceAt(vTone, uPaint.rgb, code, vSpot, vLocal, vNormal, uEye, uSkyTone, uNight, uPaint.w, int(uTurn.w));
   if (code == 237 && uPaint.w > 0.0) {
     float grime = uPaint.w * (1.0 - smoothstep(0.12, 0.8, vLocal.y + 0.1 * sin(vLocal.z * 16.0)));
     s.color = mix(s.color, vec3(0.28, 0.21, 0.14), grime);
