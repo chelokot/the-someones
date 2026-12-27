@@ -13,6 +13,7 @@ pub fn World.order(mut w: World, who: Who, command: Command) -> Fact {
 pub fn World.forget_orders(mut w: World, who: Who) {
     w.souls[who.n].orders.clear()
     w.interrupts(who)
+    w.releases_access(who)
 }
 
 pub fn World.possess(mut w: World, who: Who, possessed: bool) {
@@ -21,6 +22,7 @@ pub fn World.possess(mut w: World, who: Who, possessed: bool) {
 }
 
 pub fn World.takes_turn(mut w: World, who: Who) {
+    w.releases_access(who)
     let now = w.now
     let fresh = [order for order in w.souls[who.n].orders if w.deeds[order.because.n].at + PATIENCE > now]
     w.souls[who.n].orders = move fresh
@@ -41,7 +43,22 @@ pub fn World.takes_turn(mut w: World, who: Who) {
         return
     }
     let act = w.choose(who)
+    if w.lack(who, .Food) > 900 && !(act is .Eat(_) | .Make { .. } | .Buy(_)) {
+        for neighbour in w.people() {
+            if w.can_share_meal(neighbour, who).is_some() { act = .Beg { from: neighbour }; break }
+        }
+    }
+    if act is .Stay { act = w.idle_at(who) }
     w.begins(who, act, .None)
+}
+
+fn World.can_share_meal(w: World, from: Who, to: Who) -> Option<Item> {
+    if from == to || w.souls[from.n].asleep || w.lack(from, .Food) > 420 || w.lack(to, .Food) <= 900 || w.bond(from, to).warmth < -80 { return .None }
+    let spot = w.souls[from.n].at
+    if w.sites[spot.n].dwelling && (w.shut_to(to, spot) || !w.may_enter(to, spot) && w.bond(to, from).warmth <= 20) { return .None }
+    if w.sites[spot.n].sells && !w.open(spot) { return .None }
+    let item = w.stock_item(from, spot, .Snack) ?? return .None
+    if w.things[item.n].owner == from { .Some(item) } else { .None }
 }
 
 priv fn World.means(mut w: World, who: Who, command: Command) -> Option<Act> {

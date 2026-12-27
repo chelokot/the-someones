@@ -25,6 +25,7 @@ pub struct Places {
     pub guests: Vec<Guest>, pub notices: Vec<Notice>, pub circles: Vec<Circle>, pub signs_open: bool
     pub contacts: Vec<Vec<(u64, Contact)>> = [], pub originals: Vec<u64> = [], pub pursuits: Vec<u64> = []
     pub off: Vec<Pos> = [], pub locked: Vec<Spot> = []
+    pub access: Vec<(Spot, u64)> = []
 }
 
 pub fn Places.new() -> Places { Places { opportunities: [], opp_sites: [], guests: [], notices: [], circles: [], signs_open: false } }
@@ -248,6 +249,7 @@ pub fn World.contact(w: World, spot: Spot, opp: u64) -> Option<Pos> {
 }
 
 pub fn World.finish_use(mut w: World, who: Who, spot: Spot, opp: u64, with: Option<Who>) -> Option<Act> {
+    w.releases_access(who)
     let task = w.places.opportunities[opp].task
     let next: Option<Act> = .None
     if task is .Snack | .Store | .Buy(_) | .Cook {
@@ -318,15 +320,6 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
     let (home, nature, social) = (w.souls[who.n].home, w.souls[who.n].nature, w.lack(who, .Company) + w.lack(who, .Delight))
     if best.worth < cap + 60 {
         let recent_any = w.recent(3, { d => d.verb == .Enjoyed && (d.who == .Some(who) || d.to == .Some(who)) }).is_some()
-        let here = w.souls[who.n].at
-        let available = w.places.contacts[here.n]
-        if !recent_any && best.worth < 110 && !available.is_empty() {
-            let (opp, _) = available[(w.now / HOUR + who.n * 17) % available.len()]
-            let o = w.places.opportunities[opp]
-            if o.everyday && o.task is .Pastime | .Wash | .Tidy | .Rest && w.can_use(who, here, opp) {
-                best.weigh(.Use { spot: here, opp, with: .None }, w.opp_relief(who, opp) * 2)
-            }
-        }
         for opp in w.places.pursuits {
             let (kind, company, seats, skill_r, shows) = (w.places.opportunities[opp].kind, w.places.opportunities[opp].company, w.places.opportunities[opp].seats, w.places.opportunities[opp].skill, w.places.opportunities[opp].shows_signs)
             let relief = w.opp_relief(who, opp)
@@ -388,8 +381,42 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
     }
 }
 
+fn World.idle_at(mut w: World, who: Who) -> Act {
+    let spot = w.souls[who.n].at
+    let available = w.places.contacts[spot.n]
+    if available.is_empty() || w.years(who) < TODDLER { return .Stay }
+    let (opp, _) = available[(w.now / HOUR + who.n * 17) % available.len()]
+    let o = w.places.opportunities[opp]
+    if o.everyday && o.task is .Pastime | .Wash | .Tidy | .Rest && w.opp_relief(who, opp) > 0 && w.can_use(who, spot, opp) {
+        return .Use { spot, opp, with: .None }
+    }
+    .Stay
+}
+
+/// Furniture adds a place to stand only while somebody uses it. Visitors may choose any free floor stand.
+fn World.releases_access(mut w: World, who: Who) {
+    if w.places.access.is_empty() { return }
+    if w.souls[who.n].doing.stand is .Some(held) && w.places.access.contains(held) { w.souls[who.n].doing.stand = .None }
+    let tail = w.places.access.len()
+    while tail > 0 {
+        tail -= 1
+        let (spot, i) = w.places.access[tail]
+        if w.souls.any({ s => s.doing.stand == .Some((spot, i)) }) { continue }
+        let last = w.sites[spot.n].stands.len() - 1
+        if i != last {
+            w.sites[spot.n].stands[i] = w.sites[spot.n].stands[last]
+            for soul in mut w.souls { if soul.doing.stand == .Some((spot, last)) { soul.doing.stand = .Some((spot, i)) } }
+        }
+        let _ = w.sites[spot.n].stands.pop() catch { _ => return }
+        w.places.access.retain { slot => slot != (spot, last) }
+    }
+}
+
 pub fn World.place_errand(mut w: World, who: Who, spot: Spot, opp: u64) -> (Spot, Use, u64) {
-    if w.prop_stand_for(who, spot, opp).is_none() && w.reaches_object(who, spot, opp) is .Some(stand) { w.sites[spot.n].stands.push(stand) }
+    if w.prop_stand_for(who, spot, opp).is_none() && w.reaches_object(who, spot, opp) is .Some(stand) {
+        w.places.access.push((spot, w.sites[spot.n].stands.len()))
+        w.sites[spot.n].stands.push(stand)
+    }
     let o = w.places.opportunities[opp]
     (spot, if o.posture == .Sit { Use.Seat } else { Use.Floor }, w.dice.range_i64(o.least_min * MINUTE.to_i64(), o.most_min * MINUTE.to_i64()).to_u64())
 }

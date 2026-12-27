@@ -1,0 +1,80 @@
+namespace client
+
+test "daily routines leave time to eat before hunger stays critical for a day" {
+    let hungry: Vec<str> = []
+    for seed in 1..=16u64 {
+        let table = wire.Table.open(seed)
+        let since = Map.new<u64, u64>()
+        for hour in 9..=90u64 * 24 {
+            table.lobby.town.lives_until(hour * town.HOUR)
+            let w = table.lobby.town
+            for who in w.people() {
+                if w.lack(who, .Food) <= 900 { since.insert(who.n, hour); continue }
+                if hour == (since.lookup(who.n) ?? 8) + 24 { hungry.push("$seed ${w.souls[who.n].name} $hour") }
+            }
+        }
+    }
+    assert std.text.join(hungry, ", ") == ""
+}
+
+test "a ray at each kind of furniture selects it and offers actions for it" {
+    let table = wire.Table.open(SHOWROOM)
+    let w = table.lobby.town
+    let models: Vec<str> = []
+    let hit: Vec<str> = []
+    for n in 0..w.sites.len() {
+        let spot = town.Spot { n }
+        for i in 0..w.sites[n].props.len() {
+            let p = w.sites[n].props[i]
+            if hit.contains(p.model) { continue }
+            if !models.contains(p.model) { models.push(p.model.clone()) }
+            let centre = if p.model == "rug" { extent(p).middle.plus(turned(point(0.75, 0.0, 0.0), p.turn.to_f64() * PI / 2.0)) } else { extent(p).middle }
+            let ray = Ray { from: centre.plus(point(0.0, 2.4, 0.0)), way: point(0.0, -1.0, 0.0) }
+            let t = Touch { subject: .Wall, at: p.at, bounds: extent(p), distance: FAR }
+            t.objects(ray, w, spot)
+            if t.subject is .Object(site, found) && site == spot && found == i && w.at_object(spot, t.at).any({ opp => w.places.opportunities[opp].model == p.model }) { hit.push(p.model.clone()) }
+            if p.model == "coffee_table" { assert t.subject is .Object(_, found) && found == i }
+        }
+    }
+    assert std.text.join([m.clone() for m in models if !hit.contains(m)], ", ") == ""
+}
+
+test "the same fridge is reached from above and from the middle of the first person view" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let tomo = soul_named(guest.game.table.lobby.town, "Tomo")
+            guest.game.picked = .Some(tomo)
+            guest.game.view_key("KeyH")
+            guest.waits(30)
+            let w = guest.game.table.lobby.town
+            let spot = w.souls[tomo.n].home
+            let fridge = [p.clone() for p in w.sites[spot.n].props if p.model == "fridge"][0]
+            let middle = extent(fridge).middle
+            let ray = Ray { from: middle.plus(point(0.0, 5.0, 0.0)), way: point(0.0, -1.0, 0.0) }
+            let Some(top) = guest.game.trace(ray) else { assert false; return }
+            assert top.title(w) == "the fridge"
+            let turn = fridge.turn.to_f64() * PI / 2.0
+            guest.game.inside = .Some(tomo)
+            guest.game.camera.is_inside = true
+            guest.game.camera.head = middle.plus(heading(turn).times(0.75))
+            guest.game.camera.look = turn + PI
+            guest.game.camera.nod = 0.0
+            let Some(front) = guest.game.aimed() else { assert false; return }
+            assert front.title(w) == "the fridge"
+            let choices = front.options(w, tomo)
+            assert choices.len() >= 4
+            assert choices.any({ a => a.words.starts_with("cook") })
+            assert choices.all({ a => !a.words.contains("courtyard") && !a.words.contains("chess") })
+            guest.game.interact(2, false)
+            assert guest.game.screen.menu is .Some(m) && m.title == "the fridge"
+            guest.game.screen.menu = .None
+            guest.game.hears(.Key { name: "KeyE" })
+            guest.game.interact(0, true)
+            let orders = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            assert orders.len() == 2 && orders[0] == orders[1] && orders[0].starts_with("order ${tomo.n} 1 use ${spot.n} ")
+        }
+    }
+}
