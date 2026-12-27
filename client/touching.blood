@@ -25,7 +25,7 @@ enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town
 
 /// `passed` is the nearest slender thing whose outline the ray went through without meeting it.
 @derive(Copy)
-struct Touch { subject: Subject, at: town.Pos, bounds: Bounds, distance: f64, passed: Option<(town.Spot, Thing, f64)> = .None }
+struct Touch { subject: Subject, at: town.Pos, bounds: Bounds, distance: f64, detail: town.Detail = .Whole, passed: Option<(town.Spot, Thing, f64)> = .None }
 
 fn Ray.entry(ray: Ray, bounds: Bounds) -> f64 {
     let delta = bounds.middle.minus(ray.from).reals()
@@ -64,6 +64,8 @@ fn Touch.objects(mut t: Touch, ray: Ray, w: town.World, shapes: Shapes, spot: to
         let distance = shapes.met(ray, thing)
         if distance < t.distance {
             t = Touch { subject: .Object(spot, thing.prop), bounds: thing.bounds, distance, at: props[thing.prop].at, ..t }
+            t.detail = .Whole
+            t.on_surface(ray, props[thing.prop])
         } else if distance == FAR && near > 0.0 && thing.bounds.is_slender() && !(t.passed is .Some((_, _, other)) && other <= near) {
             t.passed = .Some((spot, thing, near))
         }
@@ -195,6 +197,10 @@ fn Touch.title(t: Touch, w: town.World) -> str {
         .Door(_) => "the front door",
         .Stairs(_) => "the stairs",
         .Object(spot, i) => {
+            match t.detail {
+                .Book => return "the book", .Papers => return "the papers", .Dishes => return "the dishes",
+                .Radio => return "the radio", .Whole => {}
+            }
             let model = w.sites[spot.n].props[i].model
             match model {
                 "tub" => "the bath", "ramen_stove" => "the noodle stove", "ramen_sink" => "the kitchen sink",
@@ -233,6 +239,7 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
     }
     for opp in w.at_object(location, t.at) {
         let o = w.places.opportunities[opp]
+        if o.detail != t.detail { continue }
         if t.subject is .Object(_, p) && o.model != w.sites[location.n].props[p].model { continue }
         let hint = w.unavailable(who, location, opp)
         let cmd = town.Command.Use { spot: location, opp }
