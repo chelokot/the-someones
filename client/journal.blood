@@ -1,0 +1,191 @@
+namespace client
+
+struct Entry {
+    title: str
+    detail: str = ""
+    action: str = ""
+    face: Option<town.Who> = .None
+    bar: Option<i64> = .None
+    tone: u32 = MINT
+}
+
+struct Page {
+    title: str
+    subtitle: str = ""
+    rows: Vec<Entry> = []
+    empty: str = ""
+    link: str = ""
+    action: str = ""
+}
+
+fn date_of(at: u64) -> str { "Day ${at / town.DAY + 1}   ${town.clock(at)}" }
+
+fn story_link(cause: Option<town.Fact>) -> str {
+    if cause is .Some(fact) { "story ${fact.n}" } else { "" }
+}
+
+fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Book) -> Page {
+    let w = table.lobby.town
+    let page = Page { title: PAGES[book.tab].0.clone() }
+    let who = watcher.picked ?? town.EVERYONE
+    let soul = w.souls[who.n]
+    let name = soul.name
+    if book.tab < 7 { page.subtitle = name.clone() }
+    match book.tab {
+        0 => {
+            page.subtitle = "$name   /   ${mood_of(soul)}"
+            if foremost(soul) is .Some(feeling) {
+                page.rows.push(Entry { title: mood_of(soul), detail: w.tells(feeling.because), action: "story ${feeling.because.n}" })
+            }
+            let help = ["Have a meal", "Go to bed", "Get indoors", "Talk to a neighbour", "Rest and recover", "Spend time with friends"]
+            for i in 0..NEEDS.len() {
+                let lack = soul.body[i]
+                let action = if i == 0 { "order eat" } else if i == 1 { "order rest" } else { "" }
+                page.rows.push(Entry { title: capital(NEEDS[i].0), detail: help[i].clone(), bar: .Some(town.FULL - lack), tone: if lack > 650 { CORAL } else { NEEDS[i].2 }, action })
+            }
+            for feeling in soul.feelings {
+                if foremost(soul) is .Some(first) && first.mood == feeling.mood && first.because == feeling.because { continue }
+                page.rows.push(Entry { title: feeling_name(feeling.mood), detail: w.tells(feeling.because), action: "story ${feeling.because.n}" })
+            }
+        },
+        1 => {
+            page.rows.push(Entry { title: capital(activity(w, who)), detail: "Now   /   ${w.sites[soul.at.n].name}" })
+            for i in 0..soul.orders.len() {
+                let order = soul.orders[i]
+                page.rows.push(Entry { title: capital(ordered(w, order.command)), detail: "Order ${i + 1}   /   ${date_of(w.deeds[order.because.n].at)}" })
+            }
+            if soul.orders.is_empty() { page.rows.push(Entry { title: "No orders waiting", detail: "Hold Shift to add a later order." }) }
+        },
+        2 => {
+            page.empty = "No ties yet"
+            for other in w.people() {
+                if who == other { continue }
+                let ties = ties_between(w, who, other)
+                let bond = w.bond(who, other)
+                let back = w.bond(other, who)
+                if ties.is_empty() && bond.because.is_none() && back.because.is_none() && bond.days == 0 && back.days == 0 && w.family(who) != w.family(other) { continue }
+                let them = name_of(w, other)
+                let why = if bond.because is .Some(fact) { w.tells(fact) } else if !ties.is_empty() { ties[0].line.clone() } else { "Warmth ${bond.warmth}    Trust ${bond.trust}" }
+                page.rows.push(Entry { title: "$them   /   ${warmth_words(w, other, who)}", detail: reason_for(w, back, why), face: .Some(other), action: story_link(back.because) })
+                page.rows.push(Entry { title: "$name ${warmth_words(w, who, other).replace("you", them)}", detail: why.clone(), action: story_link(bond.because) })
+                for tie in ties {
+                    if tie.line != why { page.rows.push(Entry { title: capital(tie.words), detail: tie.line.clone() }) }
+                }
+            }
+        },
+        3 => {
+            page.empty = "No crafts learnt yet"
+            for craft in soul.crafts {
+                let recipe = w.recipes[craft.recipe]
+                let tool = if recipe.tool.is_empty() { "" } else { "   /   ${recipe.tool}" }
+                page.rows.push(Entry { title: capital(w.craft_name(craft)), detail: "Skill ${craft.skill / 10}%$tool", bar: .Some(craft.skill), action: story_link(craft.because) })
+            }
+        },
+        4 | 8 => {
+            let calendar = book.tab == 8
+            page.empty = if calendar { "Nothing due" } else { "No promises in force" }
+            let mine = mine_of(table.lobby, watcher.me)
+            let vows = [v for v in w.promises if v.live && (v.from == who || v.to == who || calendar && (mine.contains(v.from) || mine.contains(v.to)))]
+            vows.sort_by { (a: town.Promise, b: town.Promise) -> std.Ordering => if a.due < b.due { .Less } else if a.due > b.due { .Greater } else { .Equal } }
+            for vow in vows {
+                let dated = !(vow.duty is .Marriage | .Silence { .. })
+                if calendar && (!dated || vow.done) { continue }
+                let due = if vow.done { "Kept" } else if dated { date_of(vow.due) } else { "Ongoing" }
+                let other = if vow.to == town.EVERYONE { "" } else { "   /   ${name_of(w, vow.to)}" }
+                let parties = "${name_of(w, vow.from)}$other"
+                let title = duty_of(w, vow)
+                page.rows.push(Entry { title: if calendar { due.clone() } else { title.clone() }, detail: "${if calendar { title } else { due }}   /   $parties", action: story_link(vow.because) })
+            }
+        },
+        5 => {
+            page.subtitle = "$name   /   ${soul.purse} coins"
+            page.empty = "No belongings"
+            for thing in w.things {
+                if thing.place == .Gone || thing.owner != who && thing.place != town.Whereabouts.Held(who) { continue }
+                let place = match thing.place {
+                    .Held { who: holder } => if holder == who { "Carrying" } else { "With ${name_of(w, holder)}" },
+                    .Lying { spot } => capital(w.sites[spot.n].name),
+                    .Gone => "",
+                }
+                let owner = if thing.owner == who { "Owned" } else { "Belongs to ${name_of(w, thing.owner)}" }
+                page.rows.push(Entry { title: capital(w.sorts[thing.kind.n].name), detail: "$place   /   $owner" })
+            }
+        },
+        6 => {
+            let home = w.sites[soul.home.n]
+            let floor = if home.place is .Some(place) { "Floor ${place.level + 1}" } else { "" }
+            page.rows.push(Entry { title: capital(home.name), detail: "$floor   /   ${home.props.len()} fixtures", action: "site ${soul.home.n}" })
+            for other in w.people() {
+                if w.souls[other.n].home == soul.home { page.rows.push(person_entry(w, other)) }
+            }
+            page.rows.push(Entry { title: "Cleanliness", bar: .Some(town.FULL - home.traits[town.Trait.Dirty.slot()]) })
+        },
+        7 => {
+            if screen.open is .Some(fact) {
+                page.title = "Why it happened"
+                page.link = "All news"
+                page.action = "back 0"
+                for step in w.thread(fact, REMEMBERS) {
+                    let deed = w.deeds[step.n]
+                    let when = if deed.at == 0 { "Before the yard opened" } else { date_of(deed.at) }
+                    page.rows.push(Entry { title: capital(w.tells(step)), detail: "${if step == fact { "" } else { "Because   /   " }}$when" })
+                }
+            } else {
+                if watcher.picked.is_some() {
+                    page.subtitle = if book.personal { name.clone() } else { "Everyone" }
+                    page.link = if book.personal { "Everyone" } else { name.clone() }
+                    page.action = "filter 0"
+                }
+                page.empty = "No news yet"
+                for i in 0..screen.news.len() {
+                    let fact = screen.news[screen.news.len() - i - 1]
+                    let deed = w.deeds[fact.n]
+                    if book.personal && watcher.picked.is_some() && deed.who != .Some(who) && deed.to != .Some(who) { continue }
+                    page.rows.push(Entry { title: capital(w.tells(fact)), detail: date_of(deed.at), action: "story ${fact.n}" })
+                }
+            }
+        },
+        9 => {
+            page.title = "Aldermouth"
+            page.subtitle = "The yard"
+            for i in 0..w.sites.len() {
+                let site = w.sites[i]
+                if site.dwelling && (watcher.picked.is_none() || soul.home.n != i) { continue }
+                page.rows.push(Entry { title: capital(site.name), action: "site $i", tone: if site.dwelling { CORAL } else { LAGOON } })
+            }
+        },
+        10 => for other in w.people() { page.rows.push(person_entry(w, other)) },
+        _ => {
+            let quality = ["Automatic", "Full", "Economy"]
+            page.rows.push(Entry { title: "Picture   /   ${quality[book.quality]}", detail: "P    Change resolution", action: "quality 0" })
+            page.rows.push(Entry { title: "Interface   /   ${book.scale * 10}%", detail: "Minus or plus to resize" })
+            page.rows.push(Entry { title: "Time", detail: "Space   Pause or resume      0 - 3   Speed" })
+            page.rows.push(Entry { title: "Move and turn", detail: "W A S D   Move      Q E   Turn      Wheel   Zoom" })
+            page.rows.push(Entry { title: "Family and orders", detail: "Tab   Choose next      Shift   Queue an order" })
+            page.rows.push(Entry { title: "Pages", detail: "[   ]   Turn page      Esc   Close" })
+            for (label, key) in PAGES { page.rows.push(Entry { title: "$key     $label" }) }
+        },
+    }
+    page
+}
+
+fn person_entry(w: town.World, who: town.Who) -> Entry {
+    Entry { title: "${name_of(w, who)}   /   ${mood_of(w.souls[who.n])}", detail: capital(activity(w, who)), face: .Some(who), action: "locate ${who.n}" }
+}
+
+fn reason_for(w: town.World, bond: town.Bond, fallback: str) -> str {
+    if bond.because is .Some(fact) { w.tells(fact) } else { "Warmth ${bond.warmth}    Trust ${bond.trust}" }
+}
+
+fn duty_of(w: town.World, vow: town.Promise) -> str {
+    match vow.duty {
+        .Work { spot, from, to } => "Work at ${w.sites[spot.n].name}   $from:00 - $to:00",
+        .Pay { coins } => "Pay $coins coins",
+        .Silence { .. } => "Keep a secret",
+        .Marriage => "Marriage",
+        .Return { item } => if w.is_there(item) { "Return ${w.sorts[w.things[item.n].kind.n].name}" } else { "Return a loan" },
+        .Meet { spot, .. } => "Meet at ${w.sites[spot.n].name}",
+        .Help { spot } => "Help at ${w.sites[spot.n].name}",
+        .Bring { kind } => "Bring ${w.sorts[kind.n].name}",
+    }
+}

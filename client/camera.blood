@@ -1,7 +1,7 @@
 namespace client
 
-const CLOSEST: f64 = 5.0
-const FURTHEST: f64 = 460.0
+const CLOSEST: f64 = 0.18
+const FURTHEST: f64 = 4200.0
 const TALL: f64 = 0.36
 const TALL_INSIDE: f64 = 0.62
 const TOUCH: f64 = 0.0045
@@ -9,7 +9,6 @@ const GLANCE: f64 = 0.0024
 const PAN: f64 = 0.85
 const EASE: f64 = 11.0
 const STAGED_EASE: f64 = 5.0
-const FURTHEST_AIM: f64 = 260.0
 const HIGHEST_AIM: f64 = 22.0
 const FOLLOWED_AT: f64 = 0.7
 const COMPANION_REACH: f64 = 8.6
@@ -17,6 +16,9 @@ const COMPANION_TILT: f64 = 0.4
 const OVER_FURNITURE: f64 = 0.36
 
 struct Camera {
+    focus: Option<Focus> = .None, walls: Walls = .Cut, enclosed: bool = false,
+    clicked: Option<(f64, f64, f64)> = .None,
+    offset: Point = Point { x: 0.0, y: 0.0, z: 0.0 }, pull: f64 = 1.0,
     aim: Point, turn: f64, tilt: f64, reach: f64,
     goal: Point, turn_goal: f64, tilt_goal: f64, reach_goal: f64,
     width: f64, height: f64,
@@ -37,22 +39,29 @@ fn Camera.new() -> Camera {
 
 fn Camera.lens(camera: Camera) -> Lens {
     let shape = camera.width / camera.height
-    if camera.is_inside { return Lens.new(camera.head, camera.look + PI, -camera.nod, TALL_INSIDE * shape, TALL_INSIDE) }
+    if camera.is_inside { return Lens { near: 0.045, ..Lens.new(camera.head, camera.look + PI, -camera.nod, TALL_INSIDE * shape, TALL_INSIDE) } }
     let away = heading(camera.turn).times(camera.tilt.cos()).plus(point(0.0, camera.tilt.sin(), 0.0))
-    Lens { near: NEAR.max(camera.reach * 0.02), ..Lens.new(camera.aim.plus(away.times(camera.reach)), camera.turn, camera.tilt, TALL * shape, TALL) }
+    let distance = camera.reach.min(FAR * 0.75)
+    let tall = TALL * camera.reach / distance
+    let eye = camera.aim.plus(away.times(distance)).plus(camera.offset)
+    Lens { near: (distance * 0.012).max(0.025), ..Lens.new(eye, camera.turn, camera.tilt, tall * shape, tall) }
 }
 
 fn Camera.eases(mut camera: Camera, dt: f64) {
-    camera.goal = point(held(camera.goal.x, -FURTHEST_AIM, FURTHEST_AIM), held(camera.goal.y, 0.0, HIGHEST_AIM), held(camera.goal.z, -FURTHEST_AIM, FURTHEST_AIM))
+    camera.goal = point(held(camera.goal.x, -2242.0, 1358.0), held(camera.goal.y, 0.0, HIGHEST_AIM), held(camera.goal.z, -1270.0, 1330.0))
     let share = follow(dt, if camera.staged.is_some() { STAGED_EASE } else { EASE })
-    let wish = camera.staged ?? Frame { aim: camera.goal, turn: camera.turn_goal, tilt: (camera.tilt_goal + camera.lift).min(1.5), reach: camera.reach_goal }
+    let map = std.f64.smoothstep(650.0, 1600.0, camera.reach)
+    let atlas = std.f64.smoothstep(2200.0, FURTHEST, camera.reach_goal)
+    let north = camera.turn_goal + around(camera.turn_goal, 0.0) * atlas
+    let wish = camera.staged ?? Frame { aim: camera.goal.toward(point(-442.0, 0.0, 30.0), atlas), turn: north, tilt: mix((camera.tilt_goal + camera.lift).min(1.55), PI / 2.0, map), reach: camera.reach_goal }
     camera.aim = camera.aim.toward(wish.aim, share)
     camera.turn += around(camera.turn, wish.turn) * share
     camera.tilt = mix(camera.tilt, wish.tilt, share)
     camera.reach = mix(camera.reach, wish.reach, share)
+    camera.tilt = camera.tilt.max(held((0.16 - camera.aim.y) / camera.reach, -1.0, 1.0).asin())
 }
 
-fn Camera.has_roofs(camera: Camera) -> bool { camera.is_inside || camera.staged is .Some(frame) && frame.has_roofs }
+fn Camera.has_roofs(camera: Camera) -> bool { camera.is_inside || camera.enclosed || camera.walls == .Up || camera.staged is .Some(frame) && frame.has_roofs }
 
 fn Camera.follows(mut camera: Camera, spot: Point, is_indoors: bool) {
     camera.goal = spot.plus(point(0.0, FOLLOWED_AT, 0.0))
@@ -64,11 +73,19 @@ fn Camera.comes_close(mut camera: Camera) {
     camera.tilt_goal = camera.tilt_goal.min(COMPANION_TILT)
 }
 
-fn Camera.zooms(mut camera: Camera, by: f64) { camera.reach_goal = held(camera.reach_goal * (by * 0.0012).exp(), CLOSEST, FURTHEST) }
+fn Camera.pointer(camera: Camera, x: f64, y: f64) -> Ray {
+    camera.lens().ray(x / camera.width * 2.0 - 1.0, 1.0 - y / camera.height * 2.0)
+}
+
+fn Camera.zooms(mut camera: Camera, by: f64, target: Point) {
+    let before = camera.reach_goal
+    camera.reach_goal = held(before * (by * 0.0012).exp(), CLOSEST, FURTHEST)
+    camera.goal = camera.goal.toward(target, 1.0 - camera.reach_goal / before)
+}
 
 fn Camera.spins(mut camera: Camera, dx: f64, dy: f64) {
     camera.turn_goal -= dx * TOUCH
-    camera.tilt_goal = held(camera.tilt_goal + dy * TOUCH, 0.12, 1.5)
+    camera.tilt_goal = held(camera.tilt_goal + dy * TOUCH, -1.1, 1.55)
 }
 
 fn Camera.slides(mut camera: Camera, across: f64, along: f64) {
@@ -76,9 +93,11 @@ fn Camera.slides(mut camera: Camera, across: f64, along: f64) {
     camera.goal = camera.goal.plus(right.times(across)).minus(heading(camera.turn).times(along))
 }
 
-fn Camera.drags(mut camera: Camera, dx: f64, dy: f64) {
-    let metre = camera.reach * TALL * 2.0 / camera.height
-    camera.slides(-dx * metre, dy * metre / camera.tilt.sin().max(0.35))
+fn Camera.drags(mut camera: Camera, x: f64, y: f64, dx: f64, dy: f64) {
+    let (a, b) = (camera.pointer(x - dx, y - dy), camera.pointer(x, y))
+    let normal = if a.way.y < -0.12 && b.way.y < -0.12 && a.from.y > camera.aim.y { point(0.0, 1.0, 0.0) } else { camera.lens().ahead }
+    let deep = camera.aim.minus(a.from).dot(normal)
+    camera.goal = camera.aim.plus(a.way.times(deep / normal.dot(a.way))).minus(b.way.times(deep / normal.dot(b.way)))
     camera.aim = camera.goal
 }
 
@@ -91,7 +110,7 @@ fn Camera.lowers(camera: Camera) -> Vec<f32> {
     let low: Vec<f32> = []
     for side in 0..4u64 {
         let open = heading(side.to_f64() * PI / 2.0).dot(heading(camera.turn))
-        low.push(if camera.has_roofs() { 0.0 } else { std.f64.smoothstep(-0.12, 0.2, open).to_f32() })
+        low.push(if camera.has_roofs() { 0.0 } else if camera.walls == .Down { 1.0 } else { std.f64.smoothstep(0.0, 0.25, open).to_f32() })
     }
     low
 }

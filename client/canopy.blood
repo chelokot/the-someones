@@ -1,0 +1,146 @@
+namespace client
+
+const CARD_SIZE: u32 = 128
+const BEARINGS: u32 = 6
+const VIEWS: u32 = BEARINGS * 2 + 1
+const FULL_TREE: f64 = 38.0
+const LAST_TREE: f64 = 58.0
+
+struct Canopy { colors: u32, normals: u32, leaves: u32, shade: u32 }
+
+fn Grown.radius(kind: Grown) -> f64 { (kind.tall * 0.59).max(kind.width * 1.24) }
+
+/// Two rings of views and the view from overhead. The same leaf shader writes unlit colour and the local normal.
+fn Canopy.new(kinds: Vec<Grown>, trees: Vec<u64>, leaves: u32) -> Canopy needs { stage.Stage } {
+    let count = trees.len().to_u32() * VIEWS
+    let colors = stage.Stage.album(CARD_SIZE, count, .Pages)
+    let normals = stage.Stage.album(CARD_SIZE, count, .Pages)
+    let film = stage.Stage.study(CARD_SIZE * 4, CARD_SIZE * 4, 1)
+    let grows = stage.Stage.program(plant_vertex(false), "$VERSION
+${nature.noise_glsl()}
+${nature.plant_fragment_glsl()}
+in vec3 vSpot;
+in vec3 vNormal;
+uniform vec3 uEye;
+layout(location=0) out vec4 paint;
+layout(location=1) out vec4 facing;
+void main() {
+  PlantPaint p = paintPlant(vSpot, vNormal, uEye);
+  paint = vec4(sqrt(p.color), 0.0);
+  facing = vec4(p.normal * 0.5 + 0.5, 1.0 - p.open);
+}")
+    let copy = stage.Stage.program("$VERSION
+void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0, 0.0, 1.0); }", "$VERSION
+uniform highp sampler2D uSource;
+uniform vec2 uOffset;
+out vec4 color;
+void main() {
+  vec4 p = texelFetch(uSource, ivec2(gl_FragCoord.xy + uOffset), 0);
+  color = vec4(p.rgb, 1.0 - p.a);
+}")
+    for i in 0..trees.len() {
+        let kind = kinds[trees[i]]
+        let middle = point(0.0, kind.tall * 0.5, 0.0)
+        stage.Stage.opens(film, 0.0, 0.0, 0.0)
+        stage.Stage.uses(grows)
+        stage.Stage.sees("uLeafCards", leaves, 6)
+        stage.Stage.copies(kind.mesh.id, stage.STANDS, [0.0, 0.0, 0.0, 1.0], 4)
+        stage.Stage.copies(kind.mesh.id, stage.SELF, [0.0, 0.41, 0.0, 0.0], 4)
+        for k in 0..VIEWS {
+            let turn = (k % BEARINGS).to_f64() * 2.0 * PI / BEARINGS.to_f64()
+            let tilt = (k / BEARINGS).to_f64() * PI / 4.0
+            let lens = Lens.new(middle, turn, tilt, kind.radius(), kind.radius())
+            stage.Stage.frames(k % 4 * CARD_SIZE, k / 4 * CARD_SIZE, CARD_SIZE, CARD_SIZE)
+            numbers("uView", lens.flat_matrix(kind.radius()), 16)
+            numbers("uEye", middle.minus(lens.ahead.times(64.0)).floats(), 3)
+            stage.Stage.draws(kind.mesh.id, 0, kind.corners[2], 1, .Solid)
+        }
+        stage.Stage.develops(film)
+        stage.Stage.uses(copy)
+        for (album, source) in [(colors, film + 1), (normals, film + 2)] {
+            stage.Stage.sees("uSource", source, 0)
+            for k in 0..VIEWS {
+                stage.Stage.turns_to(album, i.to_u32() * VIEWS + k)
+                numbers("uOffset", pair((k % 4 * CARD_SIZE).to_f64(), (k / 4 * CARD_SIZE).to_f64()), 2)
+                stage.Stage.strips(4, 1)
+            }
+        }
+    }
+    stage.Stage.burns(film)
+    for album in [colors, normals] { stage.Stage.shrinks(album) }
+    Canopy { colors, normals, leaves: stage.Stage.program(canopy_vertex(false), canopy_fragment(false)), shade: stage.Stage.program(canopy_vertex(true), canopy_fragment(true)) }
+}
+
+fn canopy_vertex(casts: bool) -> str {
+    "$VERSION
+$VIEW
+in vec4 place;
+in vec4 self;
+uniform vec3 uEye;
+out vec2 vUV;
+out vec2 vTop;
+flat out vec4 vPages;
+flat out vec4 vMix;
+flat out vec2 vTurn;
+flat out float vRoof;
+void main() {
+  vec3 center = place.xyz;
+  vec3 front = normalize(${if casts { "uEye" } else { "uEye - center" }});
+  vec3 right = normalize(vec3(front.z, 0.0, -front.x) + vec3(0.000001, 0, 0));
+  vec3 up = cross(front, right);
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+  float angle = atan(-right.z, right.x) - self.x;
+  float side = fract(angle / 6.2831853) * $BEARINGS.0;
+  float rise = asin(clamp(front.y, 0.0, 1.0)) * 1.27323954;
+  float low = self.y + floor(side);
+  float next = self.y + mod(floor(side) + 1.0, $BEARINGS.0);
+  vPages = vec4(low, next, low + $BEARINGS.0, next + $BEARINGS.0);
+  vTurn = vec2(cos(self.x), sin(self.x));
+  vUV = corner * 0.5 + 0.5;
+  vTop = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * corner * 0.5 + 0.5;
+  float away = distance(uEye, center - vec3(0, self.z, 0));
+  float fade = ${if casts { "1.0" } else { "smoothstep($FULL_TREE, $LAST_TREE, away)" }};
+  vMix = vec4(smoothstep(0.15, 0.85, fract(side)), smoothstep(0.1, 0.9, rise), smoothstep(1.05, 1.94, rise), fade);
+  vRoof = self.y + ${BEARINGS * 2}.0;
+  lands(center + (right * corner.x + up * corner.y) * place.w, front);
+  if (fade == 0.0) gl_Position = vec4(2.0);
+}
+"
+}
+
+fn canopy_fragment(casts: bool) -> str {
+    let finish = if casts { "color = vec4(1.0);" } else { "
+  vec4 face = sampleTree(uNormals) / dye.a;
+  vec3 normal = face.xyz * 2.0 - 1.0;
+  normal.xz = mat2(vTurn.x, -vTurn.y, vTurn.y, vTurn.x) * normal.xz;
+  vec3 tone = dye.rgb / dye.a;
+  PlantPaint tree = PlantPaint(tone * tone, normalize(normal), face.w, 1.0);
+  float lit = sunlitFar(vSpot, uSun * 2.0);
+  ends(litPlant(tree, normalize(uEye - vSpot), uSun, uSunTone * lit, uSkyTone, uEarthTone), tree.color * uSkyTone * tree.open);
+" }
+    "$VERSION
+${if casts { "out vec4 color;" } else { "#define FAR_AWAY\n${light()}\nstruct PlantPaint { vec3 color; vec3 normal; float open; float leaf; };\n${nature.plant_light_glsl()}" }}
+uniform sampler2DArray uColors;
+uniform sampler2DArray uNormals;
+in vec2 vUV;
+in vec2 vTop;
+flat in vec4 vPages;
+flat in vec4 vMix;
+flat in vec2 vTurn;
+flat in float vRoof;
+vec4 sampleTree(sampler2DArray atlas) {
+  vec4 a = texture(atlas, vec3(vUV, vPages.x));
+  vec4 b = texture(atlas, vec3(vUV, vPages.y));
+  vec4 c = texture(atlas, vec3(vUV, vPages.z));
+  vec4 d = texture(atlas, vec3(vUV, vPages.w));
+  if (vMix.z > 0.0) return mix(mix(c, d, vMix.x), texture(atlas, vec3(vTop, vRoof)), vMix.z);
+  return mix(mix(a, b, vMix.x), mix(c, d, vMix.x), vMix.y);
+}
+void main() {
+  ${if casts { "" } else { "if (vMix.w < 1.0 && jitter(gl_FragCoord.xy) >= vMix.w) discard;" }}
+  vec4 dye = sampleTree(uColors);
+  if (dye.a < 0.38) discard;
+  $finish
+}
+"
+}

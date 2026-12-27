@@ -1,0 +1,102 @@
+namespace client
+
+fn Paper.sheet(mut paper: Paper, page: Page, w: town.World, watcher: Watcher) {
+    let r = paper.rem
+    let tab = paper.book.tab
+    let map = tab == 9
+    let limit = if map { 5u64 } else if tab == 0 { 7u64 } else { PER_PAGE }
+    let count = page.rows.len()
+    let pages = std.num.max(1u64, (count + limit - 1) / limit)
+    paper.book.pages = pages
+    paper.book.page = std.num.min(paper.book.page, pages - 1)
+    let start = limit * paper.book.page
+    let rows = std.num.min(count - start, limit)
+    let pitch = if tab == 0 { 2.98 } else if map { 2.5 } else { 3.34 }
+    let tall = 4.25 + if map { 12.6 } else { pitch * std.num.max(rows, 1).to_f64() } + if pages > 1 { 2.56 } else { 0.4 }
+    let left = paper.width - r * (PAGE_WIDTH + 6.0)
+    let bottom = paper.height - r * 4.58
+    let top = bottom - r * tall
+    let x = left + r * PAGE_WIDTH / 2.0
+    let y = top + r * tall / 2.0
+    paper.cuts(Shape { x, y, half_x: r * PAGE_WIDTH / 2.0, half_y: r * tall / 2.0, round: r * 0.54, seed: 28.0 })
+    paper.listens(x, y, r * PAGE_WIDTH / 2.0, r * tall / 2.0, "")
+    paper.mark(x, top + r * 3.94, PAGE_WIDTH / 2.0 - 1.0, 0.06, 0.0, SOFT)
+    paper.symbol(tab, left + r * 1.85, top + r * 1.97, r)
+    let has_sub = !page.subtitle.is_empty()
+    paper.line(page.title, left + r * 3.4, top + r * if has_sub { 1.38 } else { 1.94 }, r * 15.0, r * 1.35, PLUM)
+    if has_sub { paper.line(page.subtitle, left + r * 3.4, top + r * 2.88, r * 15.0, r, INK_FAINT) }
+    if !page.link.is_empty() { let _ = paper.slips(page.link, left + r * 22.8 - paper.slip_width(page.link), top + r * 2.0, page.action, SOFT) }
+    let close = left + r * 24.35
+    for side in [-1.0f64, 1.0] { paper.mark(close, top + r * 1.99, 0.57, 0.09, side * 0.785, PLUM) }
+    paper.shortcut(close, top + r * 2.0, r, r, "tab $CLOSED", "Close", "Esc")
+    if count == 0 { paper.line(page.empty, left + r, top + r * 5.84, r * 23.0, r * 1.1, INK_FAINT) }
+    if map { paper.yard_map(w, page, start, rows, left + r * 7.1, top + r * 10.55, watcher) }
+    for i in 0..rows {
+        let row = page.rows[start + i]
+        let at = top + r * (4.25 + pitch * (i.to_f64() + 0.5))
+        let from = left + r * if map { 13.95 } else { 0.68 }
+        let wide = left + r * 25.32 - from
+        let cx = from + wide / 2.0
+        if !row.action.is_empty() && !(watcher.inside.is_some() && (row.action.starts_with("locate") || row.action.starts_with("site"))) {
+            if paper.is_over(cx, at, wide / 2.0, r * pitch / 2.0) { paper.mark(cx, at, wide / r / 2.0, pitch / 2.0, 0.0, 0xffe6ae) }
+            paper.listens(cx, at, wide / 2.0, r * pitch / 2.0, row.action)
+            paper.puts(Shape { x: from + wide - r * 0.64, y: at, half_x: r * 0.19, half_y: r * 0.27, kind: ARROW, color: INK_FAINT })
+        }
+        let pen = from + r * 0.5
+        if row.face is .Some(who) {
+            paper.shows_face(who, pen + r * 1.16, at, r * 1.16, tone_of(w.family(who)))
+            pen += r * 3.0
+        }
+        if map {
+            paper.dot(pen + r * 0.46, at, r * 0.65, row.tone)
+            paper.writes_amid("${start + i + 1}", pen + r * 0.46, at + r * 0.34, r, PLUM)
+            pen += r * 1.42
+        }
+        let space = from + wide - pen - r * 1.32
+        let high = if row.detail.is_empty() { at } else { at - r * 0.66 }
+        paper.line(row.title, pen, high, if row.bar.is_some() { r * 10.5 } else { space }, r * 1.13, PLUM)
+        if !row.detail.is_empty() { paper.line(row.detail, pen, at + r * 0.69, space, r * 0.98, INK_FAINT) }
+        if row.bar is .Some(value) {
+            let full = value.to_f64() / town.FULL.to_f64()
+            for (part, color) in [(1.0f64, SOFT), (full, row.tone)] {
+                let half = 5.25 * part
+                if half > 0.0 { paper.mark(left + (12.9 + half) * r, high, half, 0.26, 0.0, color) }
+            }
+        }
+        if tab == SETTINGS && start + i == 1 {
+            let _ = paper.slips("-", left + r * 18.4, at, "size 0", SOFT)
+            let _ = paper.slips("+", left + r * 21.3, at, "size 1", SOFT)
+        }
+    }
+    if pages > 1 {
+        let at = bottom - r * 1.54
+        paper.writes_amid("${paper.book.page + 1}   /   $pages", x, at + r * 0.32, r, PLUM)
+        for side in [-1.0f64, 1.0] {
+            let arrow = x + side * r * 4.4
+            paper.puts(Shape { x: arrow, y: at, half_x: r * 0.4, half_y: r * 0.46, kind: ARROW, turn: if side < 0.0 { PI } else { 0.0 }, color: PLUM })
+            paper.shortcut(arrow, at, r * 1.4, r, if side < 0.0 { "page 0" } else { "page 1" }, "Turn page", if side < 0.0 { "[" } else { "]" })
+        }
+    }
+}
+
+fn Paper.yard_map(mut paper: Paper, w: town.World, page: Page, start: u64, rows: u64, x: f64, y: f64, watcher: Watcher) {
+    let r = paper.rem
+    let scale = r * 0.17
+    paper.mark(x, y, 6.25, 6.25, 0.0, 0xe7dec8)
+    paper.mark(x, y, 3.3, 2.55, 0.0, 0xa2c898)
+    for house in w.houses {
+        let (low, high) = (metres(house.low), metres(house.high))
+        let center = low.toward(high, 0.5)
+        paper.puts(Shape { x: x + center.x * scale, y: y + center.z * scale, half_x: (high.x - low.x) * scale * 0.48, half_y: (high.z - low.z) * scale * 0.48, round: r * 0.06, color: 0x9a8d89 })
+    }
+    for i in start..start + rows {
+        let row = page.rows[i]
+        let n = std.num.parse_u64(row.action.split(" ")[1]) catch { _ => continue }
+        let door = metres(w.sites[n].door)
+        let (mx, my) = (x + door.x * scale, y + door.z * scale)
+        paper.dot(mx, my, r * 0.78, WHITE)
+        paper.dot(mx, my, r * 0.67, row.tone)
+        paper.writes_amid("${i + 1}", mx, my + r * 0.33, r, PLUM)
+        if watcher.inside.is_none() { paper.shortcut(mx, my, r * 0.75, r * 0.75, row.action, row.title, "") }
+    }
+}
