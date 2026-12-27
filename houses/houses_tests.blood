@@ -1,17 +1,225 @@
 namespace houses
 
-test "counts" {
-    {
+const KNEE: f64 = 0.4
+const CHEST: f64 = 1.2
+const EYES: f64 = 1.62
+const ROOFTOPS: f64 = 90.0
+
+/// A house as it is drawn next to the plan it was drawn from.
+struct Drawn { raised: Raised, l: Layout, stands: Place }
+
+fn drawn() -> Vec<Drawn> {
     let w = yard.furnish(4, yard.everything())
-    let made = court(w)
-    let all = ""
-    for n in 0..made.len() {
-        let line = "$n shell"
-        for part in made[n].shell.parts { line = "$line ${part.shown[0] / 3000}/${part.shown[2] / 3000}" }
-        line = "$line loose ${made[n].shell.corners.len() / 3000} rooms"
-        for part in made[n].rooms.parts { line = "$line ${part.shown[0] / 3000}/${part.shown[2] / 3000}" }
-        all = "$all\n$line all ${made[n].rooms.corners.len() / 3000}"
+    [Drawn { raised: raised(w, n), l: Layout.of(w, n), stands: stands(floors.BLOCK[n]) } for n in 0..HOUSES]
+}
+
+/// Where a spot of the plan is in the world.
+fn Drawn.puts(h: Drawn, x: i64, y: f64, z: i64) -> Point { h.stands.puts(point(to_metres(h.l.house.w) / 2.0 - to_metres(x), y, -to_metres(z))) }
+
+fn Mesh.spot(mesh: Mesh, corner: u32) -> Point {
+    let i = corner.to_u64() * 4
+    let spot = [(mesh.position[i + axis].to_f64() / SHARP * mesh.unit) for axis in 0..3u64]
+    point(spot[0], spot[1], spot[2])
+}
+
+fn Mesh.triangle(mesh: Mesh, i: u64) -> [Point; 3] { [mesh.spot(mesh.corners[i * 3]), mesh.spot(mesh.corners[i * 3 + 1]), mesh.spot(mesh.corners[i * 3 + 2])] }
+
+fn Mesh.first_hit(mesh: Mesh, from: Point, to: Point) -> Option<u32> {
+    let way = to.minus(from)
+    let nearest = 1.0f64
+    let hit: Option<u32> = .None
+    for i in 0..mesh.corners.len() / 3 {
+        let a = mesh.spot(mesh.corners[i * 3])
+        let (ab, ac) = (mesh.spot(mesh.corners[i * 3 + 1]).minus(a), mesh.spot(mesh.corners[i * 3 + 2]).minus(a))
+        let across = way.cross(ac)
+        let area = ab.dot(across)
+        if area.abs() < 0.0000000001 { continue }
+        let start = from.minus(a)
+        let u = start.dot(across) / area
+        let along = start.cross(ab)
+        let v = way.dot(along) / area
+        let far = ac.dot(along) / area
+        if u < 0.0 || v < 0.0 || u + v > 1.0 || far < 0.0 || far >= nearest { continue }
+        nearest = far
+        hit = .Some(mesh.corners[i * 3])
     }
-    assert all == ""
+    hit
+}
+
+fn Mesh.is_sound(mesh: Mesh) -> bool {
+    let count = mesh.position.len()
+    if mesh.normal.len() != count || mesh.tone.len() != count || mesh.bed.len() != count { return false }
+    let until = 0u32
+    for part in mesh.parts {
+        if part.from != until || part.shown[0] > part.shown[1] || part.shown[1] > part.shown[2] { return false }
+        until += part.shown[2]
     }
+    if until.to_u64() != mesh.corners.len() || until % 3 != 0 { return false }
+    for corner in mesh.corners { if corner.to_u64() * 4 >= count { return false } }
+    true
+}
+
+@derive(Copy) struct Line { ax: f64, az: f64, bx: f64, bz: f64 }
+
+/// Everything of a house that stands in a level plane, as lines on it.
+fn Drawn.at_height(h: Drawn, y: f64) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    h.raised.shell.crosses_plane(y, mut lines)
+    h.raised.rooms.crosses_plane(y, mut lines)
+    lines
+}
+
+fn Mesh.crosses_plane(mesh: Mesh, y: f64, mut lines: Vec<Line>) {
+    for i in 0..mesh.corners.len() / 3 {
+        let spots = mesh.triangle(i)
+        if spots.all({ spot => spot.y > y }) || spots.all({ spot => spot.y < y }) { continue }
+        let ends: Vec<Point> = []
+        for k in 0..3u64 {
+            let (a, b) = (spots[k], spots[(k + 1) % 3])
+            if (a.y < y) == (b.y < y) { continue }
+            let share = (y - a.y) / (b.y - a.y)
+            ends.push(point(a.x + (b.x - a.x) * share, y, a.z + (b.z - a.z) * share))
+        }
+        if ends.len() == 2 { lines.push(Line { ax: ends[0].x, az: ends[0].z, bx: ends[1].x, bz: ends[1].z }) }
+    }
+}
+
+/// What is left of a house over a floor when it is cut open there.
+fn Mesh.left_over(mesh: Mesh, floor: f64, tall: f64, mut above: Vec<[Point; 3]>) {
+    for i in 0..mesh.corners.len() / 3 {
+        let spots = mesh.triangle(i)
+        let (low, is_overhead) = (spots[0].y.min(spots[1].y).min(spots[2].y), mesh.position[mesh.corners[i * 3].to_u64() * 4 + 3] >= OVERHEAD)
+        if low > floor + 0.3 && low <= floor + if is_overhead { 0.0 } else { tall } { above.push(spots) }
+    }
+}
+
+fn side_of(ax: f64, az: f64, bx: f64, bz: f64, x: f64, z: f64) -> f64 { (bx - ax) * (z - az) - (bz - az) * (x - ax) }
+
+fn stops(lines: Vec<Line>, from: Point, to: Point) -> bool {
+    for line in lines {
+        if side_of(from.x, from.z, to.x, to.z, line.ax, line.az) * side_of(from.x, from.z, to.x, to.z, line.bx, line.bz) > 0.0 { continue }
+        if side_of(line.ax, line.az, line.bx, line.bz, from.x, from.z) * side_of(line.ax, line.az, line.bx, line.bz, to.x, to.z) <= 0.0 { return true }
+    }
+    false
+}
+
+/// A way across a wall, from so far on one side of a spot to so far on the other.
+fn Drawn.across(h: Drawn, x: i64, y: f64, z: i64, is_across: bool, before: i64, after: i64) -> (Point, Point) {
+    if is_across { (h.puts(x, y, z - before), h.puts(x, y, z + after)) } else { (h.puts(x - before, y, z), h.puts(x + after, y, z)) }
+}
+
+test "every mesh can be drawn whole or part by part" {
+    for h in drawn() { assert h.raised.shell.is_sound() && h.raised.rooms.is_sound() && h.raised.glass.is_sound() }
+}
+
+test "people pass through every door they may use, and through no wall" {
+    let wrong: Vec<str> = []
+    let (doors, walls) = (0u64, 0u64)
+    for h in drawn() {
+        for s in h.l.storeys {
+            if s.level == h.l.house.floors { continue }
+            let (knee, chest) = (h.at_height(base_at(s.level) + KNEE), h.at_height(base_at(s.level) + CHEST))
+            let walled = knee.clone()
+            h.raised.glass.crosses_plane(base_at(s.level) + KNEE, mut walled)
+            for door in s.doors {
+                if s.sides(door).any({ side => side is .Some(room) && !h.l.keeper(s.level, room).is_known() }) { continue }
+                doors += 1
+                for off in [-150i64, 0, 150] {
+                    let (x, z) = if door.is_across { (door.x + off, door.z) } else { (door.x, door.z + off) }
+                    let (from, to) = h.across(x, 0.0, z, door.is_across, 450, 450)
+                    if stops(knee, from, to) || stops(chest, from, to) { wrong.push("shut: house ${h.l.house.w} floor ${s.level} door ${door.x} ${door.z} ${door.role}") }
+                }
+            }
+            for room in s.rooms {
+                if !h.l.keeper(s.level, room).is_known() || room.use_ is .Stairs | .Gate { continue }
+                for (is_across, line, way, from, to) in [(true, room.z0, -1i64, room.x0, room.x1), (true, room.z1, 1, room.x0, room.x1), (false, room.x0, -1, room.z0, room.z1), (false, room.x1, 1, room.z0, room.z1)] {
+                    let spot = from + 200
+                    while spot < to - 100 {
+                        let (x, z) = if is_across { (spot, line) } else { (line, spot) }
+                        spot += 330
+                        if s.doors.any({ door => door.spans(x, z, 200, -150) }) { continue }
+                        walls += 1
+                        let (a, b) = h.across(x, 0.0, z, is_across, way * 250, way * 450)
+                        if !stops(walled, a, b) { wrong.push("open: house ${h.l.house.w} floor ${s.level} ${room.use_} $x $z") }
+                    }
+                }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+    assert doors > 60 && walls > 1000
+}
+
+test "nothing hangs over a floor that is cut open" {
+    let wrong: Vec<str> = []
+    for h in drawn() {
+        for s in h.l.storeys {
+            let floor = base_at(s.level)
+            let above: Vec<[Point; 3]> = []
+            h.raised.shell.left_over(floor, tall_at(s.level, h.l.house.floors), mut above)
+            h.raised.rooms.left_over(floor, tall_at(s.level, h.l.house.floors), mut above)
+            for room in s.rooms {
+                if room.use_ is .Stairs | .Well { continue }
+                let spot = h.puts((room.x0 + room.x1) / 2, 0.0, (room.z0 + room.z1) / 2)
+                for hanging in above {
+                    let (a, b, c) = (hanging[0], hanging[1], hanging[2])
+                    let sides = [side_of(a.x, a.z, b.x, b.z, spot.x, spot.z), side_of(b.x, b.z, c.x, c.z, spot.x, spot.z), side_of(c.x, c.z, a.x, a.z, spot.x, spot.z)]
+                    if sides.all({ side => side > 0.000001 }) || sides.all({ side => side < -0.000001 }) { wrong.push("house ${h.l.house.w} floor ${s.level} ${room.use_} at ${a.y - floor}") }
+                }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "whoever lives here can look out of their windows" {
+    let wrong: Vec<str> = []
+    let windows = 0u64
+    for h in drawn() {
+        for s in h.l.storeys {
+            if s.level == h.l.house.floors { continue }
+            let eyes = h.at_height(base_at(s.level) + EYES)
+            for window in s.windows {
+                let room = s.rooms[window.room]
+                if !(h.l.keeper(s.level, room) is .Site(_)) || !room.use_.needs_light() || window.face == .Well { continue }
+                windows += 1
+                let is_across = window.face != .Side
+                let is_clear = [-300i64, -200, -100, 100, 200, 300].any({ off =>
+                    let (from, to) = h.across(window.x + if is_across { off } else { 0 }, 0.0, window.z + if is_across { 0 } else { off }, is_across, 700, 700)
+                    !stops(eyes, from, to)
+                })
+                if !is_clear { wrong.push("house ${h.l.house.w} floor ${s.level} ${room.use_} ${window.face} ${window.x} ${window.z}") }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+    assert windows > 20
+}
+
+test "the city keeps off the yard, lights its streets and costs what was agreed" {
+    provide { std.sys.SystemFs } {
+        let houses = drawn()
+        let town = street(city.City.read(std.sys.Fs.read("web/city.bin")?)?)
+        assert town.near.is_sound() && town.far.is_sound() && [1u64 for row in town.rows if !row.mesh.is_sound()].is_empty()
+        for x in [-15.0f64, 0.0, 15.0] {
+            for z in [-12.0f64, 0.0, 12.0] {
+                assert town.near.first_hit(point(x, 9.0, z), point(x, -1.0, z)).is_none()
+                assert [1u64 for row in town.rows if row.mesh.first_hit(point(x, ROOFTOPS, z), point(x, -1.0, z)).is_some()].is_empty()
+            }
+        }
+        assert town.lamps.len() > 20
+        for (x, z) in town.lamps { assert town.near.first_hit(point(x + 0.2, 2.0, z + 0.2), point(x + 0.2, -0.05, z + 0.2)).is_some() }
+        let corners = town.near.corners.len() + town.far.corners.len()
+        for h in houses { corners += h.raised.shell.corners.len() + h.raised.rooms.corners.len() + h.raised.glass.corners.len() }
+        for row in town.rows { corners += row.mesh.corners.len() }
+        assert corners / 3 < 2000000
+    }
+}
+
+test "a house is in the way only when it stands between" {
+    let (low, high) = ([10.0f64, 0.0, -5.0], [20.0f64, 14.0, 5.0])
+    assert crosses(low, high, [40.0, 6.0, 0.0], [0.0, 1.0, 0.0])
+    assert !crosses(low, high, [40.0, 80.0, 0.0], [0.0, 1.0, 0.0])
+    assert !crosses(low, high, [0.0, 6.0, 0.0], [5.0, 1.0, 0.0])
+    assert crosses(low, high, [40.0, 6.0, 0.0], [15.0, 1.0, 0.0])
 }

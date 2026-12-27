@@ -143,14 +143,15 @@ fn Mason.stands_on_plan(mut m: Mason, house: House, front: Front, l: Layout, sig
     let face = front.face ?? return
     let shop_doors: Vec<f64> = []
     let homes: Vec<Opening> = []
-    let wide: Vec<Opening> = []
+    let wide: Vec<(Opening, bool)> = []
     for door in l.doors_in(face) {
         let x = l.along(face, door.x, door.z)
+        let is_known = !l.storeys[0].sides(door).any({ side => side is .Some(room) && !l.keeper(0, room).is_known() })
         match door.role {
             .Street => if l.storeys[0].sides(door).any({ side => side is .Some(room) && room.use_ == .Shop }) { shop_doors.push(x) } else { homes.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: HOME_DOOR }) },
             .Yard => homes.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: YARD_DOOR }),
-            .Wide => wide.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: WORKS_DOOR }),
-            _ => wide.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: YARD_DOOR }),
+            .Wide => wide.push((Opening { x, y: 0.0, w: to_metres(door.wide), h: WORKS_DOOR }, is_known)),
+            _ => wide.push((Opening { x, y: 0.0, w: to_metres(door.wide), h: YARD_DOOR }, is_known)),
         }
     }
     let gate: Option<Opening> = .None
@@ -171,13 +172,13 @@ fn Mason.stands_on_plan(mut m: Mason, house: House, front: Front, l: Layout, sig
     }
     if to - from < 0.02 { return }
     let holes = homes.clone()
-    holes.append_copy(wide)
+    for (door, _) in wide { holes.push(door) }
     if gate is .Some(way) { holes.push(way) }
     let gaps = holes.clone()
     for (hole, _) in windows { holes.push(hole) }
     m.pierced(Span { x0: from, x1: to, y0: 0.0, y1: DOOR_ZONE }, [hole for hole in holes if hole.x > from && hole.x < to], b.base(), .Some(Reveal { depth: REVEAL, color: trim }))
     for door in homes { if front.is_street { m.entrance(house, door, true) } else { m.back_door(door, house) } }
-    for door in wide { m.barn_door(door, house) }
+    for (door, is_open) in wide { m.barn_door(door, house, is_open) }
     if gate is .Some(way) {
         m.surround(way, 0.2, 0.09, trim)
         m.relief(way.x, way.h - 0.04, 0.32, 0.42, 0.16, trim)
@@ -209,10 +210,18 @@ fn Mason.back_door(mut m: Mason, door: Opening, house: House) {
     m.lantern(door.x - door.w / 2.0 - 0.4, 1.8)
 }
 
-/// A door for things: two shut leaves of boards.
-fn Mason.barn_door(mut m: Mason, door: Opening, house: House) {
+/// A door for things: two leaves of boards, which stand open against the wall wherever somebody works.
+fn Mason.barn_door(mut m: Mason, door: Opening, house: House, is_open: bool) {
     m.keeps_clear(door, 0.0)
     m.surround(door, 0.14, 0.06, m.trim)
+    if is_open {
+        for side in SIDES {
+            let x = door.x + side * (door.w * 0.75 + 0.08)
+            m.box(x, 0.03, 0.12, door.w / 2.0 - 0.04, door.h - 0.05, 0.05, house.joinery, PLANKS)
+            for y in [0.4f64, door.h - 0.5] { m.box(x, y, 0.155, door.w / 2.0 - 0.1, 0.1, 0.02, IRON) }
+        }
+        return
+    }
     m.sheet(door.x - door.w / 2.0, door.x + door.w / 2.0, 0.0, door.h, -REVEAL, Coat { color: house.joinery, code: PLANKS })
     for y in [0.4f64, door.h - 0.5] { m.relief(door.x, y, door.w - 0.1, 0.1, 0.03, IRON, -REVEAL) }
     m.relief(door.x, 0.0, 0.05, door.h, 0.03, IRON, -REVEAL)
