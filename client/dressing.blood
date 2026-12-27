@@ -8,6 +8,11 @@ const PODIUM_REACH: f64 = 1.7
 const PODIUM_DEEP: f64 = 4.0
 const PODIUM_HOUR: u64 = 13 * town.HOUR
 const STANDS_OFF: f64 = 4.2
+const SIDE_BY_SIDE: f64 = 0.72
+const ELBOW_ROOM: f64 = 0.5
+
+/// Where on the screen somebody stands on the podium.
+@derive(Copy) struct Stood { x: f64, top: f64, foot: f64, half: f64 }
 
 /// Something that can be put on at a place, as the word on the slip that puts it on.
 struct Pick { word: str, action: str, is_on: bool, begins_row: bool }
@@ -138,28 +143,27 @@ fn Studio.tries_something(mut studio: Studio) {
         studio.someone.shape = bodies.Shape.of(look, "someone ${studio.strangers}", studio.years.to_f64())
         studio.someone.shape.at[bodies.MASCULINE] = before.at[bodies.MASCULINE]
     }
-    studio.is_undressed = true
 }
 
 /// Paints the whole person on a podium, in their clothes, breathing and looking around.
 fn Studio.paints_whole(mut studio: Studio, mut room: Workroom, mut art: Art, mut scene: Scene, table: wire.Table, paper: Paper, now: f64, dt: f64) needs { stage.Stage } {
     let film = art.film ?? return
-    if studio.whole.bodies.is_empty() { studio.whole.bodies.push(Body.new(room, table, studio.who, "", studio.years)) }
-    if studio.is_undressed {
-        studio.whole.bodies[0].years = studio.years
-        studio.whole.bodies[0].becomes(room, studio.someone)
-        studio.is_undressed = false
+    let is_family = studio.is_portrait()
+    let folk = std.mem.replace(mut studio.whole[if is_family { 1u64 } else { 0 }], Folk { bodies: [], rows: [] })
+    studio.dresses(mut folk, room, table)
+    let tall: f64 = 0.0
+    let span = (folk.bodies.len() - 1).to_f64() * SIDE_BY_SIDE
+    folk.rows.clear()
+    for i in 0..folk.bodies.len() {
+        let at = PODIUM.x + i.to_f64() * SIDE_BY_SIDE - span / 2.0
+        folk.bodies[i].person.step(.Standing, people.Place { at: people.v3(at, PODIUM.y, PODIUM.z), yaw: 0.0 }, now / 1000.0, dt)
+        folk.bodies[i].shod.bones.write(folk.bodies[i].person, folk.bodies[i].flesh, mut folk.rows)
+        tall = tall.max(folk.bodies[i].tall)
     }
-    let body = studio.whole.bodies[0]
-    let tall = body.tall
-    studio.whole.rows.clear()
-    for body in mut studio.whole.bodies {
-        body.person.step(.Standing, people.Place { at: people.v3(PODIUM.x, PODIUM.y, PODIUM.z), yaw: 0.0 }, now / 1000.0, dt)
-        body.shod.bones.write(body.person, body.flesh, mut studio.whole.rows)
-    }
-    stage.Stage.table_rows(art.table, bodies.ROW_TEXELS.to_u32(), studio.whole.rows)
-    let half = tall * 0.6 * studio.reach / STANDS_OFF
-    let wide = half * paper.width / paper.height
+    stage.Stage.table_rows(art.table, bodies.ROW_TEXELS.to_u32(), folk.rows)
+    let shape = paper.width / paper.height
+    let half = (tall * 0.6).max((span / 2.0 + ELBOW_ROOM) / (1.0 - (STUDIO_SHEET + 4.0) * paper.rem / paper.width) / shape) * studio.reach / STANDS_OFF
+    let wide = half * shape
     let high = mix(tall * 0.93, tall * 0.5, held((studio.reach - 0.3) / 0.7, 0.0, 1.0))
     let nod = held(studio.high, -0.08, 0.7)
     let away = point(studio.turn.sin() * nod.cos(), nod.sin(), studio.turn.cos() * nod.cos())
@@ -168,7 +172,7 @@ fn Studio.paints_whole(mut studio: Studio, mut room: Workroom, mut art: Art, mut
     let sun = point(-0.5, 0.75, 0.62).unit()
     let sky = Sky { sun, sun_tone: point(2.9, 2.7, 2.45), sky_tone: point(1.0, 1.1, 1.3), earth_tone: point(0.75, 0.7, 0.64), ..Sky.at(PODIUM_HOUR) }
     let shot = Shot {
-        sky, lens, looked: PODIUM, view: lens.matrix(), sun_view: Lens.new(PODIUM.plus(point(0.0, tall * 0.5, 0.0)), sun.x.atan2(sun.z), sun.y.asin(), PODIUM_REACH, PODIUM_REACH).flat_matrix(PODIUM_DEEP),
+        sky, lens, looked: PODIUM, view: lens.matrix(), sun_view: Lens.new(PODIUM.plus(point(0.0, tall * 0.5, 0.0)), sun.x.atan2(sun.z), sun.y.asin(), PODIUM_REACH.max(span / 2.0 + 1.2), PODIUM_REACH).flat_matrix(PODIUM_DEEP),
         low: [0.0, 0.0, 0.0, 0.0], seconds: now / 1000.0, hour: 13.0, watched: .None, is_inside: false, is_alone: true, flash: 0.0, distance: 0.0,
     }
     let look = studio.someone.face.look
@@ -177,10 +181,10 @@ fn Studio.paints_whole(mut studio: Studio, mut room: Workroom, mut art: Art, mut
     let wall = point(1.0, 1.0, 1.0).toward(pure.times(1.0 / pure.dot(point(0.3, 0.6, 0.1)).max(0.12)), back[1] * back[1] * 0.8 + back[1] * 0.2)
     let bright = 0.0015 * 900.0f64.pow(back[2]) / sky.exposure
     art.nudges(film, mut shot)
-    let seen = room.sees(mut studio.whole, shot, film.height)
-    art.casts_folk(studio.whole, shot.sun_view)
-    room.casts(mut studio.whole, seen)
-    room.shades(mut studio.whole, seen)
+    let seen = room.sees(mut folk, shot, film.height)
+    art.casts_folk(folk, shot.sun_view)
+    room.casts(mut folk, seen)
+    room.shades(mut folk, seen)
     stage.Stage.opens(film.seen, 0.0, 0.0, 0.0)
     stage.Stage.uses(art.podium)
     art.lights(scene, shot)
@@ -190,9 +194,36 @@ fn Studio.paints_whole(mut studio: Studio, mut room: Workroom, mut art: Art, mut
     numbers("uWall", wall.times(bright).floats(), 3)
     numbers("uPodium", PODIUM.floats(), 3)
     scene.sheet.draws()
-    art.draws_folk(studio.whole, scene, shot, .None)
-    room.draws(mut studio.whole, seen, art, scene, shot, .None)
+    art.draws_folk(folk, scene, shot, .None)
+    room.draws(mut folk, seen, art, scene, shot, .None)
     art.finishes(scene, Folk { bodies: [], rows: [] }, shot)
+    studio.stood = []
+    for i in 0..folk.bodies.len() {
+        let foot = PODIUM.plus(point(i.to_f64() * SIDE_BY_SIDE - span / 2.0, 0.0, 0.0))
+        let .Some(top) = lens.sees(foot.plus(point(0.0, folk.bodies[i].tall, 0.0))) else { continue }
+        let .Some(low) = lens.sees(foot) else { continue }
+        studio.stood.push(Stood { x: (top.0 * 0.5 + 0.5) * paper.width, top: (0.5 - top.1 * 0.5) * paper.height, foot: (0.5 - low.1 * 0.5) * paper.height, half: SIDE_BY_SIDE / 2.0 / (wide * STANDS_OFF) * paper.width / 2.0 })
+    }
+    studio.whole[if is_family { 1u64 } else { 0 }] = move folk
+}
+
+/// Whether the whole family stands together to have its picture taken.
+fn Studio.is_portrait(studio: Studio) -> bool { studio.tab == PERSON_TAB }
+
+/// Whoever is on the podium in the clothes they have on now: the one at the table, or everybody of the family.
+fn Studio.dresses(mut studio: Studio, mut folk: Folk, room: Workroom, table: wire.Table) needs { stage.Stage } {
+    let looks: Vec<(Someone, u64)> = [(studio.someone.clone(), studio.years)]
+    if studio.is_portrait() && studio.family is .Some(house) { looks = [if i == house.at { (studio.someone.clone(), studio.years) } else { (house.drafts[i].someone.clone(), house.drafts[i].one.years) } for i in 0..house.drafts.len()] }
+    while folk.bodies.len() > looks.len() { studio.spare.push(folk.bodies.pop() catch { _ => return }) }
+    for i in 0..looks.len() {
+        let years = looks[i].1
+        if i == folk.bodies.len() { folk.bodies.push(studio.spare.pop() catch { _ => Body.new(room, table, studio.who, "", years) }) }
+        let code = looks[i].0.encode()
+        if folk.bodies[i].code == code && folk.bodies[i].years == years { continue }
+        folk.bodies[i].code = code
+        folk.bodies[i].years = years
+        folk.bodies[i].becomes(room, looks[i].0)
+    }
 }
 
 /// A floor that turns into the wall behind it, with the shadow of whoever stands there.

@@ -1,0 +1,139 @@
+namespace town
+
+/// What somebody is to the first of a family that moves in.
+@derive(Copy, Eq, Show)
+pub enum Kin { First, Partner, Child, Parent, Friend }
+
+/// Somebody who is about to move in. The craft is what they can do already, the dream is what they want to be good at.
+@derive(Eq, Show)
+pub struct Newcomer { pub name: str, pub kin: Kin, pub years: u64, pub nature: Nature, pub taste: i64, pub craft: Option<u64>, pub dream: Option<u64> }
+
+pub const MOST_TOGETHER: u64 = 6
+pub const YOUNGEST: u64 = TODDLER
+pub const ELDEST: u64 = 90
+/// A parent is at least so many years older than a child.
+pub const GENERATION: u64 = 16
+const MOST_PEOPLE: u64 = 40
+/// What a family brings along, and how much more for everybody in it.
+const SAVINGS: i64 = 200
+const SAVINGS_EACH: i64 = 100
+const COINS_A_METRE: i64 = 4
+const PRACTISED: i64 = 480
+const HOPE: i64 = 700
+/// Where the van from Salt Road stops, beside the passage to the yard.
+const ARRIVAL: Pos = Pos { x: -3650, z: -30100 }
+
+pub fn savings_of(family: Vec<Newcomer>) -> i64 { SAVINGS + SAVINGS_EACH * family.len().to_i64() }
+
+pub fn World.area_of(w: World, place: Place) -> i64 {
+    let sum: i64 = 0
+    for room in w.rooms_of(place) { sum += room.area() }
+    sum / 100
+}
+
+pub fn World.price_of(w: World, place: Place) -> i64 { w.area_of(place) * COINS_A_METRE }
+
+/// How a home would be furnished for so many people if they moved in now.
+pub fn World.plan_for(w: World, place: Place, sleepers: u64) -> Plan { furnished(w.houses[place.house].storeys[place.level], w.rooms_of(place), way_of(w.sites.len()), sleepers) }
+
+pub fn Plan.beds(plan: Plan) -> u64 { plan.stands.count({ stand => stand.use_ == .Bed }) }
+
+/// Why these people cannot be a family, if they cannot.
+pub fn fault_of(family: Vec<Newcomer>) -> Option<str> {
+    if family.is_empty() || family.len() > MOST_TOGETHER { return .Some("A family is one to $MOST_TOGETHER people") }
+    let first = family[0]
+    if first.years < ADULT_AT { return .Some("${first.name} comes first and has to be grown up") }
+    for i in 0..family.len() {
+        let one = family[i]
+        let nature = one.nature
+        if (one.kin == .First) != (i == 0) || one.years < YOUNGEST || one.years > ELDEST { return .Some("${one.name} does not fit in") }
+        for value in [nature.temper, nature.honesty, nature.conscience, nature.diligence, nature.openness, one.taste] { if value < 0 || value > FULL { return .Some("${one.name} does not fit in") } }
+        match one.kin {
+            .Partner => {
+                let gap = std.num.max(one.years, first.years) - std.num.min(one.years, first.years)
+                if one.years < ADULT_AT || gap > WEDDING_GAP { return .Some("${one.name} and ${first.name} are too far apart in years to be partners") }
+            }
+            .Child => if family.any({ elder => (elder.kin is .First | .Partner) && elder.years < one.years + GENERATION }) { return .Some("${one.name} is too old to be the child") },
+            .Parent => if one.years < first.years + GENERATION { return .Some("${one.name} is too young to be the parent") },
+            .First | .Friend => {}
+        }
+    }
+    if family.count({ one => one.kin == .Partner }) > 1 { return .Some("One partner is enough") }
+    if family.count({ one => one.kin == .Parent }) > 2 { return .Some("Two parents are enough") }
+    .None
+}
+
+pub fn World.may_move_in(w: World, place: Place, family: Vec<Newcomer>) -> bool {
+    for one in family { for craft in [one.craft, one.dream] { if craft is .Some(n) && n >= w.recipes.len() { return false } } }
+    fault_of(family).is_none() && w.people().len() + family.len() <= MOST_PEOPLE
+        && w.unlet_homes().contains(place) && w.price_of(place) <= savings_of(family) && w.plan_for(place, family.len()).beds() >= family.len()
+}
+
+/// A family comes from somewhere else with its savings, pays for an empty home and walks up to it. Tells who comes first.
+pub fn World.moves_in(mut w: World, place: Place, family: Vec<Newcomer>) -> Who {
+    let plan = w.plan_for(place, family.len())
+    let left = savings_of(family) - w.price_of(place)
+    let first = Who { n: w.souls.len() }
+    let home = Spot { n: w.sites.len() }
+    let kin: Vec<Who> = []
+    for one in family {
+        let who = w.settle_as(one.name, home, one.nature)
+        w.souls[who.n].age = one.years * DAYS_A_YEAR
+        w.souls[who.n].taste = one.taste
+        kin.push(who)
+    }
+    w.founds_family(first)
+    let own = w.family(first)
+    w.souls[own.n].members = kin.clone()
+    let _ = w.build(Site { place: .Some(place), ..room("the home of ${family[0].name}", first) }, Lot { at: NOWHERE, turn: 0 }, plan)
+    let moved = w.record(.Some(first), .Arrived, .None, .None, home, [])
+    let grown = family.count({ one => one.years >= ADULT_AT }).to_i64()
+    for i in 0..kin.len() {
+        let who = kin[i]
+        let one: view Newcomer = family[i]
+        w.souls[who.n].family = own
+        let came = if i == 0 { moved } else { w.record(.Some(who), .Arrived, .Some(first), .None, home, [Because { fact: moved, through: .Group }]) }
+        w.souls[who.n].at = w.yard
+        w.souls[who.n].pos = w.ground.nearest_open(ARRIVAL.plus(Pos { x: (i % 3).to_i64() * 700 - 700, z: (i / 3).to_i64() * -700 }))
+        if w.is_adult(who) {
+            w.brings(who, left / grown + if i == 0 { left % grown } else { 0 })
+            w.odd_jobs(who)
+        }
+        w.souls[who.n].purse_because = .Some(came)
+        if one.craft is .Some(recipe) { w.learns_craft(who, recipe, PRACTISED) }
+        if one.dream is .Some(recipe) { w.desire(who, if one.craft == .Some(recipe) { .Known { recipe } } else { .Learn { recipe } }, HOPE, came) }
+        for j in 0..kin.len() { if i != j { w.tie(who, kin[j], if one.kin == .Friend || family[j].kin == .Friend { 320 } else { 640 }, 480, came) } }
+    }
+    w.relates(kin, family, moved)
+    for who in kin { w.begins(who, .Visit { spot: home }, .None) }
+    w.is_noticed(first, moved)
+    first
+}
+
+/// Who is wed to whom and whose child is whose.
+priv fn World.relates(mut w: World, kin: Vec<Who>, family: Vec<Newcomer>, moved: Fact) {
+    let couple = [kin[i] for i in 0..kin.len() if family[i].kin is .First | .Partner]
+    let elders = [kin[i] for i in 0..kin.len() if family[i].kin == .Parent]
+    for i in 0..kin.len() { if family[i].kin == .Child { w.souls[kin[i].n].parents = .Some((couple[0], couple[couple.len() - 1])) } }
+    if !elders.is_empty() { w.souls[kin[0].n].parents = .Some((elders[0], elders[elders.len() - 1])) }
+    for pair in [couple, elders] {
+        if pair.len() < 2 || !w.may_wed(pair[0], pair[1]) { continue }
+        for i in 0..2u64 { let _ = w.promise(pair[i], pair[1 - i], .Marriage, 0, .Always, .Some(moved)) }
+    }
+}
+
+/// The yard hears who has come, and the most open of the neighbours wants to meet them.
+priv fn World.is_noticed(mut w: World, first: Who, moved: Fact) {
+    let own = w.family(first)
+    let host: Option<Who> = .None
+    let most: i64 = 0
+    for who in w.people() {
+        if w.family(who) == own { continue }
+        w.learn(who, .Did { who: first, fact: moved }, FULL, .None, moved)
+        if w.is_adult(who) && w.souls[who.n].nature.openness > most {
+            host = .Some(who)
+            most = w.souls[who.n].nature.openness
+        }
+    }
+    if host is .Some(who) { w.desire(who, .See { who: first }, HOPE, moved) }
+}

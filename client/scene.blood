@@ -19,7 +19,8 @@ const CEILING_LIGHT: f64 = 2.6
 /// `lit` are the lamps that shine now, the nearest to what is looked at, each in its own slot. `stale` slots have no shadows yet.
 struct Lamps { all: Vec<Lamp>, lit: Vec<Option<u64>>, stale: Vec<u64>, chosen_at: Option<Point>, near: u32, places: Vec<f32>, rooms: Vec<f32> }
 
-struct Scene { near: Furnished, shapes: Shapes,sheet: Mesh, ring: Mesh, lamps: Lamps, street: Street, garden: Garden, heavens: Heavens }
+/// `near` is what the yard began with, then every home that was let since.
+struct Scene { near: Vec<Furnished>, shapes: Shapes, sheet: Mesh, ring: Mesh, lamps: Lamps, street: Street, garden: Garden, heavens: Heavens }
 
 fn floor_of(y: f64) -> u64 { std.num.min(floors.level_at((y * 1000.0).to_i64()), FLOORS - 1) }
 
@@ -93,42 +94,67 @@ fn Lamps.follow(mut lamps: Lamps, aim: Point) needs { stage.Stage } {
     stage.Stage.table_rows(lamps.near, LAMP_CELLS.to_u32(), lamps.by_cell())
 }
 
-fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
-    let near = Heap.new(BLOCK)
-    let lamps: Vec<Lamp> = []
-    let shed = Shed { known: Map.new<(str, u64), carving.Model>(), taste: 0, clusters: [] }
-    let owners: Vec<(u64, u64)> = []
-    let court = houses.court(w)
-    for n in 0..w.sites.len() {
-        let site = w.sites[n]
-        shed.taste = n
-        let own: Spot = if site.place is .Some(place) { Spot { house: place.house + 1, floor: place.level, side: houses.site_mark(n) } } else { Spot {} }
-        for i in 0..site.props.len() {
-            let prop = site.props[i]
-            let from = near.corners.len()
-            shed.furnishes(mut near, prop)
-            if near.corners.len() > from {
-                shed.clusters.push(movable(near.cluster(from, own), prop))
-                owners.push((n, i))
-            }
-            let .Some((high, power)) = lamp_height(prop.model) else { continue }
-            let at = metres(prop.at)
-            let (low, far) = (at.minus(point(9.0, 0.0, 9.0)), at.plus(point(9.0, 0.0, 9.0)))
-            let rooms: Vec<floors.Room> = if site.place is .Some(place) { w.rooms_of(place) } else { [] }
-            for room in rooms {
-                if !room.holds(prop.at.x, prop.at.z) { continue }
-                low = metres(town.Pos { x: room.x0 - 80, z: room.z0 - 80 })
-                far = metres(town.Pos { x: room.x1 + 80, z: room.z1 + 80 })
-            }
-            lamps.push(Lamp { at: at.plus(point(0.0, high, 0.0)), power, low, high: far, floor: own.floor })
+/// Everything that stands in one place of the town, and its lamps.
+fn Shed.fills(mut shed: Shed, mut near: Heap, w: town.World, n: u64, mut owners: Vec<(u64, u64)>, mut lamps: Vec<Lamp>) {
+    let site = w.sites[n]
+    shed.taste = n
+    let own: Spot = if site.place is .Some(place) { Spot { house: place.house + 1, floor: place.level, side: houses.site_mark(n) } } else { Spot {} }
+    for i in 0..site.props.len() {
+        let prop = site.props[i]
+        let from = near.corners.len()
+        shed.furnishes(mut near, prop)
+        if near.corners.len() > from {
+            shed.clusters.push(movable(near.cluster(from, own), prop))
+            owners.push((n, i))
         }
+        let .Some((high, power)) = lamp_height(prop.model) else { continue }
+        let at = metres(prop.at)
+        let (low, far) = (at.minus(point(9.0, 0.0, 9.0)), at.plus(point(9.0, 0.0, 9.0)))
+        let rooms: Vec<floors.Room> = if site.place is .Some(place) { w.rooms_of(place) } else { [] }
+        for room in rooms {
+            if !room.holds(prop.at.x, prop.at.z) { continue }
+            low = metres(town.Pos { x: room.x0 - 80, z: room.z0 - 80 })
+            far = metres(town.Pos { x: room.x1 + 80, z: room.z1 + 80 })
+        }
+        lamps.push(Lamp { at: at.plus(point(0.0, high, 0.0)), power, low, high: far, floor: own.floor })
     }
+}
+
+/// Hangs a lamp from every ceiling that has none yet and whose room has no brighter one.
+fn hangs_lamps(mut lamps: Vec<Lamp>, fixtures: Vec<houses.Fixture>) {
+    for light in fixtures {
+        let (at, low, high) = (point(light.at.0, light.at.1, light.at.2), point(light.low.0, 0.0, light.low.1), point(light.high.0, 0.0, light.high.1))
+        if lamps.any({ lamp => lamp.floor == light.level && (lamp.at.minus(at).size() < 0.01 || lamp.power > CEILING_LIGHT && lamp.at.x > low.x && lamp.at.x < high.x && lamp.at.z > low.z && lamp.at.z < high.z) }) { continue }
+        lamps.push(Lamp { at, power: CEILING_LIGHT, low, high, floor: light.level })
+    }
+}
+
+/// Opens and furnishes the next home that somebody has moved into since the scene was built.
+fn Scene.lets(mut scene: Scene, w: town.World) needs { stage.Stage } {
+    let n = scene.shapes.things.len()
+    let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
+    shed.fills(mut near, w, n, mut owners, mut scene.lamps.all)
+    if w.sites[n].place is .Some(place) {
+        let raised = houses.raised(w, place.house)
+        hangs_lamps(mut scene.lamps.all, raised.fixtures)
+        shed.dresses(mut near, w, [wall.clone() for wall in raised.walls if wall.site == n])
+        scene.street.court[place.house].rebuilds(raised)
+    }
+    scene.lamps.chosen_at = .None
+    let furnished = near.furnishes(shed.clusters, w)
+    scene.shapes.things.push([])
+    scene.shapes.gathers(near, furnished.clusters, owners)
+    for old in mut scene.near { old.details = [] }
+    scene.near.push(move furnished)
+}
+
+fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
+    let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
+    let lamps: Vec<Lamp> = []
+    let court = houses.court(w)
+    for n in 0..w.sites.len() { shed.fills(mut near, w, n, mut owners, mut lamps) }
     for house in court {
-        for light in house.fixtures {
-            let (low, high) = (point(light.low.0, 0.0, light.low.1), point(light.high.0, 0.0, light.high.1))
-            if lamps.any({ lamp => lamp.floor == light.level && lamp.power > CEILING_LIGHT && lamp.at.x > low.x && lamp.at.x < high.x && lamp.at.z > low.z && lamp.at.z < high.z }) { continue }
-            lamps.push(Lamp { at: point(light.at.0, light.at.1, light.at.2), power: CEILING_LIGHT, low, high, floor: light.level })
-        }
+        hangs_lamps(mut lamps, house.fixtures)
         shed.dresses(mut near, w, house.walls)
     }
     let sheet = Heap.new(1.0)
@@ -137,6 +163,7 @@ fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
     ring.disc(point(0.0, 0.03, 0.0), 0.36, 0.42, Paint { color: 0xffc35a, code: GLOW })
     let flat = sheet.lands()
     let furnished = near.furnishes(shed.clusters, w)
-    let shapes = Shapes.of(near, furnished.clusters, owners, w.sites.len())
-    Scene { near: move furnished, shapes, sheet: flat, ring: ring.lands(), lamps: Lamps.new(lamps), street: Street.fitted(court), garden: Garden.new(w, flat), heavens: Heavens.new() }
+    let shapes = Shapes { position: [], corners: [], unit: BLOCK / SHARP, things: [[] for _ in 0..w.sites.len()] }
+    shapes.gathers(near, furnished.clusters, owners)
+    Scene { near: [move furnished], shapes, sheet: flat, ring: ring.lands(), lamps: Lamps.new(lamps), street: Street.fitted(court), garden: Garden.new(w, flat), heavens: Heavens.new() }
 }

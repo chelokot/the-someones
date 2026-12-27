@@ -1,0 +1,197 @@
+namespace client
+
+const WOMEN: [str; 16] = ["Mira", "Lena", "Aiko", "Nadia", "Ruth", "Selma", "Ines", "Oona", "Priya", "Clara", "Yara", "Edith", "Salma", "Greta", "Vera", "June"]
+const MEN: [str; 16] = ["Leo", "Anton", "Hiro", "Samir", "Jonas", "Emil", "Mateo", "Otis", "Arjun", "Viktor", "Karim", "Felix", "Tariq", "Nils", "Hugo", "Ivo"]
+const OWN: [str; 7] = ["Age", "Temper", "Honesty", "Conscience", "Diligence", "Openness", "Taste"]
+const KINSHIPS: [(str, town.Kin); 4] = [("partner", .Partner), ("child", .Child), ("parent", .Parent), ("friend", .Friend)]
+const PLACE_OF_DREAMS: u64 = 3
+
+/// Somebody of a family that is being made: who they are and how they look.
+struct Draft { one: town.Newcomer, is_womanly: bool, someone: Someone }
+
+/// A family that is being made, whoever of it sits at the table, and the crafts this town knows.
+struct Household { drafts: Vec<Draft>, at: u64, luck: u64, crafts: Vec<str> }
+
+fn Household.new(easel: faces.Easel, w: town.World, luck: u64) -> Household {
+    let house = Household { drafts: [], at: 0, luck, crafts: [recipe.name.clone() for recipe in w.recipes] }
+    house.invites(easel, .First)
+    house
+}
+
+fn Household.newcomers(house: Household) -> Vec<town.Newcomer> { [draft.one.clone() for draft in house.drafts] }
+
+/// How old the younger of the couple is that the children belong to.
+fn Household.couple_years(house: Household) -> u64 {
+    let least = town.ELDEST
+    for draft in house.drafts { if draft.one.kin is .First | .Partner { least = std.num.min(least, draft.one.years) } }
+    least
+}
+
+/// Who else could still belong to the family.
+fn Household.lacks(house: Household) -> Vec<u64> {
+    let lacks: Vec<u64> = []
+    for i in 0..KINSHIPS.len() {
+        let same = house.drafts.count({ draft => draft.one.kin == KINSHIPS[i].1 })
+        let has_room = house.drafts.len() < town.MOST_TOGETHER && match KINSHIPS[i].1 {
+            .Partner => same == 0,
+            .Child => house.couple_years() >= town.YOUNGEST + town.GENERATION,
+            .Parent => same < 2 && house.drafts[0].one.years + town.GENERATION <= town.ELDEST,
+            .First | .Friend => true,
+        }
+        if has_room { lacks.push(i) }
+    }
+    lacks
+}
+
+/// Somebody new sits down at the table, as chance has them. Children take after their parents.
+fn Household.invites(mut house: Household, easel: faces.Easel, kin: town.Kin) {
+    let dice = std.rand.seeded(house.luck * 7919 + house.drafts.len() * 104729)
+    let years = match kin {
+        .First => 24 + dice.below(18),
+        .Partner | .Friend => std.num.max(house.drafts[0].one.years + dice.below(7), town.ADULT_AT + 3) - 3,
+        .Child => std.num.min(town.YOUNGEST + dice.below(11), house.couple_years() - town.GENERATION),
+        .Parent => std.num.min(house.drafts[0].one.years + 22 + dice.below(9), town.ELDEST),
+    }
+    let is_womanly = if kin == .Partner { house.drafts[0].is_womanly == (dice.below(10) == 0) } else { dice.below(2) == 0 }
+    let chances = [150 + dice.below(700).to_i64() for _ in 1..OWN.len()]
+    let nature = town.Nature { temper: chances[0], honesty: chances[1], conscience: chances[2], diligence: chances[3], openness: chances[4] }
+    let one = town.Newcomer { name: "", kin, years, nature, taste: chances[5], craft: .None, dream: .Some(dice.below(house.crafts.len())) }
+    house.at = house.drafts.len()
+    house.drafts.push(Draft { one, is_womanly, someone: Someone { face: faces.Features.usual(easel), shape: bodies.Shape.usual(), wear: bodies.NAKED } })
+    house.redraws(easel)
+}
+
+/// Somebody else in place of whoever sits at the table, of the same age and as close to the others.
+fn Household.redraws(mut house: Household, easel: faces.Easel) {
+    house.luck += 1
+    house.renames()
+    let (kin, is_womanly, years, name) = {
+        let draft: view Draft = house.drafts[house.at]
+        (draft.one.kin, draft.is_womanly, draft.one.years, draft.one.name.clone())
+    }
+    let look = people.Look.of("$name ${house.luck}")
+    let shape = bodies.Shape.of(look, "$name ${house.luck}", years.to_f64()).with("masculine", if is_womanly { 0.06 } else { 0.94 })
+    let wear = bodies.Wear.of(if is_womanly { people.Look { beard: .Shaven, ..look } } else { manly(look) })
+    house.drafts[house.at].someone = Someone { face: house.face(easel, kin, faces.Birth { seed: house.luck, is_woman: is_womanly, years, melanin: MELANINS[house.luck % 7] }), shape, wear }
+}
+
+/// A face for somebody at the table that shows whose child or parent they are.
+fn Household.face(house: Household, easel: faces.Easel, kin: town.Kin, birth: faces.Birth) -> faces.Features {
+    let first: view faces.Features = house.drafts[0].someone.face
+    match kin {
+        .First | .Partner | .Friend => faces.Features.born(easel, birth),
+        .Parent => faces.Features.child(easel, first, faces.Features.born(easel, faces.Birth { seed: birth.seed + 99991, ..birth }), birth),
+        .Child => {
+            for draft in house.drafts { if draft.one.kin == .Partner { return faces.Features.child(easel, first, draft.someone.face, birth) } }
+            faces.Features.child(easel, first, first, birth)
+        }
+    }
+}
+
+/// Another name, one that nobody else at the table has.
+fn Household.renames(mut house: Household) {
+    let names = if house.drafts[house.at].is_womanly { WOMEN } else { MEN }
+    for step in 0..names.len() {
+        house.luck += 1
+        let name = names[(house.luck * 7 + step) % names.len()]
+        if house.drafts.any({ draft => draft.one.name == name }) { continue }
+        house.drafts[house.at].one.name = name.clone()
+        return
+    }
+}
+
+fn Household.types(mut house: Household, text: str) {
+    let name = house.drafts[house.at].one.name.clone()
+    for letter in text.chars() { if !wire.is_letter(letter) { return } }
+    if name.len() + text.len() <= wire.LONGEST_NAME { house.drafts[house.at].one.name = "$name$text" }
+}
+
+fn Household.leaves_out(mut house: Household) {
+    let _ = house.drafts.remove(house.at) catch { _ => return }
+    house.at = 0
+}
+
+fn Household.fault(house: Household) -> Option<str> {
+    if house.drafts.any({ draft => draft.one.name.trim().is_empty() }) { return .Some("Everybody needs a name") }
+    town.fault_of(house.newcomers())
+}
+
+fn person_groups() -> Vec<Group> {
+    let rows = [Row { title: OWN[i].clone(), slot: .Own(i), low: 0.0, high: town.FULL.to_f32(), rest: town.FULL.to_f32() / 2.0 } for i in 1..OWN.len()]
+    let age = Row { title: OWN[0].clone(), slot: .Own(0), low: town.YOUNGEST.to_f32(), high: town.ELDEST.to_f32(), rest: town.YOUNGEST.to_f32() }
+    [
+        Group { title: "Who they are", rows: [move age], is_open: true }, Group { title: "Character", rows: move rows, is_open: true },
+        Group { title: "Good at", rows: [], is_open: false }, Group { title: "Dreams of being good at", rows: [], is_open: true },
+    ]
+}
+
+/// What can be chosen for whoever sits at the table: a woman or a man, a craft, a dream.
+fn Household.picks(house: Household, group: u64) -> Vec<Pick> {
+    let draft: view Draft = house.drafts[house.at]
+    if group == 0 { return [Pick { word: "a woman", action: "studio sex 1", is_on: draft.is_womanly, begins_row: false }, Pick { word: "a man", action: "studio sex 0", is_on: !draft.is_womanly, begins_row: false }] }
+    if group == 1 { return [] }
+    let (chosen, what) = if group == PLACE_OF_DREAMS { (draft.one.dream, "dreams") } else { (draft.one.craft, "knows") }
+    let picks: Vec<Pick> = [Pick { word: "nothing yet", action: "studio $what ${house.crafts.len()}", is_on: chosen.is_none(), begins_row: false }]
+    for i in 0..house.crafts.len() { picks.push(Pick { word: house.crafts[i].clone(), action: "studio $what $i", is_on: chosen == .Some(i), begins_row: false }) }
+    picks
+}
+
+/// Whether what a word on the paper asks for changes who the people are, and does it.
+fn Household.does(mut house: Household, easel: faces.Easel, what: str, n: u64) -> bool {
+    match what {
+        "sex" => if house.drafts[house.at].is_womanly != (n == 1) {
+            house.drafts[house.at].is_womanly = n == 1
+            house.redraws(easel)
+        }
+        "anew" => house.redraws(easel),
+        "kin" => house.invites(easel, KINSHIPS[n].1),
+        "seat" => { house.at = n }
+        "out" => house.leaves_out(),
+        "name" => house.renames(),
+        "knows" => { house.drafts[house.at].one.craft = if n < house.crafts.len() { .Some(n) } else { .None } }
+        "dreams" => { house.drafts[house.at].one.dream = if n < house.crafts.len() { .Some(n) } else { .None } }
+        _ => return false,
+    }
+    true
+}
+
+fn Draft.own(draft: Draft, i: u64) -> i64 {
+    let one: view town.Newcomer = draft.one
+    match i { 0 => one.years.to_i64(), 1 => one.nature.temper, 2 => one.nature.honesty, 3 => one.nature.conscience, 4 => one.nature.diligence, 5 => one.nature.openness, _ => one.taste }
+}
+
+fn Household.sets_own(mut house: Household, i: u64, value: i64) {
+    let one = house.drafts[house.at].one.clone()
+    match i {
+        0 => { one.years = value.to_u64() }
+        1 => { one.nature.temper = value }
+        2 => { one.nature.honesty = value }
+        3 => { one.nature.conscience = value }
+        4 => { one.nature.diligence = value }
+        5 => { one.nature.openness = value }
+        _ => { one.taste = value }
+    }
+    house.drafts[house.at].one = move one
+}
+
+/// The people of the family in a row, whoever sits at the table by name, and who else could belong to them.
+fn Household.draws(house: Household, mut paper: Paper, note: str) {
+    let rem = paper.rem
+    let left = rem * 1.6
+    let x = left
+    for i in 0..house.drafts.len() { x += paper.tag(house.drafts[i].one.name, x, rem * 1.9, "studio seat $i", if i == house.at { MARIGOLD } else { PLUM_LIGHT }) + rem * 0.4 }
+    if house.drafts.len() < town.MOST_TOGETHER { paper.writes("and", x + rem * 0.3, rem * 2.2, rem, WHITE) }
+    x += rem * 2.6
+    for i in house.lacks() { x += paper.slips("a ${KINSHIPS[i].0}", x, rem * 1.9, "studio kin $i", WHITE) + rem * 0.4 }
+    let draft: view Draft = house.drafts[house.at]
+    paper.inks("${draft.one.name}|", left, rem * 6.0, rem * 2.6, WHITE, 0.04)
+    x = left
+    for (words, action) in [("another name", "studio name"), ("a photo of a face", "studio photo")] { x += paper.slips(words, x, rem * 8.2, action, WHITE) + rem * 0.5 }
+    if house.at > 0 { let _ = paper.slips("leave out", x, rem * 8.2, "studio out", WHITE) }
+    let fault = house.fault()
+    paper.writes(fault ?? "type a name, $note", left, rem * 10.9, rem * 0.95, if fault.is_some() { CORAL } else { WHITE })
+    let right = paper.width - (STUDIO_SHEET + 8.0) * rem
+    let (go, back) = ("choose a home", "menu")
+    let _ = paper.slips(go, right - paper.slip_width(go), rem * 1.9, if fault.is_some() { "" } else { "studio home" }, if fault.is_some() { INK_FAINT } else { MARIGOLD })
+    let _ = paper.slips(back, right - paper.slip_width(go) - paper.slip_width(back) - rem * 0.5, rem * 1.9, "studio door", WHITE)
+}

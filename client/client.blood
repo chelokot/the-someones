@@ -11,7 +11,6 @@ const STEPS_EVERY: f64 = 900.0
 const ANSWERS_IN: f64 = 2500.0
 /// How long word of a step or a stop is under way, in seconds.
 const WORD_TAKES: f64 = 0.12
-const LONGEST_NAME: u64 = 24
 const ROWS_IN_SIGHT: f64 = 66.0
 const STALE: str = "?"
 const SHOWROOM: u64 = 5
@@ -23,6 +22,10 @@ pub struct Client {
     name: str
     is_known: bool
     is_here: bool
+    /// Whether the ways into the game are still to be chosen from, with the yard going on behind them.
+    is_at_door: bool = true
+    /// The family that looks for a home.
+    search: Option<Search> = .None
     later: Vec<wire.Line>
     heard: f64
     clock: f64
@@ -100,7 +103,7 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         .Key { name } => if !c.panel_key(name) { c.presses(name) },
         .Unkey { name } => c.keys.retain { key => key != name },
         .Type { text } => {
-            if !c.is_known && c.name.len() + text.len() <= LONGEST_NAME { c.name.push(text) }
+            if c.kin_named({ mut house => house.types(text) }) {} else if !c.is_known && c.name.len() + text.len() <= wire.LONGEST_NAME { c.name.push(text) }
         }
         .Lost => {
             c.screen.hail = "The yard is out of reach, trying again"
@@ -124,9 +127,11 @@ fn Client.fits(mut c: Client, width: f64, height: f64, sharpness: f64) needs { s
 }
 
 fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
-    if !c.is_known {
-        if name == "Backspace" { c.name = without_last(c.name) }
-        if name == "Enter" { c.enters() }
+    if name == "Backspace" && c.kin_named({ mut house => house.drafts[house.at].one.name = without_last(house.drafts[house.at].one.name) }) { return }
+    if !c.is_playing() {
+        if name == "Backspace" && !c.is_known { c.name = without_last(c.name) }
+        if name == "Enter" && c.is_at_door && c.studio.is_none() && c.search.is_none() { c.minds_the_door("open") }
+        if name == "Escape" && c.is_known && c.studio.is_none() && c.search.is_none() { c.minds_the_door("open") }
         return
     }
     if !c.keys.contains(name) { c.view_key(name) }
@@ -134,7 +139,22 @@ fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
     c.keys.push(name.clone())
     if name == "KeyE" && c.inside.is_some() && c.screen.menu.is_none() && c.studio.is_none() { c.interact(0, true) }
     if name == "KeyQ" && c.inside.is_some() { stage.Stage.says("out") }
-    if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None; if c.inside.is_some() { stage.Stage.holds(.Held) } } else if c.inside.is_none() { c.lets_go() } }
+    if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None; if c.inside.is_some() { stage.Stage.holds(.Held) } } else if c.inside.is_none() { if c.picked.is_some() { c.lets_go() } else { c.steps_back() } } }
+}
+
+/// Whether the player is in the yard itself, not at the ways into it, making a family or looking for a home.
+fn Client.is_playing(c: Client) -> bool { !c.is_at_door && c.search.is_none() && c.studio.is_none() }
+
+/// Changes the name of whoever sits at the table, if a family is being made there.
+fn Client.kin_named(mut c: Client, does: |mut Household| -> ()) -> bool {
+    let .Some(studio) = c.studio.take() else { return false }
+    let is_ours = studio.family.is_some()
+    if studio.family.take() is .Some(house) {
+        does(mut house)
+        studio.family = .Some(house)
+    }
+    c.studio = .Some(studio)
+    is_ours
 }
 
 fn without_last(text: str) -> str {
@@ -148,7 +168,7 @@ fn without_last(text: str) -> str {
 }
 
 fn Client.enters(mut c: Client) needs { stage.Stage } {
-    if c.name.trim().is_empty() { return }
+    if c.is_known { return }
     c.is_known = true
     stage.Stage.enters(c.name)
 }
@@ -178,7 +198,9 @@ fn Client.lives(mut c: Client, dt_ms: f64) -> f64 {
     c.clock = c.clock.min(c.heard).max(c.table.lobby.clock_ms.to_f64())
     let clock = c.clock.to_u64()
     for line in c.later {
-        if line.clock_ms <= clock { let _ = try c.table.hears(line) }
+        if line.clock_ms > clock { continue }
+        let is_heard = (try c.table.hears(line)).is_ok()
+        if is_heard && line.player == c.me && line.say is .Settle { .. } { c.moved_in() }
     }
     c.later.retain { line => line.clock_ms > clock }
     c.table.runs_until(clock)
@@ -201,12 +223,18 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
         c.picked = .None
         c.screen.menu = .None
     }
-    if c.is_here && c.picked.is_none() && c.inside.is_none() && !c.is_free { c.picks_somebody() }
+    if c.is_here && c.scene.shapes.things.len() < c.table.lobby.town.sites.len() {
+        c.scene.lets(c.table.lobby.town)
+        c.art.shaded = .None
+        c.art.is_above_known = false
+    }
+    if c.is_here && c.is_playing() && c.picked.is_none() && c.inside.is_none() && !c.is_free { c.picks_somebody() }
     c.folk.moves(c.table.lobby.town, played)
     c.minds_the_body()
     c.tracks()
-    c.camera.staged = c.gaze
-    if c.inside is .Some(who) { c.walks(who, now) } else if c.is_known { c.roams(dt) } else { c.camera.turn_goal += dt * 0.05 }
+    let is_waiting = c.is_at_door && c.search.is_none()
+    c.camera.staged = if c.gaze.is_none() && is_waiting { .Some(door_frame(now)) } else { c.gaze }
+    if c.inside is .Some(who) { c.walks(who, now) } else if !is_waiting { c.roams(dt) }
     c.camera.eases(dt)
     c.scene.street.approaches(c.camera.lens())
     c.scene.street.arranges(c.camera.lens())
@@ -220,7 +248,8 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     }
     c.screen.reads(c.table.lobby.town, now)
     c.paper.clears()
-    if c.gaze.is_some() {} else if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now, is_ready: c.room.is_some() }) } else { c.paper.welcomes(c.name, now) }
+    if c.gaze.is_some() {} else if c.search.is_some() { c.draws_search() } else if c.is_at_door { c.draws_door() } else { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now, is_ready: c.room.is_some() }) }
+    if !c.is_playing() && c.is_known && !c.screen.hail.is_empty() { draws_hail(mut c.paper, c.screen.hail) }
     c.points_out()
     c.view_buttons()
     if c.folk.bodies.is_empty() { draws_hail(mut c.paper, "People are getting dressed") }
@@ -416,7 +445,7 @@ fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
         if !c.panel_action(action) { c.chooses(action) }
         return
     }
-    if !c.is_here || c.studio.is_some() { return }
+    if !c.is_here || !c.is_playing() { return }
     if which == 0 && c.inside.is_none() && c.opens_view() { return }
     if c.screen.menu.is_some() {
         c.screen.menu = .None
@@ -473,7 +502,8 @@ fn Client.when(c: Client) -> str { if c.keys.contains("ShiftLeft") { "0" } else 
 
 fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     if words.starts_with("view ") { c.view_key(words[5..words.len()]); return }
-    if words == "enter" { c.enters() }
+    if words.starts_with("door ") { c.minds_the_door(words[5..words.len()].clone()); return }
+    if words.starts_with("search ") { c.minds_the_search(words.split(" ")); return }
     if words.starts_with("studio ") {
         c.minds_the_studio(words.split(" "))
         return

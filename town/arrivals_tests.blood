@@ -1,0 +1,70 @@
+namespace town
+
+fn newcomer(name: str, kin: Kin, years: u64) -> Newcomer { Newcomer { name: name.clone(), kin, years, nature: plain(), taste: 500, craft: .None, dream: .None } }
+
+/// The first home of the yard that this family may have.
+fn home_for(w: World, family: Vec<Newcomer>) -> Place {
+    for place in w.unlet_homes() { if w.may_move_in(place, family) { return place } }
+    FIRST[0]
+}
+
+test "a family of any size finds a home it can pay for, with a bed for everybody" {
+    let w = settled()
+    let lacks: Vec<str> = []
+    let family: Vec<Newcomer> = [newcomer("Mira", .First, 36)]
+    for one in [("Leo", Kin.Partner, 38u64), ("Ada", .Child, 9), ("Tim", .Child, 6), ("Eva", .Parent, 64), ("Bo", .Friend, 30)] {
+        family.push(newcomer(one.0, one.1, one.2))
+        let count = w.unlet_homes().count({ place => w.may_move_in(place, family) })
+        if count < 5 { lacks.push("${family.len()} people: $count homes") }
+    }
+    assert std.text.join(lacks, "\n") == ""
+}
+
+test "a family comes in from the street, walks up to its new home and is what its people said it is" {
+    let w = settled()
+    w.lives_until(10 * HOUR)
+    let family: Vec<Newcomer> = [newcomer("Mira", .First, 36), newcomer("Leo", .Partner, 38), newcomer("Ada", .Child, 9), newcomer("Eva", .Parent, 64)]
+    let place = home_for(w, family)
+    let coins = w.coins_from_outside
+    let mira = w.moves_in(place, family)
+    let (leo, ada, eva) = (Who { n: mira.n + 1 }, Who { n: mira.n + 2 }, Who { n: mira.n + 3 })
+    assert w.spouse(mira) == .Some(leo) && w.spouse(leo) == .Some(mira)
+    assert w.is_parent(mira, ada) && w.is_parent(leo, ada) && w.is_parent(eva, mira) && !w.is_adult(ada)
+    assert w.coins_from_outside - coins == savings_of(family) - w.price_of(place)
+    let home = w.souls[mira.n].home
+    assert w.residents(home).len() == 4 && w.sites[home.n].owner == mira && w.sites[home.n].place == .Some(place)
+    for who in [mira, leo, ada, eva] {
+        assert w.souls[who.n].at == w.yard && w.family(who) == w.family(mira)
+        assert w.bond(who, mira).warmth > 500 || who == mira
+    }
+    let is_home: [bool; 4] = [false; 4]
+    while w.now < 12 * HOUR {
+        w.lives_until(w.now + MINUTE)
+        for i in 0..4u64 { if w.souls[mira.n + i].at == home { is_home[i] = true } }
+    }
+    assert is_home.all({ came => came })
+    assert w.people().any({ who => w.family(who) != w.family(mira) && w.believes(who, .Did { who: mira, fact: w.deeds_of(mira, .Arrived) }) })
+}
+
+fn World.deeds_of(w: World, who: Who, verb: Verb) -> Fact {
+    for i in 0..w.deeds.len() { if w.deeds[i].who == .Some(who) && w.deeds[i].verb == verb { return Fact { n: i } } }
+    Fact { n: 0 }
+}
+
+test "people who cannot be a family are told why, and nobody moves into a home that is taken or too dear" {
+    let w = settled()
+    let mira = newcomer("Mira", .First, 30)
+    let wrongs: Vec<Vec<Newcomer>> = [
+        [newcomer("Ada", .First, 9)], [newcomer("Mira", .Friend, 30)], [mira.clone(), newcomer("Leo", .Partner, 16)], [mira.clone(), newcomer("Leo", .Partner, 80)],
+        [mira.clone(), newcomer("Ada", .Child, 15)], [mira.clone(), newcomer("Eva", .Parent, 40)], [mira.clone(), newcomer("Leo", .Partner, 30), newcomer("Lea", .Partner, 30)],
+        [mira.clone(), newcomer("Leo", .Child, 3)], [mira.clone(), newcomer("Leo", .Friend, 91)],
+    ]
+    for wrong in wrongs { assert fault_of(wrong).is_some() }
+    let family: Vec<Newcomer> = [mira.clone()]
+    assert fault_of(family).is_none()
+    let .Some(taken) = w.sites[w.souls[w.people()[0].n].home.n].place else { assert false; return }
+    assert !w.may_move_in(taken, family) && !w.may_move_in(Place { house: 99, level: 0, flat: .Some(0) }, family)
+    for place in w.unlet_homes() { if w.price_of(place) > savings_of(family) { assert !w.may_move_in(place, family) } }
+    let stranger: Vec<Newcomer> = [Newcomer { craft: .Some(999), ..mira.clone() }]
+    assert !w.may_move_in(home_for(w, family), stranger)
+}

@@ -1,0 +1,218 @@
+namespace client
+
+const HOMES_A_PAGE: u64 = 7
+const LOOKS_FROM: f64 = 27.0
+/// Ash Lane is narrow, so one has to look over the roofs across it.
+const OVER_THE_LANE: f64 = 0.98
+const LOOKS_DOWN: f64 = 0.3
+const TAKEN_WHILE: str = "Somebody else has just moved in there. Choose another one."
+
+/// A home nobody lives in, with everything that would stand in it.
+struct Offer { place: town.Place, plan: town.Plan, rooms: Vec<floors.Room>, doors: Vec<floors.Door>, windows: Vec<(floors.Window, bool)>, title: str, detail: str }
+
+/// A family on its way to a home: all homes still to be looked at, the ones it can have, and the one it is looking at.
+struct Search { family: Vec<town.Newcomer>, looks: Vec<str>, left: Vec<town.Place>, offers: Vec<Offer>, at: u64, page: u64, sent_at: Option<f64>, note: str, walls: Walls }
+
+fn street_of(house: u64) -> str { match floors.BLOCK[house].turn { 0 => "Ash Lane", 1 => "The back houses", 2 => "Salt Road", _ => "Tanner Street" } }
+
+/// The number of a house, counted along its street.
+fn number_of(house: u64) -> u64 { [n for n in 0..=house if floors.BLOCK[n].turn == floors.BLOCK[house].turn].len() }
+
+fn Offer.new(w: town.World, place: town.Place, move plan: town.Plan) -> Offer {
+    let rooms = w.rooms_of(place)
+    let floor = if place.level == 0 { "ground floor" } else { "floor ${place.level}" }
+    if place.flat is .Some(flat) && w.houses[place.house].storeys[place.level].flats().len() > 1 { floor.push(if flat == 0 { ", first door" } else { ", second door" }) }
+    let count = rooms.count({ room => room.use_.needs_light() && room.use_ != .Kitchen })
+    let s: view floors.Storey = w.houses[place.house].storeys[place.level]
+    let doors = [door for door in s.doors if s.sides(door).any({ side => side is .Some(room) && room.flat == place.flat })]
+    let windows = [(window, (window.face is .Street | .Yard) == (floors.BLOCK[place.house].turn % 2 == 0)) for window in s.windows if s.rooms[window.room].flat == place.flat && window.face != .Well]
+    Offer { place, doors, windows, title: "${street_of(place.house)} ${number_of(place.house)}, $floor", detail: "${if count == 1 { "1 room" } else { "$count rooms" }}   ${w.area_of(place)} m²   sleeps ${plan.beds()}   ${w.price_of(place)} coins", rooms, plan }
+}
+
+/// Looks at one more home, so that the list fills up while everything else goes on.
+fn Search.looks_on(mut search: Search, w: town.World) {
+    let place = search.left.pop() catch { _ => return }
+    if w.may_move_in(place, search.family) { search.offers.push(Offer.new(w, place, w.plan_for(place, search.family.len()))) }
+}
+
+fn Search.words(search: Search) -> str {
+    let place = search.offers[search.at].place
+    wire.Say.Settle { place, family: search.family.clone(), looks: search.looks.clone() }.write()
+}
+
+/// The family gets up from the table and looks for a home.
+fn Client.goes_searching(mut c: Client) {
+    let .Some(studio) = c.studio.take() else { return }
+    let .Some(room) = c.room.take() else { return }
+    studio.keeps_looks()
+    if studio.family.take() is .Some(house) {
+        let homes = c.table.lobby.town.unlet_homes()
+        homes.reverse()
+        c.search = .Some(Search { family: house.newcomers(), looks: [draft.someone.encode() for draft in house.drafts], left: homes, offers: [], at: 0, page: 0, sent_at: .None, note: "", walls: c.camera.walls })
+        c.camera.walls = .Cut
+        room.household = .Some(house)
+    }
+    room.studio = .Some(studio)
+    c.room = .Some(room)
+}
+
+/// The side of the house from which most of the windows of a home are seen.
+fn Offer.side(offer: Offer, w: town.World) -> i64 {
+    let s: view floors.Storey = w.houses[offer.place.house].storeys[offer.place.level]
+    let own = [window.face for window in s.windows if s.rooms[window.room].flat == offer.place.flat]
+    let turn = floors.BLOCK[offer.place.house].turn
+    if own.count({ face => face == .Yard }) > 0 { (turn + 2) % 4 } else { turn }
+}
+
+fn Offer.middle(offer: Offer) -> Point {
+    let (low, high) = (point(FAR, 0.0, FAR), point(-FAR, 0.0, -FAR))
+    for room in offer.rooms {
+        low = point(low.x.min(room.x0.to_f64() / 1000.0), 0.0, low.z.min(room.z0.to_f64() / 1000.0))
+        high = point(high.x.max(room.x1.to_f64() / 1000.0), 0.0, high.z.max(room.z1.to_f64() / 1000.0))
+    }
+    low.toward(high, 0.5).plus(point(0.0, base_of(offer.place.level) + 1.4, 0.0))
+}
+
+/// Shows the house of the home that was chosen from the side where its windows are.
+fn Client.shows_offer(mut c: Client) {
+    let .Some(search) = c.search.take() else { return }
+    if search.at < search.offers.len() {
+        let offer: view Offer = search.offers[search.at]
+        c.camera.focus = .None
+        c.camera.goal = offer.middle()
+        let side = offer.side(c.table.lobby.town)
+        c.camera.turn_goal = side.to_f64() * PI / 2.0
+        c.camera.tilt_goal = if side == 0 && floors.BLOCK[offer.place.house].turn == 0 { OVER_THE_LANE } else { LOOKS_DOWN }
+        c.camera.reach_goal = LOOKS_FROM
+    }
+    c.search = .Some(search)
+}
+
+fn Client.minds_the_search(mut c: Client, words: Vec<str>) needs { stage.Stage } {
+    let n = if words.len() > 2 { std.num.parse_u64(words[2]) ?? 0 } else { 0 }
+    if words[1] == "back" {
+        c.stops_searching()
+        return c.makes_family()
+    }
+    let .Some(search) = c.search.take() else { return }
+    match words[1] {
+        "page" => { search.page = n }
+        "look" => { search.at = n }
+        _ => {
+            search.sent_at = .Some(c.drawn)
+            search.note = "Packing the last boxes…"
+            stage.Stage.says(search.words())
+        }
+    }
+    c.search = .Some(search)
+    if words[1] == "look" { c.shows_offer() }
+}
+
+/// Nobody looks for a home any more, and houses open again for whoever looks into them.
+fn Client.stops_searching(mut c: Client) { if c.search.take() is .Some(search) { c.camera.walls = search.walls } }
+
+/// The yard has heard that a family of ours moves in: from now on it is led from here.
+fn Client.moved_in(mut c: Client) {
+    let mine = [grant.1 for grant in c.table.lobby.grants if grant.0 == c.me]
+    c.stops_searching()
+    c.is_at_door = false
+    if c.room.take() is .Some(room) {
+        room.household = .None
+        c.room = .Some(room)
+    }
+    let first = c.table.lobby.town.souls[mine[mine.len() - 1].n].members[0]
+    c.leads(first)
+    c.watches(first)
+    c.camera.tilt_goal = 0.5
+    c.is_following = true
+}
+
+fn Client.draws_search(mut c: Client) {
+    let .Some(search) = c.search.take() else { return }
+    let was_empty = search.offers.is_empty()
+    search.looks_on(c.table.lobby.town)
+    if search.sent_at is .Some(since) && c.drawn > since + ANSWERS_IN * 2.0 {
+        search.sent_at = .None
+        search.note = TAKEN_WHILE
+        let _ = search.offers.remove(search.at) catch { _ => return }
+        search.at = 0
+    }
+    let is_first = was_empty && !search.offers.is_empty()
+    if search.at < search.offers.len() { search.offers[search.at].points_out(mut c.paper, c.camera, c.table.lobby.town, c.drawn) }
+    search.draws(mut c.paper)
+    c.search = .Some(search)
+    if is_first { c.shows_offer() }
+}
+
+/// An arrow in the world at the windows of the home.
+fn Offer.points_out(offer: Offer, mut paper: Paper, camera: Camera, w: town.World, now: f64) {
+    let house: view town.House = w.houses[offer.place.house]
+    let out = heading(offer.side(w).to_f64() * PI / 2.0)
+    let (low, high, middle) = (metres(house.low), metres(house.high), offer.middle())
+    let front = point(if out.x > 0.5 { high.x } else if out.x < -0.5 { low.x } else { middle.x }, middle.y + 1.7, if out.z > 0.5 { high.z } else if out.z < -0.5 { low.z } else { middle.z })
+    let .Some(seen) = camera.lens().sees(front.plus(out.times(0.6))) else { return }
+    let (x, y, rem) = ((seen.0 * 0.5 + 0.5) * paper.width, (0.5 - seen.1 * 0.5) * paper.height, paper.rem)
+    paper.puts(Shape { x, y: y - rem * 1.2 + (now / 420.0).sin() * rem * 0.25, half_x: rem * 1.1, half_y: rem * 1.2, kind: ARROW, turn: PI / 2.0, color: MARIGOLD })
+}
+
+fn Search.draws(search: Search, mut paper: Paper) {
+    let rem = paper.rem
+    let wide = STUDIO_SHEET * rem
+    let left = paper.width - wide
+    let (from, middle) = (left + rem * 1.4, left + wide / 2.0)
+    paper.cuts(Shape { x: middle + rem, y: paper.height / 2.0, half_x: wide / 2.0 + rem * 0.8, half_y: paper.height / 2.0 + rem, round: rem * 0.4, color: WHITE, seed: 31.0 })
+    paper.listens(middle, paper.height / 2.0, wide / 2.0, paper.height / 2.0, "")
+    paper.line("A home for ${listed([one.name.clone() for one in search.family])}", from, rem * 2.6, wide - rem * 2.8, rem * 1.35, PLUM)
+    paper.writes("${town.savings_of(search.family)} coins saved, what is left comes along", from, rem * 4.7, rem * 0.95, INK_FAINT)
+    let first = search.page * HOMES_A_PAGE
+    for i in first..std.num.min(first + HOMES_A_PAGE, search.offers.len()) {
+        let y = rem * (7.4 + 3.3 * (i - first).to_f64())
+        let is_over = paper.is_over(middle, y, wide / 2.0, rem * 1.6)
+        if is_over || i == search.at { paper.puts(Shape { x: middle, y, half_x: wide / 2.0 - rem * 0.6, half_y: rem * 1.55, round: rem * 0.4, color: if i == search.at { MARIGOLD } else { SOFT } }) }
+        paper.writes(search.offers[i].title, from, y - rem * 0.15, rem * 1.15, PLUM)
+        paper.writes(search.offers[i].detail, from, y + rem * 1.0, rem * 0.92, if i == search.at { PLUM } else { INK_FAINT })
+        paper.listens(middle, y, wide / 2.0, rem * 1.6, "search look $i")
+    }
+    let below = rem * (8.2 + 3.3 * HOMES_A_PAGE.to_f64())
+    let pages = (search.offers.len() + HOMES_A_PAGE - 1) / HOMES_A_PAGE
+    if pages > 1 {
+        paper.writes("${search.page + 1} of $pages", from, below, rem * 0.95, INK_FAINT)
+        for (words, page, x) in [("earlier", (search.page + pages - 1) % pages, 7.0f64), ("more homes", (search.page + 1) % pages, 13.0)] { let _ = paper.slips(words, from + rem * x, below - rem * 0.3, "search page $page", SOFT) }
+    }
+    if search.at < search.offers.len() { search.offers[search.at].draws_plan(mut paper, middle, below + rem * 1.6, wide - rem * 3.0, paper.height - below - rem * 7.6) }
+    let foot = paper.height - rem * 2.6
+    if !search.note.is_empty() { paper.writes(search.note, from, foot - rem * 2.2, rem * 0.95, CORAL) }
+    let _ = paper.slips("back to the family", from, foot, "search back", SOFT)
+    let can_go = search.at < search.offers.len() && search.sent_at.is_none()
+    let _ = paper.slips("move in", left + wide - rem * 1.4 - paper.slip_width("move in"), foot, if can_go { "search go" } else { "" }, if can_go { MARIGOLD } else { SOFT })
+}
+
+const FLOOR_TONES: [u32; 4] = [0xead9b8, 0xd9e4e2, 0xe6d3c8, 0xe9e2d2]
+
+/// The home from above with all its furniture, as large as it fits.
+fn Offer.draws_plan(offer: Offer, mut paper: Paper, x: f64, top: f64, wide: f64, tall: f64) {
+    let (x0, z0, x1, z1) = (std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN)
+    for room in offer.rooms { x0 = std.num.min(x0, room.x0); z0 = std.num.min(z0, room.z0); x1 = std.num.max(x1, room.x1); z1 = std.num.max(z1, room.z1) }
+    let scale = (wide / (x1 - x0).to_f64()).min(tall / (z1 - z0).to_f64())
+    let (left, high, rem) = (x - (x1 - x0).to_f64() * scale / 2.0, top + (tall - (z1 - z0).to_f64() * scale) / 2.0, paper.rem)
+    for room in offer.rooms {
+        let (half_x, half_y) = ((room.x1 - room.x0).to_f64() * scale / 2.0, (room.z1 - room.z0).to_f64() * scale / 2.0)
+        let (at_x, at_y) = (left + (room.x0 - x0).to_f64() * scale + half_x, high + (room.z0 - z0).to_f64() * scale + half_y)
+        paper.puts(Shape { x: at_x, y: at_y, half_x: half_x + rem * 0.14, half_y: half_y + rem * 0.14, color: PLUM_LIGHT })
+        paper.puts(Shape { x: at_x, y: at_y, half_x, half_y, color: FLOOR_TONES[match room.use_ { .Bath | .Kitchen => 1u64, .Bedroom | .Nursery => 2, .Hall | .Loggia => 3, _ => 0 }] })
+    }
+    for (window, is_across) in offer.windows {
+        let half = if is_across { (580.0 * scale, rem * 0.16) } else { (rem * 0.16, 580.0 * scale) }
+        paper.puts(Shape { x: held(left + (window.x - x0).to_f64() * scale, left, left + (x1 - x0).to_f64() * scale), y: held(high + (window.z - z0).to_f64() * scale, high, high + (z1 - z0).to_f64() * scale), half_x: half.0, half_y: half.1, color: LAGOON })
+    }
+    for door in offer.doors {
+        let (along, over) = (door.wide.to_f64() * scale / 2.0, door.deep().to_f64() * scale / 2.0 + rem * 0.2)
+        paper.puts(Shape { x: left + (door.x - x0).to_f64() * scale, y: high + (door.z - z0).to_f64() * scale, half_x: if door.is_across { along } else { over }, half_y: if door.is_across { over } else { along }, color: if door.role == .Front { MARIGOLD } else { FLOOR_TONES[3] } })
+    }
+    for prop in offer.plan.props {
+        if prop.half.x == 0 { continue }
+        let half = if prop.turn % 2 == 0 { (prop.half.x, prop.half.z) } else { (prop.half.z, prop.half.x) }
+        let tone = match prop.model { "bed" | "double_bed" => 0xb86f6a, "sofa" | "armchair" => 0x5f8f8a, "tub" | "toilet" | "basin" | "sink" | "fridge" => 0xffffff, "plant" => 0x7fa968, _ => 0x9b7350 }
+        paper.puts(Shape { x: left + (prop.at.x - x0).to_f64() * scale, y: high + (prop.at.z - z0).to_f64() * scale, half_x: half.0.to_f64() * scale, half_y: half.1.to_f64() * scale, round: rem * 0.12, color: tone })
+    }
+}
