@@ -2,8 +2,7 @@ namespace client
 
 const BUBBLE_LASTS: f64 = 5200.0
 const REMEMBERS: u64 = 30 * town.DAY
-const NEWS: u64 = 3
-const REASONS: u64 = 4
+const NEWS: u64 = 128
 
 @derive(Copy) struct Bubble { who: town.Who, fact: town.Fact, until: f64 }
 
@@ -48,10 +47,13 @@ fn Screen.draws(screen: Screen, mut paper: Paper, table: wire.Table, folk: Folk,
     let w = table.lobby.town
     let talks_to: Option<town.Who> = if screen.menu is .Some(menu) { menu.target } else { .None }
     screen.speaks_for(mut paper, w, folk, camera, watcher)
-    draws_time(mut paper, table, watcher.me)
-    if talks_to.is_none() {
+    if screen.menu.is_none() {
+        let before = paper.rem
+        paper.rem = panel_size(paper.width, paper.height, paper.book.scale)
+        draws_time(mut paper, table, watcher.me)
         draws_led(mut paper, table.lobby, watcher)
-        screen.draws_news(mut paper, w)
+        screen.draws_book(mut paper, table, watcher)
+        paper.rem = before
     }
     if screen.menu is .Some(menu) {
         if talks_to is .Some(other) { draws_talk(mut paper, w, menu, other) } else { draws_menu(mut paper, menu) }
@@ -60,7 +62,7 @@ fn Screen.draws(screen: Screen, mut paper: Paper, table: wire.Table, folk: Folk,
     if !screen.hail.is_empty() { draws_hail(mut paper, screen.hail) }
 }
 
-fn draws_hail(mut paper: Paper, words: str) { let _ = paper.tag(words, (paper.width - paper.tag_width(words)) / 2.0, paper.height * 0.4, "", CORAL) }
+fn draws_hail(mut paper: Paper, words: str) { let _ = paper.tag(words, (paper.width - paper.tag_width(words)) / 2.0, paper.height * 0.88, "", CORAL) }
 
 fn mine_of(l: lobby.Lobby, me: lobby.Player) -> Vec<town.Who> {
     [who for who in l.town.people() if l.grants.any({ grant => grant.0 == me && grant.1 == l.town.family(who) })]
@@ -103,45 +105,6 @@ fn draws_players(mut paper: Paper, table: wire.Table, me: lobby.Player) {
     let _ = paper.tag(rule, paper.width - rem * 0.8 - paper.tag_width(rule), y, if is_admin { "say rule $next" } else { "" }, LAGOON)
 }
 
-fn Screen.draws_news(screen: Screen, mut paper: Paper, w: town.World) {
-    let rem = paper.rem
-    let y = paper.height - rem * 1.4
-    let left = paper.width - rem * 23.5
-    for back in 0..screen.news.len() {
-        let fact = screen.news[screen.news.len() - 1 - back]
-        let is_open = screen.open == .Some(fact)
-        if is_open {
-            let steps = w.thread(fact, REMEMBERS)
-            for i in 1..std.num.min(steps.len(), REASONS + 1) {
-                let step = std.num.min(steps.len(), REASONS + 1) - i
-                let rows = paper.font.wraps("because ${w.tells(steps[step])}", 20.0)
-                let tall = rem * (0.55 + 0.5 * rows.len().to_f64())
-                y -= tall
-                paper.puts(Shape { x: left + rem * 2.0, y: y - tall, half_x: rem * 0.07, half_y: tall + rem * 0.4, color: MARIGOLD })
-                paper.cuts(Shape { x: left + rem * 2.0, y, half_x: rem * 0.36, half_y: rem * 0.36, round: rem * 0.36, color: MARIGOLD, seed: step.to_f64() })
-                for n in 0..rows.len() { paper.writes(rows[n], left + rem * 3.2, y + rem * (0.33 + n.to_f64() - (rows.len() - 1).to_f64() / 2.0), rem * 0.95, WHITE) }
-                y -= tall
-            }
-        }
-        let rows = paper.font.wraps(w.tells(fact), 15.6)
-        let tall = rem * (0.85 + 0.56 * rows.len().to_f64())
-        y -= tall
-        let is_over = paper.is_over(left + rem * 11.0, y, rem * 11.5, tall)
-        let seed = fact.n.to_f64()
-        paper.cuts(Shape { x: left + rem * 12.2, y, half_x: rem * 10.6, half_y: tall, round: rem * 0.8, color: if is_over || is_open { MARIGOLD } else { WHITE }, ink: 1.0 - back.to_f64() * 0.08, seed, turn: (seed * 1.7).sin() * 0.012 })
-        if w.deeds[fact.n].who is .Some(doer) {
-            let who = if w.is_person(doer) || w.souls[doer.n].members.is_empty() { doer } else { w.souls[doer.n].members[0] }
-            let tone = tone_of(w.family(who))
-            paper.cuts(Shape { x: left + rem * 1.9, y, half_x: rem * 1.62, half_y: rem * 1.62, round: rem * 1.62, color: tone, seed: seed + 3.0 })
-            paper.shows_face(who, left + rem * 1.9, y, rem * 1.42, tone)
-        }
-        for n in 0..rows.len() { paper.writes(rows[n], left + rem * 4.0, y + rem * (0.33 + 1.12 * (n.to_f64() - (rows.len() - 1).to_f64() / 2.0)), rem, PLUM) }
-        if w.deeds[fact.n].at > 0 { paper.writes(town.clock(w.deeds[fact.n].at), left + rem * 19.8, y - tall + rem * 1.05, rem * 0.85, INK_FAINT) }
-        paper.listens(left + rem * 11.0, y, rem * 11.5, tall, "open ${fact.n}")
-        y -= tall + rem * 0.35
-        if y < paper.height * 0.32 { return }
-    }
-}
 
 fn Paper.menu_half(paper: Paper, title: str, choices: Vec<Choice>) -> f64 {
     let widest: f64 = 0.0
