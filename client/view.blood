@@ -1,5 +1,8 @@
 namespace client
 
+/// How far from a wall the eye stops.
+const WALL_ROOM: f64 = 0.35
+
 @derive(Copy, Eq) enum Walls { Up, Cut, Down }
 @derive(Copy, Eq) struct Focus { house: u64, level: u64, site: town.Spot }
 
@@ -23,17 +26,25 @@ fn focus_at(w: town.World, at: Point) -> Option<Focus> {
     .Some(Focus { house, level, site: w.site_at(millimetres(at)) })
 }
 
+/// Whose homes are open to this player: the families led from here, or before the first order whoever is picked.
+fn Client.ours(c: Client) -> Vec<town.Who> {
+    let l = c.table.lobby
+    let mine = mine_of(l, c.me)
+    if mine.is_empty() && c.picked is .Some(who) && l.may_claim(c.me, l.town.family(who)) { [who] } else { mine }
+}
+
 fn Client.home(c: Client) -> Option<Focus> {
     let l = c.table.lobby
-    if c.picked is .Some(who) && l.controls(c.me, who) { return focus_of(l.town, l.town.souls[who.n].home) }
-    for who in mine_of(l, c.me) { return focus_of(l.town, l.town.souls[who.n].home) }
+    let ours = c.ours()
+    if c.picked is .Some(who) && ours.contains(who) { return focus_of(l.town, l.town.souls[who.n].home) }
+    for who in ours { return focus_of(l.town, l.town.souls[who.n].home) }
     .None
 }
 
 fn Client.allowed(c: Client, focus: Focus) -> bool {
     let l = c.table.lobby
     if focus.site == l.town.yard { return true }
-    for who in mine_of(l, c.me) {
+    for who in c.ours() {
         if l.town.souls[who.n].home == focus.site || l.town.site_at(l.town.stands_at(who, l.town.now)) == focus.site { return true }
     }
     false
@@ -112,7 +123,7 @@ fn Client.opens_view(mut c: Client) -> bool {
     let Some((house, _)) = c.scene.street.first_house(ray) else { return false }
     c.camera.clicked = .None
     c.screen.menu = .None
-    for who in mine_of(c.table.lobby, c.me) {
+    for who in c.ours() {
         if focus_of(c.table.lobby.town, c.table.lobby.town.souls[who.n].home) is .Some(home) && home.house == house { c.connects(home); return true }
     }
     c.connects(Focus { house, level: 0, site: c.table.lobby.town.yard })
@@ -178,7 +189,7 @@ fn Client.zoom_view(mut c: Client, by: f64) {
 }
 
 fn Client.view_buttons(mut c: Client) {
-    if !c.is_here || c.inside.is_some() || c.gaze.is_some() || c.screen.menu.is_some() { return }
+    if !c.is_here || c.inside.is_some() || c.gaze.is_some() || c.screen.menu.is_some() || c.paper.book.tab != CLOSED { return }
     let (x, y, r) = (c.paper.width - 4.65 * c.paper.rem, c.paper.height / 2.0, c.paper.rem)
     let focus = c.camera.focus
     let home = c.home()
@@ -228,8 +239,15 @@ fn stairs_ahead(w: town.World, at: Point, way: Point) -> Option<Point> {
     .None
 }
 
-/// Whether the eye itself stands on the floor it looks at, inside a house. Then nothing around it opens.
-fn Camera.settles(mut camera: Camera, w: town.World) {
+/// Finds out whether the eye itself stands on the floor it looks at, inside a house: then nothing around it opens. While all walls are up, an eye behind a house comes in front of it.
+fn Camera.settles(mut camera: Camera, w: town.World, street: Street, dt: f64) {
+    camera.offset = point(0.0, 0.0, 0.0)
     let eye = camera.lens().eye
     camera.enclosed = eye.y > 0.0 && floor_of(eye.y) == floor_of(camera.aim.y) && building_at(w, eye).is_some()
+    let back = eye.minus(camera.aim)
+    let far = back.size()
+    let seen = street.first_house(Ray { from: camera.aim, way: back.times(1.0 / far) })
+    let free = if camera.walls == .Up && !camera.is_inside && camera.staged.is_none() && seen is .Some(house) && house.1 > 0.0 && house.1 < far { (house.1 - WALL_ROOM).max(0.3) / far } else { 1.0 }
+    camera.pull = if free < camera.pull { free } else { mix(camera.pull, free, follow(dt, EASE)) }
+    camera.offset = back.times(camera.pull - 1.0)
 }
