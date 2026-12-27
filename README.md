@@ -37,6 +37,7 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 - `yard` puts the parts together and checks them, `measure` measures them.
 - `lobby` is the players: who leads which family, who is inside whom, and how they agree on the pace of time.
 - `wire` is the language between players and the server, `server` is the server.
+- `floors` is every room of every house: flats, stairs, shops and lofts, for our block and for the city.
 - `city` is the plan of [Aldermouth](city/README.md), the city around the yard: 9 thousand houses, streets, trams, a river and a port, planned by rules of real cities and read from one file.
 - `carving`, `houses` and `nature` are the looks of the world: furniture, houses, streets, plants and sky.
 - `people` is how somebody walks, sits, talks and rests. `bodies` is the body that moves and what it wears, `faces` is the head: its sliders, skin, hair and beard.

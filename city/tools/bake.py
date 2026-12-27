@@ -47,7 +47,8 @@ green = unary_union([*P["greens"], *[p["shape"] for p in P["parks"]]]).buffer(.0
 yards = P["yards"].intersection(frame)
 roofed = unary_union([b["shape"].buffer(.02) for b in P["buildings"] if b["use"] != "public"])
 road = carriage.intersection(dry).difference(yards)
-lawns = green.difference(unary_union([carriage, squares, yards])).intersection(dry).difference(roofed)
+counters = unary_union([LineString(rectangle(b)[:2]).buffer(3, cap_style="flat") for b in P["buildings"] if b.get("shop")])
+lawns = green.difference(unary_union([carriage, squares, yards, counters])).intersection(dry).difference(roofed)
 walks = dry.difference(unary_union([road, lawns, yards, squares]))
 ours = box(HERE.x - 19.7, HERE.y - 15.5, HERE.x + 19.7, HERE.y + 15.5)
 walks, lawns, yards = [shape.difference(ours) for shape in (walks, lawns, yards)]

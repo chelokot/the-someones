@@ -1,6 +1,5 @@
 namespace houses
 
-const TOWN_UNIT: f64 = 128.0
 const NEAR_UNIT: f64 = 256.0
 const CITY_UNIT: f64 = 2048.0
 const ROAD_Y: f64 = -0.12
@@ -55,7 +54,7 @@ fn Style.shells(style: Style) -> Vec<Shell> {
 
 fn pick(mut dice: carving.Dice, count: u64) -> u64 { (dice.roll() * count.to_f64()).to_u64() }
 
-fn building_of(h: city.House, mut dice: carving.Dice, sign: Option<u64>) -> Building {
+fn building_of(h: city.House, mut dice: carving.Dice) -> Building {
     let styles = styles_of(h.era)
     let style = styles[pick(mut dice, styles.len())]
     let shells = style.shells()
@@ -63,7 +62,7 @@ fn building_of(h: city.House, mut dice: carving.Dice, sign: Option<u64>) -> Buil
     let w = h.front.long()
     let is_wide = w > 10.0 && shell.roof is .Step | .Bell | .Gable
     Building {
-        style: if is_wide { .Terrace } else { style }, sign, w, d: h.deep, floors: h.floors, wall: shell.wall, roof: if is_wide { .Mansard } else { shell.roof },
+        style: if is_wide { .Terrace } else { style }, w, d: h.deep, floors: h.floors, wall: shell.wall, roof: if is_wide { .Mansard } else { shell.roof },
         seed: 1 + (dice.roll() * 99991.0).to_u64(), color: shell.colors[pick(mut dice, shell.colors.len())],
     }
 }
@@ -117,14 +116,19 @@ pub fn street(c: city.City) -> Street {
     for h in c.houses {
         let (middle, turn, w) = (h.front.middle(), h.front.turn(), h.front.long())
         let away = from_block(middle)
-        let is_fine = away < FINE_WITHIN && h.use_ == .Homes && w < 22.0
-        let sign: Option<u64> = if is_fine && (h.has_shop || dice.roll() < 0.4) { .Some(signs % SIGNS.len()) } else { .None }
-        let b = building_of(h, mut dice, sign)
+        let is_fine = away < FINE_WITHIN && h.use_ == .Homes
+        let b = building_of(h, mut dice)
         if is_fine {
             signs += 1
+            let (homes, from) = (h.homes(), -w / 2.0)
             fine.raises(middle, turn, w, h.deep, b.peak()) { mut m =>
-                m.raises(b, Lot { left: flank_of(h.left), right: flank_of(h.right) })
-                if sign.is_some() { for i in 0..(w / 3.6).to_u64() { m.outer_walk((i.to_f64() + 0.5) * 3.6 - w / 2.0, mut dice) } }
+                for i in 0..homes.len() {
+                    let (home, own) = (homes[i], to_metres(homes[i].w))
+                    let lot = Lot { left: if i == 0 { flank_of(h.left) } else { Flank { gap: 0.0, height: b.eaves() } }, right: if i == homes.len() - 1 { flank_of(h.right) } else { Flank { gap: 0.0, height: b.eaves() } } }
+                    m.within(from + own / 2.0, 0.0, 0.0, 0.0) { mut m => m.raises(Building { w: own, seed: b.seed + i * 7, ..b }, lot, Layout.of_strangers(home), signs + i) }
+                    from += own
+                }
+                if h.has_shop { for i in 0..(w / 3.6).to_u64() { m.outer_walk((i.to_f64() + 0.5) * 3.6 - w / 2.0, mut dice) } }
             }
         } else if away < PLAIN_WITHIN { plain.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_backdrop(b) } } else {
             rest.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_shape(b, h.use_) }

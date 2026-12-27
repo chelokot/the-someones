@@ -11,7 +11,7 @@ const PASSAGE: f64 = 4.6
 
 @derive(Copy, Eq) enum Roof { Flat, Gable, Mansard, Step, Bell, Crown }
 
-@derive(Copy) struct Building { style: Style, seed: u64, w: f64, d: f64, floors: u64, wall: u8, roof: Roof, color: u32, sign: Option<u64> }
+@derive(Copy) struct Building { style: Style, seed: u64, w: f64, d: f64, floors: u64, wall: u8, roof: Roof, color: u32 }
 
 /// Walls of two neighbours keep apart, so that each shades the other even when a house is lifted.
 const PARTY_GAP: f64 = 0.05
@@ -84,7 +84,7 @@ fn Building.joinery(b: Building) -> u32 {
 }
 
 fn turret_side(b: Building, lot: Lot) -> f64 {
-    let is_turreted = b.style == .Boulevard || b.style == .Painted || b.style == .Terrace && !b.sign.is_none()
+    let is_turreted = b.style is .Boulevard | .Painted | .Terrace
     if !is_turreted || b.floors < 3 || b.w < 4.9 || lot.left.is_open() == lot.right.is_open() { return 0.0 }
     if lot.left.is_open() { -1.0 } else { 1.0 }
 }
@@ -108,13 +108,16 @@ fn Mason.begins(mut m: Mason, mut b: Building, lot: Lot, turret: f64) -> House {
     house
 }
 
-fn Mason.raises(mut m: Mason, b: Building, lot: Lot) {
+/// A house of the city: strangers live there, but its windows, doors and shops are where its plan has them. A tower takes the place of the last windows.
+fn Mason.raises(mut m: Mason, b: Building, lot: Lot, l: Layout, sign: u64) {
     let house = m.begins(mut b.clone(), lot, turret_side(b, lot))
-    let (turret, bay) = (house.turret, b.style.look().bay)
+    let (turret, bay) = (house.turret, b.w / l.house.street.to_f64())
     let wide = if turret == 0.0 { b.w } else { b.w - TOWER_REACH }
-    let front = Front { w: wide, columns: std.num.max((wide / bay).round().to_u64(), 2), is_street: true }
-    m.raises_front(house, front)
-    m.raises_back(house)
+    m.sights = l.sights()
+    m.stands_on_plan(house, Front { w: b.w, columns: l.columns(.Street), is_street: true, face: .Some(.Street) }, l, sign)
+    let front = Front { w: wide, columns: std.num.max((wide / bay).round().to_u64(), 1), is_street: true }
+    m.raises_front(house, front, !l.house.has_shop)
+    m.within(0.0, 0.0, -b.d, PI) { mut m => if l.house.yard > 0 && l.house.kind != .Shut { m.faces(house, Front { w: b.w, columns: l.columns(.Yard), is_street: false, face: .Some(.Yard) }, l, sign) } else { m.sheet(-b.w / 2.0, b.w / 2.0, 0.0, house.top, 0.0, Coat { color: b.color, code: b.wall }) } }
     m.raises_flank(house, -1.0, lot.left, bay)
     m.raises_flank(house, 1.0, lot.right, bay)
     if turret != 0.0 { m.turret(house, turret) }
@@ -134,14 +137,13 @@ fn Mason.dresses(mut m: Mason, house: House, front: Front) {
     }
 }
 
-fn Mason.raises_front(mut m: Mason, house: House, front: Front) {
+fn Mason.raises_front(mut m: Mason, house: House, front: Front, has_garden: bool) {
     let b = house.b
     let is_leafy = b.style is .Terrace | .Canal | .Painted | .Loft
-    if b.sign is .Some(sign) { m.shopfront(b, SIGNS[sign]) } else { m.ground_floor(house) }
     let lean = if b.style == .Canal { CANAL_LEAN } else { 0.0 }
     m.leaning(house.turret * (front.w - b.w) / 2.0, 0.0, -DOOR_ZONE * lean, 0.0, lean) { mut m =>
         m.dresses(house, front)
-        if b.sign.is_none() && is_leafy && m.roll() < 0.45 { m.climbs_front(house, front) }
+        if has_garden && is_leafy && m.roll() < 0.45 { m.climbs_front(house, front) }
     }
     if lean == 0.0 { return }
     for side in SIDES {
@@ -160,14 +162,6 @@ fn Mason.climbs_front(mut m: Mason, house: House, front: Front) {
     for column in 1..std.num.min(front.columns, 3) {
         let (at, top) = (side * (edge - column.to_f64() * bay), reach - column.to_f64() * 1.1)
         if top > DOOR_ZONE + 1.2 { m.climbs(at - bay / 2.0, at + bay / 2.0, DOOR_ZONE, top, seed) }
-    }
-}
-
-fn Mason.raises_back(mut m: Mason, house: House) {
-    let b = house.b
-    m.within(0.0, 0.0, -b.d, PI) { mut m =>
-        m.sheet(-b.w / 2.0, b.w / 2.0, 0.0, DOOR_ZONE, 0.0, Coat { color: b.color, code: STUCCO })
-        m.sheet(-b.w / 2.0, b.w / 2.0, DOOR_ZONE, house.top, 0.0, Coat { color: b.color, code: b.wall + WINDOWED })
     }
 }
 
@@ -290,5 +284,4 @@ fn Mason.drainpipe(mut m: Mason, house: House) {
         _ => 0.0,
     }
     m.tube(x, DOOR_ZONE, 0.08 + out, house.top - DOOR_ZONE, 0.05, 0.05, 6, 0x5b626b, false)
-    if house.b.sign.is_none() { m.tube(x, 0.0, 0.08, DOOR_ZONE, 0.055, 0.055, 6, 0x4a4d55, false) }
 }

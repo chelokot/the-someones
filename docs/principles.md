@@ -24,13 +24,14 @@ The world has statistics, as a real city does. Each one has a sensible range wit
 
 They have to fit each other. The bakers can feed the people, the flats hold the families, the wages pay the rents, and the police have as much to do as there is crime. When one number moves, the others move with it for a reason.
 
-Held by the new floor plans of all 17 houses of our block, and tested:
+Every home in the city has a floor plan, not only those around our yard: 58 thousand of them in 11 thousand houses. A test walks through each different one, finds a window in every room people stay in, and counts the whole city:
 
-| | Ours | Real |
-| --- | --- | --- |
-| Average flat | 73 m² | about 75 m² in 39 old houses of Vienna ([Junker 2018](https://repositum.tuwien.at/bitstream/20.500.12708/6144/2/Junker%20Helmut%20-%202018%20-%20Das%20Gruenderzeithaus%2020%20-%20Technische%20und%20wirtschaftliche...pdf)) |
-| Homes in all floor area | 67% | usable area takes 64–72% in houses with many flats ([Vujicic 2020](https://repositum.tuwien.at/bitstream/20.500.12708/15291/2/Vujicic%20Dragan%20-%202020%20-%20Das%20Verhaeltnis%20der%20Nutzungsflaeche%20zu...pdf)) |
-| Stairs and ways in | 9% | our own limit: 12% |
+| | Our block | The city | Real |
+| --- | --- | --- | --- |
+| Average home | 73 m² | 76 m² | about 75 m² in 39 old houses of Vienna ([Junker 2018](https://repositum.tuwien.at/bitstream/20.500.12708/6144/2/Junker%20Helmut%20-%202018%20-%20Das%20Gruenderzeithaus%2020%20-%20Technische%20und%20wirtschaftliche...pdf)) |
+| Homes in all floor area | 67% | 70% | usable area takes 64–72% in houses with many flats ([Vujicic 2020](https://repositum.tuwien.at/bitstream/20.500.12708/15291/2/Vujicic%20Dragan%20-%202020%20-%20Das%20Verhaeltnis%20der%20Nutzungsflaeche%20zu...pdf)) |
+| Stairs, lifts and ways in | 9% | 10% | our own limit: 12% |
+| Shops in all floor area | | 5% | our own range: 3–8% |
 
 ## 3. Everything has a history
 
