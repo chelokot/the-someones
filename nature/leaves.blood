@@ -44,8 +44,17 @@ vec2 partedBy(vec3 spot, float reach) {
 "
 }
 
+pub fn wind_glsl() -> str {
+    "const vec3 WIND = vec3(0.82, 0.0, 0.57);
+float trunkBend(float rise, float gust, float seed, float time) {
+  return rise * rise * 0.0024 * (0.18 + gust + 0.12 * sin(time * 0.9 + seed * 6.283));
+}
+"
+}
+
 pub fn plant_vertex_glsl() -> str {
-    "in vec4 position;
+    "${wind_glsl()}
+in vec4 position;
 in vec4 normal;
 in vec4 tone;
 centroid out vec3 vTone;
@@ -58,9 +67,9 @@ const float LEAF_SIZES[8] = float[8](${sizes_glsl()});
 const vec2 LEAF_CORNERS[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
 vec3 leanInWind(vec3 spot, vec3 foot, float flex, float gust, float seed, float time) {
   float rise = max(0.0, spot.y - foot.y);
-  vec3 lean = vec3(0.82, 0.0, 0.57) * rise * rise * 0.0017 * (0.2 + gust + 0.24 * sin(time * 0.9 + seed * 6.283));
-  vec3 beat = sin(time * vec3(1.7, 2.3, 1.9) + dot(spot, vec3(0.8, 0.5, 0.6)) + seed * vec3(6.0, 9.0, 12.0));
-  return lean + beat * vec3(0.07, 0.035, 0.07) * flex * (0.35 + gust);
+  float ripple = sin(dot(spot, WIND) * 1.1 + rise * 0.65 - time * 3.4);
+  float bend = flex * min(rise * 1.6, 1.0) * (0.085 * gust + (0.012 + 0.018 * gust) * ripple);
+  return WIND * (trunkBend(rise, gust, seed, time) + bend) - vec3(0.0, 0.24 * bend, 0.0);
 }
 vec3 growApart(float rise, float seed) {
   return vec3(sin(rise * 0.9 + seed * 6.283), 0.0, cos(rise * 1.1 + seed * 17.0)) * 0.12 * smoothstep(1.4, 3.6, rise);
@@ -110,7 +119,7 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
   vLeaf = corner;
   vFade = self.zw;
   float swaying = max(0.0, float(code - $MATTE));
-  float gust = skin > 0 ? gustAt(mix(foot.xz, spot.xz, 0.28), time) : 0.0;
+  float gust = skin > 0 ? gustAt(foot.xz, time) : 0.0;
   float reach = distance(eye, foot);
   if (skin > 0) spot += leanInWind(spot, foot, isCard ? mod(swaying - 1.0, 5.0) / 4.0 : max(0.0, swaying - 1.0) / 14.0, gust, seed, time);
   else spot = swayed(spot, code, seed, time);
@@ -146,7 +155,7 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
       if (!isDrift && vFade.x > 0.0) size *= 1.0 - max(openedAt(middle, spot, foot, seed, vFade.x), hidingFocus(spot, eye, focus, vFade.x));
     }
     shaded = spot + outward * size * 0.6;
-    float flutter = sin(time * (4.0 + grain * 3.0) + grain * 40.0) * (0.025 + 0.09 * gust);
+    float flutter = sin(time * (4.0 + grain * 3.0) + grain * 40.0) * (0.012 + 0.035 * gust);
     vec3 across;
     vec3 along;
     if (kind == $SPRIG) {
@@ -165,7 +174,7 @@ void growPlant(vec4 place, vec4 self, vec3 eye, vec3 focus, float time, bool cas
     if (kind < $KINDS && kind != $SPRIG) corner *= 0.9;
     vLeaf = corner;
     vec3 reached = (across * corner.x + along * corner.y) * size;
-    reached += vec3(0.82, -0.46, 0.57) * flutter * size * (1.0 - corner.y);
+    reached += vec3(0.82, -0.46, 0.57) * flutter * size;
     spot += reached;
     shaded += reached * 0.6;
     skin = kind + $LEAF;

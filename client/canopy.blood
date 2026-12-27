@@ -74,17 +74,22 @@ void main() {
 fn canopy_vertex(casts: bool) -> str {
     "$VERSION
 $VIEW
+${carving.vertex_glsl()}
+${nature.wind_glsl()}
 in vec4 place;
 in vec4 self;
 uniform vec3 uEye;
+uniform float uTime;
 out vec2 vUV;
 out vec2 vTop;
+flat out vec3 vCenter;
 flat out vec4 vPages;
 flat out vec4 vMix;
 flat out vec2 vTurn;
 flat out float vRoof;
 void main() {
   vec3 center = place.xyz;
+  vCenter = center;
   vec3 front = normalize(${if casts { "uEye" } else { "uEye - center" }});
   vec3 right = normalize(vec3(front.z, 0.0, -front.x) + vec3(0.000001, 0, 0));
   vec3 up = cross(front, right);
@@ -102,7 +107,13 @@ void main() {
   float fade = ${if casts { "1.0" } else { "smoothstep($FULL_TREE, $LAST_TREE, away)" }};
   vMix = vec4(smoothstep(0.15, 0.85, fract(side)), smoothstep(0.1, 0.9, rise), smoothstep(1.05, 1.94, rise), fade);
   vRoof = self.y + ${BEARINGS * 2}.0;
-  lands(center + (right * corner.x + up * corner.y) * place.w, front);
+  vec3 spot = center + (right * corner.x + up * corner.y) * place.w;
+  if (!$casts) {
+    float height = self.z * 2.0;
+    float weight = (self.z + up.y * corner.y * place.w) / height;
+    spot += WIND * weight * trunkBend(height, gustAt(center.xz, uTime), self.w, uTime);
+  }
+  lands(spot, front);
   if (fade == 0.0) gl_Position = vec4(2.0);
 }
 "
@@ -115,7 +126,8 @@ fn canopy_fragment(casts: bool) -> str {
   normal.xz = mat2(vTurn.x, -vTurn.y, vTurn.y, vTurn.x) * normal.xz;
   vec3 tone = dye.rgb / dye.a;
   PlantPaint tree = PlantPaint(tone * tone, normalize(normal), face.w, 1.0);
-  float lit = sunlitFar(vSpot, uSun * 2.0);
+  vec3 surface = vSpot + uSun * max(0.0, dot(vCenter - vSpot, uSun));
+  float lit = sunlitFar(surface, uSun * 2.0);
   ends(litPlant(tree, normalize(uEye - vSpot), uSun, uSunTone * lit, uSkyTone, uEarthTone), tree.color * uSkyTone * tree.open);
 " }
     "$VERSION
@@ -124,6 +136,7 @@ uniform sampler2DArray uColors;
 uniform sampler2DArray uNormals;
 in vec2 vUV;
 in vec2 vTop;
+flat in vec3 vCenter;
 flat in vec4 vPages;
 flat in vec4 vMix;
 flat in vec2 vTurn;
