@@ -1,5 +1,87 @@
 namespace client
 
+test "home is one press from the stairs and the yard is one press from home" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.picked = .Some(soul_named(guest.game.table.lobby.town, "Tomo"))
+            guest.touches("view KeyH")
+            let Some(home) = guest.game.camera.focus else { assert false; return }
+            assert guest.game.home() == .Some(home)
+            guest.touches("view KeyT")
+            assert guest.game.camera.focus is .Some(stairs) && stairs.site == guest.game.table.lobby.town.yard
+            guest.game.view_key("KeyH")
+            assert guest.game.camera.focus == .Some(home)
+            guest.game.view_key("KeyH")
+            assert guest.game.camera.focus.is_none()
+        }
+    }
+}
+
+test "at full city scale a drag stays where the player left it" {
+    let camera = Camera.new()
+    camera.zooms(5000.0, camera.aim)
+    camera.eases(2.0)
+    assert camera.reach_goal == FURTHEST
+    let centre = camera.aim
+    camera.drags(0.6, 0.5, 0.1, 0.0)
+    let dragged = camera.aim
+    assert dragged.minus(centre).size() > 100.0
+    camera.eases(2.0)
+    assert camera.aim.minus(dragged).size() < 0.01
+}
+
+test "the room stays closed until the eye rises above the ceiling" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let Some(home) = guest.game.home() else { assert false; return }
+            let w = guest.game.table.lobby.town
+            let camera = Camera.new()
+            camera.focus = .Some(home)
+            camera.aim = home.middle(w)
+            camera.tilt = PI / 2.0
+            let high = base_of(home.level) + houses.tall_at(home.level, floors.BLOCK[home.house].house.floors)
+            for gap in [-0.2f64, 0.2] {
+                camera.reach = high + gap - camera.aim.y
+                camera.settles(w, guest.game.scene.street, 0.1)
+                assert camera.has_roofs() == (gap < 0.0)
+            }
+        }
+    }
+}
+
+test "taking control halfway along a flight lets the player finish or turn back" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let who = soul_named(guest.game.table.lobby.town, "Tomo")
+            let Some(steps) = guest.game.table.lobby.town.houses[0].storeys[0].steps else { assert false; return }
+            guest.game.table.lobby.town.possess(who, true)
+            guest.game.keys = ["KeyW"]
+            let orders: Vec<str> = []
+            for leg in 0..3u64 {
+                let (a, b) = (tread(steps[leg]), tread(steps[leg + 1]))
+                guest.game.table.lobby.town.souls[who.n].pos = millimetres(a.toward(b, 0.5))
+                for end in [0u64, 3] {
+                    let way = if end == 0 { a.minus(b) } else { b.minus(a) }
+                    guest.game.camera.look = way.x.atan2(way.z)
+                    guest.now += 1000.0
+                    guest.game.walks(who, guest.now)
+                    orders.push("order ${who.n} 1 walk ${walk_words(landing(steps, end))}")
+                }
+            }
+            assert std.sync.Shared.with_mutex(said, { mut box => box.clone() }) == orders
+        }
+    }
+}
+
 test "first person walks up and down every flight from its landing" {
     provide { std.sys.SystemFs } {
         let said = std.sync.Shared.new_mutex<Vec<str>>([])
