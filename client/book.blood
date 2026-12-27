@@ -28,8 +28,15 @@ struct Book {
 }
 
 fn panel_size(width: f64, height: f64, scale: u64) -> f64 {
-    (height / 52.0).max(14.0).min(width / 90.0).min(height / 50.0) * scale.to_f64() / 10.0
+    let desired = (height / 52.0).max(14.0) * scale.to_f64() / 10.0
+    desired.max(11.0).min(width / 28.0).min(height / 33.0)
 }
+
+fn Paper.stacked(paper: Paper) -> bool { paper.width < paper.rem * 63.0 }
+
+fn Paper.folded(paper: Paper) -> bool { paper.width < paper.rem * 36.2 }
+
+fn Paper.bar_top(paper: Paper) -> f64 { paper.height - paper.rem * if paper.folded() { 6.54 } else { 3.96 } }
 
 fn Paper.shortcut(mut paper: Paper, x: f64, y: f64, half_x: f64, half_y: f64, action: str, words: str, key: str) {
     paper.listens(x, y, half_x, half_y, action)
@@ -151,25 +158,29 @@ fn Screen.draws_book(screen: Screen, mut paper: Paper, table: wire.Table, watche
     let r = paper.rem
     let w = table.lobby.town
     let first = if watcher.picked.is_some() { 0u64 } else { NEWS_TAB }
-    let y = paper.height - r * 2.48
-    let width = r * (PITCH * (CLOSED - first).to_f64() + 0.56)
-    let left = paper.width - r - width
-    paper.cuts(Shape { x: left + width / 2.0, y, half_x: width / 2.0, half_y: r * 1.48, round: r * 0.7, seed: 33.0 })
-    paper.listens(left + width / 2.0, y, width / 2.0, r * 1.48, "")
+    let columns = if paper.folded() { 7u64 } else { CLOSED - first }
+    let pitch = if paper.folded() { (paper.width / r - 2.56) / columns.to_f64() } else { PITCH }
+    let half = (paper.height - r - paper.bar_top()) / 2.0
+    let y = paper.bar_top() + half
+    let width = r * (pitch * columns.to_f64() + 0.56)
+    let left = if paper.stacked() { (paper.width - width) / 2.0 } else { paper.width - r - width }
+    paper.cuts(Shape { x: left + width / 2.0, y, half_x: width / 2.0, half_y: half, round: r * 0.7, seed: 33.0 })
+    paper.listens(left + width / 2.0, y, width / 2.0, half, "")
     if paper.book.tab < first { paper.book.tab = CLOSED }
     for i in first..CLOSED {
-        let x = left + r * (0.28 + PITCH * ((i - first).to_f64() + 0.5))
-        let over = paper.is_over(x, y, r * PITCH / 2.0, r * 1.28)
+        let x = left + r * (0.28 + pitch * (((i - first) % columns).to_f64() + 0.5))
+        let y = paper.bar_top() + r * (1.48 + PITCH * ((i - first) / columns).to_f64())
+        let over = paper.is_over(x, y, r * pitch / 2.0, r * 1.28)
         let active = paper.book.tab == i
         if over || active { paper.puts(Shape { x, y, half_x: r * 1.16, half_y: r * 1.16, round: r * 0.48, color: if active { MARIGOLD } else { SOFT } }) }
         paper.symbol(i, x, y, r)
-        if active { paper.listens(x, y, r * PITCH / 2.0, r * 1.28, "tab $i") }
-        else { paper.shortcut(x, y, r * PITCH / 2.0, r * 1.28, "tab $i", PAGES[i].0, PAGES[i].1) }
+        if active { paper.listens(x, y, r * pitch / 2.0, r * 1.28, "tab $i") }
+        else { paper.shortcut(x, y, r * pitch / 2.0, r * 1.28, "tab $i", PAGES[i].0, PAGES[i].1) }
     }
     if paper.book.tab != CLOSED {
         let page = screen.entries(table, watcher, paper.book)
         paper.sheet(page, w, watcher)
-    } else if !screen.news.is_empty() {
+    } else if !screen.news.is_empty() && paper.book.tip.is_empty() && !paper.stacked() {
         let fact = screen.news[screen.news.len() - 1]
         let words = w.tells(fact)
         let at = y - r * 3.28
