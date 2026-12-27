@@ -19,7 +19,7 @@ const CEILING_LIGHT: f64 = 2.6
 /// `lit` are the lamps that shine now, the nearest to what is looked at, each in its own slot. `stale` slots have no shadows yet.
 struct Lamps { all: Vec<Lamp>, lit: Vec<Option<u64>>, stale: Vec<u64>, chosen_at: Option<Point>, near: u32, places: Vec<f32>, rooms: Vec<f32> }
 
-struct Scene { near: Furnished, sheet: Mesh, ring: Mesh, lamps: Lamps, street: Street, garden: Garden, heavens: Heavens }
+struct Scene { near: Furnished, shapes: Shapes,sheet: Mesh, ring: Mesh, lamps: Lamps, street: Street, garden: Garden, heavens: Heavens }
 
 fn floor_of(y: f64) -> u64 { std.num.min(floors.level_at((y * 1000.0).to_i64()), FLOORS - 1) }
 
@@ -97,15 +97,20 @@ fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
     let near = Heap.new(BLOCK)
     let lamps: Vec<Lamp> = []
     let shed = Shed { known: Map.new<(str, u64), carving.Model>(), taste: 0, clusters: [] }
+    let owners: Vec<(u64, u64)> = []
     let court = houses.court(w)
     for n in 0..w.sites.len() {
         let site = w.sites[n]
         shed.taste = n
         let own: Spot = if site.place is .Some(place) { Spot { house: place.house + 1, floor: place.level, side: houses.site_mark(n) } } else { Spot {} }
-        for prop in site.props {
+        for i in 0..site.props.len() {
+            let prop = site.props[i]
             let from = near.corners.len()
             shed.furnishes(mut near, prop)
-            if near.corners.len() > from { shed.clusters.push(near.cluster(from, own)) }
+            if near.corners.len() > from {
+                shed.clusters.push(near.cluster(from, own))
+                owners.push((n, i))
+            }
             let .Some((high, power)) = lamp_height(prop.model) else { continue }
             let at = metres(prop.at)
             let (low, far) = (at.minus(point(9.0, 0.0, 9.0)), at.plus(point(9.0, 0.0, 9.0)))
@@ -131,5 +136,7 @@ fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
     let ring = Heap.new(UNIT)
     ring.disc(point(0.0, 0.03, 0.0), 0.36, 0.42, Paint { color: 0xffc35a, code: GLOW })
     let flat = sheet.lands()
-    Scene { near: near.furnishes(shed.clusters), sheet: flat, ring: ring.lands(), lamps: Lamps.new(lamps), street: Street.new(court), garden: Garden.new(w, flat), heavens: Heavens.new() }
+    let furnished = near.furnishes(shed.clusters)
+    let shapes = Shapes.of(near, furnished.clusters, owners, w.sites.len())
+    Scene { near: move furnished, shapes, sheet: flat, ring: ring.lands(), lamps: Lamps.new(lamps), street: Street.new(court), garden: Garden.new(w, flat), heavens: Heavens.new() }
 }

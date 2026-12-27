@@ -17,26 +17,73 @@ test "daily routines leave time to eat before hunger stays critical for a day" {
     assert std.text.join(hungry, ", ") == ""
 }
 
-test "a ray at each kind of furniture selects it and offers actions for it" {
-    let table = wire.Table.open(SHOWROOM)
-    let w = table.lobby.town
-    let models: Vec<str> = []
-    let hit: Vec<str> = []
-    for n in 0..w.sites.len() {
-        let spot = town.Spot { n }
-        for i in 0..w.sites[n].props.len() {
-            let p = w.sites[n].props[i]
-            if hit.contains(p.model) { continue }
-            if !models.contains(p.model) { models.push(p.model.clone()) }
-            let centre = if p.model == "rug" { extent(p).middle.plus(turned(point(0.75, 0.0, 0.0), p.turn.to_f64() * PI / 2.0)) } else { extent(p).middle }
-            let ray = Ray { from: centre.plus(point(0.0, 2.4, 0.0)), way: point(0.0, -1.0, 0.0) }
-            let t = Touch { subject: .Wall, at: p.at, bounds: extent(p), distance: FAR }
-            t.objects(ray, w, spot)
-            if t.subject is .Object(site, found) && site == spot && found == i && w.at_object(spot, t.at).any({ opp => w.places.opportunities[opp].model == p.model }) { hit.push(p.model.clone()) }
-            if p.model == "coffee_table" { assert t.subject is .Object(_, found) && found == i }
+fn Shapes.pointed(shapes: Shapes, w: town.World, spot: town.Spot, ray: Ray) -> Option<u64> {
+    let t = Touch { subject: .Wall, at: millimetres(ray.from), bounds: Bounds { middle: ray.from, half: ray.way }, distance: FAR }
+    t.objects(ray, w, shapes, spot)
+    t.settles(w)
+    if t.subject is .Object(_, found) { .Some(found) } else { .None }
+}
+
+/// The middle of the largest triangle among those that lie farthest out on a side of a thing.
+fn Shapes.farthest(shapes: Shapes, thing: Thing, way: Point) -> Point {
+    let (best, worth) = (thing.bounds.middle, -FAR)
+    for i in thing.from / 3..thing.until / 3 {
+        let (a, b, c) = (shapes.spot(i * 3), shapes.spot(i * 3 + 1), shapes.spot(i * 3 + 2))
+        let facing = b.minus(a).cross(c.minus(a)).dot(way).abs().sqrt()
+        let middle = a.plus(b).plus(c).times(1.0 / 3.0)
+        if facing > 0.01 && middle.dot(way) + facing > worth { best = middle; worth = middle.dot(way) + facing }
+    }
+    best
+}
+
+test "every single thing answers to a ray at it from above and from its front, and offers actions of its own" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let (w, shapes) = (guest.game.table.lobby.town, guest.game.scene.shapes)
+            let wrong: Vec<str> = []
+            for n in 0..w.sites.len() {
+                let spot = town.Spot { n }
+                for thing in shapes.things[n] {
+                    let p = w.sites[n].props[thing.prop]
+                    if p.model != "rug" {
+                        for (side, way) in [("above", point(0.0, 1.0, 0.0)), ("its front", heading(p.turn.to_f64() * PI / 2.0))] {
+                            let ray = Ray { from: shapes.farthest(thing, way).plus(way.times(0.3)), way: way.times(-1.0) }
+                            if shapes.pointed(w, spot, ray) != .Some(thing.prop) { wrong.push("${p.model} from $side") }
+                        }
+                    }
+                    if !w.at_object(spot, p.at).any({ opp => w.places.opportunities[opp].model == p.model }) { wrong.push("${p.model} offers nothing") }
+                }
+            }
+            assert std.text.join(wrong, ", ") == ""
         }
     }
-    assert std.text.join([m.clone() for m in models if !hit.contains(m)], ", ") == ""
+}
+
+test "a look over the covers of a bed goes on until it meets the headboard" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let shapes = guest.game.scene.shapes
+            let w = guest.game.table.lobby.town
+            let beds = 0u64
+            for n in 0..w.sites.len() {
+                for thing in shapes.things[n] {
+                    if !w.sites[n].props[thing.prop].model.ends_with("bed") || w.sites[n].props[thing.prop].model == "vegetable_bed" { continue }
+                    let (middle, half) = (thing.bounds.middle, thing.bounds.half)
+                    let turn = w.sites[n].props[thing.prop].turn.to_f64() * PI / 2.0
+                    let along = Ray { from: middle.plus(heading(turn).times(half.size() + 0.4)).plus(point(0.0, half.y - 0.12, 0.0)), way: heading(turn).times(-1.0) }
+                    assert shapes.met(along, thing) > half.size()
+                    beds += 1
+                }
+            }
+            assert beds > 4
+        }
+    }
 }
 
 test "the same fridge is reached from above and from the middle of the first person view" {
@@ -52,7 +99,7 @@ test "the same fridge is reached from above and from the middle of the first per
             let w = guest.game.table.lobby.town
             let spot = w.souls[tomo.n].home
             let fridge = [p.clone() for p in w.sites[spot.n].props if p.model == "fridge"][0]
-            let middle = extent(fridge).middle
+            let middle = metres(fridge.at).plus(point(0.0, 0.9, 0.0))
             let ray = Ray { from: middle.plus(point(0.0, 5.0, 0.0)), way: point(0.0, -1.0, 0.0) }
             let Some(top) = guest.game.trace(ray) else { assert false; return }
             assert top.title(w) == "the fridge"

@@ -23,11 +23,9 @@ fn Client.other_choices(mut c: Client) {
 @derive(Copy)
 enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Window(town.Spot), Stairs(town.Pos) }
 
+/// `passed` is the nearest slender thing whose outline the ray went through without meeting it.
 @derive(Copy)
-struct Bounds { middle: Point, half: Point }
-
-@derive(Copy)
-struct Touch { subject: Subject, at: town.Pos, bounds: Bounds, distance: f64 }
+struct Touch { subject: Subject, at: town.Pos, bounds: Bounds, distance: f64, passed: Option<(town.Spot, Thing, f64)> = .None }
 
 fn Ray.entry(ray: Ray, bounds: Bounds) -> f64 {
     let delta = bounds.middle.minus(ray.from).reals()
@@ -51,32 +49,32 @@ fn footprint(at: town.Pos, half: Point, turn: i64) -> Bounds {
     Bounds { middle: metres(at).plus(point(0.0, half.y, 0.0)), half: if turn % 2 == 0 { half } else { point(half.z, half.y, half.x) } }
 }
 
-fn extent(p: town.Prop) -> Bounds {
-    let height: f64 = match p.model {
-        "bed" | "double_bed" => 0.68, "coffee_table" | "bench" | "stool" => 0.48,
-        "wardrobe" | "bookshelf" | "medicine_shelf" | "notice_board" => 2.05,
-        "lamp" => 1.65, "fridge" => 1.82, "street_lamp" => 3.65,
-        "guitar" | "bicycle" => 1.1, "easel" => 1.7, "table" | "desk" => 0.81,
-        "nightstand" | "plant" | "planter" | "tub" | "amplifier" => 0.58,
-        "vegetable_bed" => 0.32, "tree" => 4.0, "sink" | "basin" => 1.04,
-        "rug" => 0.025, "ramen_stove" | "ramen_sink" => 1.13, _ => 0.91,
-    }
-    let half = metres(p.half)
-    if p.model == "rug" { return footprint(p.at, point(1.0, height / 2.0, 0.73), p.turn) }
-    if p.model == "tree" { return footprint(p.at, point(0.42, height / 2.0, 0.42), p.turn) }
-    footprint(p.at, point(half.x, height / 2.0, half.z), p.turn)
-}
-
 fn Touch.try_box(mut t: Touch, ray: Ray, bounds: Bounds, subject: Subject, at: town.Pos) {
     let distance = ray.entry(bounds)
-    if distance > 0.0 && distance < t.distance { t = Touch { subject, bounds, distance, at } }
+    if distance > 0.0 && distance < t.distance { t = Touch { subject, bounds, distance, at, ..t } }
 }
 
-fn Touch.objects(mut t: Touch, ray: Ray, w: town.World, spot: town.Spot) {
-    for i in 0..w.sites[spot.n].props.len() {
-        let p = w.sites[spot.n].props[i]
-        t.try_box(ray, extent(p), .Object(spot, i), p.at)
+/// Trees are drawn by the garden, everything else has its shape here.
+fn Touch.objects(mut t: Touch, ray: Ray, w: town.World, shapes: Shapes, spot: town.Spot) {
+    let props = w.sites[spot.n].props
+    for i in 0..props.len() { if props[i].model == "tree" { t.try_box(ray, footprint(props[i].at, point(0.42, 2.0, 0.42), 0), .Object(spot, i), props[i].at) } }
+    for thing in shapes.things[spot.n] {
+        let near = ray.entry(thing.bounds)
+        if near >= t.distance { continue }
+        let distance = shapes.met(ray, thing)
+        if distance < t.distance {
+            t = Touch { subject: .Object(spot, thing.prop), bounds: thing.bounds, distance, at: props[thing.prop].at, ..t }
+        } else if distance == FAR && near > 0.0 && thing.bounds.is_slender() && !(t.passed is .Some((_, _, other)) && other <= near) {
+            t.passed = .Some((spot, thing, near))
+        }
     }
+}
+
+/// Whoever points between the spokes of a wheel means the bicycle, not the ground behind it.
+fn Touch.settles(mut t: Touch, w: town.World) {
+    if !(t.subject is .Ground | .Wall) { return }
+    let (spot, thing, near) = t.passed ?? return
+    if near < t.distance { t = Touch { subject: .Object(spot, thing.prop), bounds: thing.bounds, distance: near, at: w.sites[spot.n].props[thing.prop].at } }
 }
 
 fn Touch.partition(mut t: Touch, ray: Ray, w: town.World, floor: floors.Storey, bounds: Bounds, across: bool) {
@@ -90,7 +88,7 @@ fn Touch.partition(mut t: Touch, ray: Ray, w: town.World, floor: floors.Storey, 
         let door = town.Pos { x: d.x, z: d.z, y }
         let box = footprint(door, point(d.wide.to_f64() / 2000.0, 1.12, 0.22), if across { 0 } else { 1 })
         for n in 0..w.sites.len() {
-            if w.sites[n].door == door { t = Touch { subject: .Door(town.Spot { n }), at: door, bounds: box, distance }; return }
+            if w.sites[n].door == door { t = Touch { subject: .Door(town.Spot { n }), at: door, bounds: box, distance, ..t }; return }
         }
         if d.role == .Inner { return }
     }
@@ -102,11 +100,11 @@ fn Touch.partition(mut t: Touch, ray: Ray, w: town.World, floor: floors.Storey, 
             if spot == w.yard { continue }
             let window = town.Pos { x: pane.x, z: pane.z, y }
             let box = footprint(town.Pos { y: y + 780, ..window }, point(0.64, 0.89, 0.44), if across { 0 } else { 1 })
-            t = Touch { subject: .Window(spot), at: window, bounds: box, distance }
+            t = Touch { subject: .Window(spot), at: window, bounds: box, distance, ..t }
             return
         }
     }
-    t = Touch { subject: .Wall, at, bounds, distance }
+    t = Touch { subject: .Wall, at, bounds, distance, ..t }
 }
 
 fn Touch.storey(mut t: Touch, ray: Ray, w: town.World, house: town.House, floor: floors.Storey, cut: bool, low: Vec<f32>) {
@@ -122,7 +120,7 @@ fn Touch.storey(mut t: Touch, ray: Ray, w: town.World, house: town.House, floor:
         let (x0, x1, z0, z1) = (room.x0.to_f64() / 1000.0, room.x1.to_f64() / 1000.0, room.z0.to_f64() / 1000.0, room.z1.to_f64() / 1000.0)
         if ray.meets_floor(y) is .Some(p) && p.x >= x0 && p.x <= x1 && p.z >= z0 && p.z <= z1 && p.y < ray.from.y {
             let distance = p.minus(ray.from).size()
-            if distance < t.distance { t = Touch { distance, subject: .Ground, at: millimetres(p), bounds: t.bounds } }
+            if distance < t.distance { t = Touch { distance, subject: .Ground, at: millimetres(p), ..t } }
         }
         for side in 0..4u64 {
             let across = side % 2 == 0
@@ -169,7 +167,7 @@ fn Client.trace(c: Client, ray: Ray) -> Option<Touch> {
     }
     for n in 0..w.sites.len() {
         if w.sites[n].place is .Some(place) && !c.scene.street.shows(Spot { house: place.house + 1, floor: place.level, side: houses.site_mark(n) }, ray.from, low) { continue }
-        t.objects(ray, w, town.Spot { n })
+        t.objects(ray, w, c.scene.shapes, town.Spot { n })
     }
     for n in 0..w.houses.len() {
         let home = c.scene.street.court[n]
@@ -184,6 +182,7 @@ fn Client.trace(c: Client, ray: Ray) -> Option<Touch> {
             t.storey(ray, w, house, house.storeys[level], cut && level == home.floor, low)
         }
     }
+    t.settles(w)
     if t.subject is .Wall { .None } else { .Some(t) }
 }
 
@@ -287,7 +286,7 @@ fn Client.points_out(mut c: Client) needs { stage.Stage } {
     let inside = c.inside.is_some()
     if !inside && (c.pressed.is_some() || c.paper.touched().is_some()) { return }
     let (x, y) = if inside { (c.camera.width / 2.0, c.camera.height / 2.0) } else { c.paper.mouse }
-    if inside { c.paper.puts(Shape { x, y, half_x: rem * 0.16, half_y: rem * 0.16, round: rem, color: WHITE }) }
+    if inside { for (size, color) in [(rem * 0.26, PLUM), (rem * 0.17, WHITE)] { c.paper.puts(Shape { x, y, half_x: size, half_y: size, round: size, color }) } }
     let t = c.aimed() ?? return
     if t.subject is .Ground { return }
     let w = c.table.lobby.town

@@ -1,0 +1,63 @@
+namespace client
+
+/// Of the shapes of things, coarse to 2 cm: enough to tell what somebody points at.
+const POINTED_LEVEL: u64 = 2
+/// Things up to this size also answer to a ray that passes between their legs or spokes.
+const SLENDER: f64 = 1.0
+
+@derive(Copy)
+struct Bounds { middle: Point, half: Point }
+
+/// A thing that stands in a place: which of its props it is, and where its triangles are.
+@derive(Copy)
+struct Thing { prop: u64, from: u64, until: u64, bounds: Bounds }
+
+/// What everything that stands about really looks like, by place.
+struct Shapes { position: Vec<i16>, corners: Vec<u32>, unit: f64, things: Vec<Vec<Thing>> }
+
+/// `owners` are the place and the prop of the first clusters. What hangs on walls comes after them.
+fn Shapes.of(heap: Heap, clusters: Vec<Cluster>, owners: Vec<(u64, u64)>, places: u64) -> Shapes {
+    let shapes = Shapes { position: heap.position.clone(), corners: [], unit: heap.unit / SHARP, things: [[] for _ in 0..places] }
+    for i in 0..owners.len() {
+        let ((place, prop), span) = (owners[i], clusters[i].levels[POINTED_LEVEL])
+        let from = shapes.corners.len()
+        for corner in heap.corners[span.from.to_u64()..(span.from + span.count).to_u64()] { shapes.corners.push(corner) }
+        let (low, high) = (point(FAR, FAR, FAR), point(-FAR, -FAR, -FAR))
+        for n in from..shapes.corners.len() {
+            let spot = shapes.spot(n)
+            low = point(low.x.min(spot.x), low.y.min(spot.y), low.z.min(spot.z))
+            high = point(high.x.max(spot.x), high.y.max(spot.y), high.z.max(spot.z))
+        }
+        shapes.things[place].push(Thing { prop, from, until: shapes.corners.len(), bounds: Bounds { middle: low.toward(high, 0.5), half: high.minus(low).times(0.5) } })
+    }
+    shapes
+}
+
+fn Shapes.spot(shapes: Shapes, corner: u64) -> Point {
+    let n = shapes.corners[corner].to_u64() * 4
+    point(shapes.position[n].to_f64(), shapes.position[n + 1].to_f64(), shapes.position[n + 2].to_f64()).times(shapes.unit)
+}
+
+/// How far along the ray the thing itself begins.
+fn Shapes.met(shapes: Shapes, ray: Ray, thing: Thing) -> f64 {
+    let nearest = FAR
+    let corner = thing.from
+    while corner < thing.until {
+        let a = shapes.spot(corner)
+        let (ab, ac) = (shapes.spot(corner + 1).minus(a), shapes.spot(corner + 2).minus(a))
+        corner += 3
+        let across = ray.way.cross(ac)
+        let area = ab.dot(across)
+        if area.abs() < 0.0000000001 { continue }
+        let start = ray.from.minus(a)
+        let u = start.dot(across) / area
+        if u < 0.0 || u > 1.0 { continue }
+        let along = start.cross(ab)
+        let v = ray.way.dot(along) / area
+        let far = ac.dot(along) / area
+        if v >= 0.0 && u + v <= 1.0 && far > 0.0 && far < nearest { nearest = far }
+    }
+    nearest
+}
+
+fn Bounds.is_slender(bounds: Bounds) -> bool { bounds.half.x.max(bounds.half.z) < SLENDER }
