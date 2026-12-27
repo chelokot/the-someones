@@ -47,26 +47,46 @@ uniform int uQuays;
 uniform vec4 uQuay[$QUAY_LIGHTS];
 ${nature.noise_glsl()}
 ${nature.air_glsl()}
-vec3 mirrored(vec2 at, float depth, vec3 ray, vec3 sky) {
+vec3 mirrored(vec2 at, float depth, vec3 ray, vec3 sky, float strength) {
   float forward = dot(ray, uAhead);
   vec2 side = vec2(dot(ray, uRight), dot(ray, uUp)) / (uLensShape.xy * uLensShape.xy);
   vec2 along = 0.5 * side - (at - 0.5) * forward;
-  float reach = 0.18 + depth * 0.035;
+  at += uNudge / uInner;
+  float reach = 0.09 + depth * 0.022;
   float previous = 0.0;
-  for (int i = 0; i < 13; i++) {
+  float clearance = reach;
+  for (int i = 0; i < 10; i++) {
     float z = depth + reach * forward;
-    vec2 uv = at + along * (reach / z) + uNudge / uInner;
+    vec2 uv = at + along * (reach / z);
     if (z <= 0.0 || max(abs(uv.x - 0.5), abs(uv.y - 0.5)) >= 0.5) break;
     float hit = farAway(textureLod(uDeep, uv, 0.0).r);
-    if (z > hit && hit > depth - 0.1) {
+    float gap = hit - z;
+    if (gap < 0.0 && hit > depth - 0.12 * depth) {
+      float visible = smoothstep(-0.12 * depth, 0.0, hit - depth);
       float contact = clamp((hit - depth) / max(forward, 0.001), previous, reach);
-      uv = at + along * (contact / (depth + contact * forward)) + uNudge / uInner;
+      for (int k = 0; k < 2; k++) {
+        float distance = depth + contact * forward;
+        uv = at + along * (contact / distance);
+        float error = farAway(textureLod(uDeep, uv, 0.0).r) - distance;
+        if (abs(error) < 0.002 * depth) break;
+        if (error > 0.0) {
+          previous = contact;
+          clearance = error;
+        } else {
+          reach = contact;
+          gap = error;
+        }
+        contact = mix(previous, reach, clearance / max(clearance - gap, 0.0001));
+      }
+      uv = at + along * (contact / (depth + contact * forward));
       vec4 bank = textureLod(uSeen, uv, 0.0);
       float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-      if (bank.a >= 0.0) return mix(sky, bank.rgb, 1.0 - smoothstep(0.43, 0.5, edge));
+      float confidence = smoothstep(-0.45, 0.0, bank.a) * (1.0 - smoothstep(0.41, 0.5, edge));
+      return mix(sky, bank.rgb, confidence * strength * visible);
     }
     previous = reach;
-    reach = reach * 1.58 + 0.28;
+    clearance = max(gap, 0.0);
+    reach = reach * 1.82 + 0.3;
   }
   return sky;
 }
@@ -114,7 +134,7 @@ vec3 river(vec4 surface, vec2 at, float depth) {
   vec2 wind = p + vec2(0.39, 0.15) * uTime;
   vec2 bars = waves(mat2(0.0016, -0.0012, 0.0009, 0.0045) * p, dot(p, vec2(0.0021, 0.0013)));
   vec2 swell = waves(mat2(0.011, -0.006, 0.004, 0.021) * current + bars * 0.19, 0.21 + current.y * 0.004);
-  vec3 resolved = 1.0 - smoothstep(vec3(0.14, 0.04, 0.012), vec3(0.66, 0.2, 0.065), vec3(pixel));
+  vec3 resolved = 1.0 - smoothstep(vec3(0.08, 0.024, 0.007), vec3(0.44, 0.13, 0.044), vec3(pixel));
   vec2 chop = waves(mat2(0.067, -0.024, 0.013, 0.19) * wind + swell * 0.14, 0.54 + wind.x * 0.031) * resolved.x;
   vec2 ripple = waves(current.yx * vec2(0.64, 0.24) + chop * 0.12, 0.87 + current.y * 0.078) * resolved.y;
   vec2 fine = waves(wind * vec2(0.74, 1.96) + ripple * 0.12, 0.32 - wind.x * 0.37) * resolved.z;
@@ -127,7 +147,8 @@ vec3 river(vec4 surface, vec2 at, float depth) {
   vec3 ray = reflect(-eye, n);
   ray.y = abs(ray.y);
   vec3 sky = clouded(airTowards(ray, uSun), ray, uSun, 0.5);
-  vec3 mirror = eye.y < 0.8 ? mirrored(at, depth, ray, sky) : sky;
+  float strength = 1.0 - smoothstep(0.48, 0.78, eye.y);
+  vec3 mirror = strength > 0.0 ? mirrored(at, depth, ray, sky, strength) : sky;
   float facing = clamp(dot(eye, n), 0.0, 1.0);
   float silver = 0.065 + 0.85 * pow(1.0 - facing, 3.8);
   vec3 light = uSkyTone * 0.7 + uSunTone * max(uSun.y, 0.0) * surface.b * 0.18;
