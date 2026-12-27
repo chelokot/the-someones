@@ -1,0 +1,161 @@
+namespace client
+
+@derive(Copy)
+enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Window(town.Spot), Stairs(town.Pos) }
+
+@derive(Copy)
+struct Bounds { middle: Point, half: Point }
+
+@derive(Copy)
+struct Touch { subject: Subject, at: town.Pos, bounds: Bounds, distance: f64 }
+
+fn Ray.entry(ray: Ray, bounds: Bounds) -> f64 {
+    let delta = bounds.middle.minus(ray.from).reals()
+    let half = bounds.half.reals()
+    let way = ray.way.reals()
+    let (near, far) = (0.0, FAR)
+    for i in 0..3 {
+        if way[i].abs() < 0.000001 {
+            if delta[i].abs() > half[i] { return FAR }
+        } else {
+            let (a, b) = ((delta[i] - half[i]) / way[i], (delta[i] + half[i]) / way[i])
+            near = near.max(a.min(b))
+            far = far.min(a.max(b))
+            if near > far { return FAR }
+        }
+    }
+    near
+}
+
+fn footprint(at: town.Pos, half: Point, turn: i64) -> Bounds {
+    Bounds { middle: metres(at).plus(point(0.0, half.y, 0.0)), half: if turn % 2 == 0 { half } else { point(half.z, half.y, half.x) } }
+}
+
+fn extent(p: town.Prop) -> Bounds {
+    let height: f64 = match p.model {
+        "bed" | "double_bed" => 0.68, "coffee_table" | "bench" | "stool" => 0.48,
+        "wardrobe" | "bookshelf" | "medicine_shelf" | "notice_board" => 2.05,
+        "lamp" => 1.65, "fridge" => 1.82, "street_lamp" => 3.65,
+        "guitar" | "bicycle" => 1.1, "easel" => 1.7, "table" | "desk" => 0.81,
+        "nightstand" | "plant" | "planter" | "tub" | "amplifier" => 0.58,
+        "vegetable_bed" => 0.32, "tree" => 4.0, "sink" | "basin" => 1.04,
+        "rug" => 0.025, "ramen_stove" | "ramen_sink" => 1.13, _ => 0.91,
+    }
+    let half = metres(p.half)
+    if p.model == "rug" { return footprint(p.at, point(1.0, height / 2.0, 0.73), p.turn) }
+    if p.model == "tree" { return footprint(p.at, point(0.42, height / 2.0, 0.42), p.turn) }
+    footprint(p.at, point(half.x, height / 2.0, half.z), p.turn)
+}
+
+fn Touch.try_box(mut t: Touch, ray: Ray, bounds: Bounds, subject: Subject, at: town.Pos) {
+    let distance = ray.entry(bounds)
+    if distance > 0.0 && distance < t.distance { t = Touch { subject, bounds, distance, at } }
+}
+
+fn Touch.objects(mut t: Touch, ray: Ray, w: town.World, spot: town.Spot) {
+    for i in 0..w.sites[spot.n].props.len() {
+        let p = w.sites[spot.n].props[i]
+        t.try_box(ray, extent(p), .Object(spot, i), p.at)
+    }
+}
+
+fn Touch.partition(mut t: Touch, ray: Ray, w: town.World, floor: floors.Storey, bounds: Bounds, across: bool) {
+    let distance = ray.entry(bounds)
+    if distance <= 0.0 || distance >= t.distance { return }
+    let at = millimetres(ray.from.plus(ray.way.times(distance)))
+    let y = floors.base_of(floor.level)
+    for d in floor.doors {
+        if d.is_across != across || !d.spans(at.x, at.z, 65, 0) || at.y > y + 2240 { continue }
+        if d.role == .Gap { return }
+        let door = town.Pos { x: d.x, z: d.z, y }
+        let box = footprint(door, point(d.wide.to_f64() / 2000.0, 1.12, 0.22), if across { 0 } else { 1 })
+        for n in 0..w.sites.len() {
+            if w.sites[n].door == door { t = Touch { subject: .Door(town.Spot { n }), at: door, bounds: box, distance }; return }
+        }
+        if d.role == .Inner { return }
+    }
+    if at.y >= y + 780 && at.y < y + 2550 {
+        for pane in floor.windows {
+            if (at.x - pane.x).abs() > (if across { 640 } else { 440 }) || (at.z - pane.z).abs() > (if across { 440 } else { 640 }) { continue }
+            let r = floor.rooms[pane.room]
+            let spot = w.site_at(town.Pos { x: (r.x0 + r.x1) / 2, z: (r.z0 + r.z1) / 2, y })
+            if spot == w.yard { continue }
+            let window = town.Pos { x: pane.x, z: pane.z, y }
+            let box = footprint(town.Pos { y: y + 780, ..window }, point(0.64, 0.89, 0.44), if across { 0 } else { 1 })
+            t = Touch { subject: .Window(spot), at: window, bounds: box, distance }
+            return
+        }
+    }
+    t = Touch { subject: .Wall, at, bounds, distance }
+}
+
+fn Touch.storey(mut t: Touch, ray: Ray, w: town.World, house: town.House, floor: floors.Storey, cut: bool, low: Vec<f32>) {
+    let y = base_of(floor.level)
+    let tall = base_of(floor.level + 1) - y
+    let (a, b) = (metres(house.low), metres(house.high))
+    let centre = a.toward(b, 0.5).plus(point(0.0, y + tall / 2.0, 0.0))
+    let half = b.minus(a).times(0.5)
+    if ray.entry(Bounds { middle: centre, half: point(half.x, tall / 2.0, half.z) }) >= t.distance { return }
+    if !cut && ray.from.y > y + tall { t.try_box(ray, Bounds { middle: point(centre.x, y + tall - 0.06, centre.z), half: point(half.x, 0.06, half.z) }, .Wall, millimetres(centre)) }
+    for room in floor.rooms {
+        if room.use_ is .Gate | .Well { continue }
+        let (x0, x1, z0, z1) = (room.x0.to_f64() / 1000.0, room.x1.to_f64() / 1000.0, room.z0.to_f64() / 1000.0, room.z1.to_f64() / 1000.0)
+        if ray.meets_floor(y) is .Some(p) && p.x >= x0 && p.x <= x1 && p.z >= z0 && p.z <= z1 && p.y < ray.from.y {
+            let distance = p.minus(ray.from).size()
+            if distance < t.distance { t = Touch { distance, subject: .Ground, at: millimetres(p), bounds: t.bounds } }
+        }
+        for side in 0..4u64 {
+            let across = side % 2 == 0
+            let outside = match side { 0 => b.z - z1, 1 => b.x - x1, 2 => z0 - a.z, _ => x0 - a.x }
+            let height = if cut && (outside > 0.6 || low[side] > 0.5) { houses.WALL_CUT } else { tall }
+            let middle = point(if side == 1 { x1 } else if side == 3 { x0 } else { (x0 + x1) / 2.0 }, y + height / 2.0, if side == 0 { z1 } else if side == 2 { z0 } else { (z0 + z1) / 2.0 })
+            let size = if across { point((x1 - x0) / 2.0, height / 2.0, 0.012) } else { point(0.012, height / 2.0, (z1 - z0) / 2.0) }
+            t.partition(ray, w, floor, Bounds { middle, half: size }, across)
+        }
+    }
+    if floor.steps is .Some(steps) {
+        for k in [0u64, 2] {
+            let (start, end, goal) = (steps[k], steps[k + 1], steps[3])
+            let from = metres(town.Pos { x: start.x, z: start.z, y: start.y })
+            let to = metres(town.Pos { x: end.x, z: end.z, y: end.y })
+            for i in 1..=10u64 {
+                let middle = from.toward(to, i.to_f64() / 10.0)
+                let size = if start.x == end.x { point(0.56, 0.1, 0.16) } else { point(0.16, 0.1, 0.56) }
+                t.try_box(ray, Bounds { middle, half: size }, .Stairs(town.Pos { x: goal.x, z: goal.z, y: goal.y }), millimetres(middle))
+            }
+        }
+    }
+}
+
+fn Client.aimed(c: Client) -> Option<Touch> {
+    let lens = c.camera.lens()
+    let ray = if c.inside.is_some() { lens.ray(0.0, 0.0) } else { lens.ray(c.paper.mouse.0 / c.camera.width * 2.0 - 1.0, 1.0 - c.paper.mouse.1 / c.camera.height * 2.0) }
+    let limit = if c.inside.is_some() { 4.5 } else { FAR }
+    let t = Touch { subject: .Wall, at: millimetres(ray.from), distance: limit, bounds: Bounds { middle: ray.from, half: ray.way } }
+    let w = c.table.lobby.town
+    let low = c.camera.lowers()
+    if ray.meets_floor(0.0) is .Some(p) && p.minus(ray.from).size() < limit { t.subject = .Ground; t.at = millimetres(p); t.distance = p.minus(ray.from).size() }
+    for body in c.folk.bodies {
+        if c.inside == .Some(body.who) || !c.scene.street.is_in_sight(body.at) { continue }
+        let at = millimetres(body.at)
+        let r = body.tall * 0.15
+        t.try_box(ray, footprint(at, point(r, body.tall / 2.0, r), 0), .Person(body.who), at)
+    }
+    for n in 0..w.sites.len() {
+        if w.sites[n].place is .Some(place) && !c.scene.street.shows(Spot { house: place.house + 1, floor: place.level }, ray.from, low) { continue }
+        t.objects(ray, w, town.Spot { n })
+    }
+    for n in 0..w.houses.len() {
+        let home = c.scene.street.court[n]
+        let cut = home.shell.lifted >= 0.5
+        let house = w.houses[n]
+        let a = metres(house.low)
+        let b = metres(house.high).plus(point(0.0, base_of(house.storeys.len()), 0.0))
+        if ray.entry(Bounds { middle: a.toward(b, 0.5), half: b.minus(a).times(0.5) }) >= t.distance { continue }
+        for level in 0..house.storeys.len() {
+            if cut && level > home.floor { break }
+            t.storey(ray, w, house, house.storeys[level], cut && level == home.floor, low)
+        }
+    }
+    if t.subject is .Wall { .None } else { .Some(t) }
+}

@@ -3,7 +3,6 @@ namespace client
 const BEHIND: f64 = 120.0
 const LAGS: f64 = 1500.0
 const CLICK: f64 = 5.0
-const ARM: f64 = 1.6
 const STRIDE: f64 = 0.2
 const AHEAD: u64 = 44
 const STEPS_EVERY: f64 = 900.0
@@ -42,6 +41,10 @@ pub struct Client {
     inside: Option<town.Who>
     keys: Vec<str>
     pressed: Option<u32>
+    held_since: f64 = 0.0
+    alternatives: Vec<Choice> = []
+    unavailable: Vec<Choice> = []
+    highlight: Option<u32> = .None
     moved: f64
     is_held: bool
     hand: stage.Hand
@@ -81,6 +84,7 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         }
         .Hold { is_held } => { c.is_held = is_held }
         .Down { button } => {
+            c.held_since = c.drawn
             c.pressed = .Some(button)
             c.moved = 0.0
             let (x, y) = c.paper.mouse
@@ -120,8 +124,9 @@ fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
         return
     }
     c.keys.push(name.clone())
+    if name == "KeyE" && c.inside.is_some() && c.screen.menu.is_none() && c.studio.is_none() { c.interact(0, true) }
     if name == "KeyQ" && c.inside.is_some() { stage.Stage.says("out") }
-    if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None } else if c.inside.is_none() { c.lets_go() } }
+    if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None; if c.inside.is_some() { stage.Stage.holds(.Held) } } else if c.inside.is_none() { c.lets_go() } }
 }
 
 fn without_last(text: str) -> str {
@@ -205,6 +210,7 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     c.screen.reads(c.table.lobby.town, now)
     c.paper.clears()
     if c.gaze.is_some() {} else if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now, is_ready: c.room.is_some() }) } else { c.paper.welcomes(c.name, now) }
+    c.points_out()
     if c.folk.bodies.is_empty() { draws_hail(mut c.paper, "People are getting dressed") }
     stage.Stage.table_rows(c.art.table, bodies.ROW_TEXELS.to_u32(), c.folk.rows)
     stage.Stage.begins("portraits")
@@ -387,6 +393,8 @@ fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
     }
     if was_held || c.moved >= CLICK { return }
     if !c.is_held && c.paper.touched() is .Some(action) {
+        if action == "alternatives" { c.other_choices(); return }
+        if action == "unavailable" { return }
         c.screen.menu = .None
         c.chooses(action)
         return
@@ -401,33 +409,16 @@ fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
         stage.Stage.holds(.Held)
         return
     }
-    let ray = if c.inside.is_some() { c.camera.lens().ray(0.0, 0.0) } else {
-        c.camera.lens().ray(c.paper.mouse.0 / c.camera.width * 2.0 - 1.0, 1.0 - c.paper.mouse.1 / c.camera.height * 2.0)
-    }
-    let touched: Option<Point> = if c.inside.is_some() { .Some(ray.from.plus(heading(c.camera.look).times(ARM))) } else { c.scene.street.touched(ray) }
-    if c.someone_on(ray) is .Some(who) { c.meets(who) } else if touched is .Some(spot) { c.touches(spot, which) }
-}
-
-fn Client.someone_on(c: Client, ray: Ray) -> Option<town.Who> {
-    let best: Option<town.Who> = .None
-    let nearest = FAR
-    for body in c.folk.bodies {
-        if c.inside == .Some(body.who) || !c.scene.street.is_in_sight(body.at) { continue }
-        let (gap, along) = ray.misses_by(body.at, body.tall)
-        if gap < 0.36 && along < nearest {
-            best = .Some(body.who)
-            nearest = along
-        }
-    }
-    best
+    c.interact(which, c.inside.is_some() && which == 0 && c.drawn - c.held_since < 380.0)
 }
 
 fn Client.meets(mut c: Client, who: town.Who) needs { stage.Stage } {
     let l = c.table.lobby
     let is_mine = l.controls(c.me, who) || mine_of(l, c.me).is_empty() && l.may_claim(c.me, l.town.family(who))
     let doer = c.doer()
-    if doer is .Some(mine) && mine != who && (!is_mine || c.inside.is_some() || c.keys.contains("ShiftLeft")) {
-        c.offers(mine, .Some(who), "", [.Talk(who), .Invite(who), .Help(who), .Court(who), .Gift(who), .Lend(who), .Return(who), .Give(who), .Entrust(who), .Teach(who), .Learn(who), .MakePeace(who), .Accuse(who), .Wreck(who)])
+    if doer is .Some(mine) && mine != who && (!is_mine || c.inside.is_some() || !l.controls(c.me, who) || c.keys.contains("ShiftLeft")) {
+        let commands: Vec<town.Command> = [.Talk(who), .Invite(who), .Help(who), .Court(who), .MakePeace(who), .Teach(who), .Learn(who), .Gift(who), .Lend(who), .Return(who), .Give(who), .Entrust(who), .Accuse(who), .Wreck(who)]
+        c.offers(mine, .Some(who), "", [choice_of(l.town, mine, command) for command in commands if l.town.can(mine, command)])
         if (is_mine || l.may_claim(c.me, l.town.family(who))) && c.inside.is_none() && c.screen.menu.take() is .Some(menu) {
             menu.choices.push(Choice { words: "be ${name_of(l.town, who)}", hint: "", action: "pick ${who.n}", tone: PLUM })
             c.screen.menu = .Some(menu)
@@ -443,33 +434,19 @@ fn Client.doer(c: Client) -> Option<town.Who> {
     if l.town.is_person(who) && (l.controls(c.me, who) || l.may_claim(c.me, l.town.family(who))) { .Some(who) } else { .None }
 }
 
-fn Client.touches(mut c: Client, spot: Point, which: u32) needs { stage.Stage } {
-    let Some(who) = c.doer() else {
-        c.lets_go()
-        return
+fn Client.offers(mut c: Client, who: town.Who, target: Option<town.Who>, title: str, commands: Vec<Choice>) needs { stage.Stage } {
+    let choices: Vec<Choice> = []
+    c.alternatives = []
+    c.unavailable = []
+    for choice in commands {
+        if choice.action.is_empty() { c.unavailable.push(choice.clone()) }
+        else if choice.tone == CORAL || choices.len() >= 6 { c.alternatives.push(choice.clone()) }
+        else { choices.push(choice.clone()) }
     }
-    let place = millimetres(spot)
-    if which != 0 {
-        stage.Stage.says("order ${who.n} ${c.when()} walk ${walk_words(spot)}")
-        return
-    }
-    let w = c.table.lobby.town
-    let site = w.site_at(place)
-    let wishes: Vec<town.Command> = [.Walk(place)]
-    if site != w.yard { wishes.push(.Go(site)) }
-    if site == w.souls[who.n].home { wishes.push(.Rest) }
-    if w.sites[site.n].sells || site == w.souls[who.n].home { wishes.push(.Eat) }
-    for opp in w.site_opportunities(site) { wishes.push(.Use { spot: site, opp }) }
-    for command in [town.Command.Work, .Clean(site), .Post(site), .Make(site), .Tend(site), .Harvest(site), .Play(site), .Mend(site), .Steal(site)] { wishes.push(command) }
-    c.offers(who, .None, w.sites[site.n].name, wishes)
-}
-
-fn Client.offers(mut c: Client, who: town.Who, target: Option<town.Who>, title: str, commands: Vec<town.Command>) needs { stage.Stage } {
-    let w = c.table.lobby.town
-    let choices = [choice_of(w, who, command) for command in commands if w.can(who, command)]
+    if !c.alternatives.is_empty() { choices.push(group_choice("more...")) }
     let is_inside = c.inside.is_some()
     let (x, y) = if is_inside { (c.camera.width / 2.0, c.camera.height / 2.0) } else { c.paper.mouse }
-    let half = c.paper.menu_half(title, choices)
+    let half = c.paper.menu_half(title, choices).max(c.paper.menu_half(title, c.alternatives))
     let tall = c.paper.rem * 8.0
     c.screen.menu = .Some(Menu { who, target, title: title.clone(), x: held(x, half, c.camera.width - half), y: held(y, tall, c.camera.height - tall), choices })
     if is_inside { stage.Stage.holds(.Free) }
