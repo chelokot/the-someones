@@ -160,8 +160,98 @@ fn Mason.works(mut m: Mason, b: Building, close: bool) {
     }
 }
 
-fn Mason.rises(mut m: Mason, from: Point, to: Point, low: f64, high: f64, coat: Coat) {
-    m.quad(point(from.x, low, from.z), point(to.x, low, to.z), point(to.x, high, to.z), point(from.x, high, from.z), coat)
+fn Mason.arcade(mut m: Mason, edge: city.Edge, height: f64, wall: Coat, church: bool, hall: bool) {
+    let (length, centre) = (edge.long(), edge.middle())
+    m.within(centre.x, 0.0, centre.z, edge.turn()) { mut m =>
+        let half = length / 2.0
+        if length < 3.2 { return m.sheet(-half, half, 0.0, height, 0.0, wall) }
+        let count = (length / if church { 5.2 } else { 4.4 }).round().max(1.0)
+        let bay = length / count
+        let rows = if church || hall { 1u64 } else { (height / 4.1).floor().to_u64() }
+        let floor = height / rows.to_f64()
+        for level in 0..rows {
+            let y = level.to_f64() * floor
+            let holes: Vec<Opening> = []
+            for i in 0..count.to_u64() {
+                let x = (i.to_f64() + 0.5) * bay - half
+                let door = level == 0 && (i == count.to_u64() / 2 && length > 7.0 || hall && i % 6 == 2)
+                let wide = bay * if door { 0.64 } else if church { 0.43 } else { 0.54 }
+                let hole = Opening { x, y: y + if door { 0.0 } else { floor * 0.19 }, w: wide, h: if door { (floor - 0.62).min(5.4) } else { floor * 0.66 }, arch: wide * 0.48 }
+                holes.push(hole)
+                if door {
+                    m.sheet(x - wide / 2.0, x + wide / 2.0, y, y + 2.85, -0.32, Coat { color: JOINERY[3], code: PLANKS })
+                    m.relief(x, y, 0.09, 2.85, 0.06, IRON, -0.32)
+                    m.glazes(Opening { y: 2.85, h: hole.h - 2.85, ..hole }, -0.32, 0.0, GRID, IRON)
+                } else {
+                    m.glazes(hole, -0.32, 0.0, GRID, IRON)
+                    m.sill(hole, TRIM, 0.24)
+                    if church { m.relief(x, hole.y, 0.16, hole.h - 0.1, 0.3, TRIM, -0.32) }
+                }
+                m.surround(hole, 0.18, 0.17, TRIM)
+                if level == 0 {
+                    let pier = x - bay / 2.0 + 0.24
+                    m.relief(pier, 0.0, 0.52, height, if church { 0.9 } else { 0.38 }, wall.color, 0.0, wall.code)
+                    if church {
+                        m.relief(pier, 0.0, 0.74, height * 0.56, 1.24, wall.color, 0.0, STONE)
+                        m.relief(pier, height * 0.56, 0.8, 0.28, 1.34, TRIM)
+                    }
+                }
+            }
+            m.pierced(Span { x0: -half, x1: half, y0: y, y1: y + floor }, holes, wall, .Some(Reveal { depth: 0.32, color: LOFT_STONE }))
+            m.relief(0.0, y + floor - 0.36, length + 0.2, 0.34, 0.49, TRIM)
+        }
+    }
+}
+
+fn Mason.belfry(mut m: Mason, wide: f64, tall: f64, spire: f64, wall: Coat) {
+    let half = wide / 2.0
+    let copper = Coat { color: 0x467368, code: SLATE }
+    m.box(0.0, 0.0, 0.0, wide, tall, wide, wall.color, wall.code)
+    for i in 0..4u64 {
+        m.within(0.0, 0.0, 0.0, i.to_f64() * PI / 2.0) { mut m =>
+            m.within(0.0, 0.0, half, 0.0) { mut m =>
+                for s in SIDES {
+                    let x = s * wide * 0.18
+                    let hole = Opening { x, y: tall - 7.0, w: wide * 0.23, h: 5.0, arch: wide * 0.115 }
+                    m.glazes(hole, 0.12, 0.0, GRID, IRON)
+                    m.surround(hole, 0.24, 0.32, TRIM)
+                    m.relief(s * (half - 0.25), 0.0, 0.5, tall, 0.3, LOFT_STONE)
+                }
+                for y in [tall - 8.0, tall - 1.2, tall - 0.4] { m.relief(0.0, y, wide + 0.85, 0.34, 0.46, TRIM) }
+            }
+        }
+    }
+    for x in [-half, half] { for z in [-half, half] {
+        m.tube(x, tall - 1.0, z, 2.4, 0.64, 0.64, 8, wall.color)
+        m.tube(x, tall + 1.4, z, 3.2, 0.82, 0.02, 8, copper.color)
+    } }
+    m.tube(0.0, tall, 0.0, spire * 0.22, half + 0.34, half * 0.65, 8, copper.color)
+    m.tube(0.0, tall + spire * 0.22, 0.0, spire * 0.78, half * 0.65, 0.15, 8, copper.color)
+    m.tube(0.0, tall + spire, 0.0, 1.6, 0.16, 0.05, 6, BRASS)
+}
+
+fn Mason.vaults(mut m: Mason, ring: Vec<city.Spot>, y: f64, station: bool) {
+    let (a, b, c, d) = (ring[0], ring[1], ring[2], ring[3])
+    let (end, far) = if a.away(b) < b.away(c) { (city.Edge { a, b }, city.Edge { a: d, b: c }) } else { (city.Edge { a: b, b: c }, city.Edge { a, b: d }) }
+    let count = if station { 4u64 } else { 3u64 }
+    for bay in 0..count {
+        for j in 0..10u64 {
+            let points: Vec<Point> = []
+            for face in [end, far] {
+                for k in j..j + 2 {
+                    let share = k.to_f64() / 10.0
+                    let at = face.a.toward(face.b, (bay.to_f64() + share) / count.to_f64())
+                    points.push(point(at.x, y + (share * PI).sin() * 5.0, at.z))
+                }
+            }
+            let coat = Coat { color: if j > 2 && j < 7 { 0x8aa6ad } else { 0x405464 }, code: SLATE }
+            m.quad(points[0], points[1], points[3], points[2], coat)
+            for i in [0u64, 2] {
+                let (p, q) = (points[i], points[i + 1])
+                m.quad(Point { y, ..p }, Point { y, ..q }, q, p, Coat { color: 0x536d78 })
+            }
+        }
+    }
 }
 
 /// How a building everybody knows rises over its roof: a tower as wide and as high as this, and a spire on top of it.
@@ -170,30 +260,72 @@ fn tower_of(mark: city.Landmark) -> Option<(f64, f64, f64)> {
         "Minster" => .Some((9.0, 40.0, 26.0)),
         "St Elmo's" => .Some((5.6, 24.0, 15.0)),
         "Town Hall" => .Some((7.0, 38.0, 12.0)),
-        "University" | "Central Station" => .Some((5.0, 26.0, 7.0)),
+        "University" => .Some((5.0, 26.0, 7.0)),
         "Lighthouse" => .Some((5.0, 26.0, 4.0)),
         _ => .None,
     }
 }
 
 fn Mason.raises_landmark(mut m: Mason, mark: city.Landmark) {
-    let (high, wall) = (mark.floors.to_f64() * 3.4, Coat { color: 0xcfc3ae, code: STONE + WINDOWED })
+    let church = mark.name == "Minster" || mark.name == "St Elmo's"
+    let hall = mark.name == "Central Station" || mark.name == "Salt Market"
+    let civic = mark.name == "Town Hall" || mark.name == "Foundry Street School" || mark.name == "Opera"
+    let high = mark.floors.to_f64() * 3.4
+    let wall = if mark.name == "Foundry Street School" || mark.name == "Salt Market" { Coat { color: 0x9b5840, code: BRICK } } else { Coat { color: 0xcfc3ae, code: STONE } }
     let (x, z) = (0.0f64, 0.0f64)
     for ring in mark.rings {
         for i in 0..ring.len() {
             let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
-            m.rises(point(a.x, 0.0, a.z), point(b.x, 0.0, b.z), 0.0, high, wall)
+            if church || hall || civic {
+                m.arcade(city.Edge { a, b }, high, wall, church, hall)
+            } else {
+                m.quad(point(a.x, 0.0, a.z), point(b.x, 0.0, b.z), point(b.x, high, b.z), point(a.x, high, a.z), Coat { code: STONE + WINDOWED, ..wall })
+            }
         }
     }
     m.surface(mark.top, high, Coat { color: SLATE_BLUE, code: SLATE })
+    let ring = mark.rings[0]
+    if hall { return m.vaults(ring, high, mark.name == "Central Station") }
     let .Some((wide, tall, spire)) = tower_of(mark) else { return }
-    for corner in mark.rings[0] {
-        x += corner.x / mark.rings[0].len().to_f64()
-        z += corner.z / mark.rings[0].len().to_f64()
+    let roof = Coat { color: 0x45535e, code: SLATE }
+    if church {
+        let west = ring[0].toward(ring[ring.len() - 1], 0.5)
+        let east = ring[7].toward(ring[8], 0.5)
+        let axis = city.Edge { a: west, b: east }
+        let (long, half) = (axis.long(), ring[7].away(ring[8]) / 2.0)
+        let cross = ring[4].toward(ring[5], 0.5)
+        let span = cross.away(ring[11].toward(ring[12], 0.5))
+        m.within(west.x, 0.0, west.z, axis.turn()) { mut m =>
+            m.within(long / 2.0, 0.0, 0.0, 0.0) { mut m =>
+                m.lofts(0.0, [Tier { half: long / 2.0, deep: half, y: high }, Tier { half: long / 2.0, deep: 0.0, y: high + half }], roof, wall)
+            }
+            m.within((cross.away(west) * cross.away(west) - span * span / 4.0).sqrt(), 0.0, 0.0, 0.0) { mut m =>
+                let width = ring[4].away(ring[5])
+                m.lofts(0.0, [Tier { half: width / 2.0, deep: span / 2.0, y: high }, Tier { half: 0.0, deep: span / 2.0, y: high + width / 2.0 }], wall, roof)
+            }
+            m.within(wide / 2.0, 0.0, 0.0, 0.0) { mut m => m.belfry(wide, tall, spire, wall) }
+        }
+        return
     }
-    m.within(x, 0.0, z, 0.0) { mut m =>
-        let copper = Coat { color: 0x5c7f74 }
-        m.box(0.0, 0.0, 0.0, wide, tall, wide, wall.color, STONE)
-        m.lofts(0.0, [Tier { half: wide / 2.0 + 0.3, deep: wide / 2.0 + 0.3, y: tall }, Tier { half: 0.0, deep: 0.0, y: tall + spire }], copper, copper)
+    if mark.name == "Town Hall" {
+        let front = city.Edge { a: ring[5], b: ring[6] }
+        let deep = ring[0].away(ring[1])
+        let width = ring[4].away(ring[5]) - deep
+        let mid = front.middle()
+        m.within(mid.x, 0.0, mid.z, front.turn()) { mut m =>
+            m.lofts(-width / 2.0, [Tier { half: front.long() / 2.0, deep: width / 2.0, y: high }, Tier { half: front.long() / 2.0 - 8.0, deep: 0.0, y: high + 8.2 }], roof, roof)
+            for side in SIDES {
+                m.within(side * (front.long() / 2.0 - 7.0), 0.0, -width - deep / 2.0, 0.0) { mut m =>
+                    m.lofts(0.0, [Tier { half: 7.0, deep: deep / 2.0, y: high }, Tier { half: 0.0, deep: deep / 2.0, y: high + 5.2 }], wall, roof)
+                }
+            }
+            m.within(0.0, 0.0, -wide / 2.0, 0.0) { mut m => m.belfry(wide, tall, spire, wall) }
+        }
+        return
     }
+    for corner in ring {
+        x += corner.x / ring.len().to_f64()
+        z += corner.z / ring.len().to_f64()
+    }
+    m.within(x, 0.0, z, 0.0) { mut m => m.belfry(wide, tall, spire, wall) }
 }
