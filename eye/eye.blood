@@ -99,7 +99,7 @@ fn event_of(words: str) -> stage.Event needs { std.sys.Fs } fails { std.Malforme
 }
 
 /// Somebody's face made after a photo. Tells how long every part of the work took and saves the face next to the picture.
-fn resembles(w: Wish, mut easel: faces.Easel) -> faces.Features needs { stage.Stage, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error, seeing.Rubbish } {
+fn resembles(w: Wish, mut easel: faces.Easel) -> (faces.Features, Option<likeness.Stance>) needs { stage.Stage, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error, seeing.Rubbish } {
     let nets = likeness.Nets { parts: seeing.Net.read(std.sys.Fs.read("web/parts.net")?)?, marks: seeing.Net.read(std.sys.Fs.read("web/landmarks.net")?)?, beard: seeing.Net.read(std.sys.Fs.read("web/beard.net")?)? }
     let opened = std.sys.Clock.now()
     let workshop = likeness.Workshop.opens(mut easel, move nets)
@@ -120,14 +120,14 @@ fn resembles(w: Wish, mut easel: faces.Easel) -> faces.Features needs { stage.St
         }
     }
     std.sys.Stdio.eprintln("${(std.sys.Clock.now() - started) / 1000000} ms in all, ${made.state}")
-    let (axis, place) = made.stands()
-    std.sys.Stdio.eprintln("stands ${axis[0]} ${axis[1]} ${axis[2]} ${place[0]} ${place[1]} ${place[2]}")
+    let stance = made.stance()
+    if stance is .Some(own) { std.sys.Stdio.eprintln("turned ${own.turn[0]} ${own.turn[1]} ${own.turn[2]} square ${own.square[0]} ${own.square[1]} ${own.square[2]}") }
     let bytes = std.bytes.Bytes.new()
     for part in [made.face.ways.clone(), made.face.look.clone(), made.face.tone.clone(), [made.face.gaze.0, made.face.gaze.1]] {
         for value in part { bytes.push_u32_le(value.to_bits()) }
     }
     std.sys.Fs.write("${w.out}.face", bytes.into_vec())?
-    move made.face
+    (made.face.clone(), stance)
 }
 
 /// A haircut by its name on the usual head, or somebody saved in a file: the ways, the look, the tones and the gaze, one after another.
@@ -138,8 +138,12 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
     while !easel.hangs()? {}
     std.sys.Stdio.eprintln("skins ${(std.sys.Clock.now() - started) / 1000000}")
     let planting = easel.plants(faces.Thickness { has_many_guides: true, hairs: 60000, beard: 30000, brows: 15000, steps: 48, stride: 1 })
-    let face = faces.Features.usual(easel)
-    if !w.photo.is_empty() { face = resembles(w, mut easel)? } else if easel.style.haircut(w.face) is .Some(cut) { easel.style.wears(cut, mut face.look) } else if (try std.num.parse_u64(w.face)).ok() is .Some(seed) {
+    let (face, stance): (faces.Features, Option<likeness.Stance>) = (faces.Features.usual(easel), .None)
+    if !w.photo.is_empty() {
+        let (made, own) = resembles(w, mut easel)?
+        face = move made
+        stance = own
+    } else if easel.style.haircut(w.face) is .Some(cut) { easel.style.wears(cut, mut face.look) } else if (try std.num.parse_u64(w.face)).ok() is .Some(seed) {
         face = faces.Features.born(easel, faces.Birth { seed: seed / 1000, is_woman: seed % 2 == 0, years: seed % 100, melanin: 0.25 }).aged(easel, (seed % 100).to_f32())
     } else {
         let bytes = std.sys.Fs.read(w.face)?
@@ -153,7 +157,7 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
     let (turn, high, far, tall) = (w.turn.to_f32(), 0.03f32, 1.25f32, 0.165f32 / 1.25)
     let at = faces.spot_at(0.0, 0.285, 0.02)
     let eye = faces.spot_at(at.x + turn.sin() * high.cos() * far, at.y + high.sin() * far, at.z + turn.cos() * high.cos() * far)
-    let view = faces.View { eye, place: faces.looking(eye, at), lens: faces.lens(tall * w.width.to_f32() / w.height.to_f32(), tall, (0.0, 0.0)), pixel: 2.0 * tall / w.height.to_f32() }
+    let view = if stance is .Some(own) { own.view(w.width, w.height) } else { faces.View { eye, place: faces.looking(eye, at), lens: faces.lens(tall * w.width.to_f32() / w.height.to_f32(), tall, (0.0, 0.0)), pixel: 2.0 * tall / w.height.to_f32() } }
     for i in 0..std.num.max(w.miens.len(), 1) {
         easel.paints(mut sitter, study, view, if w.miens.is_empty() { faces.Mien {} } else { mien_of(w.miens[i])? }, .Fine, 1024, 1.0)
         stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
