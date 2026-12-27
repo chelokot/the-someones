@@ -25,12 +25,15 @@ fn Extremes.sample(mut peak: Extremes, w: town.World, folk: Folk, i: u64, mut la
         if tick > 0 { peak.speed = peak.speed.max(speed.size()) }
         if tick > 1 { peak.acceleration = peak.acceleration.max(speed.minus(last.speed[k]).size() * 20.0) }
         if k >= 5 {
-            let flat = frame.up.y > 0.9999 && w.souls[body.who.n].doing.stage == .Walking
+            let flat = body.person.gait.is_active && body.person.gait.feet[k - 5].footing == .Planted && frame.up.y > 0.9999 && w.souls[body.who.n].doing.stage == .Walking
             if flat && last.planted[k - 5] { peak.slip = peak.slip.max(step.size()) }
             last.planted[k - 5] = flat
         }
         last.at[k] = at
         last.speed[k] = speed
+    }
+    for (side, target) in body.task.contacts {
+        peak.grip = peak.grip.max(here(body.person.grip(side)).minus(target).size())
     }
     let hips = frames[people.Bone.LeftLeg.slot()].at.toward(frames[people.Bone.RightLeg.slot()].at, 0.5)
     let center = point(hips.x, body.at.y, hips.z)
@@ -66,22 +69,17 @@ test "a day of movement in the yard" {
             let w = guest.game.table.lobby.town
             let last = [MotionSample {} for _ in folk.bodies]
             let peak = Extremes {}
-            let log = ""
             for tick in 0..town.DAY / 50 {
                 w.lives_until(w.now + 50)
                 folk.moves(w, 0.05)
                 for i in 0..folk.bodies.len() {
                     peak.sample(w, folk, i, mut last[i], tick)
-                    let b = folk.bodies[i]
-                    let d = w.souls[b.who.n].doing
-                    if d.stage == .Busy && w.now - d.since < 50 && !(d.act is .Stay) {
-                        log.push("${d.since} ${d.until} ${w.souls[b.who.n].name} ${d.act} ${b.at.x}:${b.at.y}:${b.at.z} ${b.turn}\n")
-                    }
                 }
             }
-            log.push("$peak")
-            std.sys.Fs.write("build/day.txt", std.bytes.of_str(log))?
             assert folk.bodies.len() == 5
+            assert peak.grip < 0.05 && peak.slip < 0.05
+            assert peak.speed < 33.0 && peak.acceleration < 710.0
+            assert peak.furniture < 0.71 && peak.wall <= 0.1 && peak.overlap < 0.37
         }
     }
 }
