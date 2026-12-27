@@ -1,5 +1,54 @@
 namespace client
 
+test "open panels lead through the room and only the front door offers the lock" {
+    let table = wire.Table.open(7)
+    let w = table.lobby.town
+    let who = soul_named(w, "Tomo")
+    let home = w.souls[who.n].home
+    let Some(place) = w.sites[home.n].place else { assert false; return }
+    let house = w.houses[place.house]
+    let floor = house.storeys[place.level]
+    let panels = open_panels(houses.raised(w, place.house).rooms)
+    let count = 0u64
+    for d in floor.doors {
+        let at = town.Pos { x: d.x, z: d.z, y: floors.base_of(place.level) }
+        if d.role != .Inner || w.site_at(at) != home { continue }
+        assert panels.any({ p => floors.level_at(p.hinge.y) == place.level && d.spans(p.hinge.x, p.hinge.z, 65, -60) })
+        let t = Touch { subject: .Passage(d), at, bounds: footprint(at, point(0.5, 1.0, 0.1), 0), distance: 1.0 }
+        let choices = t.options(w, who)
+        assert choices.any({ c => c.words == "walk through" })
+        assert choices.any({ c => c.words == "polish the handle" && !c.action.is_empty() })
+        assert !choices.any({ c => c.words.contains("lock") })
+        count += 1
+    }
+    assert count > 0
+}
+
+test "yard things have a reachable first action and several choices at this very object" {
+    let table = wire.Table.open(7)
+    let w = table.lobby.town
+    let who = soul_named(w, "Tomo")
+    let props = w.sites[w.yard.n].props
+    for model in ["bench", "bins", "bicycle", "notice_board", "tree"] {
+        assert props.any({ p => p.model == model })
+        for i in 0..props.len() {
+            let p = props[i]
+            if p.model != model { continue }
+            let t = Touch { subject: .Object(w.yard, i), at: p.at, bounds: footprint(p.at, point(0.5, 1.0, 0.1), p.turn), distance: 1.0 }
+            let choices = t.options(w, who)
+            assert choices.count({ c => !c.action.is_empty() }) >= 3
+            if model == "notice_board" { assert choices[0].words == "read the notice board" }
+            if model == "bench" { assert choices[0].words == "sit down" }
+            for opp in w.at_object(w.yard, p.at) {
+                if w.can_use(who, w.yard, opp) {
+                    let Some(stand) = w.reaches_object(who, w.yard, opp) else { assert false; return }
+                    assert stand.at.gap(p.at) < 1700
+                }
+            }
+        }
+    }
+}
+
 test "a neighbour in distress gets comfort instead of a joke by menu and by quick greeting" {
     let table = wire.Table.open(7)
     let w = table.lobby.town
@@ -126,6 +175,11 @@ test "the same fridge is reached from above and from the middle of the first per
             let ray = Ray { from: middle.plus(point(0.0, 5.0, 0.0)), way: point(0.0, -1.0, 0.0) }
             let Some(top) = guest.game.trace(ray) else { assert false; return }
             assert top.title(w) == "the fridge"
+            let Some((x, y, _)) = guest.game.camera.lens().sees(middle) else { assert false; return }
+            guest.game.hears(.Move { x: (1.0 + x) * guest.game.camera.width / 2.0, y: (1.0 - y) * guest.game.camera.height / 2.0 })
+            guest.waits(1)
+            guest.game.hears(.Key { name: "KeyE" })
+            guest.game.hears(.Unkey { name: "KeyE" })
             let turn = fridge.turn.to_f64() * PI / 2.0
             guest.game.inside = .Some(tomo)
             guest.game.camera.is_inside = true
@@ -144,7 +198,7 @@ test "the same fridge is reached from above and from the middle of the first per
             guest.game.hears(.Key { name: "KeyE" })
             guest.game.interact(0, true)
             let orders = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
-            assert orders.len() == 2 && orders[0] == orders[1] && orders[0].starts_with("order ${tomo.n} 1 use ${spot.n} ")
+            assert orders.len() == 3 && orders[0] == orders[1] && orders[1] == orders[2] && orders[0].starts_with("order ${tomo.n} 1 use ${spot.n} ")
         }
     }
 }

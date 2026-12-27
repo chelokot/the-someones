@@ -1,5 +1,7 @@
 namespace client
 
+const TAP_USE: f64 = 190.0
+
 fn touch_light(shader: str) -> str {
     shader.replace("out vec4 color;", "out vec4 color;
 uniform vec3 uTouch, uExtent;").replace("void ends(vec3 seen, vec3 around) {", "void ends(vec3 seen, vec3 around) {
@@ -21,7 +23,53 @@ fn Client.other_choices(mut c: Client) {
 }
 
 @derive(Copy)
-enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Window(town.Spot), Stairs(town.Pos) }
+enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Passage(floors.Door), Window(town.Spot), Stairs(town.Pos) }
+
+@derive(Copy)
+struct DoorPanel { bounds: Bounds, side: i16, hinge: town.Pos }
+
+/// Keep the tall, angled faces of open doors as they were hung, including their wall cut.
+fn open_panels(mesh: houses.Mesh) -> Vec<DoorPanel> {
+    let panels: Vec<DoorPanel> = []
+    let trim = mesh.parts[houses.TRIM_PART]
+    let i = trim.from.to_u64()
+    let unit = mesh.unit / SHARP
+    while i + 5 < (trim.from + trim.shown[0]).to_u64() {
+        let a = mesh.corners[i].to_u64() * 4
+        let b = mesh.corners[i + 2].to_u64() * 4
+        i += 6
+        if mesh.normal[a] == 0 || mesh.normal[a + 2] == 0 || mesh.position[b + 1] - mesh.position[a + 1] < (1.9 / unit).to_i16() { continue }
+        let start = point(mesh.position[a].to_f64(), mesh.position[a + 1].to_f64(), mesh.position[a + 2].to_f64()).times(unit)
+        let end = point(mesh.position[b].to_f64(), mesh.position[b + 1].to_f64(), mesh.position[b + 2].to_f64()).times(unit)
+        let d = end.minus(start)
+        if d.x.abs().max(d.z.abs()) < 0.5 { continue }
+        let half = point(d.x.abs() / 2.0 + 0.06, d.y / 2.0, d.z.abs() / 2.0 + 0.06)
+        panels.push(DoorPanel { bounds: Bounds { middle: start.toward(end, 0.5), half }, side: mesh.position[a + 3], hinge: millimetres(start) })
+    }
+    panels
+}
+
+fn Touch.panels(mut t: Touch, ray: Ray, w: town.World, house: town.House, home: Home, cut: bool, low: Vec<f32>) {
+    for panel in home.doors {
+        let level = floors.level_at(panel.hinge.y)
+        if level >= house.storeys.len() || cut && level != home.floor { continue }
+        let box = panel.bounds
+        if cut && is_down(panel.side, low) {
+            box.half.y = houses.WALL_CUT / 2.0
+            box.middle.y = base_of(level) + box.half.y
+        }
+        let distance = ray.entry(box)
+        if distance <= 0.0 || distance >= t.distance { continue }
+        for d in house.storeys[level].doors {
+            if !d.spans(panel.hinge.x, panel.hinge.z, 65, -60) { continue }
+            let at = town.Pos { x: d.x, z: d.z, y: floors.base_of(level) }
+            let spot = w.site_at(at)
+            let subject = if d.role == .Front && spot != w.yard { Subject.Door(spot) } else { Subject.Passage(d) }
+            t = Touch { subject, bounds: box, distance, at }
+            break
+        }
+    }
+}
 
 /// `passed` is the nearest slender thing whose outline the ray went through without meeting it.
 @derive(Copy)
@@ -86,13 +134,12 @@ fn Touch.partition(mut t: Touch, ray: Ray, w: town.World, floor: floors.Storey, 
     let y = floors.base_of(floor.level)
     for d in floor.doors {
         if d.is_across != across || !d.spans(at.x, at.z, 65, 0) || at.y > y + 2240 { continue }
-        if d.role == .Gap { return }
+        if d.role is .Gap | .Inner { return }
         let door = town.Pos { x: d.x, z: d.z, y }
         let box = footprint(door, point(d.wide.to_f64() / 2000.0, 1.12, 0.22), if across { 0 } else { 1 })
         for n in 0..w.sites.len() {
             if w.sites[n].door == door { t = Touch { subject: .Door(town.Spot { n }), at: door, bounds: box, distance, ..t }; return }
         }
-        if d.role == .Inner { return }
     }
     if at.y >= y + 780 && at.y < y + 2550 {
         for pane in floor.windows {
@@ -179,6 +226,7 @@ fn Client.trace(c: Client, ray: Ray) -> Option<Touch> {
         let a = metres(house.low)
         let b = metres(house.high).plus(point(0.0, base_of(house.storeys.len()), 0.0))
         if ray.entry(Bounds { middle: a.toward(b, 0.5), half: b.minus(a).times(0.5) }) >= t.distance { continue }
+        t.panels(ray, w, house, home, cut, low)
         for level in 0..house.storeys.len() {
             if cut && level != home.floor { continue }
             t.storey(ray, w, house, house.storeys[level], cut && level == home.floor, low)
@@ -195,6 +243,7 @@ fn Touch.title(t: Touch, w: town.World) -> str {
         .Person(who) => name_of(w, who),
         .Window(_) => "the window",
         .Door(_) => "the front door",
+        .Passage(d) => if d.role == .Inner { "the room door" } else { "the entrance" },
         .Stairs(_) => "the stairs",
         .Object(spot, i) => {
             match t.detail {
@@ -215,6 +264,15 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
     let choices: Vec<Choice> = []
     let location = match t.subject {
         .Object(s, _) | .Window(s) | .Door(s) => s,
+        .Passage(d) => {
+            let from = w.stands_at(who, w.now)
+            let here = if d.is_across { from.z - d.z } else { from.x - d.x }
+            let step = (d.deep() / 2 + 600) * if here > 0 { -1 } else { 1 }
+            let goal = t.at.plus(town.Pos { x: if d.is_across { 0 } else { step }, z: if d.is_across { step } else { 0 } })
+            let to = w.ground.nearest_open(goal)
+            if to.gap(goal) < 500 && w.can(who, .Walk(to)) { choices.push(Choice { words: "walk through", ..choice_of(w, who, .Walk(to)) }) }
+            w.site_at(t.at)
+        },
         .Ground => {
             let site = w.site_at(t.at)
             for cmd in [town.Command.Walk(t.at), .Clean(site), .Mend(site), .Play(site), .Steal(site)] {
@@ -235,7 +293,6 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
         if model == "vegetable_bed" || model == "planter" {
             for cmd in [town.Command.Harvest(location), .Tend(location)] { if w.can(who, cmd) { choices.push(choice_of(w, who, cmd)) } }
         }
-        if model == "notice_board" && w.can(who, .Post(location)) { choices.push(choice_of(w, who, .Post(location))) }
     }
     for opp in w.at_object(location, t.at) {
         let o = w.places.opportunities[opp]
@@ -251,7 +308,14 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
             .Snack => if w.stock_item(who, location, .Snack) is .Some(item) { "snack on ${w.sorts[w.things[item.n].kind.n].name}" } else { "have a snack" },
             _ => o.order.clone(),
         }
-        choices.push(Choice { words, action: if hint.is_empty() { "order ${command_words(cmd)}" } else { "" }, hint, tone: LAGOON })
+        let choice = Choice { words, action: if hint.is_empty() { "order ${command_words(cmd)}" } else { "" }, hint, tone: LAGOON }
+        if !choices.is_empty() && o.shows_signs {
+            let previous = std.mem.replace(mut choices[0], move choice)
+            choices.push(move previous)
+        } else { choices.push(move choice) }
+    }
+    if t.subject is .Object(_, p) && w.sites[location.n].props[p].model == "notice_board" && w.can(who, .Post(location)) {
+        choices.push(choice_of(w, who, .Post(location)))
     }
     choices
 }
@@ -304,8 +368,8 @@ fn Client.points_out(mut c: Client) needs { stage.Stage } {
     for choice in choices {
         if choice.action.is_empty() { continue }
         hint = "E   ${choice.words}"
-        if t.subject is .Object(_, _) | .Person(_) {
-            let program = if t.subject is .Person(_) { c.art.folk } else { c.art.things }
+        if t.subject is .Object(_, _) | .Person(_) | .Door(_) | .Passage(_) {
+            let program = match t.subject { .Person(_) => c.art.folk, .Door(_) | .Passage(_) => c.scene.street.homes[houses.TRIM_PART], _ => c.art.things }
             stage.Stage.uses(program)
             numbers("uTouch", t.bounds.middle.floats(), 3)
             numbers("uExtent", t.bounds.half.plus(point(0.012, 0.012, 0.012)).floats(), 3)
@@ -314,7 +378,7 @@ fn Client.points_out(mut c: Client) needs { stage.Stage } {
         break
     }
     let name = t.title(w)
-    let label = if inside || !hint.starts_with("E ") { "$name   ·   $hint" } else { name.clone() }
+    let label = if inside || c.highlight.is_some() || !hint.starts_with("E ") { "$name   ·   $hint" } else { name.clone() }
     let half = c.paper.tag_width(label) / 2.0
     let left = held(if inside { x - half } else { x + rem }, rem, c.camera.width - 2.0 * half - rem)
     let top = if inside { y + rem * 3.4 } else if y < rem * 4.0 { y + rem * 2.5 } else { y - rem * 2.1 }
