@@ -20,6 +20,8 @@ struct Book {
     personal: bool = false
     scale: u64 = 10
     quality: u64 = 0
+    /// Whether the right button pulls the camera along and the middle one turns it, as in The Sims 3.
+    is_sims: bool = false
     tip: str = ""
     tip_x: f64 = 0.0
     tip_y: f64 = 0.0
@@ -68,6 +70,26 @@ fn Client.panel_key(mut c: Client, name: str) -> bool needs { stage.Stage } {
     false
 }
 
+fn Client.keeps_settings(c: Client) needs { stage.Stage } {
+    let b = c.paper.book
+    stage.Stage.keeps("${b.scale} ${b.quality} ${if b.is_sims { 1u64 } else { 0 }}")
+}
+
+fn Client.recalls(mut c: Client, text: str) needs { stage.Stage } {
+    let kept: Vec<u64> = []
+    for part in text.split(" ") { kept.push(std.num.parse_u64(part) catch { _ => return }) }
+    if kept.len() != 3 { return }
+    c.paper.book.scale = std.num.clamp(kept[0], 8, 14)
+    c.paints_as(kept[1] % 3)
+    c.paper.book.is_sims = kept[2] == 1
+}
+
+fn Client.paints_as(mut c: Client, quality: u64) needs { stage.Stage } {
+    c.paper.book.quality = quality
+    c.pace.is_steady = quality != 0
+    c.saves(if quality == 2 { 0.65 } else { 1.0 })
+}
+
 fn Client.panel_action(mut c: Client, action: str) -> bool needs { stage.Stage } {
     let parts = action.split(" ")
     if parts.len() != 2 { return false }
@@ -84,29 +106,31 @@ fn Client.panel_action(mut c: Client, action: str) -> bool needs { stage.Stage }
             return true
         },
         "filter" => c.paper.book.personal = !c.paper.book.personal,
-        "size" => c.paper.book.scale = std.num.clamp(if n == 0 { c.paper.book.scale - 1 } else { c.paper.book.scale + 1 }, 8, 14),
+        "size" => {
+            c.paper.book.scale = std.num.clamp(if n == 0 { c.paper.book.scale - 1 } else { c.paper.book.scale + 1 }, 8, 14)
+            c.keeps_settings()
+        },
         "quality" => {
-            let quality = (c.paper.book.quality + 1) % 3
-            c.paper.book.quality = quality
-            c.pace.is_steady = quality != 0
-            c.saves(if quality == 2 { 0.65 } else { 1.0 })
+            c.paints_as((c.paper.book.quality + 1) % 3)
+            c.keeps_settings()
+        },
+        "mouse" => {
+            c.paper.book.is_sims = !c.paper.book.is_sims
+            c.keeps_settings()
         },
         "family" => {
             let who = town.Who { n }
-            if c.picked == .Some(who) { c.leads(who) } else {
-                c.is_following = false
-                c.picked = .Some(who)
-            }
+            if c.picked == .Some(who) { c.watches(who) }
+            c.leads(who)
         },
         "locate" => {
             let who = town.Who { n }
-            if c.table.lobby.controls(c.me, who) || c.table.lobby.may_claim(c.me, w.family(who)) { c.leads(who) } else { c.watches(who) }
+            if c.table.lobby.controls(c.me, who) || c.table.lobby.may_claim(c.me, w.family(who)) { c.leads(who) }
+            c.watches(who)
             c.paper.book.tab = CLOSED
         },
         "site" => {
-            c.is_following = false
-            c.camera.follows(metres(w.sites[n].door), false)
-            c.camera.comes_close()
+            c.goes_to(metres(w.sites[n].door))
             c.paper.book.tab = CLOSED
         },
         "story" => {

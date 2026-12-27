@@ -26,11 +26,72 @@ test "at full city scale a drag stays where the player left it" {
     camera.eases(2.0)
     assert camera.reach_goal == FURTHEST
     let centre = camera.aim
-    camera.drags(0.6, 0.5, 0.1, 0.0)
+    camera.drags(0.6, 0.5, Grip { at: centre, is_flat: true })
     let dragged = camera.aim
     assert dragged.minus(centre).size() > 100.0
     camera.eases(2.0)
     assert camera.aim.minus(dragged).size() < 0.01
+}
+
+/// How far on the screen a point of the world is from the pointer.
+fn Client.slips(c: Client, spot: Point) -> f64 {
+    let (across, up, _) = c.camera.lens().sees(spot) ?? return FAR
+    let (x, y) = c.paper.mouse
+    ((across + 1.0) / 2.0 * c.camera.width - x).hypot((1.0 - up) / 2.0 * c.camera.height - y)
+}
+
+test "what the pointer is on stays under it through every zoom and every drag, in the yard and at home" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            for is_home in [false, true] {
+                for (x, y) in [(480.0f64, 320.0f64), (1200.0, 540.0), (300.0, 700.0)] {
+                    if is_home { let Some(home) = guest.game.home() else { assert false; return }; guest.game.connects(home) } else { guest.game.leaves_home() }
+                    guest.waits(60)
+                    guest.game.hears(.Move { x, y })
+                    let Some(spot) = guest.game.meets_world(guest.game.camera.pointer(x, y)) else { assert false; return }
+                    for _ in 0..8 {
+                        guest.game.hears(.Wheel { by: -100.0 })
+                        guest.waits(4)
+                        assert guest.game.slips(spot) < 1.0
+                    }
+                    guest.waits(60)
+                    let Some(held_on) = guest.game.meets_world(guest.game.camera.pointer(x, y)) else { assert false; return }
+                    guest.game.hears(.Down { button: 0 })
+                    for step in 1..12u64 {
+                        guest.game.hears(.Move { x: x + step.to_f64() * 14.0, y: y - step.to_f64() * 6.0 })
+                        guest.waits(1)
+                        assert guest.game.slips(held_on) < 1.0
+                    }
+                    guest.game.hears(.Up { button: 0 })
+                }
+            }
+        }
+    }
+}
+
+test "the camera never moves unless the player moves it or follows somebody" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.waits(80)
+            let (aim, tilt, reach) = (guest.game.camera.aim, guest.game.camera.tilt, guest.game.camera.reach)
+            let Some(who) = guest.game.picked else { assert false; return }
+            let other = soul_named(guest.game.table.lobby.town, "Kenji")
+            guest.game.offers(who, .Some(other), "", conversation_choices(guest.game.table.lobby.town, who, other))
+            guest.waits(1200)
+            assert guest.game.camera.aim.minus(aim).size() < 0.01 && (guest.game.camera.tilt - tilt).abs() < 0.001 && (guest.game.camera.reach - reach).abs() < 0.01
+            guest.game.screen.menu = .None
+            guest.game.view_key("KeyG")
+            guest.waits(80)
+            let Some(spot) = guest.game.folk.spot(who) else { assert false; return }
+            assert guest.game.camera.aim.minus(spot).size() < 1.5 && (guest.game.camera.tilt - tilt).abs() < 0.001
+        }
+    }
 }
 
 test "the room stays closed until the eye rises above the ceiling" {
@@ -118,7 +179,7 @@ test "first person walks up and down every flight from its landing" {
 }
 
 test "no letter opens a panel and moves the view as well" {
-    let taken: Vec<str> = ["W", "A", "S", "D", "Q", "E", "H", "T", "V"]
+    let taken: Vec<str> = ["W", "A", "S", "D", "Q", "E", "G", "H", "T", "V"]
     for page in PAGES {
         assert !taken.contains(page.1)
         taken.push(page.1.clone())
