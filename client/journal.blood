@@ -30,7 +30,7 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
     let who = watcher.picked ?? town.EVERYONE
     let soul = w.souls[who.n]
     let name = soul.name
-    if book.tab < 7 { page.subtitle = name.clone() }
+    if book.tab < NEWS_TAB { page.subtitle = name.clone() }
     match book.tab {
         0 => {
             page.subtitle = "$name   /   ${mood_of(soul)}"
@@ -38,10 +38,14 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
                 page.rows.push(Entry { title: mood_of(soul), detail: w.tells(feeling.because), action: "story ${feeling.because.n}" })
             }
             let help = ["Have a meal", "Go to bed", "Get indoors", "Talk to a neighbour", "Rest and recover", "Spend time with friends"]
+            let lead = table.lobby.controls(watcher.me, who) || table.lobby.may_claim(watcher.me, w.family(who))
             for i in 0..NEEDS.len() {
                 let lack = soul.body[i]
-                let action = if i == 0 { "order eat" } else if i == 1 { "order rest" } else { "" }
-                page.rows.push(Entry { title: capital(NEEDS[i].0), detail: help[i].clone(), bar: .Some(town.FULL - lack), tone: if lack > 650 { CORAL } else { NEEDS[i].2 }, action })
+                let command = if i == 0 { town.Command.Eat } else { town.Command.Rest }
+                let cause = soul.body_because[i]
+                let action = if cause.is_some() { story_link(cause) } else if i < 2 && lead && w.can(who, command) { "order ${command_words(command)}" } else { "" }
+                let detail = if cause is .Some(fact) { w.tells(fact) } else { help[i].clone() }
+                page.rows.push(Entry { title: "${capital(NEEDS[i].0)}   ${(town.FULL - lack) / 10}%", detail, bar: .Some(town.FULL - lack), tone: if lack > 650 { CORAL } else { NEEDS[i].2 }, action })
             }
             for feeling in soul.feelings {
                 if foremost(soul) is .Some(first) && first.mood == feeling.mood && first.because == feeling.because { continue }
@@ -81,8 +85,8 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
                 page.rows.push(Entry { title: capital(w.craft_name(craft)), detail: "Skill ${craft.skill / 10}%$tool", bar: .Some(craft.skill), action: story_link(craft.because) })
             }
         },
-        4 | 8 => {
-            let calendar = book.tab == 8
+        4 | 9 => {
+            let calendar = book.tab == 9
             page.empty = if calendar { "Nothing due" } else { "No promises in force" }
             let mine = mine_of(table.lobby, watcher.me)
             let vows = [v for v in w.promises if v.live && (v.from == who || v.to == who || calendar && (mine.contains(v.from) || mine.contains(v.to)))]
@@ -113,7 +117,7 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
         },
         6 => {
             let home = w.sites[soul.home.n]
-            let floor = if home.place is .Some(place) { "Floor ${place.level + 1}" } else { "" }
+            let floor = if home.place is .Some(place) { floor_label(place.level) } else { "" }
             page.rows.push(Entry { title: capital(home.name), detail: "$floor   /   ${home.props.len()} fixtures", action: "site ${soul.home.n}" })
             for other in w.people() {
                 if w.souls[other.n].home == soul.home { page.rows.push(person_entry(w, other)) }
@@ -121,6 +125,29 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
             page.rows.push(Entry { title: "Cleanliness", bar: .Some(town.FULL - home.traits[town.Trait.Dirty.slot()]) })
         },
         7 => {
+            page.empty = "Nothing on $name's mind"
+            let wishes = soul.desires.clone()
+            if wishes.len() > 1 { page.subtitle = "$name   /   Strongest first" }
+            wishes.sort_by { (a: town.Desire, b: town.Desire) -> std.Ordering => if a.strength > b.strength { .Less } else if a.strength < b.strength { .Greater } else { .Equal } }
+            for wish in wishes {
+                let title = match wish.want {
+                    .Hurt(other) => "Hurt ${name_of(w, other)}",
+                    .Hide { .. } => "Keep a secret",
+                    .Answer { who: other, .. } => "Confront ${name_of(w, other)}",
+                    .Repay(other) => "Return ${name_of(w, other)}'s favour",
+                    .See(other) => "See ${name_of(w, other)}",
+                    .Glad(other) => "Cheer up ${name_of(w, other)}",
+                    .Learn(recipe) => "Learn   /   ${w.recipes[recipe].name}",
+                    .Have(kind) => "Get ${w.sorts[kind.n].name}",
+                    .Help(other) => "Help ${name_of(w, other)}",
+                    .Known(recipe) => "Be known for ${w.recipes[recipe].name}",
+                    .Peace(other) => "Make peace with ${name_of(w, other)}",
+                    .Share { .. } => "Invite someone over",
+                }
+                page.rows.push(Entry { title, detail: capital(w.tells(wish.because)), action: "story ${wish.because.n}" })
+            }
+        },
+        8 => {
             if screen.open is .Some(fact) {
                 page.title = "Why it happened"
                 page.link = "All news"
@@ -145,7 +172,7 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
                 }
             }
         },
-        9 => {
+        10 => {
             page.title = "Aldermouth"
             page.subtitle = "The yard"
             for i in 0..w.sites.len() {
@@ -154,7 +181,7 @@ fn Screen.entries(screen: Screen, table: wire.Table, watcher: Watcher, book: Boo
                 page.rows.push(Entry { title: capital(site.name), action: "site $i", tone: if site.dwelling { CORAL } else { LAGOON } })
             }
         },
-        10 => for other in w.people() { page.rows.push(person_entry(w, other)) },
+        11 => for other in w.people() { page.rows.push(person_entry(w, other)) },
         _ => {
             let quality = ["Automatic", "Full", "Economy"]
             page.rows.push(Entry { title: "Main menu", detail: "Another family, or a break      Esc", action: "leave 0" })
