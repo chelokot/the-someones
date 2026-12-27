@@ -1,6 +1,6 @@
 # Working on The Someones
 
-A Sims-like multiplayer game written in Blood. Read [README.md](README.md) for the map of the packages and [docs/keywords.md](docs/keywords.md) for the twenty words before you change how anybody behaves.
+A Sims-like multiplayer game written in Blood. Read [README.md](README.md) for the map of the packages and [docs/keywords.md](docs/keywords.md) for the twenty words before you change how anybody behaves, and [docs/principles.md](docs/principles.md) for what makes a new part of the world make sense.
 
 ## The world
 - Behaviour grows out of the twenty words. A new part of the world uses the words that exist; it never talks to another part, and never gets a rule for one special case.
@@ -8,6 +8,8 @@ A Sims-like multiplayer game written in Blood. Read [README.md](README.md) for t
 - The town is integers and a clock. The same seed and the same commands give the same yard on every machine, however the time is cut. No floats, no wall clock and no unseeded chance in `town`, `parts`, `lobby`, `yard`.
 - Everything takes time: a state has a start and a length. Nothing teleports, blinks or happens in an hourly step.
 - Things are where they look to be: feet on the floor, hands on what they hold, doors people can walk through, chairs with legs.
+
+- Everything passes the professional test: somebody who does this for a living would not say it makes no sense. Numbers stay in a real range and agree with each other.
 
 ## The looks
 - Light, plants, houses and people should look made by hand: varied by seed, never the same box in another colour.
