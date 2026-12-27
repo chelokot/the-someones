@@ -2,7 +2,7 @@
 
 ![The yard in Aldermouth, a city by a river](docs/yard.jpg)
 
-A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
+A yard that lives on its own, and that you can live in together. Five people start it. They marry, have children, move out and die. Nobody writes the stories: they grow out of [twenty words](docs/keywords.md) that every part of the world shares, and it all has to [make sense](docs/principles.md) to somebody who knows the real thing. All of it is written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
 ## Play
 
