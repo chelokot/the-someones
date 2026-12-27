@@ -15,7 +15,12 @@ struct Home { shell: Block, rooms: Built, glass: Built, floor: u64, cut: f64, fl
 struct Outskirts { near: Built, far: Built, blocks: Vec<Block>, lamps: Vec<(f64, f64)> }
 
 const LARGEST_LIFTED: f64 = 150.0
+/// Whatever is lower than this hides nothing.
+const LOWEST_LIFTED: f64 = 3.0
 const CASTS_WITHIN: f64 = 420.0
+/// With so much of a wall the sun finds no slit between it and the glass, which matters where a house can be lifted.
+const REVEALED: u64 = 1
+const REVEALED_WITHIN: f64 = 80.0
 /// Through a window nobody sees further than this what stands in a room.
 const PEEKS_WITHIN: f64 = 24.0
 /// From further away than this the houses stay whole.
@@ -122,7 +127,7 @@ fn Street.makes_way(mut street: Street, camera: Camera, dt: f64) {
     }
     for home in mut street.court { home.goes(is_open && home.shell.is_hiding(eye, aim, spots), aim, share) }
     if street.city.take() is .Some(around) {
-        for block in mut around.blocks { if block.high.minus(block.low).size() < LARGEST_LIFTED { block.goes(is_open && block.is_hiding(eye, aim, spots), share) } }
+        for block in mut around.blocks { if block.high.y > LOWEST_LIFTED && block.high.minus(block.low).size() < LARGEST_LIFTED { block.goes(is_open && block.is_hiding(eye, aim, spots), share) } }
         street.city = .Some(around)
     }
 }
@@ -168,14 +173,17 @@ fn Street.touched(street: Street, ray: Ray) -> Option<Point> {
 fn Street.casts(street: Street, has_blocks: bool) needs { stage.Stage } {
     for home in street.court {
         home.rooms.whole()
-        if has_blocks { for part in 0..PARTS - 1 { home.shell.built.part(part, 0) } }
+        if has_blocks { for part in 0..PARTS - 1 { home.shell.built.part(part, REVEALED) } }
     }
 }
 
 /// The shadows of the city around, for whoever is in the sun of it.
 fn Street.casts_around(street: Street) needs { stage.Stage } {
     let .Some(around) = street.city else { return }
-    for block in around.blocks { if block.low.toward(block.high, 0.5).size() < CASTS_WITHIN { for part in 0..PARTS - 1 { block.built.part(part, 0) } } }
+    for block in around.blocks {
+        let away = block.low.toward(block.high, 0.5).size()
+        if away < CASTS_WITHIN { for part in 0..PARTS - 1 { block.built.part(part, if away < REVEALED_WITHIN { REVEALED } else { 0 }) } }
+    }
 }
 
 fn Street.lights(street: Street, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {

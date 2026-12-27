@@ -1,4 +1,6 @@
 """The plan of the city: streets, blocks and buildings, in metres, x to the east and y to the north."""
+from shapely import voronoi_polygons
+from shapely.geometry import MultiPoint
 from land import *
 
 # ---------------------------------------------------------------- streets made by hand
@@ -269,7 +271,7 @@ for shape in parts(make_valid(land)):
 
 SCHOOL = Point(2697, 1345)
 OUR_BLOCK = Point(2240, 1330)
-buildings, trees, greens = [], [], []
+buildings, trees, greens, courts, YARDS_BEHIND, walls, things = [], [], [], [], [], [], []
 HERE = (2242, 1330)
 YARD = box(HERE[0] - 19.7, HERE[1] - 15.5, HERE[0] + 19.7, HERE[1] + 15.5)
 OUR_HOUSES = [
@@ -339,28 +341,165 @@ def plant(area, count, size=(2.6, 4.6)):
             done += 1
 
 
-def wings(core, parcels, depth, era, chance, floors):
-    """Back buildings: the poorer rooms and workshops behind the front ones."""
-    made = []
-    for p in parcels:
-        shared = p.exterior.intersection(core.boundary.buffer(.3))
-        lines = parts(shared, "LineString")
-        if not lines or random.random() > chance:
+def back_of(p, core):
+    """The longest straight wall of a parcel that looks into the block, from one neighbour to the other."""
+    lines = [LineString(ends) for l in parts(p.exterior.intersection(core.boundary.buffer(.3)).simplify(.4), "LineString") for ends in zip(l.coords, l.coords[1:])]
+    return max(lines, key=lambda l: l.length, default=None)
+
+
+def shares(core, parcels, depth):
+    """What of the land behind the houses belongs to whom: all that is nearer to their back wall than to any other, up to a depth. The rest is for everybody."""
+    spots, owners = [], []
+    for i, p in enumerate(parcels):
+        line = back_of(p, core)
+        if line is None or line.length < 7:
             continue
-        line = max(lines, key=lambda l: l.length)
-        if line.length < 7:
-            continue
-        a, b = line.coords[0], line.coords[-1]
-        length = math.dist(a, b)
-        way = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
-        for inward in ((-way[1], way[0]), (way[1], -way[0])):
-            reach = random.uniform(9, 17)
-            wing = Polygon([(a[0] - inward[0], a[1] - inward[1]), (a[0] + way[0] * 7 - inward[0], a[1] + way[1] * 7 - inward[1]), (a[0] + way[0] * 7 + inward[0] * reach, a[1] + way[1] * 7 + inward[1] * reach), (a[0] + inward[0] * reach, a[1] + inward[1] * reach)])
-            if core.buffer(1.2).contains(wing) and wing.distance(core.boundary) < 2 and not any(wing.distance(m) < 7 for m in made):
+        for at in np.arange(.6, line.length, 1.5):
+            spots.append(line.interpolate(at))
+            owners.append((i, line))
+    if len(spots) < 3:
+        return [], core
+    index, cells = STRtree(spots), {}
+    for cell in voronoi_polygons(MultiPoint(spots), extend_to=core.buffer(20)).geoms:
+        for k in index.query(cell, predicate="contains"):
+            cells.setdefault(owners[k][0], (owners[k][1], []))[1].append(cell)
+    plots = []
+    for i, (line, own) in sorted(cells.items()):
+        land = unary_union(own).intersection(core).intersection(line.buffer(depth, cap_style="flat"))
+        land = max(parts(land), key=lambda g: g.area, default=None)
+        if land is not None and land.area > 25:
+            walls.append(land.exterior)
+            plots.append((parcels[i], line, land.simplify(.2)))
+    common = core.difference(unary_union([land for _, _, land in plots]).buffer(.3)).buffer(-1.5).buffer(1.5)
+    return plots, common
+
+
+def backs(core, parcels, era, chance, depth=19):
+    """Everything behind the houses of a block: paved yards at their doors, back buildings against the walls between neighbours, gardens with what people need there, and a green for all in the middle."""
+    plots, common = shares(core, parcels, depth)
+    built = []
+    for p, line, land in plots:
+        (ax, ay), (bx, by) = line.coords
+        way = ((bx - ax) / line.length, (by - ay) / line.length)
+        inward = (-way[1], way[0]) if land.contains(Point((ax + bx) / 2 - way[1], (ay + by) / 2 + way[0])) else (way[1], -way[0])
+        spot = lambda along, out: (ax + way[0] * along + inward[0] * out, ay + way[1] * along + inward[1] * out)
+        block = lambda x0, x1, z0, z1: Polygon([spot(x0, z0), spot(x1, z0), spot(x1, z1), spot(x0, z1)])
+        turn = math.degrees(math.atan2(way[1], way[0]))
+        yard = land.intersection(line.buffer(random.uniform(4.2, 6), cap_style="flat"))
+        made = []
+        if line.length > 13.5 and random.random() < chance:
+            wing = block(0, 8.6, -.4, random.uniform(10, 15))
+            if land.buffer(.7).contains(wing) and all(wing.distance(o) > 7 for o in built):
+                add(wing.difference(p), random.choice([2, 3, 3]), era, "homes", is_back=True)
                 made.append(wing)
-                add(wing.difference(p), floors, era, "homes", is_back=True)
-                break
-    return made
+                yard = yard.union(land.intersection(block(8.6, 12.6, 0, 16)))
+        if not made and random.random() < .22:
+            shop = block(line.length - 7.5, line.length - .2, depth - 6.2, depth - .4)
+            if land.buffer(.6).contains(shop):
+                add(shop, 1, 2, "works", is_back=True)
+                made.append(shop)
+                yard = yard.union(land.intersection(block(line.length - 5, line.length - 2, 0, depth - 6)))
+        built += made
+        solid = unary_union(made) if made else Polygon()
+        (courts if random.random() < .6 else YARDS_BEHIND).append(yard.difference(solid))
+        garden = land.difference(unary_union([yard, solid.buffer(.4)])).buffer(-.35)
+        if garden.area > 12:
+            greens.append(garden.buffer(.35))
+            furnish(garden, spot, line.length, turn)
+        furnish_yard(yard.difference(solid).buffer(-.3), spot, line.length, turn)
+    for g in parts(common):
+        shared(g)
+
+
+def shared(green):
+    """A green for everybody in a block: a path all around and across it, a playground, beds to share, and trees."""
+    if green.area < 160:
+        greens.append(green)
+        return
+    c = list(green.minimum_rotated_rectangle.exterior.coords)
+    ends = sorted(zip(c, c[1:]), key=lambda s: math.dist(*s))
+    long = LineString([tuple(np.mean(ends[0], axis=0)), tuple(np.mean(ends[1], axis=0))])
+    turn = math.degrees(math.atan2(long.coords[1][1] - long.coords[0][1], long.coords[1][0] - long.coords[0][0]))
+    around = unary_union([LineString(g.exterior.coords) for g in parts(green.buffer(-3.4).simplify(.5))])
+    across = [long.parallel_offset(at) for at in ((-11, 11) if green.area > 2600 else (0,))]
+    cross = [affinity.rotate(long, 90, origin=long.interpolate(at, normalized=True)) for at in ((.3, .7) if green.area > 1500 else (.5,))]
+    inner = green.buffer(-3.4)
+    paths = unary_union([around.buffer(.9, join_style="mitre"), *[l.intersection(inner).buffer(.8, cap_style="flat") for l in [*across, *cross] if not inner.is_empty]]).intersection(green)
+    YARDS_BEHIND.append(paths)
+    beds = sorted(parts(green.difference(paths).buffer(-.5)), key=lambda g: -g.area)
+    greens.append(green.difference(paths))
+    for k, bed in enumerate(beds):
+        if bed.area < 40:
+            continue
+        inside = bed.buffer(-1.2)
+        if inside.is_empty:
+            continue
+        kind = ["play", "beds", "trees", "rest"][k % 4] if len(beds) > 1 else random.choice(["play", "beds", "rest"])
+        if kind == "play":
+            sand = inside.representative_point().buffer(5).intersection(inside)
+            YARDS_BEHIND.append(sand)
+            for _ in range(6):
+                put(random.choice(["swing", "swing", "bench"]), random_in(sand), turn, sand)
+        elif kind == "beds":
+            x0, y0, x1, y1 = affinity.rotate(inside, -turn, origin=(0, 0)).bounds
+            for x in np.arange(x0 + 2, x1, 4.1):
+                for y in np.arange(y0 + 1.2, min(y1, y0 + 13), 2.2):
+                    put("bed", affinity.rotate(Point(x, y), turn, origin=(0, 0)), turn, inside)
+            put("shed", random_in(inside), turn, inside)
+        elif kind == "rest":
+            for what in ("table", "bench", "bench", "table", "washing", "washing", "shrub", "shrub"):
+                put(what, random_in(inside), turn, inside)
+        plant(inside, max(1, int(bed.area / (70 if kind == "trees" else 190))), (2.4, 4.4))
+    for l in [*across, *cross]:
+        for at in (.25, .5, .75):
+            p = l.interpolate(at, normalized=True)
+            if inner.contains(p):
+                put("bench", Point(p.x + 1.6 * math.sin(math.radians(turn)), p.y - 1.6 * math.cos(math.radians(turn))), turn)
+
+
+def random_in(shape):
+    x0, y0, x1, y1 = shape.bounds
+    for _ in range(60):
+        p = Point(random.uniform(x0, x1), random.uniform(y0, y1))
+        if shape.contains(p):
+            return p
+    return shape.representative_point()
+
+
+SIZE = dict(shed=(2.6, 2), bed=(3.2, 1.3), washing=(3, 1), bench=(1.8, .8), table=(2.2, 2.2), swing=(3, 1.6), bins=(2.2, .9), bikes=(2.4, 1.6), wood=(2, .8), shrub=(1, 1))
+
+
+def put(what, at, turn, within=None):
+    w, d = SIZE[what]
+    foot = affinity.rotate(box(at.x - w / 2, at.y - d / 2, at.x + w / 2, at.y + d / 2), turn, origin=(at.x, at.y))
+    if within is not None and not within.contains(foot) or any(foot.intersects(things[k]["foot"]) for k in range(max(0, len(things) - 14), len(things))):
+        return False
+    things.append(dict(what=what, at=(at.x, at.y), turn=turn, foot=foot.buffer(.25)))
+    return True
+
+
+def furnish(garden, spot, wide, turn):
+    """A garden is worked: beds in rows, a shed at the end, a line to dry washing, one tree."""
+    for out in (17.2, 15.5):
+        if put("shed", Point(spot(random.choice([1.9, wide - 1.9]), out)), turn, garden):
+            break
+    for k in range(random.choice([0, 1, 2, 3, 4])):
+        put("bed", Point(spot(wide * .3 + (k % 2) * 3.7, 8.5 + (k // 2) * 2.1)), turn, garden)
+    if random.random() < .6:
+        put("washing", Point(spot(random.uniform(2.5, max(2.6, wide - 2.5)), random.uniform(7, 10))), turn, garden)
+    for what in random.sample(["bench", "table", "swing", "shrub", "shrub", "wood"], 3):
+        put(what, random_in(garden), turn, garden)
+    if random.random() < .75:
+        p = random_in(garden.buffer(-1) if garden.buffer(-1).area > 3 else garden)
+        trees.append((p.x, p.y, random.uniform(1.5, 2.6)))
+
+
+def furnish_yard(yard, spot, wide, turn):
+    if yard.is_empty:
+        return
+    put("bins", Point(spot(random.uniform(1.6, max(1.7, wide - 1.6)), .8)), turn, yard)
+    for what in random.sample(["bikes", "wood", "shrub", "bench", "shrub"], 2):
+        put(what, Point(spot(random.uniform(1.5, max(1.6, wide - 1.5)), random.uniform(1, 3.4))), turn, yard)
 
 
 for block in blocks:
@@ -372,15 +511,17 @@ for block in blocks:
         way = (gate.x - hall.centroid.x, gate.y - hall.centroid.y)
         busy = unary_union([busy, unary_union([hall, affinity.translate(hall, *way)]).convex_hull])
         rest = shape.difference(busy)
-        greens.append(shape)
+        lots = [g for g in parts(rest.buffer(-1)) if g.area > 420]
         plant(rest.buffer(-3), int(rest.area / 330))
         if any(l.get("campus") and l["shape"].intersects(shape) for l in LANDMARKS) or shape.intersection(LANDMARK).area / shape.area > .12 or kind in ("hill", "garden"):
+            greens.append(shape)
             continue
-        for g in parts(rest.buffer(-1)):
-            if g.area > 420:
-                ps, core = ring_of(g, 11, 15)
-                for p in ps:
-                    add(p, random.choice([3, 4, 4, 5]), era)
+        greens.append(shape.intersection(busy))
+        for g in lots:
+            ps, core = ring_of(g, 11, 15)
+            for p in ps:
+                add(p, random.choice([3, 4, 4, 5]), era)
+            backs(core, ps, era, .6)
         continue
     if shape.contains(SCHOOL):
         block["use"] = "school"
@@ -402,15 +543,14 @@ for block in blocks:
             back = box(HERE[0] + 30.7, 1000, 2400, 1600)
             for x0, y0, x1, y1, floors, name in OUR_HOUSES:
                 add(box(HERE[0] + x0, HERE[1] - y1, HERE[0] + x1, HERE[1] - y0), floors, 1, name=name, is_ours=True)
-            for p in ps:
-                rest = p.intersection(back)
-                if rest.area > 60:
-                    add(rest, random.choice([4, 5, 5]), 1)
+            ours = [p for p in ps if p.intersection(back).area > 60]
+            for p in ours:
+                add(p.intersection(back), random.choice([4, 5, 5]), 1)
             core = core.intersection(back)
             shed = affinity.rotate(box(2290, 1322, 2312, 1330), -3)
             add(shed, 1, 2, "works", is_back=True, is_ours=True)
-            greens += [core, YARD]
-            plant(core.buffer(-4).difference(shed.buffer(3)), 7, (2.4, 3.8))
+            greens.append(YARD)
+            backs(core.difference(shed.buffer(1)), ours, 1, 0, 14)
             trees.append((*HERE, 6.4))
         for p in [] if shape.contains(OUR_BLOCK) else ps:
             floors = random.choice([4, 5, 5, 5, 6] if block["quarter"] != "Overwater" else [3, 4, 4, 5])
@@ -419,23 +559,12 @@ for block in blocks:
         if shape.contains(OUR_BLOCK):
             block["use"] = "ours"
             continue
-        made = wings(core, ps, 12, era, .7 if kind == "ours" or block["quarter"] == "Overwater" else .3, 3)
-        for _ in range(int(core.area / 900)):
-            x0, y0, x1, y1 = core.bounds
-            x, y, w = random.uniform(x0, x1), random.uniform(y0, y1), random.uniform(6, 14)
-            shed = affinity.rotate(box(x, y, x + w, y + 5.5), random.choice([-6, 84]))
-            if core.buffer(-1).contains(shed) and all(shed.distance(m) > 5 for m in made):
-                made.append(shed)
-                add(shed, 1, 2, "works", is_back=True)
-        greens.append(core)
-        open_ = core.buffer(-2.5).difference(unary_union(made).buffer(3)) if made else core.buffer(-2.5)
-        plant(open_, int(open_.area / 210))
+        backs(core, ps, era, .7 if kind == "ours" or block["quarter"] == "Overwater" else .4)
     elif kind == "old":
         ps, core = ring_of(shape, 12, 10)
         for p in ps:
             add(p, random.choice([2, 3, 3, 4]), 0 if random.random() > .15 else 1)
-        greens.append(core)
-        plant(core.buffer(-3), int(core.area / 260))
+        backs(core, ps, 0, .25, 15)
     elif kind == "new":
         ps, core = ring_of(cut_corners(shape.buffer(-3), 3), 14, 34)
         for i, p in enumerate(ps):
@@ -447,8 +576,8 @@ for block in blocks:
         ps, core = ring_of(shape.buffer(-3), 8.5, 27)
         for p in ps:
             add(p, 2, 2)
-        greens.append(shape)
-        plant(core.buffer(-2), int(core.area / 190), (1.8, 3.2))
+        greens.append(shape.difference(core))
+        backs(core, ps, 2, 0, 17)
     elif kind in ("hill", "garden"):
         greens.append(shape)
         inner = shape.buffer(-6)
@@ -533,7 +662,7 @@ for s in streets:
 
 LINE_OF = {}
 PLAN = dict(
-    streets=streets, blocks=blocks, buildings=buildings, trees=trees, greens=greens, water=WATER.difference(ISLAND), island=ISLAND, parks=PARKS, squares=SQUARES, landmarks=LANDMARKS,
+    streets=streets, blocks=blocks, buildings=buildings, trees=trees, greens=greens, behind=YARDS_BEHIND, walls=walls, things=things, water=WATER.difference(ISLAND), island=ISLAND, parks=PARKS, squares=SQUARES, landmarks=LANDMARKS,
     rail=RAIL, viaduct=VIADUCT, yards=YARDS, station=STATION, quarters=QUARTERS, river=LineString(RIVER), ring=RING, ours=OURS, bridges=BRIDGES,
 )
 

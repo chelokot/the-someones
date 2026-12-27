@@ -10,6 +10,8 @@ const MIDDLING: f64 = 62.0
 /// Up to here from our block houses are built with everything they have, and up to there with less. The rest are only shapes.
 const FINE_WITHIN: f64 = 27.0
 const PLAIN_WITHIN: f64 = 150.0
+const GARDENS_WITHIN: f64 = 130.0
+const LUMPY_WITHIN: f64 = 210.0
 const BLOCK_X: f64 = 32.0
 const BLOCK_Z: f64 = 28.0
 const HOLIDAY: [u32; 5] = [0xd4443f, 0xf2c14e, 0x4f8a8b, 0xf4f0e6, 0xe58ab0]
@@ -112,15 +114,22 @@ fn Building.peak(b: Building) -> f64 { b.eaves() + 4.2 }
 pub fn street(c: city.City) -> Street {
     let dice = carving.Dice.new(2026)
     let (fine, plain, rest) = (Groups { all: [], step: 26.0, unit: NEAR_UNIT }, Groups { all: [], step: 60.0, unit: NEAR_UNIT }, Groups { all: [], step: 420.0, unit: CITY_UNIT })
+    let plans = Groups { all: [], step: 45.0, unit: NEAR_UNIT }
     let signs = 0u64
     for h in c.houses {
         let (middle, turn, w) = (h.front.middle(), h.front.turn(), h.front.long())
         let away = from_block(middle)
         let is_fine = away < FINE_WITHIN && h.use_ == .Homes
         let b = building_of(h, mut dice)
+        let homes = if away < PLAIN_WITHIN { h.homes() } else { [] }
+        let at = -w / 2.0
+        for home in homes {
+            plans.raises(middle, turn, w, h.deep, WALL_CUT) { mut m => m.within(at + to_metres(home.w) / 2.0, 0.0, 0.0, 0.0) { mut m => m.marks_plan(Layout.of_strangers(home), b.style) } }
+            at += to_metres(home.w)
+        }
         if is_fine {
             signs += 1
-            let (homes, from) = (h.homes(), -w / 2.0)
+            let from = -w / 2.0
             fine.raises(middle, turn, w, h.deep, b.peak()) { mut m =>
                 for i in 0..homes.len() {
                     let (home, own) = (homes[i], to_metres(homes[i].w))
@@ -130,10 +139,16 @@ pub fn street(c: city.City) -> Street {
                 }
                 if h.has_shop { for i in 0..(w / 3.6).to_u64() { m.outer_walk((i.to_f64() + 0.5) * 3.6 - w / 2.0, mut dice) } }
             }
-        } else if away < PLAIN_WITHIN { plain.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_backdrop(b) } } else {
+        } else if away < PLAIN_WITHIN { plain.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_backdrop(b, Lot { left: flank_of(h.left), right: flank_of(h.right) }) } } else {
             rest.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_shape(b, h.use_) }
         }
     }
+    let gardens = Groups { all: [], step: 45.0, unit: NEAR_UNIT }
+    for wall in c.walls {
+        let long = wall.long()
+        if from_block(wall.middle()) < GARDENS_WITHIN { gardens.raises(wall.a, wall.turn(), long * 2.0, 0.2, WALL_HIGH) { mut m => m.garden_wall(long, mut dice) } }
+    }
+    for thing in c.things { if from_block(thing.at) < GARDENS_WITHIN { gardens.raises(thing.at, thing.turn, 3.0, 2.0, 2.5) { mut m => m.places(thing, mut dice) } } }
     for mark in c.landmarks {
         let at = mark.rings[0][0]
         rest.raises(at, 0.0, 200.0, 200.0, 66.0) { mut m =>
@@ -145,9 +160,18 @@ pub fn street(c: city.City) -> Street {
         let away = from_block(tree.at)
         if is_planted(tree) || away > WOODS_WITHIN { continue }
         let (tall, color) = (tree.reach * 2.1 + 1.5 + dice.roll() * 1.5, FOLIAGE[pick(mut dice, 4)])
-        rest.raises(tree.at, dice.roll() * PI, tree.reach * 2.0, tree.reach, tall) { mut m => m.crown(tall, tree.reach, color, if away < 260.0 { 7 } else { 5 }) }
+        rest.raises(tree.at, dice.roll() * PI, tree.reach * 2.0, tree.reach, tall) { mut m =>
+            if away > LUMPY_WITHIN { m.crown(tall, tree.reach, color, 5) } else {
+                for i in 0..3u64 {
+                    let (turn, near) = (i.to_f64() * 2.1, if i == 0 { 0.0 } else { tree.reach * 0.48 })
+                    m.within(turn.cos() * near, if i == 0 { tall * 0.22 } else { i.to_f64() * tall * 0.05 }, turn.sin() * near, turn) { mut m => m.crown(tall * 0.78, tree.reach * if i == 0 { 0.74 } else { 0.6 }, carving.blend(color, 0x8a9a4a, i.to_f64() * 0.12), 6) }
+                }
+            }
+        }
     }
     let rows = fine.rows()
+    rows.append_move(gardens.rows())
+    rows.append_move(plans.rows())
     rows.append_move(plain.rows())
     rows.append_move(rest.rows())
     let lamps = lamps_along(c)

@@ -19,6 +19,13 @@ pub fn Edge.long(edge: Edge) -> f64 { edge.a.away(edge.b) }
 
 pub fn Edge.middle(edge: Edge) -> Spot { edge.a.toward(edge.b, 0.5) }
 
+/// How far a place is from the nearest point of an edge.
+pub fn Edge.away(edge: Edge, spot: Spot) -> f64 {
+    let (dx, dz) = (edge.b.x - edge.a.x, edge.b.z - edge.a.z)
+    let share = (((spot.x - edge.a.x) * dx + (spot.z - edge.a.z) * dz) / (dx * dx + dz * dz).max(0.0001)).max(0.0).min(1.0)
+    spot.away(edge.a.toward(edge.b, share))
+}
+
 /// How far an edge is turned from one that runs to the east.
 pub fn Edge.turn(edge: Edge) -> f64 { (edge.a.z - edge.b.z).atan2(edge.b.x - edge.a.x) }
 
@@ -43,12 +50,18 @@ pub fn Line.edges(line: Line) -> Vec<Edge> { [Edge { a: line.points[i - 1], b: l
 
 pub fn Line.covers(line: Line, spot: Spot) -> bool {
     for edge in line.edges() {
-        let (dx, dz) = (edge.b.x - edge.a.x, edge.b.z - edge.a.z)
-        let share = (((spot.x - edge.a.x) * dx + (spot.z - edge.a.z) * dz) / (dx * dx + dz * dz).max(0.0001)).max(0.0).min(1.0)
-        if spot.away(edge.a.toward(edge.b, share)) < line.width / 2.0 { return true }
+        if edge.away(spot) < line.width / 2.0 { return true }
     }
     false
 }
+
+/// What stands in a yard or a garden behind a house.
+@derive(Copy, Eq) pub enum What { Shed, Bed, Washing, Bench, Table, Swing, Bins, Bikes, Wood, Shrub }
+
+/// `turn` is how far it is turned from one that faces south.
+@derive(Copy) pub struct Thing { pub what: What, pub at: Spot, pub turn: f64 }
+
+const WHATS: [What; 10] = [.Shed, .Bed, .Washing, .Bench, .Table, .Swing, .Bins, .Bikes, .Wood, .Shrub]
 
 pub struct City {
     pub near: Floor
@@ -56,9 +69,12 @@ pub struct City {
     pub water: Surface
     pub kerbs: Vec<Edge>
     pub quays: Vec<Edge>
+    /// The garden walls between neighbours.
+    pub walls: Vec<Edge>
     pub houses: Vec<House>
     pub landmarks: Vec<Landmark>
     pub trees: Vec<Tree>
+    pub things: Vec<Thing>
     pub lines: Vec<Line>
 }
 
@@ -133,6 +149,7 @@ pub fn City.read(move data: Vec<u8>) -> City fails { std.Malformed } {
     let water = pages.surface()
     let kerbs = pages.edges()
     let quays = pages.edges()
+    let walls = pages.edges()
     let houses: Vec<House> = []
     for _ in 0..pages.count() { houses.push(pages.house()) }
     let marks: Vec<(u64, Landmark)> = []
@@ -159,6 +176,12 @@ pub fn City.read(move data: Vec<u8>) -> City fails { std.Malformed } {
         let at = pages.spot()
         trees.push(Tree { at, reach: pages.metres() })
     }
+    let things: Vec<Thing> = []
+    for _ in 0..pages.count() {
+        let what = WHATS[pages.count()]
+        let at = pages.spot()
+        things.push(Thing { what, at, turn: pages.metres() / 180.0 * 3.141592653589793 })
+    }
     let lines: Vec<Line> = []
     for _ in 0..pages.count() {
         let way: Way = match pages.count() { 0 => .Tram, 1 => .Viaduct, 2 => .Rail, 3 => .Street, _ => .Bridge }
@@ -166,5 +189,5 @@ pub fn City.read(move data: Vec<u8>) -> City fails { std.Malformed } {
         let points = pages.count()
         lines.push(Line { way, width, points: pages.spots(points) })
     }
-    City { near, far, water, kerbs, quays, houses, landmarks, trees, lines }
+    City { near, far, water, kerbs, quays, walls, houses, landmarks, trees, things, lines }
 }

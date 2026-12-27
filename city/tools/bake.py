@@ -44,7 +44,7 @@ bridges = unary_union([b.buffer(10.5, cap_style="flat") for b in P["bridges"]])
 dry = frame.difference(water)
 squares = unary_union([s["shape"] for s in P["squares"]])
 green = unary_union([*P["greens"], *[p["shape"] for p in P["parks"]]]).buffer(.01)
-yards = P["yards"].intersection(frame)
+yards = unary_union([P["yards"], *P["behind"]]).intersection(frame)
 roofed = unary_union([b["shape"].buffer(.02) for b in P["buildings"] if b["use"] != "public"])
 road = carriage.intersection(dry).difference(yards)
 counters = unary_union([LineString(rectangle(b)[:2]).buffer(3, cap_style="flat") for b in P["buildings"] if b.get("shop")])
@@ -58,7 +58,9 @@ size += [surface(water, False)]
 # the pavement is on the right of every kerb
 kerbs = [(p, q) for g in map(shapely.geometry.polygon.orient, land.parts(road.intersection(close))) for ring in [g.exterior, *g.interiors] for p, q in zip(ring.simplify(.1).coords, ring.simplify(.1).coords[1:]) if not close.exterior.distance(LineString([p, q])) < .5]
 quays = [(p, q) for g in land.parts(water) for ring in [g.exterior, *g.interiors] for p, q in zip(ring.simplify(.4).coords, ring.simplify(.4).coords[1:])]
-for edges in (kerbs, quays):
+fenced = shapely.line_merge(unary_union([w for w in P["walls"] if w.intersects(near)]).difference(roofed.buffer(.45)))
+walls = [(p, q) for g in land.parts(fenced, "LineString") for line in [g.simplify(.45)] for p, q in zip(line.coords, line.coords[1:]) if math.dist(p, q) > .6]
+for edges in (kerbs, quays, walls):
     whole([len(edges)]); whole([[(p[0] - HERE.x) * 100, (HERE.y - p[1]) * 100, (q[0] - HERE.x) * 100, (HERE.y - q[1]) * 100] for p, q in edges])
 
 USES = {"homes": 0, "works": 1, "school": 2, "public": 3}
@@ -107,6 +109,9 @@ blocked = unary_union([ours, roofed.buffer(.6), carriage])
 shapely.prepare(blocked)
 trees = [((x - HERE.x) * 100, (HERE.y - y) * 100, r * 100) for x, y, r in P["trees"] if frame.contains(Point(x, y)) and not blocked.contains(Point(x, y))]
 whole([len(trees)]); whole(trees)
+THINGS = ["shed", "bed", "washing", "bench", "table", "swing", "bins", "bikes", "wood", "shrub"]
+things = [(THINGS.index(t["what"]), (t["at"][0] - HERE.x) * 100, (HERE.y - t["at"][1]) * 100, t["turn"] * 100) for t in P["things"] if near.contains(Point(t["at"])) and not blocked.intersects(t["foot"].buffer(-.3))]
+whole([len(things)]); whole(things)
 lines = [(0, 0, l) for ls in P["trams"].values() for l in ls] + [(1, 0, P["viaduct"]), (2, 0, P["rail"])] + [(3, s["width"], s["line"]) for s in P["streets"] if s["line"].distance(HERE) < NEAR and s["kind"] != "walk"] + [(4, 0, b) for b in P["bridges"]]
 whole([len(lines)])
 for kind, width, l in lines:

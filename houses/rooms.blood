@@ -52,8 +52,8 @@ fn sorted(move lines: Vec<i64>) -> Vec<i64> {
     kept
 }
 
-fn Cut.of(l: Layout, s: floors.Storey, house: House, seed: u64) -> Cut {
-    let style = house.b.style
+fn Cut.of(l: Layout, s: floors.Storey, b: Building, seed: u64) -> Cut {
+    let style = b.style
     let (w, d) = (l.house.w, l.house.d)
     let chambers: Vec<Chamber> = []
     for room in s.rooms {
@@ -75,7 +75,7 @@ fn Cut.of(l: Layout, s: floors.Storey, house: House, seed: u64) -> Cut {
     }
     for door in doors { if door.is_across { xs.append_copy([door.x - door.wide / 2, door.x + door.wide / 2]) } else { zs.append_copy([door.z - door.wide / 2, door.z + door.wide / 2]) } }
     let is_attic = s.level == l.house.floors
-    let level = Cut { n: s.level, tall: tall_at(s.level, l.house.floors), high: if s.level == 0 { DOOR_ZONE } else { STOREY }, is_attic, setback: if is_attic && house.b.roof is .Flat | .Crown { TERRACE } else { 0.0 }, is_open: is_attic && house.b.roof is .Step | .Bell | .Gable, turn: l.turn, w, d, chambers, doors, xs: sorted(xs), zs: sorted(zs), cells: [] }
+    let level = Cut { n: s.level, tall: tall_at(s.level, l.house.floors), high: if s.level == 0 { DOOR_ZONE } else { STOREY }, is_attic, setback: if is_attic && b.roof is .Flat | .Crown { TERRACE } else { 0.0 }, is_open: is_attic && b.roof is .Step | .Bell | .Gable, turn: l.turn, w, d, chambers, doors, xs: sorted(xs), zs: sorted(zs), cells: [] }
     level.sorts_cells()
     level
 }
@@ -164,7 +164,7 @@ fn Mason.fills(mut m: Mason, w: town.World, l: Layout, house: House, n: u64) -> 
     let ground = m.place
     for from_top in 1..=l.storeys.len() {
         let s = l.storeys[l.storeys.len() - from_top].clone()
-        let level = Cut.of(l, s, house, n)
+        let level = Cut.of(l, s, house.b, n)
         m.place = Place { at: ground.at.plus(point(0.0, base_at(s.level), 0.0)), ..ground }
         m.opens_wells(s, house)
         m.lays_floors(level)
@@ -355,6 +355,26 @@ fn Mason.papers(mut m: Mason, l: Cut, room: Chamber, holes: Vec<Opening>, x0: f6
 }
 
 /// The tops of walls, the ends of those that stand beside a lower one, and the low walls of homes that are shut for us.
+/// The ground floor of a house of strangers as low walls and bare floors, for whoever looks at the place while the house itself is lifted off it.
+fn Mason.marks_plan(mut m: Mason, l: Layout, style: Style) {
+    let b = Building { style, seed: 1, w: to_metres(l.house.w), d: to_metres(l.house.d), floors: l.house.floors, wall: BRICK, roof: .Flat, color: 0 }
+    let level = Cut.of(l, l.storeys[0], b, 1)
+    for room in level.chambers {
+        let floor = match room.use_ { .Stairs | .Close | .Hall => Coat { color: 0xb3a890, code: CHECKER }, .Kitchen | .Bath | .Back | .Shop => Coat { color: 0x9a8f80, code: TILES }, _ => Coat { color: 0x8f6c4c, code: PLANKS } }
+        m.level(to_metres(room.x0), to_metres(room.x1), FLOOR_Y, to_metres(room.z0), to_metres(room.z1), floor)
+    }
+    for k in 0..level.zs.len() - 1 {
+        let from: u64 = 0
+        for i in 0..level.xs.len() - 1 {
+            let is_solid = !(level.cell(i, k) is .Room(_) | .Door(_))
+            if i + 2 < level.xs.len() && is_solid == !(level.cell(i + 1, k) is .Room(_) | .Door(_)) { continue }
+            let (x0, x1, z0, z1) = (to_metres(level.xs[from]), to_metres(level.xs[i + 1]), to_metres(level.zs[k]), to_metres(level.zs[k + 1]))
+            from = i + 1
+            if is_solid { m.box((x0 + x1) / 2.0, 0.0, (z0 + z1) / 2.0, x1 - x0, WALL_CUT, z1 - z0, STUMPS) }
+        }
+    }
+}
+
 fn Mason.tops_walls(mut m: Mason, l: Cut) {
     let top = Coat { color: WALL_TOP }
     for k in 0..l.zs.len() - 1 {
