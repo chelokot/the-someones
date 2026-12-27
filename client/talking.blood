@@ -5,8 +5,39 @@ const GIFT: i64 = 20
 
 struct Choice { words: str, hint: str, action: str, tone: u32 }
 
+fn greeting(w: town.World, who: town.Who, other: town.Who) -> town.Command {
+    if w.mood(other, .Anger, .Some(who)) > 0 { return .MakePeace(other) }
+    if w.troubled(other) && w.can(who, .Chat { who: other, topic: .Comfort }) { return .Chat { who: other, topic: .Comfort } }
+    if w.lack(other, .Health) > 240 || w.lack(other, .Food) > 450 { return .Help(other) }
+    .Talk(other)
+}
+
+fn conversation_choices(w: town.World, who: town.Who, other: town.Who) -> Vec<Choice> {
+    let first = greeting(w, who, other)
+    let commands: Vec<town.Command> = [first, .Return(other)]
+    if w.charge_against(who, other).is_some() { commands.push(.Accuse(other)) }
+    if w.bond(other, who).warmth < 0 || w.mood(who, .Anger, .Some(other)) > 0 { commands.push(.MakePeace(other)) }
+    if w.troubled(who) || w.lack(who, .Health) > 240 { commands.push(.Chat { who: other, topic: .AskHelp }) }
+    if w.may_wed(who, other) && w.bond(other, who).warmth >= 60 && !w.troubled(other) { commands.push(.Court(other)) }
+    if w.souls[other.n].doing.act is .Work(_) | .Make { .. } | .Play { .. } { commands.push(.Chat { who: other, topic: .Interest }) }
+    if w.souls[who.n].doing.act is .Eat(_) | .Buy(_) || w.lack(who, .Food) > 320 { commands.push(.Chat { who: other, topic: .Meal }) }
+    for cmd in [town.Command.Talk(other), .Chat { who: other, topic: .Joke }, .Chat { who: other, topic: .Interest },
+        .Chat { who: other, topic: .Comfort }, .Chat { who: other, topic: .Meal }, .Chat { who: other, topic: .Outdoors },
+        .Chat { who: other, topic: .AskHelp }, .Help(other), .Teach(other), .Learn(other), .Gift(other),
+        .Chat { who: other, topic: .Borrow }, .Lend(other), .Give(other), .Entrust(other), .Wreck(other)] {
+        if !commands.contains(cmd) { commands.push(cmd) }
+    }
+    let choices: Vec<Choice> = []
+    for cmd in commands {
+        if w.can(who, cmd) && !(cmd == first && !choices.is_empty()) { choices.push(choice_of(w, who, cmd)) }
+    }
+    choices
+}
+
 fn choice_of(w: town.World, who: town.Who, command: town.Command) -> Choice {
     let (words, hint) = match w.way_to(who, command) {
+        .Some(.Invite { spot, at, .. }) => (ordered(w, command), "${w.sites[spot.n].name} at ${at % town.DAY / town.HOUR}:00"),
+        .Some(.Chat { who: owner, topic: .Borrow }) => if w.loan(owner, who) is .Some(item) { ("borrow ${w.sorts[w.things[item.n].kind.n].name}", "promise to give it back") } else { (ordered(w, command), "") },
         .Some(.Make { craft, .. }) => ("make ${w.craft_name(w.souls[who.n].crafts[craft])}", ""),
         .Some(.Tend { item }) => ("tend ${w.sorts[w.things[item.n].kind.n].name}", ""),
         .Some(.Harvest { item }) => match w.sorts[w.things[item.n].kind.n].form {
@@ -34,6 +65,7 @@ fn choice_of(w: town.World, who: town.Who, command: town.Command) -> Choice {
 fn tone_of_wish(command: town.Command) -> u32 {
     match command {
         .Court(_) => ROSE,
+        .Chat { topic, .. } => if topic is .Meal | .Outdoors | .Borrow { MARIGOLD } else { MINT },
         .Give(_) | .Entrust(_) | .Gift(_) | .Lend(_) | .Return(_) | .Invite(_) => MARIGOLD,
         .Teach(_) | .Mend(_) | .Work | .Clean(_) | .Make(_) | .Tend(_) | .Harvest(_) | .Help(_) | .Learn(_) | .MakePeace(_) => MINT,
         .Accuse(_) | .Wreck(_) | .Steal(_) => CORAL,
@@ -44,6 +76,10 @@ fn tone_of_wish(command: town.Command) -> u32 {
 fn hint_of(w: town.World, who: town.Who, command: town.Command) -> str {
     match command {
         .Talk(_) => "trade the news of the yard",
+        .Chat { topic, .. } => match topic {
+            .Joke => "share a laugh", .Comfort => "ease their worries", .Interest => "find something to learn",
+            .AskHelp => "ask them to look after you", .Borrow | .Meal | .Outdoors => "",
+        },
         .Court(other) => if w.spouse(other) is .Some(mate) && mate != who { "${name_of(w, mate)} would not like it" } else { "${name_of(w, other)} ${warmth_words(w, other, who)}" },
         .Give(_) => "$GIFT of your ${w.souls[who.n].purse} coins",
         .Entrust(other) => "let ${name_of(w, other)} visit your home any time",
@@ -62,7 +98,7 @@ fn draws_talk(mut paper: Paper, w: town.World, menu: Menu, other: town.Who) {
     let rem = paper.rem
     let left = paper.width * CHOICES_FROM
     let wide = held(paper.width - left - rem * 3.0, rem * 18.0, rem * 25.0)
-    let step = rem * 3.3
+    let step = (rem * 3.3).min((paper.height - rem * 5.0) / menu.choices.len().to_f64())
     let tall = step * menu.choices.len().to_f64()
     let top = (paper.height - tall) / 2.0 + rem * 1.6
     let name = name_of(w, other)
