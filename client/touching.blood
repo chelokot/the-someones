@@ -1,5 +1,25 @@
 namespace client
 
+fn touch_light(shader: str) -> str {
+    shader.replace("out vec4 color;", "out vec4 color;
+uniform vec3 uTouch, uExtent;").replace("void ends(vec3 seen, vec3 around) {", "void ends(vec3 seen, vec3 around) {
+  if (uExtent.y > 0.0 && all(lessThan(abs(vSpot - uTouch), uExtent))) {
+    float edge = 1.0 - abs(dot(normalize(vNormal), normalize(uEye - vSpot)));
+    seen += vec3(1.0, 0.66, 0.32) * (0.055 + 0.12 * edge * edge);
+  }")
+}
+
+fn group_choice(label: str) -> Choice { Choice { words: label.clone(), hint: "", tone: MARIGOLD, action: "alternatives" } }
+
+fn Client.other_choices(mut c: Client) {
+    let menu = c.screen.menu.take() ?? return
+    let back = menu.choices.any({ a => a.action == "alternatives" && a.words == "back" })
+    menu.choices.retain { a => a.action != "alternatives" }
+    menu.choices = std.mem.replace(mut c.alternatives, move menu.choices)
+    menu.choices.push(group_choice(if back { "more..." } else { "back" }))
+    c.screen.menu = .Some(menu)
+}
+
 @derive(Copy)
 enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Window(town.Spot), Stairs(town.Pos) }
 
@@ -13,7 +33,7 @@ fn Ray.entry(ray: Ray, bounds: Bounds) -> f64 {
     let delta = bounds.middle.minus(ray.from).reals()
     let half = bounds.half.reals()
     let way = ray.way.reals()
-    let (near, far) = (0.0, FAR)
+    let (near, far) = (0.0f64, FAR)
     for i in 0..3 {
         if way[i].abs() < 0.000001 {
             if delta[i].abs() > half[i] { return FAR }
@@ -128,8 +148,14 @@ fn Touch.storey(mut t: Touch, ray: Ray, w: town.World, house: town.House, floor:
 }
 
 fn Client.aimed(c: Client) -> Option<Touch> {
-    let lens = c.camera.lens()
-    let ray = if c.inside.is_some() { lens.ray(0.0, 0.0) } else { lens.ray(c.paper.mouse.0 / c.camera.width * 2.0 - 1.0, 1.0 - c.paper.mouse.1 / c.camera.height * 2.0) }
+    c.trace(if c.inside.is_some() { c.camera.lens().ray(0.0, 0.0) } else { c.camera.pointer(c.paper.mouse.0, c.paper.mouse.1) })
+}
+
+fn Client.someone_on(c: Client, ray: Ray) -> Option<town.Who> {
+    if c.trace(ray) is .Some(t) && t.subject is .Person(who) { .Some(who) } else { .None }
+}
+
+fn Client.trace(c: Client, ray: Ray) -> Option<Touch> {
     let limit = if c.inside.is_some() { 4.5 } else { FAR }
     let t = Touch { subject: .Wall, at: millimetres(ray.from), distance: limit, bounds: Bounds { middle: ray.from, half: ray.way } }
     let w = c.table.lobby.town
@@ -142,20 +168,149 @@ fn Client.aimed(c: Client) -> Option<Touch> {
         t.try_box(ray, footprint(at, point(r, body.tall / 2.0, r), 0), .Person(body.who), at)
     }
     for n in 0..w.sites.len() {
-        if w.sites[n].place is .Some(place) && !c.scene.street.shows(Spot { house: place.house + 1, floor: place.level }, ray.from, low) { continue }
+        if w.sites[n].place is .Some(place) && !c.scene.street.shows(Spot { house: place.house + 1, floor: place.level, side: houses.site_mark(n) }, ray.from, low) { continue }
         t.objects(ray, w, town.Spot { n })
     }
     for n in 0..w.houses.len() {
         let home = c.scene.street.court[n]
         let cut = home.shell.lifted >= 0.5
+        if cut && home.group == 0 { continue }
         let house = w.houses[n]
         let a = metres(house.low)
         let b = metres(house.high).plus(point(0.0, base_of(house.storeys.len()), 0.0))
         if ray.entry(Bounds { middle: a.toward(b, 0.5), half: b.minus(a).times(0.5) }) >= t.distance { continue }
         for level in 0..house.storeys.len() {
-            if cut && level > home.floor { break }
+            if cut && level != home.floor { continue }
             t.storey(ray, w, house, house.storeys[level], cut && level == home.floor, low)
         }
     }
     if t.subject is .Wall { .None } else { .Some(t) }
+}
+
+fn Touch.title(t: Touch, w: town.World) -> str {
+    match t.subject {
+        .Ground => if w.site_at(t.at) == w.yard { "here" } else { w.sites[w.site_at(t.at).n].name.clone() },
+        .Wall => "",
+        .Person(who) => name_of(w, who),
+        .Window(_) => "the window",
+        .Door(_) => "the front door",
+        .Stairs(_) => "the stairs",
+        .Object(spot, i) => {
+            let model = w.sites[spot.n].props[i].model
+            match model {
+                "tub" => "the bath", "ramen_stove" => "the noodle stove", "ramen_sink" => "the kitchen sink",
+                "bins" => "the bins", "vegetable_bed" => "the vegetable patch",
+                _ => "the ${model.replace("_", " ")}",
+            }
+        },
+    }
+}
+
+fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
+    let choices: Vec<Choice> = []
+    let location = match t.subject {
+        .Object(s, _) | .Window(s) | .Door(s) => s,
+        .Ground => {
+            let site = w.site_at(t.at)
+            for cmd in [town.Command.Walk(t.at), .Clean(site), .Mend(site), .Play(site), .Steal(site)] {
+                if w.can(who, cmd) { choices.push(choice_of(w, who, cmd)) }
+            }
+            return choices
+        },
+        .Stairs(goal) => return [Choice { words: "go upstairs", ..choice_of(w, who, .Walk(goal)) }],
+        .Person(other) => return [choice_of(w, who, .Talk(other))],
+        .Wall => return [],
+    }
+    if t.subject is .Door(_) {
+        let label = if w.may_enter(who, location) { "go inside" } else { "knock and visit" }
+        if w.can(who, .Go(location)) { choices.push(Choice { words: label, ..choice_of(w, who, .Go(location)) }) }
+    }
+    if t.subject is .Object(_, p) {
+        let model = w.sites[location.n].props[p].model
+        if model == "vegetable_bed" || model == "planter" {
+            for cmd in [town.Command.Harvest(location), .Tend(location)] { if w.can(who, cmd) { choices.push(choice_of(w, who, cmd)) } }
+        }
+        if model == "notice_board" && w.can(who, .Post(location)) { choices.push(choice_of(w, who, .Post(location))) }
+    }
+    for opp in w.at_object(location, t.at) {
+        let o = w.places.opportunities[opp]
+        if t.subject is .Object(_, p) && o.model != w.sites[location.n].props[p].model { continue }
+        let hint = w.unavailable(who, location, opp)
+        let cmd = town.Command.Use { spot: location, opp }
+        let words = match o.task {
+            .Switch => if w.places.off.contains(t.at) { "switch on" } else { "switch off" },
+            .Secure => if w.places.locked.contains(location) { "unlock the door" } else { "lock the door" },
+            .Buy(k) => "${o.order} · ${w.sorts[k.n].price} coins",
+            .Cook => if w.supper(who, location) is .Some(i) { "cook ${w.craft_name(w.souls[who.n].crafts[i])}" } else { "cook" },
+            .Snack => if w.stock_item(who, location, .Snack) is .Some(item) { "snack on ${w.sorts[w.things[item.n].kind.n].name}" } else { "have a snack" },
+            _ => o.order.clone(),
+        }
+        choices.push(Choice { words, action: if hint.is_empty() { "order ${command_words(cmd)}" } else { "" }, hint, tone: LAGOON })
+    }
+    choices
+}
+
+fn Client.interact(mut c: Client, which: u32, quick: bool) needs { stage.Stage } {
+    let t = c.aimed() ?? return
+    if t.subject is .Person(other) && !quick { c.meets(other); return }
+    let who = c.doer() ?? return
+    let w = c.table.lobby.town
+    let choices = t.options(w, who)
+    if choices.is_empty() { return }
+    if quick || which != 0 && c.inside.is_none() && t.subject is .Ground {
+        for choice in choices {
+            if !choice.action.is_empty() && choice.tone != CORAL { c.chooses(choice.action); return }
+        }
+    }
+    c.offers(who, .None, t.title(w), choices)
+}
+
+fn Client.points_out(mut c: Client) needs { stage.Stage } {
+    if c.highlight.take() is .Some(program) {
+        stage.Stage.uses(program)
+        numbers("uExtent", [0.0, 0.0, 0.0], 3)
+    }
+    if !c.is_here || c.gaze.is_some() { return }
+    let rem = c.paper.rem
+    if c.screen.menu is .Some(m) {
+        for i in 0..c.unavailable.len() {
+            let choice = c.unavailable[i]
+            let line = "${choice.words}  ·  ${choice.hint}"
+            let half = c.paper.tag_width(line) / 2.0
+            let y = m.y + rem * (6.2 + i.to_f64() * 2.2)
+            c.paper.cuts(Shape { x: m.x, y, half_x: half, half_y: rem, round: rem * 0.35, color: SOFT, seed: 3.0 })
+            c.paper.writes_amid(line, m.x, y + rem * 0.34, rem, INK_FAINT)
+            c.paper.listens(m.x, y, half, rem, "unavailable")
+        }
+        return
+    }
+    let inside = c.inside.is_some()
+    if !inside && (c.pressed.is_some() || c.paper.touched().is_some()) { return }
+    let (x, y) = if inside { (c.camera.width / 2.0, c.camera.height / 2.0) } else { c.paper.mouse }
+    if inside { c.paper.puts(Shape { x, y, half_x: rem * 0.16, half_y: rem * 0.16, round: rem, color: WHITE }) }
+    let t = c.aimed() ?? return
+    if t.subject is .Ground { return }
+    let w = c.table.lobby.town
+    let who = c.doer() ?? return
+    let choices = t.options(w, who)
+    if choices.is_empty() { return }
+    let hint = choices[0].hint.clone()
+    for choice in choices {
+        if choice.action.is_empty() { continue }
+        hint = "E   ${choice.words}"
+        if t.subject is .Object(_, _) | .Person(_) {
+            let program = if t.subject is .Person(_) { c.art.folk } else { c.art.things }
+            stage.Stage.uses(program)
+            numbers("uTouch", t.bounds.middle.floats(), 3)
+            numbers("uExtent", t.bounds.half.plus(point(0.012, 0.012, 0.012)).floats(), 3)
+            c.highlight = .Some(program)
+        }
+        break
+    }
+    let name = t.title(w)
+    let label = if inside || !hint.starts_with("E ") { "$name   ·   $hint" } else { name.clone() }
+    let half = c.paper.tag_width(label) / 2.0
+    let left = held(if inside { x - half } else { x + rem }, rem, c.camera.width - 2.0 * half - rem)
+    let top = if inside { y + rem * 3.4 } else if y < rem * 4.0 { y + rem * 2.5 } else { y - rem * 2.1 }
+    let _ = c.paper.tag(label, left, top, "", PLUM)
 }
