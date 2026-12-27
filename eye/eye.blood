@@ -31,7 +31,7 @@ fn wakes_the_card() -> bool needs { Egl } {
     Egl.makes_current(display, 0, 0, context) != 0
 }
 
-struct Wish { seed: u64 = 5, clock: u64 = 60000, width: u32 = 1600, height: u32 = 900, frame: f64 = 50.0, laps: u64 = 24, share: f64 = 1.0, out: str = "look.png", letters: str = "web/letters.ttf", face: str = "", photo: str = "", turn: f64 = 0.35, gaze: Vec<f64> = [], miens: Vec<str> = [], tries: Vec<str> = [], is_calm: bool = false, looks: str = "", roles: Vec<Role> = [], seat: Seat = Seat {}, frames: u64 = 0, every: f64 = 200.0, events: Vec<str> = [] }
+struct Wish { seed: u64 = 5, clock: u64 = 60000, width: u32 = 1600, height: u32 = 900, frame: f64 = 50.0, laps: u64 = 24, share: f64 = 1.0, out: str = "look.png", letters: str = "web/letters.ttf", face: str = "", photo: str = "", stance: str = "", turn: f64 = 0.35, gaze: Vec<f64> = [], miens: Vec<str> = [], tries: Vec<str> = [], is_calm: bool = false, looks: str = "", roles: Vec<Role> = [], seat: Seat = Seat {}, frames: u64 = 0, every: f64 = 200.0, events: Vec<str> = [] }
 
 fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
     let w = Wish {}
@@ -49,6 +49,7 @@ fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
             "out" => w.out = parts[1].clone(),
             "face" => w.face = parts[1].clone(),
             "photo" => w.photo = parts[1].clone(),
+            "stance" => w.stance = parts[1].clone(),
             "turn" => w.turn = std.num.parse_f64(parts[1])?,
             "play" => w.roles = [role_of(words)? for words in parts[1].split(",")],
             "looks" => w.looks = parts[1].clone(),
@@ -122,7 +123,12 @@ fn resembles(w: Wish, mut easel: faces.Easel) -> (faces.Features, Option<likenes
     }
     std.sys.Stdio.eprintln("${(std.sys.Clock.now() - started) / 1000000} ms in all, ${made.state}")
     let stance = made.stance()
-    if stance is .Some(own) { std.sys.Stdio.eprintln("turned ${own.turn[0]} ${own.turn[1]} ${own.turn[2]} square ${own.square[0]} ${own.square[1]} ${own.square[2]}") }
+    if stance is .Some(own) {
+        std.sys.Stdio.eprintln("turned ${own.turn[0]} ${own.turn[1]} ${own.turn[2]} square ${own.square[0]} ${own.square[1]} ${own.square[2]}")
+        let numbers = std.bytes.Bytes.new()
+        for part in [own.turn, own.place, own.square, own.middle] { for value in part { numbers.push_u32_le(value.to_bits()) } }
+        std.sys.Fs.write("${w.out}.stance", numbers.into_vec())?
+    }
     let bytes = std.bytes.Bytes.new()
     for part in [made.face.ways.clone(), made.face.look.clone(), made.face.tone.clone(), [made.face.gaze.0, made.face.gaze.1]] {
         for value in part { bytes.push_u32_le(value.to_bits()) }
@@ -130,6 +136,8 @@ fn resembles(w: Wish, mut easel: faces.Easel) -> (faces.Features, Option<likenes
     std.sys.Fs.write("${w.out}.face", bytes.into_vec())?
     (made.face.clone(), stance)
 }
+
+fn floats_of(bytes: Vec<u8>) -> Vec<f32> { [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..bytes.len() / 4] }
 
 /// A haircut by its name on the usual head, or somebody saved in a file: the ways, the look, the tones and the gaze, one after another.
 fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, faces.Rubbish, seeing.Rubbish, image.Error } {
@@ -147,10 +155,13 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
     } else if easel.style.haircut(w.face) is .Some(cut) { easel.style.wears(cut, mut face.look) } else if (try std.num.parse_u64(w.face)).ok() is .Some(seed) {
         face = faces.Features.born(easel, faces.Birth { seed: seed / 1000, is_woman: seed % 2 == 0, years: seed % 100, melanin: 0.25 }).aged(easel, (seed % 100).to_f32())
     } else {
-        let bytes = std.sys.Fs.read(w.face)?
-        let all = [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..bytes.len() / 4]
+        let all = floats_of(std.sys.Fs.read(w.face)?)
         let tones = faces.WAYS + face.look.len()
         face = faces.Features { ways: all.slice(0, faces.WAYS), look: all.slice(faces.WAYS, tones), tone: all.slice(tones, all.len() - 2), gaze: (all[all.len() - 2], all[all.len() - 1]) }
+    }
+    if !w.stance.is_empty() {
+        let all = floats_of(std.sys.Fs.read(w.stance)?)
+        stance = .Some(likeness.Stance { turn: [all[0], all[1], all[2]], place: [all[3], all[4], all[5]], square: [all[6], all[7], all[8]], middle: [all[9], all[10], all[11]] })
     }
     if w.is_calm { face = face.calm(easel) }
     let sitter = easel.sits(easel.mould.casts(easel.mould.bent(face.ways, face.gaze)), face.look, face.tone, planting)
