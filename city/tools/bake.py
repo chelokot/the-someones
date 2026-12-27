@@ -52,6 +52,7 @@ lawns = green.difference(unary_union([carriage, squares, yards, counters])).inte
 walks = dry.difference(unary_union([road, lawns, yards, squares]))
 ours = box(HERE.x - 19.7, HERE.y - 15.5, HERE.x + 19.7, HERE.y + 15.5)
 walks, lawns, yards = [shape.difference(ours) for shape in (walks, lawns, yards)]
+squares = squares.difference(carriage)
 size = [surface(s, fine) for part, fine in ((near, True), (frame.difference(near), False)) for s in [shape.intersection(part) for shape in (road, walks, lawns, squares, yards)]]
 size += [surface(water, False)]
 
@@ -109,8 +110,27 @@ blocked = unary_union([ours, roofed.buffer(.6), carriage])
 shapely.prepare(blocked)
 trees = [((x - HERE.x) * 100, (HERE.y - y) * 100, r * 100) for x, y, r in P["trees"] if frame.contains(Point(x, y)) and not blocked.contains(Point(x, y))]
 whole([len(trees)]); whole(trees)
-THINGS = ["shed", "bed", "washing", "bench", "table", "swing", "bins", "bikes", "wood", "shrub"]
-things = [(THINGS.index(t["what"]), (t["at"][0] - HERE.x) * 100, (HERE.y - t["at"][1]) * 100, t["turn"] * 100) for t in P["things"] if near.contains(Point(t["at"])) and not blocked.intersects(t["foot"].buffer(-.3))]
+THINGS = ["shed", "bed", "washing", "bench", "table", "swing", "bins", "bikes", "wood", "shrub", "market", "station", "seat", "green", "ferry"]
+things = []
+for t in P["things"]:
+    x, y = t["at"]
+    if not frame.contains(Point(x, y)) or t["what"] in ("shrub", "wood") and not near.contains(Point(x, y)): continue
+    if not blocked.intersects(t["foot"].buffer(-.3)):
+        things.append((THINGS.index(t["what"]), (x - HERE.x) * 100, (HERE.y - y) * 100, t["turn"] * 100))
+
+for s in P["squares"]:
+    use, turn, radius = {
+        "Market Square": ("market", -4, 12), "Station Square": ("station", -8, 21),
+        "Threeways": ("seat", -13, 4), "Abbot's Green": ("green", 42, 8), "Ferry Square": ("ferry", 0, 15),
+    }[s["name"]]
+    lanes = [l["line"].buffer(l["width"] / 2) for l in P["streets"] if l["line"].distance(s["shape"]) < 25]
+    trunks = [Point(x, y).buffer(1.5) for x, y, _ in P["trees"] if s["shape"].distance(Point(x, y)) < 3]
+    for island in land.parts(s["shape"].difference(unary_union(lanes + trunks))):
+        if island.area < math.pi * radius ** 2: continue
+        circle = shapely.maximum_inscribed_circle(island, tolerance=.2)
+        if circle.length < radius: continue
+        x, y = circle.coords[0]
+        things.append((THINGS.index(use), (x - HERE.x) * 100, (HERE.y - y) * 100, turn * 100))
 whole([len(things)]); whole(things)
 lines = [(0, 0, l) for ls in P["trams"].values() for l in ls] + [(1, 0, P["viaduct"]), (2, 0, P["rail"])] + [(3, s["width"], s["line"]) for s in P["streets"] if s["line"].distance(HERE) < NEAR and s["kind"] != "walk"] + [(4, 0, b) for b in P["bridges"]]
 whole([len(lines)])
