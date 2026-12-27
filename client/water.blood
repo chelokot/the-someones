@@ -1,0 +1,99 @@
+namespace client
+
+/// Negative alpha reserves the water pixels until the whole city is available to reflect.
+const RIVER_MARK: str = "if (vCode == 75.0) {
+    color = vec4(vBed.xy, sunlitFar(vSpot, vNormal), -1.0);
+    return;
+  }"
+
+fn Heavens.reflects(h: Heavens, shot: Shot) needs { stage.Stage } {
+    let sky = shot.sky
+    let (from, to, blend) = h.clouds.shown()
+    stage.Stage.sees("uSwell", h.noise, 4)
+    stage.Stage.sees("uCloudsFrom", h.domes[from], 5)
+    stage.Stage.sees("uCloudsTo", h.domes[to], 6)
+    numbers("uCloudBlend", [blend.to_f32()], 1)
+    numbers("uSun", sky.sun.floats(), 3)
+    numbers("uSunTone", sky.sun_tone.floats(), 3)
+    numbers("uSkyTone", sky.sky_tone.floats(), 3)
+    numbers("uHorizon", floats_of(sky.air.horizon, AIR * (1.0 - 0.5 * sky.night)), 3)
+    numbers("uZenith", floats_of(sky.air.zenith, AIR), 3)
+    numbers("uHaze", sky.haze.floats(), 3)
+    numbers("uHazy", pair(HAZE_FROM.max(shot.distance), (0.003 + sky.dust * 1.6) * (HAZE_FROM / shot.distance.max(HAZE_FROM)).sqrt()), 2)
+    numbers("uTime", [shot.seconds.to_f32()], 1)
+    numbers("uNight", [sky.night.to_f32()], 1)
+}
+
+fn water_glsl() -> str {
+    "uniform highp sampler3D uSwell;
+uniform sampler2D uCloudsFrom, uCloudsTo;
+uniform vec3 uSun, uSunTone, uSkyTone, uHaze, uZenith, uHorizon;
+uniform float uCloudBlend, uTime, uNight;
+uniform vec2 uHazy;
+${nature.noise_glsl()}
+vec3 riverSky(vec3 ray) {
+  float up = abs(ray.y);
+  vec2 uv = vec2(atan(ray.z, ray.x) / 6.2831853 + 0.5, pow(up, 0.75));
+  vec4 cloud = mix(textureLod(uCloudsFrom, uv, 0.0), textureLod(uCloudsTo, uv, 0.0), uCloudBlend);
+  vec3 air = mix(uHorizon, uZenith, 1.0 - pow(max(1.0 - up, 0.0), 2.6));
+  vec3 lit = uSkyTone * cloud.g + uSunTone * cloud.r * cloud.r * 0.47;
+  return mix(air, lit, cloud.a * smoothstep(0.0, 0.08, up));
+}
+vec3 mirrored(vec2 at, float depth, vec3 ray, vec3 sky) {
+  float forward = dot(ray, uAhead);
+  vec2 side = vec2(dot(ray, uRight), dot(ray, uUp)) / (uLensShape.xy * uLensShape.xy);
+  vec2 along = 0.5 * side - (at - 0.5) * forward;
+  float reach = 0.18 + depth * 0.035;
+  float previous = 0.0;
+  for (int i = 0; i < 13; i++) {
+    float z = depth + reach * forward;
+    vec2 uv = at + along * (reach / z) + uNudge / uInner;
+    if (z <= 0.0 || max(abs(uv.x - 0.5), abs(uv.y - 0.5)) >= 0.5) break;
+    float hit = farAway(textureLod(uDeep, uv, 0.0).r);
+    if (z > hit && hit > depth - 0.1) {
+      float contact = clamp((hit - depth) / max(forward, 0.001), previous, reach);
+      uv = at + along * (contact / (depth + contact * forward)) + uNudge / uInner;
+      vec4 bank = textureLod(uSeen, uv, 0.0);
+      float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+      if (bank.a >= 0.0) return mix(sky, bank.rgb, 1.0 - smoothstep(0.46, 0.5, edge));
+    }
+    previous = reach;
+    reach = reach * 1.58 + 0.28;
+  }
+  return sky;
+}
+vec2 waves(vec2 p, float layer) {
+  vec4 n = textureLod(uSwell, vec3(p, layer), 0.0);
+  return (n.ba - 0.5) * vec2(0.8, 1.8);
+}
+vec3 river(vec4 surface, vec2 at, float depth) {
+  vec3 way = (uAhead + uRight * (at.x * 2.0 - 1.0) + uUp * (at.y * 2.0 - 1.0)) * depth;
+  float away = length(way);
+  vec3 eye = -way / away;
+  vec2 p = uEye.xz + way.xz;
+  float pixel = depth * 2.0 * uLensShape.y / (uInner.y * max(0.04, eye.y));
+  vec2 current = p - vec2(0.64, 0.16) * uTime;
+  vec2 wind = p + vec2(0.39, 0.15) * uTime;
+  vec2 swell = waves(current * vec2(0.014, 0.024), 0.21);
+  vec2 chop = waves(wind * vec2(0.067, 0.19) + swell * 0.07, 0.54);
+  vec2 ripple = waves(current.yx * vec2(0.64, 0.24) + chop * 0.12, 0.87);
+  vec2 fine = waves(wind * vec2(0.74, 1.96) + ripple * 0.12, 0.32);
+  vec2 slope = 0.1 * swell + 0.17 * chop * (1.0 - smoothstep(0.4, 1.5, pixel));
+  slope += 0.14 * ripple * (1.0 - smoothstep(0.08, 0.45, pixel)) + 0.105 * fine * (1.0 - smoothstep(0.025, 0.13, pixel));
+  slope *= vec2(0.68, 1.0) * (0.87 + swell.y);
+  vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
+  vec3 ray = reflect(-eye, n);
+  ray.y = abs(ray.y);
+  vec3 sky = riverSky(ray);
+  vec3 mirror = eye.y < 0.8 ? mirrored(at, depth, ray, sky) : sky;
+  float facing = clamp(dot(eye, n), 0.0, 1.0);
+  float silver = 0.065 + 0.85 * pow(1.0 - facing, 3.8);
+  vec3 light = uSkyTone * 0.7 + uSunTone * max(uSun.y, 0.0) * surface.b * 0.18;
+  vec3 deep = vec3(0.014, 0.086, 0.092) * light * (0.91 + swell.x + 0.42 * chop.y);
+  vec3 water = mix(deep, mirror * vec3(0.79, 0.89, 0.95), silver);
+  float gleam = max(dot(n, normalize(eye + uSun)), 0.0);
+  water += uSunTone * surface.b * (pow(gleam, 850.0) * 2.6 + pow(gleam, 72.0) * 0.052);
+  return mix(water, uHaze, 1.0 - exp(-max(away - uHazy.x, 0.0) * uHazy.y));
+}
+"
+}
