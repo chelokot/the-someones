@@ -1,0 +1,52 @@
+namespace city
+
+fn read() -> City needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound, std.Malformed } { City.read(std.sys.Fs.read("web/city.bin")?)? }
+
+fn floors_of(h: floors.House) -> [(u64, u64); 3] { [(0u64, 1u64), (1, 1), (2, if h.floors > 2 { h.floors - 2 } else { 0 })] }
+
+test "everybody in the city lives in a house without a fault" {
+    provide { std.sys.SystemFs } {
+        let known = Set<str>.new()
+        let faults: Vec<str> = []
+        for building in read()?.houses {
+            let homes = building.homes()
+            assert homes.is_empty() == (building.use_ != .Homes)
+            for h in homes {
+                let plan = floors.House { w: h.w / 200 * 200, d: h.d / 200 * 200, floors: 3, is_flipped: false, ..h }
+                let name = "${plan.kind} ${plan.w} ${plan.d} ${plan.street} ${plan.has_shop}"
+                if known.contains(name) { continue }
+                let _ = known.insert(name.clone())
+                for fault in plan.faults() { faults.push(fault.clone()) }
+            }
+        }
+        assert std.text.join(faults, "\n") == ""
+        assert known.len() > 300
+    }
+}
+
+test "the city as a whole has homes, stairs and shops as real ones do" {
+    provide { std.sys.SystemFs } {
+        let (homes, living, stairs, trade, all): (i64, i64, i64, i64, i64) = (0, 0, 0, 0, 0)
+        for building in read()?.houses {
+            for h in building.homes() {
+                let is_shared = !(h.kind is .Cottage | .Villa)
+                if !is_shared { homes += 1 }
+                for (level, times) in floors_of(h) {
+                    if times == 0 { continue }
+                    let (s, often) = (h.storey(level), times.to_i64())
+                    all += h.w * h.d / 10000 * often
+                    if is_shared { homes += s.flats().len().to_i64() * often }
+                    for room in s.rooms {
+                        let area = room.area() * often
+                        if room.flat.is_some() { living += area } else if room.use_ is .Stairs | .Close | .Gate | .Lift { stairs += area } else if room.use_ is .Shop | .Back | .Cook { trade += area }
+                    }
+                }
+            }
+        }
+        let average = living / homes / 100
+        assert average > 65 && average < 85
+        assert living * 100 / all >= 64 && living * 100 / all <= 72
+        assert stairs * 100 / all <= 12
+        assert trade * 100 / all >= 3 && trade * 100 / all <= 8
+    }
+}

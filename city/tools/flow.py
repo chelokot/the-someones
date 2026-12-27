@@ -8,7 +8,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
-import land
+import land, rules
 
 random.seed(3)
 P = pickle.load(open("build/plan.pickle", "rb"))
@@ -33,7 +33,7 @@ whole = max(nx.connected_components(graph), key=len)
 print(n, "crossings,", round(100 * len(whole) / n), "% joined")
 
 homes = [b for b in P["buildings"] if b["use"] == "homes"]
-for b in homes: b["people"] = b["shape"].area * b["floors"] * .8 / 38
+for b in homes: b["people"] = rules.people(b)
 people, work = np.zeros(n), np.zeros(n)
 inside = np.array(sorted(whole)); near = cKDTree(at[inside])
 for b in P["buildings"]:
@@ -66,7 +66,7 @@ busy = STRtree([g for g, _ in flows])
 front = []
 for b in homes:
     c = b["shape"]
-    if b.get("is_back") or c.area < 60: continue
+    if b.get("is_back") or c.area < 60 or not b["people"]: continue
     best = 0
     for k in busy.query(c.buffer(15)):
         g, f = flows[k]
@@ -74,7 +74,7 @@ for b in homes:
     b["passing"] = best
     front.append(b)
 front.sort(key=lambda b: -b["passing"])
-shops = round(people.sum() / 62)
+shops = round(people.sum() / 75)
 for b in front[:shops]: b["shop"] = True
 print("shops", shops, "in our quarter", sum(1 for b in front[:shops] if P["ours"].contains(b["shape"].centroid)))
 

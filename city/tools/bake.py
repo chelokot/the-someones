@@ -7,6 +7,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 import land
+from rules import lawful, rectangle
 
 P = pickle.load(open("build/plan.pickle", "rb"))
 HERE = Point(2242, 1330)
@@ -65,27 +66,6 @@ plain = [b for b in P["buildings"] if not b.get("name") and b["shape"].within(fr
 index = STRtree([b["shape"] for b in P["buildings"]])
 
 
-def rectangle(b):
-    shape, fronts = b["shape"], b.get("fronts") or []
-    if fronts:
-        p, q = max(fronts, key=lambda s: math.dist(*s)); long = math.dist(p, q)
-        way = ((q[0] - p[0]) / long, (q[1] - p[1]) / long)
-        along = [(x - p[0]) * way[0] + (y - p[1]) * way[1] for s in fronts for x, y in s if abs((s[1][0] - s[0][0]) * way[0] + (s[1][1] - s[0][1]) * way[1]) > math.dist(*s) * .8]
-        a, z = min(along), max(along)
-        p, q = (p[0] + way[0] * a, p[1] + way[1] * a), (p[0] + way[0] * z, p[1] + way[1] * z)
-    else:
-        c = list(shape.minimum_rotated_rectangle.exterior.coords)
-        p, q = (c[0], c[1]) if math.dist(c[0], c[1]) >= math.dist(c[1], c[2]) else (c[1], c[2])
-    long = math.dist(p, q)
-    c = shape.centroid
-    deep = (-(q[1] - p[1]) / long, (q[0] - p[0]) / long)
-    reach = max((x - p[0]) * deep[0] + (y - p[1]) * deep[1] for x, y in shape.exterior.coords)
-    if (c.x - p[0]) * deep[0] + (c.y - p[1]) * deep[1] < 0:
-        p, q, deep = q, p, (-deep[0], -deep[1])
-        reach = max((x - p[0]) * deep[0] + (y - p[1]) * deep[1] for x, y in shape.exterior.coords)
-    return p, q, deep, min(reach, max(shape.area / long, 5) * 1.12)
-
-
 def beside(b, spot, way):
     """How far the next house is on this side, and how high."""
     for gap in (.4, 2, 4, 7):
@@ -101,13 +81,13 @@ for b in plain:
     p, q, deep, reach = rectangle(b)
     long = math.dist(p, q)
     if long < 3 or reach < 3: continue
+    use, floors = b["use"], b["floors"]
+    if use == "homes":
+        if allowed := lawful(long, reach, floors): reach, floors = allowed
+        else: use, floors = "works", 1
     way = ((q[0] - p[0]) / long, (q[1] - p[1]) / long)
-    away = b["shape"].distance(HERE)
-    sides = [9, 0, 9, 0]
-    if away < NEAR:
-        for k, (end, sign) in enumerate(((p, -1), (q, 1))):
-            sides[k * 2:k * 2 + 2] = beside(b, (end[0] + deep[0] * reach / 2, end[1] + deep[1] * reach / 2), (way[0] * sign, way[1] * sign))
-    houses.append([(p[0] - HERE.x) * 100, (HERE.y - p[1]) * 100, (q[0] - HERE.x) * 100, (HERE.y - q[1]) * 100, reach * 100, b["floors"], b["era"], USES[b["use"]], int(bool(b.get("shop"))), sides[0] * 100, sides[1], sides[2] * 100, sides[3]])
+    sides = [side for end, sign in ((p, -1), (q, 1)) for side in beside(b, (end[0] + deep[0] * reach / 2, end[1] + deep[1] * reach / 2), (way[0] * sign, way[1] * sign))]
+    houses.append([(p[0] - HERE.x) * 100, (HERE.y - p[1]) * 100, (q[0] - HERE.x) * 100, (HERE.y - q[1]) * 100, reach * 100, floors, b["era"], USES[use], int(bool(b.get("shop")) and use == "homes"), sides[0] * 100, sides[1], sides[2] * 100, sides[3]])
 whole([len(houses)]); whole(houses)
 
 named = [b for b in P["buildings"] if b.get("name") and b["shape"].within(frame)]

@@ -1,0 +1,44 @@
+namespace floors
+
+/// From this depth on there is a hall between the rooms to the street and those to the yard.
+const HALL_DEPTH: i64 = 10400
+const FAMILY_WIDE: i64 = 6400
+const FLATS_WIDE: i64 = 14000
+const HIGH_WIDE: i64 = 17000
+const CORNER_WIDE: i64 = 12400
+const CORNER_DEEP: i64 = 11500
+const LARGEST_VILLA: i64 = 150000000
+/// Nobody climbs higher than this every day.
+const CLIMBED: u64 = 6
+
+/// A place in a street to build on, in millimetres. `left` and `right` say whether a neighbour stands against it, as seen from the street.
+@derive(Copy) pub struct Plot { pub w: i64, pub d: i64, pub floors: u64, pub has_shop: bool, pub left: bool, pub right: bool }
+
+/// The houses that stand on a plot, from left to right, each with its own stairs.
+/// Low and narrow ones belong to a family each, others are let in flats, and those too high to climb have a lift.
+pub fn Plot.houses(plot: Plot) -> Vec<House> {
+    if plot.floors > CLIMBED { return plot.shares(if plot.w < HIGH_WIDE * 14 / 9 { 1 } else { rounded(plot.w, HIGH_WIDE) }, plot.w) }
+    if plot.is_for_families() { return if plot.is_villa() || plot.w < FAMILY_WIDE * 13 / 8 { [plot.raises(plot.w, 0)] } else { plot.shares(rounded(plot.w, FAMILY_WIDE), plot.w) } }
+    if plot.left == plot.right || plot.d < CORNER_DEEP || plot.w < 12000 || plot.w > 16800 && plot.w < CORNER_WIDE + 7200 { return plot.shares(std.num.max(rounded(plot.w, FLATS_WIDE), 1), plot.w) }
+    let wide = if plot.w > 16800 { CORNER_WIDE } else { plot.w }
+    let corner = House { kind: .Corner, w: wide, d: plot.d, floors: plot.floors, street: 8, yard: 0, side: plot.d / 1700, has_shop: plot.has_shop, is_flipped: !plot.left }
+    let beside = if plot.w > wide { plot.shares(std.num.max(rounded(plot.w - wide, FLATS_WIDE), 1), plot.w - wide) } else { [] }
+    let houses = if plot.left { beside.clone() } else { [corner] }
+    if plot.left { houses.push(corner) } else { houses.append_copy(beside) }
+    houses
+}
+
+fn rounded(a: i64, b: i64) -> i64 { (a + b / 2) / b }
+
+fn Plot.is_villa(plot: Plot) -> bool { !plot.left && !plot.right && plot.floors <= 2 && !plot.has_shop && plot.w >= 7600 && plot.w <= 14000 && plot.w * plot.d <= LARGEST_VILLA }
+
+fn Plot.is_for_families(plot: Plot) -> bool { plot.d < HALL_DEPTH || plot.w < 7200 || plot.is_villa() }
+
+fn Plot.shares(plot: Plot, count: i64, wide: i64) -> Vec<House> { [plot.raises(wide * (i + 1) / count - wide * i / count, i) for i in 0..count] }
+
+fn Plot.raises(plot: Plot, w: i64, n: i64) -> House {
+    let (kind, street, yard): (Kind, i64, i64) = if plot.floors > CLIMBED { if w < 17600 { (.High, 6, 6) } else { (.High, if w < 19200 { 6 } else { 8 }, 8) } } else if plot.is_for_families() {
+        if w < 7600 { (.Cottage, if w < 6400 { 2 } else { 3 }, 2) } else { (.Villa, if w < 10000 { 3 } else if w < 16400 { 5 } else { 7 }, 3) }
+    } else if w < 10800 { (.Narrow, 4, 3) } else if plot.has_shop && w >= 13600 && w <= 18000 && n % 2 == 1 { (.Wide, 7, 5) } else if w < 15200 { (.Double, 5, 5) } else { (.Double, if w < 20000 { 7 } else { 8 }, 7) }
+    House { kind, w, d: plot.d, floors: plot.floors, street, yard, side: 0, has_shop: plot.has_shop || kind == .Wide, is_flipped: n % 2 == 1 }
+}
