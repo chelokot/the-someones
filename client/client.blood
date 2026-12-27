@@ -51,6 +51,7 @@ pub struct Client {
     alternatives: Vec<Choice> = []
     unavailable: Vec<Choice> = []
     highlight: Option<u32> = .None
+    use_since: Option<f64> = .None
     moved: f64
     is_held: bool
     hand: stage.Hand
@@ -101,7 +102,12 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         .Up { button } => c.releases(button),
         .Wheel { by } => if c.studio is .Some(_) { c.studies { mut studio, mut _room, paper => studio.rolls(by, paper) } } else { c.zoom_view(by) }
         .Key { name } => if !c.panel_key(name) { c.presses(name) },
-        .Unkey { name } => c.keys.retain { key => key != name },
+        .Unkey { name } => {
+            c.keys.retain { key => key != name }
+            if name == "KeyE" && c.use_since.take() is .Some(start) && c.drawn - start < TAP_USE && c.is_playing() && c.screen.menu.is_none() && c.inside.is_none() && c.paper.touched().is_none() {
+                if c.aimed() is .Some(t) && !(t.subject is .Ground) { c.interact(0, true) }
+            }
+        }
         .Type { text } => {
             if c.kin_named({ mut house => house.types(text) }) {} else if !c.is_known && c.name.len() + text.len() <= wire.LONGEST_NAME { c.name.push(text) }
         }
@@ -137,7 +143,10 @@ fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
     if !c.keys.contains(name) { c.view_key(name) }
     if (name == "KeyQ" || name == "KeyE") && !c.keys.contains(name) { c.steadies() }
     c.keys.push(name.clone())
-    if name == "KeyE" && c.inside.is_some() && c.screen.menu.is_none() && c.studio.is_none() { c.interact(0, true) }
+    if name == "KeyE" && c.screen.menu.is_none() {
+        if c.inside.is_some() { c.interact(0, true) }
+        else if c.highlight.is_some() { c.use_since = .Some(c.drawn) }
+    }
     if name == "KeyQ" && c.inside.is_some() { stage.Stage.says("out") }
     if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None; if c.inside.is_some() { stage.Stage.holds(.Held) } } else if c.inside.is_none() { if c.picked.is_some() { c.lets_go() } else { c.steps_back() } } }
 }
@@ -359,7 +368,7 @@ fn Client.roams(mut c: Client, dt: f64) {
     }
     if across != 0.0 || along != 0.0 { c.is_following = false }
     c.camera.slides(across * speed, along * speed)
-    c.camera.turn_goal += c.pull("KeyQ", "KeyE") * dt * 1.8
+    if !(c.use_since is .Some(start) && c.drawn - start < TAP_USE) { c.camera.turn_goal += c.pull("KeyQ", "KeyE") * dt * 1.8 }
 }
 
 fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { stage.Stage } {
