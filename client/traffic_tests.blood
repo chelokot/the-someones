@@ -46,3 +46,27 @@ test "a pedestrian lets a car already on the stripes clear them and both lanes w
     assert crowd[0].feet(1.0).z > 7.0
     for lane in lanes { assert lane.cars[0].distance > 60.0 }
 }
+
+test "both trams dwell beside a platform and then pull away" {
+    provide { std.sys.SystemFs } {
+        let map = city.City.read(std.sys.Fs.read("web/city.bin")?)?
+        let stops = houses.platforms(map)
+        assert stops.len() == 2
+        let served = 0u64
+        for line in map.lines {
+            if line.way != .Tram || !line.edges().any({ edge => edge.away(stops[0].a) < 3.0 }) { continue }
+            for reverse in [false, true] {
+                let lane = Lane.new(line, reverse, [], true)
+                lane.cars.push(Driver { motor: Motor { tram: true, half: 6.26, ..test_motor() }, distance: lane.stop - 20.0, speed: 6.6 })
+                for _ in 0..100 { lane.advance([], [], []) }
+                let at = lane.at(lane.cars[0].distance)
+                assert lane.cars[0].speed == 0.0
+                assert stops.any({ stop => stop.a.away(city.Spot { x: at.x, z: at.z }) < 1.4 })
+                for _ in 0..DWELL { lane.advance([], [], []) }
+                assert lane.cars[0].distance > lane.stop + 2.0
+                served += 1
+            }
+        }
+        assert served == 2
+    }
+}
