@@ -1,0 +1,81 @@
+namespace town
+
+@derive(Copy, Eq, Show)
+pub enum Topic { Joke, Comfort, Interest, AskHelp, Borrow, Meal, Outdoors }
+
+pub fn World.interest(w: World, who: Who) -> Option<Craft> {
+    let best: Option<Craft> = .None
+    for craft in w.souls[who.n].crafts {
+        if w.wants_any(who, .Known { recipe: craft.recipe }) { return .Some(craft) }
+        if best is .Some(c) && c.skill >= craft.skill { continue }
+        best = .Some(craft)
+    }
+    best
+}
+
+pub fn World.troubled(w: World, who: Who) -> bool {
+    w.souls[who.n].feelings.any({ f => f.strength > 0 && f.mood is .Grief | .Fear | .Shame })
+}
+
+pub fn World.loan(w: World, owner: Who, borrower: Who) -> Option<Item> {
+    if !w.has(.Promise) || w.bond(owner, borrower).warmth < 40 || w.souls[owner.n].possessed { return .None }
+    let .Some(.GiveThing { item, .. }) = w.way_to_make(owner, .Lend(borrower)) else { return .None }
+    if w.sorts[w.things[item.n].kind.n].portable() { .Some(item) } else { .None }
+}
+
+fn World.conversation(w: World, who: Who, other: Who, topic: Topic) -> Option<Act> {
+    if other == who || !w.is_person(other) || w.years(other) < TODDLER { return .None }
+    match topic {
+        .Meal | .Outdoors => {
+            if !w.has(.Promise) || has_meet_with(w, who, other) { return .None }
+            let at = pick_time(w, who, other, std.num.max(w.hour() + 2, 10))
+            if topic == .Outdoors { return .Some(.Invite { who: other, spot: w.yard, at }) }
+            let h = at % DAY / HOUR
+            for i in 0..w.sites.len() {
+                let site = w.sites[i]
+                if site.sells && h >= site.opens && h < site.closes && w.places.contacts[i].any({ pair => w.places.opportunities[pair.0].task is .Buy(k) && w.sorts[k.n].feeds[Need.Food.slot()] > 0 }) {
+                    return .Some(.Invite { who: other, spot: Spot { n: i }, at })
+                }
+            }
+            return .None
+        },
+        .Comfort => if !w.troubled(other) { return .None },
+        .Joke => if w.troubled(other) || w.mood(other, .Anger, .Some(who)) > 0 { return .None },
+        .Interest => if w.interest(other).is_none() { return .None },
+        .AskHelp => if w.bond(other, who).warmth < -60 || w.souls[other.n].possessed { return .None },
+        .Borrow => if w.loan(other, who).is_none() { return .None },
+    }
+    .Some(.Chat { who: other, topic })
+}
+
+fn World.chats(mut w: World, who: Who, other: Who, topic: Topic) {
+    let causes: Vec<Because> = []
+    because(mut causes, w.bond(other, who).because, .Relationship)
+    let spot = w.souls[who.n].at
+    match topic {
+        .AskHelp | .Borrow => {
+            if topic == .AskHelp && !w.souls[other.n].possessed && w.bond(other, who).warmth >= -60 { w.helps(other, who); return }
+            if topic == .Borrow && w.loan(other, who) is .Some(item) { w.gives_thing(other, item, who, true); return }
+            w.felt(w.record(.Some(other), .Refused, .Some(who), .None, spot, move causes))
+            return
+        },
+        .Comfort => {
+            for f in mut w.souls[other.n].feelings {
+                if f.mood is .Grief | .Fear | .Shame { because(mut causes, .Some(f.because), .Emotion); f.strength /= 2 }
+            }
+        },
+        .Interest => if w.interest(other) is .Some(craft) {
+            because(mut causes, craft.because, .Skill)
+            let praised = w.record(.Some(who), .Praised, .Some(other), .None, spot, move causes)
+            if !w.crafty(who, craft.recipe) { w.desire(who, .Learn { recipe: craft.recipe }, 220, praised) }
+            warm_deed(mut w, who, other, praised, 25, 12, 12, 10, 70)
+            return
+        },
+        .Joke => { w.strain(other, .Delight, -140, .None); w.strain(who, .Delight, -80, .None) },
+        .Meal | .Outdoors => return,
+    }
+    let deed = w.record(.Some(who), if topic == .Comfort { .Helped } else { .Met }, .Some(other), .None, spot, move causes)
+    w.strain(other, .Company, -120, .Some(deed))
+    w.strain(who, .Company, -90, .Some(deed))
+    warm_deed(mut w, who, other, deed, 22, if topic == .Comfort { 55 } else { 12 }, 15, 10, 95)
+}
