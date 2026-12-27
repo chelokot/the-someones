@@ -50,22 +50,28 @@ fn Sky.at(moment: u64, rain: f64 = 0.0) -> Sky {
     let phase = moment.to_f64() / town.DAY.to_f64() * (2.0 * PI / 29.53)
     let twilight = std.f64.smoothstep(5.0, SUNRISE, hour) * (1.0 - std.f64.smoothstep(SUNSET, 20.2, hour))
     let moonlight = 0.65 + 0.35 * phase.cos()
-    let power = mix(from.power, to.power, share) * (1.0 - rain * 0.87) * mix(moonlight, 1.0, twilight)
-    let sun_tone = linear(from.sun).toward(linear(to.sun), share).times(power)
+    let risen = std.f64.smoothstep(SUNRISE, 6.05, hour) * (1.0 - std.f64.smoothstep(19.2, SUNSET, hour))
+    let moon_up = 1.0 - std.f64.smoothstep(4.5, 5.0, hour) * (1.0 - std.f64.smoothstep(20.2, 20.7, hour))
+    let power = mix(from.power, to.power, share) * (1.0 - rain * 0.87) * (moonlight * moon_up + risen)
+    let sunset = (1.0 - std.f64.smoothstep(0.0, 3.1, (hour - SUNSET).abs().min((hour - SUNRISE).abs()))) * (1.0 - rain)
+    let beam = linear(from.sun).toward(linear(to.sun), share)
+    let sun_tone = beam.times(power * (1.0 - 0.28 * sunset))
     let sky_tone = linear(from.sky).toward(linear(to.sky), share).times(mix(from.ambient, to.ambient, share))
     let night = 1.0 - std.f64.smoothstep(5.0, 6.6, hour) * (1.0 - std.f64.smoothstep(18.3, 19.6, hour))
     let air = nature.Sky.at(1.0 - night, rain)
     let storm = rain * (1.0 - night * 0.85)
     let fog = linear(from.fog).toward(linear(to.fog), share)
-    let horizon = linear(from.horizon).toward(linear(to.horizon), share).toward(fog, storm * 0.7)
+    let glow = linear(from.glow).toward(linear(to.glow), share)
+    let horizon = linear(from.horizon).toward(linear(to.horizon), share).toward(fog, storm * 0.7).toward(glow, sunset * 0.39)
     let zenith = linear(from.zenith).toward(linear(to.zenith), share).toward(fog, storm * 0.65)
+    let cloud_sun = beam.toward(glow, sunset * 0.54).times((0.2 + 0.8 * twilight) * (1.0 - rain * 0.65))
     Sky {
         sun: luminary(((moment - moment % SUN_WAITS) % town.DAY).to_f64() / town.HOUR.to_f64()), orb: luminary(hour), phase, rain,
         sun_tone, sky_tone, earth_tone: linear(from.ground).toward(linear(to.ground), share).times(mix(from.ambient, to.ambient, share)),
         room_tone: sky_tone.times(0.62).plus(sun_tone.times(0.1)), haze: fog.toward(horizon, 0.18), night,
         exposure: mix(from.exposure, to.exposure, share), dust: mix(from.dust, to.dust, share) + 0.002 * rain,
-        disc: std.f64.smoothstep(0.06, 0.4, mix(from.power, to.power, share)) * (1.0 - rain) * (1.0 - std.f64.smoothstep(19.3, SUNSET, hour) * (1.0 - std.f64.smoothstep(20.2, 20.7, hour))),
-        air: nature.Sky { zenith: zenith.triple(), horizon: horizon.triple(), glow: linear(from.glow).toward(linear(to.glow), share).triple(), ..air },
+        disc: (risen + moon_up) * (1.0 - rain),
+        air: nature.Sky { zenith: zenith.triple(), horizon: horizon.triple(), glow: glow.triple(), sun: cloud_sun.triple(), ..air },
     }
 }
 
@@ -77,6 +83,8 @@ test "the light changes smoothly through the whole day" {
         assert sky.sky_tone.minus(before.sky_tone).size() < 0.05
         assert sky.sun_tone.minus(before.sun_tone).size() < 0.3
         assert (sky.night - before.night).abs() < 0.05
+        assert (sky.disc - before.disc).abs() < 0.09
+        assert sky.orb.minus(before.orb).size() < 0.01 || sky.disc == 0.0 && before.disc == 0.0
         assert sky.sun.minus(before.sun).size() < 0.1 || sky.disc < 0.1 && sky.sun_tone.size() < 0.4
         before = sky
     }

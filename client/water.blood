@@ -2,43 +2,51 @@ namespace client
 
 /// Negative alpha reserves the water pixels until the whole city is available to reflect.
 const RIVER_MARK: str = "if (vCode == 75.0) {
-    color = vec4(vBed.xy, sunlitFar(vSpot, vNormal), -1.0);
+    float pier = step(vBed.z, -1.01);
+    float gap = pier > 0.0 ? max(length(vBed.xy) + vBed.z, 0.0) : vBed.y;
+    float bank = vBed.z > 1.01 ? 0.0 : max(0.0, 1.0 - gap / mix(6.0, 3.0, pier));
+    float shadow = max(0.0, -dot(uSun.xz, vec2(vBed.z, vHigh))) * 1.75 / max(uSun.y, 0.12);
+    float direct = sunlitFar(vSpot, vNormal);
+    if (bank > 0.0) direct *= mix(1.0, smoothstep(shadow - 0.25, shadow + 0.25, gap), smoothstep(0.0, 0.25, bank));
+    color = vec4(bank, pier * bank, direct, -1.0);
     return;
   }"
 
-fn Heavens.reflects(h: Heavens, shot: Shot) needs { stage.Stage } {
+const QUAY_LIGHTS: u64 = 8
+
+fn Scene.reflects(scene: Scene, shot: Shot) needs { stage.Stage } {
+    let h = scene.heavens
     let sky = shot.sky
-    let (from, to, blend) = h.clouds.shown()
     stage.Stage.sees("uSwell", h.noise, 4)
-    stage.Stage.sees("uCloudsFrom", h.domes[from], 5)
-    stage.Stage.sees("uCloudsTo", h.domes[to], 6)
-    numbers("uCloudBlend", [blend.to_f32()], 1)
-    numbers("uSun", sky.orb.floats(), 3)
+    h.colours(shot, 5)
     numbers("uSunTone", sky.sun_tone.floats(), 3)
     numbers("uSkyTone", sky.sky_tone.floats(), 3)
-    numbers("uHorizon", floats_of(sky.air.horizon, AIR * (1.0 - 0.5 * sky.night)), 3)
-    numbers("uZenith", floats_of(sky.air.zenith, AIR), 3)
     numbers("uHaze", sky.haze.floats(), 3)
     numbers("uHazy", pair(HAZE_FROM.max(shot.distance), (0.003 + sky.dust * 1.6) * (HAZE_FROM / shot.distance.max(HAZE_FROM)).sqrt()), 2)
     numbers("uTime", [shot.seconds.to_f32()], 1)
     numbers("uRain", [sky.rain.to_f32()], 1)
+    let lights: Vec<f32> = []
+    if sky.night > 0.0 && shot.lens.eye.y < 55.0 && scene.street.city is .Some(city) {
+        let close = [p for p in city.docks.lamps if p.minus(shot.lens.eye).size() < 105.0 && shot.lens.catches(p, 8.0)]
+        close.sort_by { (a: Point, b: Point) -> std.Ordering => nearer(a.minus(shot.lens.eye).size(), b.minus(shot.lens.eye).size()) }
+        for i in 0..std.num.min(close.len(), QUAY_LIGHTS) {
+            lights.append_copy(close[i].floats())
+            lights.push((sky.night * (1.0 - std.f64.smoothstep(78.0, 105.0, close[i].minus(shot.lens.eye).size()))).to_f32())
+        }
+    }
+    stage.Stage.whole("uQuays", (lights.len() / 4).to_u32())
+    if !lights.is_empty() { numbers("uQuay", lights, 4) }
 }
 
 fn water_glsl() -> str {
     "uniform highp sampler3D uSwell;
-uniform sampler2D uCloudsFrom, uCloudsTo;
-uniform vec3 uSun, uSunTone, uSkyTone, uHaze, uZenith, uHorizon;
-uniform float uCloudBlend, uTime, uRain;
+uniform vec3 uSun, uSunTone, uSkyTone, uHaze;
+uniform float uTime, uRain;
 uniform vec2 uHazy;
+uniform int uQuays;
+uniform vec4 uQuay[$QUAY_LIGHTS];
 ${nature.noise_glsl()}
-vec3 riverSky(vec3 ray) {
-  float up = abs(ray.y);
-  vec2 uv = vec2(atan(ray.z, ray.x) / 6.2831853 + 0.5, pow(up, 0.75));
-  vec4 cloud = mix(textureLod(uCloudsFrom, uv, 0.0), textureLod(uCloudsTo, uv, 0.0), uCloudBlend);
-  vec3 air = mix(uHorizon, uZenith, 1.0 - pow(max(1.0 - up, 0.0), 2.6));
-  vec3 lit = uSkyTone * cloud.g + uSunTone * cloud.r * cloud.r * 0.47;
-  return mix(air, lit, cloud.a * smoothstep(0.0, 0.08, up));
-}
+${nature.air_glsl()}
 vec3 mirrored(vec2 at, float depth, vec3 ray, vec3 sky) {
   float forward = dot(ray, uAhead);
   vec2 side = vec2(dot(ray, uRight), dot(ray, uUp)) / (uLensShape.xy * uLensShape.xy);
@@ -75,6 +83,25 @@ vec2 rings(vec2 p) {
   float front = r - age * 0.31;
   return d / max(r, 0.001) * sin(front * 124.0) * exp(-front * front * 680.0) * (1.0 - age);
 }
+vec3 gravel(vec2 bed, float pixel) {
+  vec2 p = mat2(3.2, -1.7, 1.2, 4.3) * bed;
+  p += waves(bed * 0.84, 0.42) * 0.37;
+  vec2 base = floor(p);
+  float first = 4.0, next = 4.0, tone = 0.0;
+  for (int k = 0; k < 9; k++) {
+    vec2 cell = base + vec2(k % 3, k / 3) - 1.0;
+    vec2 d = p - cell - 0.08 - 0.84 * vec2(hash21(cell), hash21(cell + 17.0));
+    float r = dot(d, d);
+    if (r < first) {
+      next = first;
+      first = r;
+      tone = 0.54 + 0.84 * hash21(cell - 3.72) - 0.5 * d.y;
+    } else next = min(next, r);
+  }
+  float shape = smoothstep(0.02, 0.27, next - first) * (1.0 - smoothstep(0.1, 0.63, first));
+  float stone = mix(0.43, tone, shape) * (0.78 + 0.4 * softNoise(bed * 17.0));
+  return mix(vec3(0.36, 0.31, 0.21) * stone, vec3(0.24, 0.25, 0.16), smoothstep(0.026, 0.13, pixel));
+}
 vec3 river(vec4 surface, vec2 at, float depth) {
   vec3 way = (uAhead + uRight * (at.x * 2.0 - 1.0) + uUp * (at.y * 2.0 - 1.0)) * depth;
   float away = length(way);
@@ -85,42 +112,64 @@ vec3 river(vec4 surface, vec2 at, float depth) {
   float pier = surface.g;
   vec2 current = p - vec2(0.64, 0.16) * uTime;
   vec2 wind = p + vec2(0.39, 0.15) * uTime;
-  vec2 swell = waves(current * vec2(0.014, 0.024), 0.21);
-  vec2 chop = waves(wind * vec2(0.067, 0.19) + swell * 0.07, 0.54);
-  vec2 ripple = waves(current.yx * vec2(0.64, 0.24) + chop * 0.12, 0.87);
-  vec2 fine = waves(wind * vec2(0.74, 1.96) + ripple * 0.12, 0.32);
-  vec2 slope = 0.1 * swell + 0.17 * chop * (1.0 - smoothstep(0.4, 1.5, pixel));
-  slope += 0.14 * ripple * (1.0 - smoothstep(0.08, 0.45, pixel)) + 0.105 * fine * (1.0 - smoothstep(0.025, 0.13, pixel));
+  vec2 bars = waves(mat2(0.0016, -0.0012, 0.0009, 0.0045) * p, dot(p, vec2(0.0021, 0.0013)));
+  vec2 swell = waves(mat2(0.011, -0.006, 0.004, 0.021) * current + bars * 0.19, 0.21 + current.y * 0.004);
+  vec3 resolved = 1.0 - smoothstep(vec3(0.14, 0.04, 0.012), vec3(0.66, 0.2, 0.065), vec3(pixel));
+  vec2 chop = waves(mat2(0.067, -0.024, 0.013, 0.19) * wind + swell * 0.14, 0.54 + wind.x * 0.031) * resolved.x;
+  vec2 ripple = waves(current.yx * vec2(0.64, 0.24) + chop * 0.12, 0.87 + current.y * 0.078) * resolved.y;
+  vec2 fine = waves(wind * vec2(0.74, 1.96) + ripple * 0.12, 0.32 - wind.x * 0.37) * resolved.z;
+  vec2 slope = 0.1 * swell * (1.0 - smoothstep(0.65, 3.2, pixel)) + 0.17 * chop + 0.14 * ripple + 0.105 * fine;
   slope *= vec2(0.68, 1.0) * (0.87 + swell.y + 0.4 * uRain);
-  slope += vec2(0.01, 0.03) * sin(29.0 * shoal - uTime * 3.2 + 5.0 * chop.x) * (shoal + pier);
+  float eddy = sin(38.0 * shoal + uTime * 3.2 + 7.0 * chop.x + 2.0 * swell.y);
+  slope += vec2(0.012, 0.03) * eddy * (shoal + 1.8 * pier);
   if (uRain > 0.0 && pixel < 0.045) slope += rings(p * 1.8) * uRain * 0.14 * (1.0 - smoothstep(0.01, 0.045, pixel));
   vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
   vec3 ray = reflect(-eye, n);
   ray.y = abs(ray.y);
-  vec3 sky = riverSky(ray);
+  vec3 sky = clouded(airTowards(ray, uSun), ray, uSun, 0.5);
   vec3 mirror = eye.y < 0.8 ? mirrored(at, depth, ray, sky) : sky;
   float facing = clamp(dot(eye, n), 0.0, 1.0);
   float silver = 0.065 + 0.85 * pow(1.0 - facing, 3.8);
   vec3 light = uSkyTone * 0.7 + uSunTone * max(uSun.y, 0.0) * surface.b * 0.18;
-  vec3 deep = vec3(0.026, 0.134, 0.123) * light * (0.98 + swell.x + 0.42 * chop.y);
+  float silt = smoothstep(-0.3, 0.32, bars.x + bars.y * 0.42 + shoal * 0.38 + swell.y * 0.22);
+  vec3 deep = mix(vec3(0.032, 0.13, 0.16), vec3(0.084, 0.254, 0.19), silt) * light;
+  deep *= 1.0 + 0.88 * swell.x + 0.42 * chop.y;
   float foam = 0.0;
   if (shoal > 0.0) {
     float shore = shoal + 0.075 * chop.x + 0.053 * ripple.y;
-    float run = max(0.08, 3.9 - 3.65 * shore + pier) / (0.74 + 0.26 * eye.y);
-    vec2 bed = (p + slope * min(run, 0.65)) * 4.1;
-    vec2 stone = fract(bed) - 0.5;
-    float size = hash21(floor(bed));
-    float rim = length(stone + (size - 0.5) * 0.2) - 0.23 - size * 0.21;
-    float rock = (1.0 - smoothstep(-0.02, 0.02 + pixel * 2.0, rim)) * (0.57 + size * 0.8 - stone.y);
-    vec3 bottom = light * vec3(0.31, 0.27, 0.16) * mix(0.94, 0.55 + rock, 1.0 - smoothstep(0.06, 0.2, pixel));
-    deep = mix(deep, bottom, exp(-run * vec3(1.7, 0.73, 1.15)) * smoothstep(0.0, 0.5, shoal));
-    foam = smoothstep(0.86, 1.1, shore + pier * 0.38 + ripple.x * 0.27 + fine.y * 0.33) * smoothstep(-0.14, 0.2, fine.x + chop.y);
-    deep *= 1.0 - 0.56 * smoothstep(0.84, 1.0, shoal);
+    float run = max(0.12, 4.1 - 3.68 * shore + pier + 0.34 * swell.x) / (0.69 + 0.31 * eye.y);
+    vec2 bed = p + (slope * 0.64 - eye.xz * 0.48) * min(run, 1.8);
+    vec3 bottom = pixel < 0.13 ? gravel(bed, pixel) : vec3(0.24, 0.25, 0.16);
+    deep = mix(deep, light * bottom, exp(-run * vec3(1.18, 0.61, 0.87)) * smoothstep(0.12, 0.66, shoal));
+    vec2 bubbles = waves(current * vec2(0.62, 1.24) + 0.27 * chop, 0.69 + uTime * 0.09);
+    float froth = bubbles.y * 0.51 + eddy * (0.04 + 0.14 * pier);
+    foam = smoothstep(0.88, 1.06, shore + pier * 0.21 + froth) * smoothstep(-0.18, 0.24, bubbles.x + chop.y + pier * 0.12);
+    foam *= 1.0 - smoothstep(0.15, 0.78, pixel);
+    deep *= 1.0 - 0.65 * smoothstep(0.73, 1.0, shoal);
   }
   vec3 water = mix(deep, mirror * vec3(0.79, 0.89, 0.95), silver);
-  float gleam = max(dot(n, normalize(eye + uSun)), 0.0);
-  water += uSunTone * surface.b * (pow(gleam, 850.0) * 2.6 + pow(gleam, 72.0) * 0.052);
-  water = mix(water, light * vec3(0.67, 0.8, 0.77), foam * 0.83);
+  float gleam = clamp(dot(n, normalize(eye + uSun)), 0.0, 1.0);
+  float variance = 0.00019 + dot(1.0 - resolved * resolved, vec3(0.00078, 0.00056, 0.00032));
+  float glitter = 0.00023 / variance * exp((gleam - 1.0) / variance);
+  water += uSunTone * surface.b * (glitter + pow(gleam, 90.0) * 0.012);
+  for (int i = 0; i < uQuays; i++) {
+    vec3 toLamp = uQuay[i].xyz - (uEye + way);
+    vec3 halfWay = normalize(eye + normalize(toLamp));
+    float flash = pow(clamp(dot(n, halfWay), 0.0, 1.0), 720.0);
+    water += vec3(1.0, 0.55, 0.18) * (flash * 2.3 + 0.024 * shoal) * uQuay[i].w / (1.0 + dot(toLamp, toLamp) * 0.025);
+  }
+  water = mix(water, (light + 0.12 * uSunTone) * vec3(0.67, 0.8, 0.77), foam * 0.83);
+  if (shoal > 0.0 && pixel < 0.065) {
+    vec2 drift = current + vec2(0.22, 0.13) * uTime + 0.08 * swell;
+    vec2 cell = floor(drift);
+    float seed = hash21(cell);
+    vec2 d = fract(drift) - 0.21 - vec2(hash21(cell + 0.71), hash21(cell - 0.34)) * 0.58;
+    float angle = seed * 31.0 + 0.32 * sin(uTime * 1.4 + seed * 73.0);
+    d = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * d;
+    float edge = abs(d.y) + 0.51 * abs(d.x) - 0.033 + 0.004 * sin(d.x * 184.0);
+    float leaf = (1.0 - smoothstep(-0.003, 0.003 + pixel, edge)) * smoothstep(0.18, 0.48, shoal) * step(0.78, seed);
+    water = mix(water, light * vec3(0.75, 0.29 + 0.21 * sin(seed * 90.0), 0.031), leaf * (1.0 - smoothstep(0.02, 0.065, pixel)));
+  }
   return mix(water, uHaze, 1.0 - exp(-max(away - uHazy.x, 0.0) * uHazy.y));
 }
 "
