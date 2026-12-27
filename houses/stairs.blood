@@ -10,7 +10,8 @@ fn Mason.steps(mut m: Mason, s: floors.Storey, top: u64) {
     let half = to_metres(s.w) / 2.0
     let (x0, x1, core, end) = (half - to_metres(room.x1), half - to_metres(room.x0), -to_metres(room.z0), -to_metres(room.z1))
     let (middle, y) = ((x0 + x1) / 2.0, base_at(s.level))
-    let floor = Coat { color: 0xcabfa9, code: CHECKER }
+    let style = LOOKS[m.mesh.house.to_u64() - 1].style
+    let floor = shared_taste(style, .Stairs).floor
     let (has_more, ways) = (s.level < top, s.flights())
     let below: Option<[floors.Turn; 4]> = if s.level > 0 { .Some(floors.Storey { level: s.level - 1, ..s.clone() }.flights()) } else { .None }
     if below is .Some(steps) {
@@ -30,7 +31,11 @@ fn Mason.steps(mut m: Mason, s: floors.Storey, top: u64) {
     for (from, to) in [(ways[0], ways[1]), (ways[3], ways[2])] {
         let x = half - to_metres(from.x)
         let (left, right) = if x < middle { (x0, middle - RAIL_GAP) } else { (middle + RAIL_GAP, x1) }
-        m.flight(left, right, point(0.0, to_metres(from.y), -to_metres(from.z)), point(0.0, to_metres(to.y), -to_metres(to.z)), if x < middle { middle - RAIL_GAP } else { middle + RAIL_GAP })
+        let tread = match style {
+            .Terrace | .Boulevard | .Painted => Coat { color: CLOTHS[m.mesh.house.to_u64() % 3], code: RUNNER },
+            _ => Coat { color: STAIR_STONE, code: NOSING_STONE },
+        }
+        m.flight(left, right, point(0.0, to_metres(from.y), -to_metres(from.z)), point(0.0, to_metres(to.y), -to_metres(to.z)), if x < middle { middle - RAIL_GAP } else { middle + RAIL_GAP }, tread)
     }
     m.level(x0, x1, landing + FLOOR_Y, end, turn, floor)
     m.level(x0, x1, landing - SLAB, end, turn, Coat { color: 0xe9e2d4 })
@@ -38,31 +43,44 @@ fn Mason.steps(mut m: Mason, s: floors.Storey, top: u64) {
 }
 
 /// Steps between two heights from `x0` to `x1`, with a railing over the edge at `open`. The last step up is the floor there.
-fn Mason.flight(mut m: Mason, x0: f64, x1: f64, from: Point, to: Point, open: f64) {
+fn Mason.flight(mut m: Mason, x0: f64, x1: f64, from: Point, to: Point, open: f64, finish: Coat) {
     let (low, high) = if from.y < to.y { (from, to) } else { (to, from) }
     let count = ((high.z - low.z).abs() / to_metres(floors.TREAD)).round() + 1.0
     let (rise, tread) = ((high.y - low.y) / count, (high.z - low.z) / (count - 1.0).max(1.0))
-    let stone = Coat { color: STAIR_STONE, code: STONE }
+    let stone = Coat { color: STAIR_STONE }
     for i in 0..count.to_u64() {
         let (y, z) = (low.y + i.to_f64() * rise, low.z + i.to_f64() * tread)
-        m.quad(point(x0, y, z), point(x1, y, z), point(x1, y + rise, z), point(x0, y + rise, z), stone)
+        m.quad(point(x0, y, z), point(x1, y, z), point(x1, y + rise, z), point(x0, y + rise, z), finish)
+        if finish.code == RUNNER {
+            let rod = z - tread * 0.046
+            m.quad(point(x0 + 0.14, y, rod), point(x1 - 0.14, y, rod), point(x1 - 0.14, y + 0.018, z), point(x0 + 0.14, y + 0.018, z), Coat { color: BRASS })
+        }
         if i + 1 == count.to_u64() { continue }
-        m.level(x0, x1, y + rise, z.min(z + tread), z.max(z + tread), Coat { color: 0xc9bfae, code: STONE })
-        for x in [x0, x1] { m.quad(point(x, y - 0.12, z), point(x, y + rise - 0.12, z + tread), point(x, y + rise, z + tread), point(x, y + rise, z), stone) }
+        m.level(x0, x1, y + rise, z.min(z + tread), z.max(z + tread), finish)
+        m.quad(point(open, y - 0.12, z), point(open, y + rise - 0.12, z + tread), point(open, y + rise, z + tread), point(open, y + rise, z), stone)
     }
     m.quad(point(x0, low.y - 0.12, low.z), point(x1, low.y - 0.12, low.z), point(x1, high.y - rise - 0.12, high.z), point(x0, high.y - rise - 0.12, high.z), Coat { color: 0xe9e2d4 })
-    m.rails(point(open, low.y + rise, low.z), point(open, high.y, high.z))
+    m.rails(point(open, low.y + rise, low.z), point(open, high.y, high.z), rise)
 }
 
 /// A railing of thin iron with a rail of wood on it.
-fn Mason.rails(mut m: Mason, from: Point, to: Point) {
+fn Mason.rails(mut m: Mason, from: Point, to: Point, rise: f64 = 0.0) {
     let way = to.minus(from)
-    let count = (way.size() / 0.14).round().max(1.0)
+    let count = (way.x.hypot(way.z) / 0.14).round().max(1.0)
     for i in 0..=count.to_u64() {
         let share = i.to_f64() / count
         let is_post = i == 0 || i == count.to_u64()
-        let thick = if is_post { 0.05f64 } else { 0.016 }
-        m.box(from.x + way.x * share, from.y + way.y * share, from.z + way.z * share, thick, HANDRAIL, thick, IRON)
+        let at = from.plus(way.times(share))
+        let foot = rise * (i % 2).to_f64() * 0.5
+        let thick = if is_post { 0.068f64 } else { 0.018 }
+        m.box(at.x, at.y - foot, at.z, thick, HANDRAIL + foot, thick, if is_post { TIMBER } else { IRON })
+        if is_post {
+            m.tube(at.x, at.y + HANDRAIL, at.z, 0.063, 0.056, 0.038, 6, BRASS)
+        } else if i % 2 == 1 {
+            for (low, bottom, top) in [(0.36f64,0.011f64,0.034f64),(0.48,0.034,0.011)] {
+                m.tube(at.x, at.y + low, at.z, 0.12, bottom, top, 4, IRON, false)
+            }
+        }
     }
     let aside = if way.x.abs() > way.z.abs() { point(0.0, 0.0, 0.03) } else { point(0.03, 0.0, 0.0) }
     let (a, b) = (point(from.x, from.y + HANDRAIL, from.z), point(to.x, to.y + HANDRAIL, to.z))
