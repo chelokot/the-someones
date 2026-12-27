@@ -1,0 +1,200 @@
+namespace client
+
+@derive(Copy) struct Fitting { at: Point, reach: f64, span: Span, room: Spot }
+
+@derive(Copy) struct Mount { at: Point, turn: i64, room: Spot }
+
+fn Mount.offset(m: Mount, x: f64, y: f64, z: f64) -> Mount {
+    Mount { at: m.at.plus(turned(point(x, y, z), m.turn.to_f64() * PI / 2.0)), ..m }
+}
+
+fn Mount.faces(m: Mount, quarters: i64) -> Mount { Mount { turn: (m.turn + quarters) % 4, ..m } }
+
+/// A copy of each fitting per orientation, shared by every landing.
+struct Fittings { saved: Map<(str, i64), (Span, f64)>, all: Vec<Fitting> }
+
+fn Fittings.sets(mut f: Fittings, mut heap: Heap, m: Mount, name: str, make: () -> Option<carving.Model>) {
+    let key = (name.clone(), m.turn)
+    let (span, reach) = if f.saved.get_view(key) is .Some(found) { found.to_owned() } else {
+        let model = make() ?? return
+        let first = heap.corners.len().to_u32()
+        heap.stands(model, point(0.0, 0.0, 0.0), m.turn.to_f64() * PI / 2.0, 1.0)
+        let span = Span { from: first, count: heap.corners.len().to_u32() - first }
+        let (a, b) = (model.low, model.high)
+        let reach = point(a.0.abs().max(b.0.abs()), a.1.abs().max(b.1.abs()), a.2.abs().max(b.2.abs())).size()
+        f.saved.insert(key, (span, reach))
+        (span, reach)
+    }
+    let room = m.room
+    if m.at.y > floors.base_of(room.floor).to_f64() * 0.001 + 0.4 { room.side |= 1 << ((m.turn + 2) % 4).to_i16() }
+    f.all.push(Fitting { at: m.at, room, span, reach })
+}
+
+fn Fittings.puts(mut f: Fittings, mut heap: Heap, m: Mount, name: str) {
+    f.sets(mut heap, m, name) { => furniture.model(name) }
+}
+
+fn household(w: town.World, house: u64, level: u64, flat: u64) -> str {
+    let place = town.Place { house, level, flat: .Some(flat) }
+    for i in 0..w.sites.len() {
+        if w.sites[i].place != .Some(place) { continue }
+        let names = [std.text.upper(w.souls[p.n].name) for p in w.residents(town.Spot { n: i })]
+        if !names.is_empty() { return std.text.join(names, "  ") }
+    }
+    "${level * 10 + flat + 1}"
+}
+
+const ENAMEL: [u32; 5] = [0x38545c, 0x7d4037, 0x41665b, 0x36557b, 0x806344]
+const GILT: u32 = 0xd7ae68
+const IVORY: u32 = 0xf6eacf
+
+fn label(mut a: carving.Carver, words: str, at: (f64, f64, f64), width: f64, high: f64, dye: u32) {
+    let size = high.min(width / (0.84 * words.len().to_f64()))
+    a.print(words, size, at, dye, (0.0, 0.0, 0.0), size * 0.069)
+}
+
+fn postbox(name: str, n: u64) -> carving.Model {
+    let a = carving.Carver.new(n + 11, 0.0)
+    let color = ENAMEL[n % ENAMEL.len()]
+    a.box((0.425, 0.135, 0.213), (0.0, -0.067, 0.0), 0x263336)
+    a.box((0.412, 0.019, 0.2), (0.0, -0.139, 0.0), color, look: .Gloss)
+    a.quad(0.29, 0.025, (0.0, -0.15, 0.053), 0x171719)
+    a.box((0.306, 0.024, 0.011), (0.0, -0.153, 0.073), GILT)
+    a.quad(0.245, 0.058, (-0.018, -0.151, -0.033), GILT)
+    a.quad(0.232, 0.045, (-0.018, -0.154, -0.033), IVORY)
+    label(mut a, name, (-0.018, -0.157, -0.033), 0.215, 0.028, 0x29251f)
+    a.cylinder(0.014, 0.013, (0.158, -0.15, -0.031), GILT, 10, turn: (carving.UP, 0.0, 0.0))
+    a.quad(0.004, 0.015, (0.158, -0.159, -0.031), 0x261b12)
+    if n % 3 == 1 { a.box((0.176, 0.088, 0.004), (-0.026, -0.172, 0.047), IVORY, turn: (0.32, 0.0, 0.13)) }
+    a.build()
+}
+
+fn radiator() -> carving.Model {
+    let a = carving.Carver.new(1, 0.0)
+    for i in 0..12u64 {
+        let x = i.to_f64() * 0.06 - 0.33
+        a.box((0.047, 0.105, 0.52), (x, -0.088, 0.41), 0xe7dcca, bevel: 0.021)
+    }
+    for z in [0.19f64, 0.63] { a.tube([(-0.385, -0.08, z), (0.385, -0.08, z)], 0.022, 0xb8a991, 8) }
+    for x in [-0.39f64, 0.39] { a.tube([(x, -0.08, 0.19), (x, -0.08, 0.0)], 0.012, 0x96673f, 8) }
+    a.build()
+}
+
+fn hours(w: town.World) -> carving.Model {
+    let a = carving.Carver.new(2, 0.0)
+    let row = 0u64
+    for site in w.sites {
+        if !site.sells { continue }
+        let y = 0.12 - row.to_f64() * 0.25
+        a.quad(0.31, 0.216, (0.0, 0.0, y), IVORY)
+        label(mut a, std.text.upper(site.name), (0.0, -0.003, y + 0.043), 0.29, 0.035, 0x8c3628)
+        label(mut a, "${site.opens}:00  ${site.closes}:00", (0.0, -0.003, y - 0.036), 0.28, 0.024, 0x233541)
+        a.ball(0.009, (0.0, -0.006, y + 0.094), 0x982a1a, 1)
+        row += 1
+    }
+    a.build()
+}
+
+fn Fittings.lobby(mut f: Fittings, mut heap: Heap, w: town.World, entrance: Mount, office: Mount) {
+    let h = entrance.room.house - 1
+    let n = 0u64
+    for s in w.houses[h].storeys {
+        for flat in s.flats() {
+            let name = household(w, h, s.level, flat)
+            let k = h + n
+            let box = entrance.offset((n % 2).to_f64() * 0.433 - 0.2165, 1.64 - (n / 2).to_f64() * 0.222, 0.0)
+            f.sets(mut heap, box, "box $name ${k%15}") { => .Some(postbox(name, k)) }
+            n += 1
+        }
+    }
+    f.puts(mut heap, entrance.offset(0.0, 2.13, 0.0), "wall_lamp")
+    f.puts(mut heap, office.offset(0.0, 1.67, 0.0), "stair_notices")
+    f.sets(mut heap, office.offset(0.01, 1.67, 0.055), "hours") { => .Some(hours(w)) }
+    f.sets(mut heap, office, "radiator") { => .Some(radiator()) }
+    f.puts(mut heap, office.offset(0.55, 1.22, 0.0), "light_timer")
+}
+
+fn Fittings.front_door(mut f: Fittings, mut heap: Heap, w: town.World, s: floors.Storey, door: floors.Door, room: Spot) {
+    let sides = s.sides(door)
+    for i in 0..2u64 {
+        let .Some(home) = sides[i] else { continue }
+        let .Some(flat) = home.flat else { continue }
+        let turn = (if door.is_across { 0i64 } else { 1 }) + i.to_i64() * 2
+        let jamb = Mount { at: metres(town.Pos { x: door.x, z: door.z, y: floors.base_of(s.level) }), turn, room }.offset(0.0, 0.0, 0.075)
+        let name = household(w, room.house - 1, s.level, flat)
+        let hue = ENAMEL[(room.house + s.level * 2 + flat) % ENAMEL.len()]
+        f.sets(mut heap, jamb.offset(0.0, 0.008, 0.25), "mat $hue") { =>
+            let a = carving.Carver.new(1, 0.0)
+            a.box((0.72, 0.44, 0.021), (0.0, 0.0, 0.012), hue, bevel: 0.009, look: .Of(.Wool))
+            for side in [-1.0f64, 1.0] {
+                for d in [0.147f64, 0.173] {
+                    a.quad(0.65, 0.012, (0.0, side * d, 0.025), GILT, turn: (-carving.UP, 0.0, 0.0))
+                }
+            }
+            a.print("HOME", 0.118, (0.0, 0.0, 0.026), IVORY, (-carving.UP, 0.0, 0.0), 0.009)
+            .Some(a.build())
+        }
+        f.sets(mut heap, jamb.offset(0.0, 2.29, 0.0), "plaque $name") { =>
+            let a = carving.Carver.new(1, 0.0)
+            a.box((0.47, 0.021, 0.115), (0.0, -0.01, 0.0), GILT)
+            a.quad(0.45, 0.095, (0.0, -0.023, 0.0), 0x1d3436)
+            label(mut a, name, (0.0, -0.027, 0.0), 0.42, 0.061, IVORY)
+            .Some(a.build())
+        }
+        let .Some(hall) = sides[1 - i] else { continue }
+        for sign in [1.0f64, -1.0] {
+            let beside = jamb.offset(sign * 0.68, 0.0, 0.0)
+            let corner = millimetres(beside.offset(sign * 0.16, 0.0, 0.34).at)
+            if !hall.holds(corner.x, corner.z) || s.doors.any({ d => d.spans(corner.x, corner.z, 480, 0) }) { continue }
+            f.puts(mut heap, beside.offset(0.0, 1.3, 0.0), "light_timer")
+            if (room.house + s.level + flat) % 3 == 0 { f.puts(mut heap, beside.offset(0.0, 0.016, 0.025), "umbrella_stand") }
+            else { f.puts(mut heap, beside.offset(0.0, 0.016, 0.179), "shoes") }
+            break
+        }
+    }
+}
+
+fn Heap.equips(mut heap: Heap, w: town.World) -> Vec<Fitting> {
+    heap.unit = UNIT
+    let f = Fittings { saved: Map.new<(str, i64), (Span, f64)>(), all: [] }
+    for h in 0..w.houses.len() {
+        let site = floors.BLOCK[h]
+        for s in w.houses[h].storeys {
+            let room = Spot { house: h + 1, floor: s.level, side: 1 << houses.GROUP_SHIFT }
+            let front = Mount { at: metres(town.Pos { x: site.x, y: floors.base_of(s.level), z: site.z }), turn: (site.turn + 2) % 4, room }.offset(-site.house.w.to_f64() * 0.0005, 0.0, 0.0)
+            let local = site.house.storey(s.level)
+            let stairs = local.stairs()
+            let (left, right, near, far) = (stairs.x0.to_f64() * 0.001, stairs.x1.to_f64() * 0.001, stairs.z0.to_f64() * 0.001, stairs.z1.to_f64() * 0.001)
+            if s.level == 0 {
+                let close = [r for r in local.rooms if r.use_ == .Close && r.z1 - r.z0 > 3500]
+                if close.len() > 0 {
+                    let passage = close[0]
+                    let wall = front.offset(passage.x0.to_f64() * 0.001, 0.0, passage.z0.to_f64() * 0.001).faces(1)
+                    f.lobby(mut heap, w, wall.offset(-1.85, 0.0, 0.0), wall.offset(-3.04, 0.0, 0.0))
+                    f.puts(mut heap, wall.offset(-2.39, 1.57, (passage.x1 - passage.x0).to_f64() * 0.001).faces(2), "fuse_box")
+                } else if site.house.kind == .Back {
+                    f.lobby(mut heap, w, front.offset(right - 0.49, 0.0, near), front.offset(left + 0.5, 0.0, near))
+                } else {
+                    f.lobby(mut heap, w, front.offset(right - 0.62, 0.0, near), front.offset(right, 0.0, near + 0.85).faces(3))
+                }
+            }
+            for door in s.doors { if door.role == .Front { f.front_door(mut heap, w, s, door, room) } }
+            for r in local.rooms {
+                if r.use_ != .Prams { continue }
+                let back = front.offset((r.x0 + r.x1).to_f64() * 0.0005, 0.016, (r.z1 - 1100).to_f64() * 0.001)
+                f.puts(mut heap, back.offset(-0.54, 0.0, 0.0), "bicycle")
+                f.puts(mut heap, back.offset(0.44, 0.0, 0.0), "pram")
+            }
+            if s.steps.is_none() { continue }
+            let landing = (local.flights()[1].y - floors.base_of(s.level)).to_f64() * 0.001
+            let light = front.offset(if local.is_mirrored { right } else { left }, landing + 1.52, far - 0.63).faces(if local.is_mirrored { 3 } else { 1 })
+            f.puts(mut heap, light, "wall_lamp")
+            for window in local.windows {
+                if window.face != .Yard || local.rooms[window.room].use_ != .Stairs { continue }
+                let sill = front.offset(window.x.to_f64() * 0.001, 1.984, far + 0.055).faces(2)
+                f.puts(mut heap, sill.offset(0.19, 0.0, 0.0), ["cactus", "succulent", "orchid", "trailing_plant"][(h + s.level) % 4])
+            }
+        }
+    }
+    f.all
+}
