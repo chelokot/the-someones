@@ -72,3 +72,38 @@ fn Skeleton.relax_fingers(mut skeleton: Skeleton, fold: f64) {
         skeleton.joints[thumb_of(side).slot()].scale = ONE
     }
 }
+
+pub fn Person.grip(person: Person, side: f64) -> V3 {
+    let s = person.skeleton
+    let spine = s.body_frame(person.at).times(s.joints[Bone.Spine.slot()].frame())
+    let arm = spine.times(s.joints[arm_of(side).slot()].frame()).times(s.joints[elbow_of(side).slot()].frame())
+    arm.point(s.joints[wrist_of(side).slot()].at.plus(s.grips[if side < 0.0 { 0u64 } else { 1 }]))
+}
+
+/// Solve after breathing and arm drag, lifting the elbow over broad objects.
+pub fn Person.touch(mut person: Person, side: f64, target: V3, share: f64, fold: f64, over: bool = false) {
+    person.contact[if side < 0.0 { 0u64 } else { 1 }] = share
+    let s = person.skeleton
+    let spine = s.body_frame(person.at).times(s.joints[Bone.Spine.slot()].frame())
+    let (arm, elbow) = (arm_of(side).slot(), elbow_of(side).slot())
+    let upper = s.joints[elbow].at
+    let fore = s.joints[wrist_of(side).slot()].at.plus(s.grips[if side < 0.0 { 0u64 } else { 1 }])
+    let spot = spine.inside(target).minus(s.joints[arm].at)
+    let (a, b) = (upper.size(), fore.size())
+    let d = held(spot.size(), (a - b).abs() + 0.001, (a + b) * LONGEST_REACH)
+    let along = (a * a + d * d - b * b) / (2.0 * d)
+    let way = spot.unit()
+    let out = if over { v3(side, 0.41, 0.92) } else { v3(side * 0.52, -1.0, -0.75) }
+    let pole = out.flattened(way).unit()
+    let bent = way.times(along).along(pole, most(0.0, a * a - along * along).sqrt())
+    let top = Turn.between(upper.unit(), bent.unit())
+    let lower = way.times(d).minus(bent).unit()
+    let end = Turn.between(fore.unit(), lower)
+    let twist = turn_along(end.apply(v3(-side, 0.0, 0.0)), v3(-side, -0.35, -0.25), lower)
+    let bottom = top.back().times(Turn.about(lower, twist)).times(end)
+    person.skeleton.joints[arm].turn = person.skeleton.joints[arm].turn.toward(top, share)
+    person.skeleton.joints[elbow].turn = person.skeleton.joints[elbow].turn.toward(bottom, share)
+    let fingers = fingers_of(side).slot()
+    person.skeleton.joints[fingers].turn = person.skeleton.joints[fingers].turn.toward(Turn.about(AHEAD, -side * fold * FULL_FOLD), share)
+    person.skeleton.joints[thumb_of(side).slot()].turn = Turn.about(RIGHT, -fold * THUMB_OUT * share)
+}

@@ -1,0 +1,88 @@
+namespace client
+
+const WATCHED: [people.Bone; 7] = [.Head, .LeftElbow, .RightElbow, .LeftWrist, .RightWrist, .LeftAnkle, .RightAnkle]
+const ZERO_POINT: Point = Point { x: 0.0, y: 0.0, z: 0.0 }
+
+struct MotionSample {
+    at: [Point; 7] = [ZERO_POINT; 7], speed: [Point; 7] = [ZERO_POINT; 7],
+    planted: [bool; 2] = [false; 2]
+}
+
+@derive(Show)
+struct Extremes {
+    slip: f64 = 0.0, speed: f64 = 0.0, acceleration: f64 = 0.0,
+    furniture: f64 = 0.0, wall: f64 = 0.0, overlap: f64 = 0.0, grip: f64 = 0.0
+}
+
+fn Extremes.sample(mut peak: Extremes, w: town.World, folk: Folk, i: u64, mut last: MotionSample, tick: u64) {
+    let body = folk.bodies[i]
+    let frames = body.person.frames()
+    for k in 0..WATCHED.len() {
+        let frame = frames[WATCHED[k].slot()]
+        let at = point(frame.at.x, frame.at.y, frame.at.z)
+        let step = at.minus(last.at[k])
+        let speed = step.times(20.0)
+        if tick > 0 { peak.speed = peak.speed.max(speed.size()) }
+        if tick > 1 { peak.acceleration = peak.acceleration.max(speed.minus(last.speed[k]).size() * 20.0) }
+        if k >= 5 {
+            let flat = body.person.gait.is_active && body.person.gait.feet[k - 5].footing == .Planted && frame.up.y > 0.9999 && w.souls[body.who.n].doing.stage == .Walking
+            if flat && last.planted[k - 5] { peak.slip = peak.slip.max(step.size()) }
+            last.planted[k - 5] = flat
+        }
+        last.at[k] = at
+        last.speed[k] = speed
+    }
+    for (side, target) in body.task.contacts {
+        peak.grip = peak.grip.max(here(body.person.grip(side)).minus(target).size())
+    }
+    if body.chair is .Some(chair) && chair.pull == 1.0 {
+        assert here(body.person.grip(chair.side)).minus(chair.hand).size() < 0.001
+    }
+    let hips = frames[people.Bone.LeftLeg.slot()].at.toward(frames[people.Bone.RightLeg.slot()].at, 0.5)
+    let center = point(hips.x, body.at.y, hips.z)
+    for j in 0..i {
+        let other = folk.bodies[j].person.frames()
+        let there = other[people.Bone.LeftLeg.slot()].at.toward(other[people.Bone.RightLeg.slot()].at, 0.5)
+        peak.overlap = peak.overlap.max(0.4 - hips.minus(there).size())
+    }
+    if w.souls[body.who.n].doing.stage != .Walking { return }
+    for prop in w.sites[w.site_at(millimetres(center)).n].props {
+        if prop.model == "rug" { continue }
+        let local = turned(center.minus(metres(prop.at)), -prop.turn.to_f64() * QUARTER)
+        let half = metres(prop.half)
+        if local.y.abs() < 0.1 { peak.furniture = peak.furniture.max((half.x - local.x.abs()).min(half.z - local.z.abs()) + 0.2) }
+    }
+    for k in 0..8 {
+        let way = heading(k.to_f64() * QUARTER / 2.0)
+        for r in [0.2f64, 0.15, 0.1, 0.05, 0.0] {
+            if 0.2 - r > peak.wall && w.is_in_a_wall(millimetres(center.plus(way.times(r)))) { peak.wall = 0.2 - r }
+        }
+    }
+}
+
+test "a day of movement in the yard" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let folk = guest.game.folk
+            let .Some(room) = guest.game.room else { assert false; return }
+            for _ in guest.game.table.lobby.town.people() { folk.gathers(guest.game.table, room) }
+            let w = guest.game.table.lobby.town
+            let last = [MotionSample {} for _ in folk.bodies]
+            let peak = Extremes {}
+            for tick in 0..town.DAY / 50 {
+                w.lives_until(w.now + 50)
+                folk.moves(w, 0.05)
+                for i in 0..folk.bodies.len() {
+                    peak.sample(w, folk, i, mut last[i], tick)
+                }
+            }
+            assert folk.bodies.len() == 5
+            assert peak.grip < 0.05 && peak.slip < 0.05
+            assert peak.speed < 13.0 && peak.acceleration < 250.0
+            assert peak.furniture < 0.71 && peak.wall <= 0.1 && peak.overlap < 0.37
+        }
+    }
+}
