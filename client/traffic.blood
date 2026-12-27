@@ -10,7 +10,7 @@ const DWELL: u64 = 8000 / DRIVE_MS
 
 struct Lane { path: Vec<Point>, limits: Vec<f64>, cars: Vec<Driver> = [], priority: bool, stop: f64 = 0.0 }
 
-struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tram: Option<Motor> = .None, tick: u64 = 0, seen: Vec<Parked> = [] }
+struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tram: Option<Motor> = .None, tick: u64 = 0, shown: u64 = 0, seen: Vec<Parked> = [] }
 
 fn Lane.at(lane: Lane, distance: f64) -> Point {
     let d = held(distance, 0.0, (lane.path.len() - 1).to_f64())
@@ -162,19 +162,22 @@ fn Traffic.runs(mut flow: Traffic, w: town.World) {
         flow.step(walkers)
     }
     flow.seen.clear()
+    let since = (w.now - std.num.min(flow.shown, w.now)).to_f64() / 1000.0
+    flow.shown = w.now
     for lane in flow.lanes {
         for car in lane.cars {
-            let d = car.distance + car.speed * (w.now % DRIVE_MS).to_f64() / 1000.0
+            let d = car.distance - car.speed * (DRIVE_MS - w.now % DRIVE_MS).to_f64() / 1000.0
+            let moved = car.speed * since
             if car.motor.tram {
                 for side in [1.0f64, -1.0] {
                     let centre = d + side * car.motor.half * 0.5
                     let dir = lane.ahead(centre).times(side)
                     let at = lane.at(centre).plus(point(0.0, 0.021, 0.0))
-                    flow.seen.push(Parked { casting: car.motor.casting, at, turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: side * d, signals: if side > 0.0 { 1.0 } else { 2.0 } })
+                    flow.seen.push(Parked { casting: car.motor.casting, at, turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: side * d, signals: if side > 0.0 { 1.0 } else { 2.0 }, half: car.motor.half * 0.5, moved: side * moved })
                 }
             } else {
                 let dir = lane.ahead(d)
-                flow.seen.push(Parked { casting: car.motor.casting, at: lane.at(d), turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: d, steer: (lane.bend(d) * car.motor.base).atan(), signals: if car.braking { 3.0 } else { 1.0 } })
+                flow.seen.push(Parked { casting: car.motor.casting, at: lane.at(d), turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: d, steer: (lane.bend(d) * car.motor.base).atan(), signals: if car.braking { 3.0 } else { 1.0 }, half: car.motor.half, moved })
             }
         }
     }
