@@ -1,0 +1,104 @@
+namespace client
+
+const WAY_REACH: f32 = 2.6
+const PULL_REACH: f32 = 4.0
+/// Groups are open at first until about this many sliders are shown.
+const SHOWN_AT_FIRST: u64 = 20
+/// The directions in which one spot of the head can be moved, or the hair there combed.
+const DIRECTIONS: [str; 9] = [" wide", " up", " out", ", sideways", ", forward", ", down", ", back", ", longer", ", lifted"]
+
+fn title_of(name: str) -> str {
+    let from = name.find(": ") catch { _ => return name.clone() }
+    name[from + 2..name.len()].clone()
+}
+
+/// All sliders of heads and bodies by their full names. The names of those that pull at a single spot start with a star.
+fn all_rows(easel: faces.Easel) -> Map<str, Row> {
+    let rows = Map.new<str, Row>()
+    let names = easel.mould.names
+    for i in 0..names.len() {
+        let is_pull = i >= faces.NAMED
+        let reach = if is_pull { PULL_REACH } else { WAY_REACH }
+        rows.insert(if is_pull { "*${names[i]}" } else { names[i].clone() }, Row { title: title_of(names[i]), slot: .Way(if is_pull { faces.WAYS - faces.PULLS + i - faces.NAMED } else { i }), low: -reach, high: reach, rest: 0.0 })
+    }
+    for i in 0..easel.style.knobs.len() {
+        let knob = easel.style.knobs[i]
+        rows.insert("${knob.part}: ${knob.title}", Row { title: knob.title.clone(), slot: .Knob(i), low: 0.0, high: 1.0, rest: knob.usual })
+    }
+    for i in 1..bodies.SLIDERS.len() {
+        let slider = bodies.SLIDERS[i]
+        rows.insert("${slider.group}: ${slider.label}", Row { title: slider.label.clone(), slot: .Frame(i), low: 0.0, high: 1.0, rest: slider.usual.to_f32() })
+    }
+    rows
+}
+
+/// The sliders of one tab in their groups, as `SHELVES` puts them.
+fn groups_of(rows: Map<str, Row>, tab: str) -> Vec<Group> {
+    let (groups, shown): (Vec<Group>, u64) = ([], 0)
+    for shelf in SHELVES.split("\n") {
+        let words = shelf.split("|")
+        if words[0] != tab { continue }
+        let group = Group { title: words[1].clone(), rows: [], is_open: shown < SHOWN_AT_FIRST && !words[1].contains("spot by spot") }
+        for word in words[2].split(";") {
+            let sides = word.split(">")
+            let names: Vec<str> = [sides[0].clone()]
+            for direction in DIRECTIONS { names.push("${sides[0]}$direction") }
+            for name in names {
+                if rows.lookup(name) is .Some(row) { group.rows.push(Row { title: if sides.len() > 1 { sides[1].clone() } else { row.title.clone() }, ..row }) }
+            }
+        }
+        shown += group.rows.len()
+        groups.push(move group)
+    }
+    groups
+}
+
+/// What lies where in the editor: a tab, a group, its sliders, the most telling ones first. Measured: how much of a likeness is lost without a slider and how much it brings alone.
+const SHELVES: str = "basics|Colours|Hair colour: Grey>Grey hair;Skin: Depth>Skin depth;Hair colour: Dark>Hair darkness;Hair colour: Red>Red hair
+basics|Hair|Tied hair: How much>Hair tied;Hair length: Sides>Length at the sides;Hair length: Fringe>Fringe;Hair volume: Front>Lift in front;Hairline: Height>Hairline height;Hair volume: Stiff>Stiffness;Hair direction: Combed back>Combed back;Hair length: Top>Length on top;Hair volume: Sides>Lift at the sides
+basics|Face|Head: Height>Head height;Eyebrows: Height>Eyebrow height;Nose: Length>Nose length;Jaw: Width>Jaw width;Forehead: Width>Forehead width;Cheeks: Full>Full cheeks
+basics|Beard|Beard: Jaw>Beard on the jaw
+hair|Hair colour|Hair colour: Grey;Hair colour: Dark;Hair colour: Red;Hair colour: Gloss;Hair colour: Depth;Hair colour: Dark roots;Hair colour: Streaks;Hair colour: Light ends
+hair|Hair length|Hair length: Sides;Hair length: Fringe;Hair length: Top;Hair length: Back;Hair length: Layers;Hair length: Nape;Hair length: Uneven ends
+hair|Tied hair|Tied hair: How much;Tied hair: Height;Tied hair: Bun;Tied hair: Face strands;Tied hair: Braid
+hair|Hair volume|Hair volume: Front;Hair volume: Stiff;Hair volume: Sides;Hair volume: Top;Hair volume: Dense in front;Hair volume: Thick;Hair volume: Dense at sides;Hair volume: Dense on top
+hair|Hairline|Hairline: Height;Hairline: Temples;Hairline: Temples forward;Hairline: Round;Hairline: Baby hairs;Hairline: Sideburns;Hairline: Peak
+hair|Hair direction|Hair direction: Combed back;Hair direction: Parted;Hair direction: Parting;Hair direction: Behind the ears;Hair direction: Swept aside;Hair direction: Sides back;Hair direction: Over the shoulders;Hair direction: Crown swirl
+hair|Waves|Waves: Strength;Waves: Size;Waves: Start;Waves: Spiral;Waves: Messy
+hair|Locks|Locks: Tight;Locks: Size;Locks: Loose hairs;Locks: Frizz;Locks: Ends turn
+hair|Hair, spot by spot|Hair here: Front middle;Hair here: Front left;Hair here: Top;Hair here: Above left ear;Hair here: Top left;Hair here: Temple left;Hair here: Behind left ear;Hair here: Beside left cheek;Hair here: Front right;Hair here: Temple right;Hair here: Top right;Hair here: Crown;Hair here: Above right ear;Hair here: Beside right cheek;Hair here: Nape;Hair here: Behind right ear;Hair here: Back
+skin|Skin colour|Skin: Depth;Skin: Redness;Skin: Warmth
+skin|Lines|Lines: Smile folds;Lines: Cheek hollows;Lines: Forehead;Lines: Eye bags;Lines: Beside eyes;Lines: Frown;Lines: Mouth corners;Lines: Eyelid crease;Lines: Chin crease
+skin|Surface|Skin: Age;Skin: Shine;Skin: Detail;Skin: Rugged;Skin: Pattern;Skin: Pores;Skin: Forehead shine;Skin: Freckles
+eyes|Eyebrows|Eyebrows: Height;Eyebrows: Thick;Eyebrows: Arch;Eyebrows: Slant;Eyebrows: Tail;Eyebrows: Dense;Eyebrows: Start;Eyebrows: End;Eyebrows: Darker;Eyebrows: Peak;Eyebrows: Redder
+eyes|Brow bone|Brows: Ridge;Brows: Arch;Brows: Height
+eyes|Eyes|Eyes: Deep set;Eyes: Open;Eyes: Width;Eyes: Apart;Eyes: Tilt;Eyes: Bags
+eyes|Colour and lashes|Eyes: Lashes;Eyes: Darkness;Eyes: Blue to amber
+eyes|Brow bone, spot by spot|*Brow bone: Inner;*Brow bone: Middle;*Brow bone: Outer
+eyes|Eyes, spot by spot|*Eyes: Lid fold inside;*Eyes: Outer corner;*Eyes: Inner corner;*Eyes: Lid fold outside;*Eyes: Lid fold middle;*Eyes: Under, outside;*Eyes: Bag;*Eyes: Under, inside
+eyes|Eyelids, spot by spot|*Eyelids: Upper, middle;*Eyelids: Hood, middle;*Eyelids: Lower, middle;*Eyelids: Upper, outside;*Eyelids: Upper, inside;*Eyelids: Lower, outside;*Eyelids: Fold, middle;*Eyelids: Hood, outside;*Eyelids: Fold, inside;*Eyelids: Lower, inside
+face|Head|Head: Height;Head: Depth;Head: Width;Jaw: Neck
+face|Forehead|Forehead: Width;Forehead: Temples;Forehead: Slope;Forehead: Height
+face|Jaw and chin|Jaw: Width;Jaw: Chin long;Jaw: Chin wide;Jaw: Chin forward;Jaw: Angle low
+face|Cheeks|Cheeks: Full;Cheeks: Bones wide;Cheeks: Bones forward
+face|Ears|Ears: Size;Ears: Stick out
+face|Neck, spot by spot|*Neck: Front;*Neck: Side;*Neck: Under the jaw
+face|Cheeks, spot by spot|*Cheeks: Fold;*Cheeks: Hollow;*Cheeks: Bone;*Cheeks: Apple;*Cheeks: Bone back
+face|Forehead, spot by spot|*Forehead: Between brows;*Forehead: Side;*Forehead: Middle;*Forehead: Temple
+face|Chin, spot by spot|*Chin: Side;*Chin: Under the lip;*Chin: Corner;*Chin: Bottom;*Chin: Front
+face|Jaw, spot by spot|*Jaw: Front edge;*Jaw: Middle edge;*Jaw: Angle;*Jaw: Below the ear
+beard|Where it grows|Beard: Jaw;Beard: Chin;Beard: Moustache;Beard: Neck;Beard: Cheeks
+beard|Length and colour|Beard: Length;Beard: Darker;Beard: Moustache length;Beard: Cheek length;Beard: Redder;Beard: Curl
+nose|Nose|Nose: Length;Nose: Width;Nose: Bridge height;Nose: Reach;Nose: Bridge width;Nose: Tip up
+nose|Nose, spot by spot|*Nose: Wing;*Nose: Tip side;*Nose: Root side;*Nose: Wing bottom;*Nose: Root;*Nose: Beside the wing;*Nose: Under the tip;*Nose: Tip;*Nose: Bridge side;*Nose: Above the tip;*Nose: Bridge
+mouth|Mouth|Mouth: Width;Mouth: Lower;Mouth: Forward;Mouth: Upper lip;Mouth: Lower lip;Mouth: Corners up
+mouth|Teeth|Teeth: White;Teeth: Low;Teeth: Apart
+mouth|Mouth, spot by spot|*Mouth: Corner;*Mouth: Beside the mouth;*Mouth: Upper lip peak;*Mouth: Upper lip side;*Mouth: Lower lip side;*Mouth: Above the lip;*Mouth: Under the nose;*Mouth: Upper lip middle;*Mouth: Lower lip middle
+body|Body|Body: Masculine;Body: Height;Body: Weight;Body: Muscle
+body|Legs|Legs: Length;Legs: Thickness;Legs: Feet
+body|Torso|Torso: Shoulders;Torso: Chest;Torso: Hips;Torso: Waist;Torso: Seat;Torso: Bust;Torso: Belly
+body|Arms|Arms: Length;Arms: Thickness;Arms: Hands
+body|Neck|Neck: Length;Neck: Thickness
+light|Background|Background: Bright;Background: Hue;Background: Colour;Background: Glow side;Background: Lights the face
+light|Light|Light: Brightness;Light: From the side;Light: Faded blacks;Light: Picture colour;Light: Picture contrast;Light: From above;Light: Second lamp;Light: Warm;Light: Contrast;Light: From behind;Light: Softness;Light: Second lamp side
+light|Clothes|Clothes: Brightness;Clothes: Colour;Clothes: Strength"
