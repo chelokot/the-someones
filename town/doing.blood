@@ -63,7 +63,7 @@ priv fn World.errand(mut w: World, who: Who, act: Act) -> Errand {
         .Beg(other) => w.meeting(other, 2, 4),
         .Work(vow) => match w.promises[vow.n].duty {
             .Work { spot, to, .. } => Errand { spot, use_: .Post, near: .None, lasts: std.num.min(w.minutes(40, 60), to * HOUR - std.num.min(w.now % DAY, to * HOUR - 1)) },
-            .Pay { .. } | .Silence { .. } | .Marriage | .Return { .. } => Errand { spot: home, use_: .Seat, near: .None, lasts: MINUTE },
+            .Pay { .. } | .Silence { .. } | .Marriage | .Return { .. } | .Meet { .. } | .Help { .. } | .Bring { .. } => Errand { spot: home, use_: .Seat, near: .None, lasts: MINUTE },
         },
         .Visit(spot) => Errand { spot, use_: if w.chance(500) { .Seat } else { .Floor }, near: .None, lasts: w.minutes(15, 40) },
         .Walk(to) => Errand { spot: w.site_at(to), use_: .Floor, near: .None, lasts: 0 },
@@ -89,6 +89,16 @@ priv fn World.errand(mut w: World, who: Who, act: Act) -> Errand {
         .GiveThing { to, .. } => w.meeting(to, 3, 6),
         .Return { vow } => w.meeting(w.promises[vow.n].to, 2, 5),
         .MendThing { item, .. } => Errand { spot: w.item_spot(item, true), use_: .Floor, near: .None, lasts: w.minutes(20, 35) },
+        .Invite { who: other, .. } => w.meeting(other, 4, 8),
+        .Keep(vow) => match w.promises[vow.n].duty {
+            .Meet { spot, .. } => Errand { spot, use_: .Seat, near: .None, lasts: w.meet_lasts(vow) },
+            .Help { .. } => w.meeting(w.promises[vow.n].to, 14, 26),
+            .Bring { .. } => w.meeting(w.promises[vow.n].to, 5, 10),
+            .Work { .. } | .Pay { .. } | .Silence { .. } | .Marriage | .Return { .. } => Errand { spot: home, use_: .Seat, near: .None, lasts: MINUTE },
+        },
+        .Help(other) => w.meeting(other, 14, 26),
+        .AskLesson { who: master, .. } => w.meeting(master, 35, 55),
+        .MakePeace(other) => w.meeting(other, 10, 18),
     }
 }
 
@@ -190,8 +200,10 @@ priv fn World.walks_on(mut w: World, who: Who) {
         if at == w.yard { [w.sites[goal.n].porch, w.sites[goal.n].door] } else { [w.sites[at.n].door] }
     } else if doing.act is .Walk(to) {
         [w.ground.nearest_open(to)]
-    } else if doing.with is .Some(other) {
+    } else if doing.with is .Some(other) && w.souls[other.n].at == at {
         [w.beside(who, other)]
+    } else if doing.with is .Some(_) {
+        [path[path.len() - 1]]
     } else if w.work_target(who, doing.act) is .Some(target) {
         [target]
     } else if doing.stand is .Some(stand) {
@@ -285,8 +297,12 @@ priv fn World.sets_to(mut w: World, who: Who) {
             w.gives_up(who)
             return
         },
+        .Keep(vow) => if !w.promises[vow.n].live || w.promises[vow.n].done {
+            w.gives_up(who)
+            return
+        },
         .Stay | .Sleep | .Wait(_) | .Beg(_) | .Visit(_) | .Walk(_) | .Answer { .. } | .Hurt(_) | .Repay(_) | .Mend { .. } => {}
-        .Extort { .. } | .Play { .. } | .Teach { .. } | .Talk(_) | .Court(_) | .Use { .. } | .Entrust(_) | .Clean(_) | .Post(_) | .Make { .. } => {}
+        .Extort { .. } | .Play { .. } | .Teach { .. } | .Talk(_) | .Court(_) | .Use { .. } | .Entrust(_) | .Clean(_) | .Post(_) | .Make { .. } | .Invite { .. } | .Help(_) | .AskLesson { .. } | .MakePeace(_) => {}
         .Tend { item } | .Harvest { item } | .GiveThing { item, .. } | .MendThing { item, .. } => if !w.is_there(item) {
             w.gives_up(who)
             return
@@ -312,12 +328,12 @@ priv fn World.holds_ear(mut w: World, other: Who, who: Who, until: u64) -> bool 
         .Walking => if doing.urged.is_some() || w.souls[other.n].possessed { return false },
         .Busy => match doing.act {
             .Stay | .Visit(_) | .Wait(_) | .Walk(_) | .Sleep => {}
-            .Eat(_) | .Work(_) | .Buy(_) | .Play { .. } | .Mend { .. } | .Use { .. } | .Clean(_) | .Post(_) | .Make { .. } | .Tend { .. } | .Harvest { .. } | .MendThing { .. } => {
+            .Eat(_) | .Work(_) | .Buy(_) | .Play { .. } | .Mend { .. } | .Use { .. } | .Clean(_) | .Post(_) | .Make { .. } | .Tend { .. } | .Harvest { .. } | .MendThing { .. } | .Keep(_) => {
                 w.souls[other.n].doing.until = std.num.max(doing.until, until)
                 w.souls[other.n].doing.with = .Some(who)
                 return true
             }
-            .Steal(_) | .Beg(_) | .Answer { .. } | .Hurt(_) | .Repay(_) | .Extort { .. } | .Teach { .. } | .Talk(_) | .Court(_) | .Entrust(_) | .GiveThing { .. } | .Return { .. } => return false,
+            .Steal(_) | .Beg(_) | .Answer { .. } | .Hurt(_) | .Repay(_) | .Extort { .. } | .Teach { .. } | .Talk(_) | .Court(_) | .Entrust(_) | .GiveThing { .. } | .Return { .. } | .Invite { .. } | .Help(_) | .AskLesson { .. } | .MakePeace(_) => return false,
         },
     }
     if doing.stage == .Walking {
@@ -374,9 +390,10 @@ priv fn World.finishes(mut w: World, who: Who) {
     }
     let before = w.deeds.len()
     let next = w.perform(who, act)
+    w.satisfies_wishes(who, before)
     if urged is .Some(because) {
         for i in before..w.deeds.len() {
-            if w.deeds[i].who == .Some(who) { w.deeds[i].because.push(Because { fact: because, through: .Desire }) }
+            if w.deeds[i].who == .Some(who) || act is .AskLesson { .. } && w.deeds[i].to == .Some(who) { w.deeds[i].because.push(Because { fact: because, through: .Desire }) }
         }
     }
     if next is .Some(then) { w.begins(who, then, .None) } else { w.takes_turn(who) }

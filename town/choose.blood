@@ -31,6 +31,11 @@ pub enum Act {
     GiveThing { item: Item, to: Who, lend: bool },
     Return { vow: Vow },
     MendThing { item: Item, craft: u64 },
+    Invite { who: Who, spot: Spot, at: u64 },
+    Keep { vow: Vow },
+    Help { who: Who },
+    AskLesson { who: Who, recipe: u64 },
+    MakePeace { who: Who },
 }
 
 @derive(Copy)
@@ -130,12 +135,12 @@ priv fn World.choose_food(mut w: World, who: Who, mut best: Best) {
         let warm = w.sites[spot.n].traits[Trait.Hot.slot()] * w.lack(who, .Warmth) / FULL / 2
         let taste = if w.has(.Taste) { let gap = w.souls[who.n].taste - thing.style; 60 - std.num.max(gap, -gap) / 6 } else { 0 }
         if w.open(spot) && price <= purse {
-            let worth = relief + warm + taste + bond.warmth / 4 - price * 300 / (purse + 1) - w.scruple(who, .Bought, thing.owner, spot)
+            let worth = relief + warm + taste + bond.warmth / 4 - price * 300 / (purse + 1) - w.scruple(who, .Bought, thing.owner, spot) + w.wish_bonus(who, .Buy { item })
             best.weigh(.Buy { item }, worth + w.dice.range_i64(0, 60))
         }
-        if hunger > 350 && price > purse || bond.warmth < -300 {
+        if hunger > 420 && price > purse || bond.warmth < -320 && hunger > 280 {
             let watchers = w.present(spot).len().to_i64()
-            let worth = relief - watchers * 160 - bond.warmth / 3 - w.scruple(who, .Stole, thing.owner, spot) - w.souls[who.n].nature.honesty / 5
+            let worth = relief - watchers * 160 - bond.warmth / 3 - w.stakes(who, .Stole, thing.owner, spot) - w.souls[who.n].nature.honesty / 5
             best.weigh(.Steal { item }, worth + w.dice.range_i64(0, 120))
         }
     }
@@ -189,7 +194,7 @@ priv fn World.choose_company(mut w: World, who: Who, mut best: Best) {
     let lonely = pressure(w.lack(who, .Company)) + pressure(w.lack(who, .Delight)) / 2
     for other in w.present(w.souls[who.n].at) {
         let warmth = w.bond(who, other).warmth
-        if other != who && warmth > -250 && w.is_idle(other) { best.weigh(.Talk { who: other }, lonely + warmth / 2 + w.dice.range_i64(0, 120)) }
+        if other != who && warmth > -250 && w.is_idle(other) { best.weigh(.Talk { who: other }, lonely + std.num.clamp(warmth, -250, 360) / 3 + w.wish_bonus(who, .Talk { who: other }) / 2 + w.dice.range_i64(0, 80)) }
     }
     for i in 0..w.sites.len() {
         let spot = Spot { n: i }
@@ -199,14 +204,14 @@ priv fn World.choose_company(mut w: World, who: Who, mut best: Best) {
         let crowd: i64 = 0
         for other in w.present(spot) {
             if other != who {
-                warmth += w.bond(who, other).warmth
+                warmth += std.num.clamp(w.bond(who, other).warmth, -300, 360)
                 crowd += 1
             }
         }
         let wet = w.sites[i].traits[Trait.Wet.slot()] / 4
         let fit = std.num.clamp(w.site_fit(who, spot), -150, 100) / 4
         let company = if crowd > 0 { lonely + warmth / crowd / 2 } else { lonely / 3 }
-        best.weigh(.Visit { spot }, company + fit - wet + w.dice.range_i64(0, 80))
+        best.weigh(.Visit { spot }, company + fit - wet + w.wish_bonus(who, .Visit { spot }) / 2 + w.dice.range_i64(0, 80))
     }
 }
 
@@ -219,27 +224,32 @@ priv fn World.choose_crafts(mut w: World, who: Who, mut best: Best) {
                 for i in 0..w.sites.len() {
                     let owner = w.sites[i].owner
                     if w.sites[i].traits[which.slot()] < 300 || !w.has(.Property) { continue }
-                    let paid = owner == who || w.souls[owner.n].purse >= fee
-                    if paid { best.weigh(.Mend { spot: Spot { n: i }, craft: c }, 260 + need + w.bond(who, owner).warmth / 2 - pressure(w.lack(who, .Health))) }
+                    if owner != who && w.recalls(who, who, .Wrecked, 72) && !w.wants_any(who, .Peace { who: owner }) { continue }
+                    let favour = w.mood(who, .Joy, .None) > 200 && w.bond(who, owner).warmth > 80 || w.wants_any(who, .Peace { who: owner })
+                    let paid = owner == who || w.souls[owner.n].purse >= fee || favour
+                    if paid { best.weigh(.Mend { spot: Spot { n: i }, craft: c }, 260 + need + w.bond(who, owner).warmth / 2 + w.wish_bonus(who, .Mend { spot: Spot { n: i }, craft: c }) - pressure(w.lack(who, .Health))) }
                 }
             },
-            .Plays { .. } => for i in 0..w.sites.len() {
-                let spot = Spot { n: i }
-                if spot != w.yard && !w.open(spot) { continue }
-                let bored: i64 = 0
-                for listener in w.present(spot) {
-                    if listener != who { bored += w.lack(listener, .Delight) }
+            .Plays { .. } => {
+                let joy_pull = std.num.min(w.mood(who, .Joy, .None), 200) / 5
+                for i in 0..w.sites.len() {
+                    let spot = Spot { n: i }
+                    if spot != w.yard && !w.open(spot) { continue }
+                    let bored: i64 = 0
+                    for listener in w.present(spot) {
+                        if listener != who { bored += w.lack(listener, .Delight) }
+                    }
+                    best.weigh(.Play { spot, craft: c }, need / 3 + std.num.min(bored, 420) / 3 + joy_pull + w.wish_bonus(who, .Play { spot, craft: c }) / 3 - w.sites[i].traits[Trait.Wet.slot()] / 4 - pressure(w.lack(who, .Health)) + w.dice.range_i64(0, 60))
                 }
-                best.weigh(.Play { spot, craft: c }, need / 3 + bored / 3 - w.sites[i].traits[Trait.Wet.slot()] / 4 - pressure(w.lack(who, .Health)) + w.dice.range_i64(0, 60))
             },
-            .Goods { .. } | .Pastime => {}
+            .Goods { .. } | .Pastime | .Cares { .. } => {}
         }
         if !w.has(.Inheritance) { continue }
         if w.recipes[craft.recipe].outcome is .Pastime && craft.skill < 380 { continue }
         for other in w.people() {
-            let eager = w.sought_lesson(other, who, craft.recipe).is_some()
-            if other != who && (w.bond(who, other).warmth > 480 || eager && w.bond(who, other).warmth > 20) && !w.crafty(other, craft.recipe) {
-                best.weigh(.Teach { who: other, craft: c }, 120 + w.bond(who, other).warmth / 5 + if eager { 80 } else { 0 })
+            let eager = w.sought_lesson(other, who, craft.recipe).is_some() || w.wants_any(other, .Learn { recipe: craft.recipe })
+            if other != who && w.years(other) >= TODDLER && !w.crafty(other, craft.recipe) && (eager && w.bond(who, other).warmth > 20 || w.bond(who, other).warmth > 480 && w.souls[other.n].crafts.is_empty()) {
+                best.weigh(.Teach { who: other, craft: c }, 120 + w.bond(who, other).warmth / 5 + std.num.min(w.mood(who, .Joy, .None), 240) / 4 + (if eager { 80 } else { 0 }) + w.wish_bonus(who, .Teach { who: other, craft: c }) / 2)
             }
         }
     }
@@ -254,6 +264,7 @@ pub fn World.crafty(w: World, who: Who, recipe: u64) -> bool {
 
 priv fn World.choose_wishes(mut w: World, who: Who, mut best: Best) {
     let nature = w.souls[who.n].nature
+    if w.choose_peaceful(who, best.worth) is .Some(picked) { best.weigh(picked.0, picked.1) }
     for desire in w.souls[who.n].desires.clone() {
         match desire.want {
             .Answer { who: doer, fact } => if w.is_person(doer) && !w.souls[doer.n].asleep {
@@ -261,21 +272,21 @@ priv fn World.choose_wishes(mut w: World, who: Who, mut best: Best) {
                 best.weigh(.Answer { who: doer, fact }, desire.strength + w.mood(who, .Anger, .Some(doer)) / 2 + nature.temper / 6 - fear / 2)
             },
             .Hurt(doer) => if w.is_person(doer) {
-                best.weigh(.Hurt { who: doer }, desire.strength + w.mood(who, .Anger, .Some(doer)) / 2 - w.scruple(who, .Wrecked, doer, w.souls[doer.n].home))
+                best.weigh(.Hurt { who: doer }, desire.strength + w.mood(who, .Anger, .Some(doer)) / 2 - w.stakes(who, .Wrecked, doer, w.souls[doer.n].home))
             },
-            .Repay(friend) => if w.is_person(friend) && !w.souls[friend.n].asleep && w.souls[who.n].purse > 60 {
+            .Repay(friend) => if w.is_person(friend) && !w.souls[friend.n].asleep && w.souls[who.n].purse > 60 && (w.souls[friend.n].purse < 120 || w.mood(who, .Joy, .None) > 160) {
                 best.weigh(.Repay { who: friend }, desire.strength / 2 + 90)
             },
-            .Hide { .. } => {}
+            .Hide { .. } | .See(_) | .Glad(_) | .Learn(_) | .Have(_) | .Help(_) | .Known(_) | .Peace(_) | .Share { .. } => {}
         }
     }
     if nature.conscience > 380 || !w.has(.Promise) { return }
     for belief in w.souls[who.n].beliefs.clone() {
         let .Did { who: doer, fact } = belief.claim else { continue }
-        if doer == who || !w.is_person(doer) || belief.sure < 500 || belief.weight < 200 || w.now - belief.at > DAY * 20 { continue }
+        if doer == who || !w.is_person(doer) || belief.sure < 500 || belief.weight < 200 || w.now - belief.at > DAY * 45 { continue }
         if w.souls[doer.n].purse < 60 || w.deeds[fact.n].to == .Some(who) || w.family(doer) == w.family(who) { continue }
         if w.breach(fact) < 200 || w.sworn(who, fact) || w.public(fact) { continue }
-        best.weigh(.Extort { who: doer, fact }, 420 - nature.conscience + (200 - std.num.min(w.souls[who.n].purse, 200)))
+        if w.extort_worth(who, doer, fact) is .Some(worth) { best.weigh(.Extort { who: doer, fact }, worth) }
     }
 }
 

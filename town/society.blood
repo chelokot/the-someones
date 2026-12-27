@@ -9,13 +9,17 @@ pub fn World.pass_promises(mut w: World) {
             w.promises[i].live = false
             continue
         }
+        if vow.duty is .Meet { .. } | .Help { .. } | .Bring { .. } {
+            w.pass_friend_promise(Vow { n: i })
+            continue
+        }
         if vow.every == 0 || w.now < vow.due { continue }
         w.promises[i].due = vow.due + vow.every
         match vow.duty {
             .Work { spot, .. } => w.closes_shift(Vow { n: i }, spot),
             .Pay { coins } => w.pays(Vow { n: i }, coins),
             .Return { item } => w.checks_return(Vow { n: i }, item),
-            .Silence { .. } | .Marriage => {}
+            .Silence { .. } | .Marriage | .Meet { .. } | .Help { .. } | .Bring { .. } => {}
         }
     }
 }
@@ -93,6 +97,7 @@ pub fn World.warms(mut w: World, who: Who, other: Who) {
 
 pub fn World.gossips(mut w: World, who: Who, other: Who) {
     if w.souls[who.n].beliefs.is_empty() || !w.chance(150 + w.souls[who.n].nature.openness / 2) { return }
+    if w.chance(400) && w.praise_news(who, other) { return }
     let best: Option<Belief> = .None
     let most: i64 = 140
     let i = w.souls[who.n].beliefs.len()
@@ -113,6 +118,7 @@ pub fn World.gossips(mut w: World, who: Who, other: Who) {
     let .Did { who: doer, fact } = belief.claim else { return }
     let secret = w.sworn(who, fact)
     if secret && w.chance(700 + w.souls[who.n].nature.honesty / 4) { return }
+    if !secret && w.souls[who.n].nature.conscience <= 360 && w.breach(fact) >= 200 && w.deeds[fact.n].to != .Some(who) && w.bond(who, doer).warmth > -140 && w.now < w.deeds[fact.n].at + 10 * DAY { return }
     let verb = if secret { Verb.Blabbed } else { Verb.Told }
     let spot = w.souls[who.n].at
     let causes: Vec<Because> = [Because { fact: belief.because, through: .Knowledge }]
@@ -263,8 +269,8 @@ pub fn World.pass_groups(mut w: World) {
 }
 
 priv fn World.resents(w: World, who: Who, target: Who) -> bool {
-    let warmth = w.bond(who, target).warmth
-    warmth < -140 || warmth < -40 && w.mood(who, .Anger, .Some(target)) > 140
+    let bond = w.bond(who, target)
+    bond.warmth < -85 || bond.warmth < -35 && (w.mood(who, .Anger, .Some(target)) > 100 || bond.trust < -40) || bond.warmth < 0 && w.mood(who, .Anger, .Some(target)) > 180
 }
 
 priv fn World.gets_on(w: World, who: Who, others: Vec<Who>) -> bool {
@@ -324,7 +330,7 @@ pub fn World.pass_rules(mut w: World) {
         }
     }
     for norm in mut w.norms {
-        if norm.toward.is_none() { norm.severity = std.num.max(norm.severity - 1, 60) }
+        if norm.toward.is_none() && norm.severity > 0 { norm.severity = std.num.max(norm.severity - 1, 60) }
     }
 }
 
@@ -474,5 +480,6 @@ pub fn World.pass_hour(mut w: World) {
     w.pass_lives()
     w.pass_families()
     w.pass_newcomers()
+    w.pass_wishes()
     w.pass_mind()
 }

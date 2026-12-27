@@ -32,7 +32,7 @@ pub fn World.tie(mut w: World, from: Who, to: Who, warmth: i64, trust: i64, beca
 pub fn World.adjust_bond(mut w: World, from: Who, to: Who, warmth: i64, trust: i64, because: Option<Fact>) {
     if !w.has(.Relationship) || from == to { return }
     let bond = w.souls[from.n].bonds[to.n]
-    let instant = w.now == 0 || match because { .Some(f) => w.deeds[f.n].verb == .Born, .None => false }
+    let instant = w.now == 0 || match because { .Some(f) => w.deeds[f.n].verb is .Born | .Reconciled, .None => false }
     let (dw, dt) = (warmth, trust)
     if !instant {
         let today = w.day() + 1
@@ -42,7 +42,7 @@ pub fn World.adjust_bond(mut w: World, from: Who, to: Who, warmth: i64, trust: i
             bond.lost = 0
         }
         let up = std.num.max((20 + std.num.min(bond.days.to_i64(), 25)) * (FULL - std.num.max(bond.warmth, 0)) / FULL, 3)
-        let down = std.num.max(75 * (FULL - std.num.max(-bond.warmth, 0)) / FULL, 12)
+        let down = std.num.max((if warmth <= -40 { 180 } else { 75 }) * (FULL - std.num.max(-bond.warmth, 0)) / FULL, 12)
         if warmth > 0 {
             if bond.gained == 0 { bond.days += 1 }
             dw = sat(bond.gained + warmth, up) - sat(bond.gained, up)
@@ -168,7 +168,7 @@ pub fn World.learn(mut w: World, who: Who, claim: Claim, sure: i64, from: Option
 
 priv fn World.weigh(w: World, who: Who, fact: Fact) -> i64 {
     let deed = w.deeds[fact.n]
-    std.num.max(std.num.max(deed.verb.harm(), deed.verb.kindness()), w.breach(fact))
+    std.num.max(std.num.max(deed.verb.harm(), w.weigh_good(fact)), w.breach(fact))
 }
 
 priv fn World.regrets(mut w: World, who: Who, blamed: Who, fact: Fact) {
@@ -189,7 +189,6 @@ priv fn World.appraise(mut w: World, who: Who, doer: Who, fact: Fact, sure: i64,
     let near = match victim { .Some(target) => w.closeness(who, target), .None => 100 }
     let nature = w.souls[who.n].nature
     let harm = (verb.harm() * near / FULL + breach * nature.conscience / 3000) * sure / FULL
-    let kindness = verb.kindness() * std.num.max(near, 150) / FULL * sure / FULL
     if verb == .Died {
         w.feel(who, .Grief, std.num.max(w.bond(who, doer).warmth, 0), .None, because)
         return
@@ -198,18 +197,15 @@ priv fn World.appraise(mut w: World, who: Who, doer: Who, fact: Fact, sure: i64,
         w.feel(who, .Shame, harm * nature.conscience / FULL, .None, because)
         return
     }
-    if harm > 0 {
+    if harm > 0 && !w.forgives_small(who, doer, fact, harm, because) {
+        let blow = if verb.harm() >= 250 { harm / 2 } else { harm / 3 }
         w.feel(who, .Anger, harm * (500 + nature.temper) / FULL, .Some(doer), because)
-        w.tie(who, doer, -harm / 3, -harm / 3, because)
-        if harm > 110 && !verb.is_words() { w.desire(who, .Answer { who: doer, fact }, harm, because) }
+        w.tie(who, doer, -blow, -blow, because)
+        if harm > 110 && !verb.is_words() && !w.already_accused(who, doer, fact) { w.desire(who, .Answer { who: doer, fact }, harm, because) }
         if harm > 380 && nature.temper > 550 && w.bond(who, doer).warmth < 60 { w.desire(who, .Hurt { who: doer }, harm * nature.temper / FULL, because) }
         if verb == .Wrecked || verb == .Extorted { w.feel(who, .Fear, harm / 2, .Some(doer), because) }
     }
-    if kindness > 0 {
-        w.tie(who, doer, kindness / 3, kindness / 4, because)
-        w.feel(who, .Joy, kindness / 2, .Some(doer), because)
-        if kindness > 200 { w.desire(who, .Repay { who: doer }, kindness, because) }
-    }
+    w.appraise_good(who, doer, fact, sure, near, because)
     if verb == .Hired && victim != .Some(who) && w.souls[who.n].purse < 80 {
         if victim is .Some(lucky) { w.feel(who, .Envy, 200, .Some(lucky), because) }
     }
@@ -233,7 +229,7 @@ pub fn World.seen(mut w: World, fact: Fact) {
     let spot = deed.spot
     let doer = match deed.who { .Some(who) => who, .None => return }
     if w.breach(fact) > 0 { w.learn(doer, .Did { who: doer, fact }, FULL, .None, fact) }
-    if deed.verb.harm() == 0 && deed.verb.kindness() == 0 && deed.verb != .Died && w.breach(fact) == 0 { return }
+    if deed.verb.harm() == 0 && w.weigh_good(fact) == 0 && deed.verb != .Died && w.breach(fact) == 0 { return }
     if w.has(.Place) {
         for witness in w.present(spot) {
             if witness != doer { w.learn(witness, .Did { who: doer, fact }, 950, .None, fact) }
@@ -283,5 +279,6 @@ pub fn World.savours(mut w: World, who: Who, thing: Thing) -> i64 {
         w.tie(who, maker, fit / 40, 0, made)
         if fit > 120 { w.feel(who, .Joy, fit / 3, .Some(maker), made) }
     }
+    w.on_savoured(who, thing, fit)
     fit
 }

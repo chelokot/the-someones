@@ -340,3 +340,80 @@ test "player commands for making, gardening, gifting, lending and returning work
     w.lives_until(23 * town.HOUR)
     assert count(w, .Returned) > 0
 }
+
+test "peaceful wishes, friend promises, celebrations, good news and board invitations come alive" {
+    let (met, celebrated, helped, praised, reconciled, mastered, turned, missed): (u64, u64, u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0, 0, 0)
+    let (board_meets, occasion_parties, peaceful, unkind): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for seed in 1..=3u64 {
+        let w = furnish(seed, everything())
+        live(mut w, 45)
+        met += count(w, .Met); celebrated += count(w, .Celebrated); helped += count(w, .Helped)
+        praised += count(w, .Praised); reconciled += count(w, .Reconciled); mastered += count(w, .Mastered)
+        turned += count(w, .Turned); missed += count(w, .Missed)
+        for deed in w.deeds {
+            if deed.verb == .Met && deed.because.any({ c => c.through == .Promise && w.deeds[c.fact.n].verb == .Read }) { board_meets += 1 }
+            if deed.verb == .Celebrated && deed.because.any({ c => c.through == .Promise }) && deed.because.any({ c => c.through == .Emotion }) { occasion_parties += 1 }
+            if deed.verb is .Met | .Celebrated | .Helped | .Praised | .Reconciled | .Taught | .Gave | .Mended | .Cleaned | .Entrusted { peaceful += 1 }
+            if deed.verb is .Stole | .Extorted | .Wrecked | .Quarrelled | .Accused | .Lied | .Cheated { unkind += 1 }
+        }
+    }
+    assert met > 10 && celebrated > 2 && helped > 3 && praised > 10 && reconciled > 0 && mastered > 2 && turned > 3 && missed > 0
+    assert board_meets > 0 && occasion_parties > 2 && peaceful > unkind * 5
+}
+
+test "blackmail needs a real cause and does not strike on the first day of ordinary yards" {
+    for seed in [2u64, 5u64, 9u64] {
+        let w = furnish(seed, everything())
+        live(mut w, 1)
+        for deed in w.deeds {
+            if deed.verb != .Extorted { continue }
+            assert seed != 2 && deed.at >= 12 * town.HOUR
+            assert deed.because.any({ c => c.through is .Flow | .Body | .Relationship | .Emotion | .Desire })
+        }
+    }
+    let w = furnish(2, everything())
+    let (tomo, boris) = (w.people()[2], w.people()[4])
+    let theft: Option<town.Fact> = .None
+    for i in 0..w.deeds.len() { if w.deeds[i].verb == .Stole { theft = .Some(town.Fact { n: i }); break } }
+    let .Some(fact) = theft else { assert false; return }
+    w.souls[boris.n].purse = 160
+    w.souls[boris.n].bonds[tomo.n].warmth = 40
+    w.souls[boris.n].bonds[tomo.n].trust = 40
+    w.souls[boris.n].feelings.clear()
+    assert w.extort_worth(boris, tomo, fact).is_none()
+    w.souls[boris.n].purse = 50
+    assert w.extort_worth(boris, tomo, fact).is_some()
+    w.souls[boris.n].purse = 160
+    w.souls[boris.n].bonds[tomo.n].warmth = -80
+    assert w.extort_worth(boris, tomo, fact).is_some()
+}
+
+test "player commands for inviting, helping, asking a lesson and making peace work" {
+    let w = furnish(2, everything())
+    let (kenji, mika, tomo, ada, boris) = (w.people()[0], w.people()[1], w.people()[2], w.people()[3], w.people()[4])
+    w.lives_until(8 * town.HOUR)
+    let _ = w.order(tomo, .Invite { who: ada })
+    let _ = w.order(mika, .Help { who: ada })
+    w.lives_until(12 * town.HOUR)
+    let _ = w.order(ada, .Learn { who: boris })
+    w.lives_until(15 * town.HOUR)
+    w.souls[kenji.n].bonds[boris.n].warmth = -50
+    w.souls[boris.n].bonds[kenji.n].warmth = -50
+    w.souls[kenji.n].feelings.clear()
+    w.souls[boris.n].feelings.clear()
+    assert w.can(kenji, .MakePeace { who: boris })
+    let _ = w.order(kenji, .MakePeace { who: boris })
+    w.lives_until(21 * town.HOUR)
+    let (invited_u, helped_u, taught_u, peace_u) = (false, false, false, false)
+    for deed in w.deeds {
+        if !deed.because.any({ c => w.deeds[c.fact.n].verb == .Urged }) { continue }
+        if deed.verb == .Invited && deed.who == .Some(tomo) { invited_u = true }
+        if (deed.verb is .Helped | .Gave) && deed.who == .Some(mika) && deed.to == .Some(ada) { helped_u = true }
+        if deed.verb == .Taught && deed.who == .Some(boris) && deed.to == .Some(ada) { taught_u = true }
+        if deed.verb == .Reconciled && deed.who == .Some(kenji) && deed.to == .Some(boris) { peace_u = true }
+    }
+    assert invited_u
+    assert helped_u
+    assert taught_u
+    assert peace_u
+}

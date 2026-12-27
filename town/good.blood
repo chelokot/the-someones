@@ -1,0 +1,176 @@
+namespace town
+
+priv fn either(a: Option<Fact>, b: Option<Fact>) -> Option<Fact> { if a.is_some() { a } else { b } }
+
+priv fn warm_deed(mut w: World, who: Who, other: Who, deed: Fact, w_to: i64, t_to: i64, w_from: i64, t_from: i64, joy: i64) {
+    w.tie(other, who, w_to, t_to, deed); w.tie(who, other, w_from, t_from, deed)
+    w.feel(who, .Joy, joy, .Some(other), deed); w.feel(other, .Joy, joy + 30, .Some(who), deed)
+    w.felt(deed)
+}
+
+pub fn World.custom(mut w: World, scope: Scope, verb: Verb, strength: i64) {
+    w.norms.push(Norm { scope, verb, toward: .None, severity: -strength, because: .None })
+}
+
+pub fn World.honour(w: World, fact: Fact) -> i64 {
+    if !w.has(.Norm) { return 0 }
+    let deed = w.deeds[fact.n]
+    let best: i64 = 0
+    for n in w.norms {
+        if n.severity >= 0 || n.verb != deed.verb || n.toward.is_some() && deed.to != n.toward { continue }
+        let hit = match n.scope { .Town => true, .At(s) => s == deed.spot, .Within(g) => deed.who is .Some(who) && w.souls[g.n].members.contains(who) }
+        if hit { best = std.num.max(best, -n.severity) }
+    }
+    best
+}
+
+pub fn World.weigh_good(w: World, fact: Fact) -> i64 {
+    let verb = w.deeds[fact.n].verb
+    let base = match verb {
+        .Mastered => 200, .Recovered => 185, .Born => 220, .Made => 140, .Played => 145, .Celebrated => 195,
+        .Invited | .Met | .Praised | .Posted | .Read => 0,
+        _ => std.num.min(verb.kindness(), 190),
+    }
+    std.num.max(base, std.num.min(w.honour(fact), if verb == .Played { 180 } else { 200 }))
+}
+
+pub fn World.on_birthday(mut w: World, who: Who) { let a = w.souls[who.n].age; if a > 0 && a % (DAYS_A_YEAR * 3) == 0 { w.marks_joy(who, w.record(.Some(who), .Turned, .None, .None, w.souls[who.n].home, []), 0) } }
+pub fn World.on_recovered(mut w: World, who: Who, recovered: Fact) { w.marks_joy(who, recovered, 180) }
+
+pub fn World.on_practised(mut w: World, who: Who, c: u64, old_skill: i64, deed: Fact, _quality: i64) {
+    if !w.has(.Skill) { return }
+    let craft = w.souls[who.n].crafts[c]
+    let hit = old_skill < 680 && craft.skill >= 680 || craft.from.is_some() && old_skill < 380 && craft.skill >= 380
+    if !hit || w.recent(14 * 24, { d => d.who == .Some(who) && d.verb == .Mastered }).is_some() { return }
+    if craft.from.is_none() && !(w.has(.Norm) && w.norms.any({ n => n.severity < 0 && n.verb == .Mastered })) { return }
+    let causes: Vec<Because> = [Because { fact: deed, through: .Skill }]; because(mut causes, craft.because, .Inheritance)
+    let mastered = w.record(.Some(who), .Mastered, craft.from, w.deeds[deed.n].kind, w.deeds[deed.n].spot, move causes)
+    w.seen(mastered)
+    if craft.from is .Some(m) && w.is_person(m) && m != who {
+        w.learn(m, .Did { who, fact: mastered }, FULL, .None, mastered); w.feel(m, .Joy, 240, .Some(who), mastered); w.tie(m, who, 40, 40, mastered)
+    }
+    w.marks_joy(who, mastered, 0)
+}
+
+pub fn World.on_savoured(mut w: World, who: Who, thing: Thing, fit: i64) {
+    let .Some(maker) = thing.maker else { return }
+    let .Some(made) = thing.because else { return }
+    if maker == who || fit < 145 && thing.quality < 760 || w.recalls(who, maker, w.deeds[made.n].verb, 96) { return }
+    w.learn(who, .Did { who: maker, fact: made }, 860, .None, made)
+    for b in mut w.souls[who.n].beliefs {
+        if b.claim == (Claim.Did { who: maker, fact: made }) { b.weight = std.num.max(b.weight, 180 + std.num.max(fit, 0) / 4 + thing.quality / 8) }
+    }
+    if fit > 150 && w.has(.Inheritance) && w.souls[who.n].crafts.is_empty() && w.souls[who.n].nature.openness > 450 && w.bond(who, maker).warmth > 120 {
+        for craft in w.souls[maker.n].crafts.clone() { if !w.crafty(who, craft.recipe) && craft.skill >= 380 { w.desire(who, .Learn { recipe: craft.recipe }, 170, made); break } }
+    }
+}
+
+pub fn World.marks_joy(mut w: World, who: Who, fact: Fact, base: i64) {
+    let joy = std.num.max(base, w.honour(fact))
+    if joy < 200 { return }
+    w.feel(who, .Joy, joy, .Some(who), fact)
+    if joy >= 280 && w.years(who) >= TODDLER && w.recent(7 * 24, { d => d.who == .Some(who) && d.verb == .Celebrated }).is_none() { w.desire(who, .Share { fact }, joy + 110, fact) }
+    for i in 0..w.souls.len() {
+        let o = Who { n: i }
+        if w.is_person(o) && o != who && w.years(o) >= TODDLER && (w.bond(o, who).warmth >= 200 || w.family(o) == w.family(who)) {
+            w.learn(o, .Did { who, fact }, 880, .None, fact); w.feel(o, .Joy, joy * 2 / 3, .Some(who), fact)
+            if joy >= 280 { w.desire(o, .Glad { who }, joy, fact) }
+        }
+    }
+}
+
+pub fn World.forgives_small(mut w: World, who: Who, doer: Who, fact: Fact, harm: i64, because: Fact) -> bool {
+    let verb = w.deeds[fact.n].verb
+    let excused = w.deeds[fact.n].because.any({ c => c.through is .Body | .Property | .Emotion || c.through == .Promise && w.deeds[c.fact.n].verb == .Hired })
+    if verb == .Missed && excused && w.bond(who, doer).trust >= 0 {
+        w.tie(who, doer, -15, -10, because)
+        if w.lack(doer, .Health) > 260 { w.desire(who, .Help { who: doer }, 240, because) }
+        return true
+    }
+    if verb.harm() > 155 || w.bond(who, doer).warmth <= 120 || w.mood(who, .Joy, .None) <= 260 && !(w.bond(who, doer).warmth > 280 && harm < 150) { return false }
+    w.tie(who, doer, -harm / 8, -harm / 10, because)
+    true
+}
+
+pub fn World.appraise_good(mut w: World, who: Who, doer: Who, fact: Fact, sure: i64, near: i64, because: Fact) {
+    let deed = w.deeds[fact.n]
+    let (verb, warmth, direct, calm) = (deed.verb, w.bond(who, doer).warmth, deed.to == .Some(who), w.bond(who, doer).warmth >= 0 && w.mood(who, .Anger, .Some(doer)) <= 40)
+    let is_favour = verb is .Gave | .Lent | .Mended | .Taught | .Hired | .Helped | .TookIn | .Cleaned | .Entrusted
+    let kindness = verb.kindness() * std.num.max(near, 180) / FULL * sure / FULL
+    if kindness > 0 && (direct || calm) {
+        w.tie(who, doer, if direct { kindness / 4 } else { kindness / 16 }, if direct { kindness / 3 } else { kindness / 4 }, because)
+        w.feel(who, .Joy, if direct { kindness / 3 } else { kindness / 4 }, .Some(doer), because)
+        if is_favour && direct && kindness > 170 && !w.wants_any(who, .Repay { who: doer }) && w.recent(18, { d => d.who == .Some(who) && (d.verb is .Gave | .Helped) }).is_none() { w.desire(who, .Repay { who: doer }, kindness, because) }
+    }
+    if verb is .Mastered | .Made | .Played && doer != who && warmth >= 0 && calm {
+        w.tie(who, doer, 8 * sure / FULL, 24 * sure / FULL, because); w.feel(who, .Joy, 55 * sure / FULL, .Some(doer), because)
+    }
+    if verb == .Recovered && doer != who && warmth > 80 { w.feel(who, .Joy, 140 * sure / FULL, .Some(doer), because) }
+    if verb is .Caught | .Broke | .Wrecked | .Stole | .Dismissed | .FellShort | .Died | .Begged && deed.to is .Some(s) && s != who && w.is_person(s) && !w.wants_any(who, .Help { who: s }) {
+        let sw = w.bond(who, s).warmth
+        if (sw > 40 || sw > -40 && w.souls[who.n].nature.conscience > 550) && !helped_within(w, .Some(who), s, 18) { w.desire(who, .Help { who: s }, 200 + std.num.max(sw, 0) / 3, because) }
+    }
+}
+
+pub fn World.praise_news(mut w: World, who: Who, other: Who) -> bool {
+    if !w.has(.Knowledge) { return false }
+    let (best, most, i): (Option<Belief>, i64, u64) = (.None, 185, w.souls[who.n].beliefs.len())
+    while i > 0 {
+        i -= 1
+        let b = w.souls[who.n].beliefs[i]
+        if w.now - b.at > DAY * 4 { break }
+        let .Did { who: doer, fact } = b.claim else { continue }
+        let d = w.deeds[fact.n]
+        let ok = d.verb is .Helped | .Mended | .Taught | .Gave | .Celebrated | .Mastered | .Recovered | .TookIn | .Married | .Reconciled | .Entrusted | .Cleaned | .Returned | .Gathered
+            || d.verb is .Made | .Enjoyed && b.weight >= 200 || d.verb == .Played && b.weight >= 245
+        if !ok || doer == who || doer == other || !w.is_person(doer) || d.to == .Some(other) || w.bond(who, doer).warmth < -20 { continue }
+        let worth = b.weight + w.mood(who, .Joy, .Some(doer)) / 3 + std.num.clamp(w.bond(who, doer).warmth, 0, 400) / 5 - ((w.now - b.at) / HOUR).to_i64() * 2
+        if worth > most && w.knows(other, fact).is_none() && !w.recalls(other, doer, d.verb, 72) { best = .Some(b); most = worth }
+    }
+    let .Some(b) = best else { return false }
+    if w.recent(24, { d => d.who == .Some(who) && d.verb == .Praised }).is_some() { return false }
+    let .Did { who: doer, fact } = b.claim else { return false }
+    let (spot, causes): (Spot, Vec<Because>) = (w.souls[who.n].at, [Because { fact: b.because, through: .Knowledge }])
+    because(mut causes, w.joy_because(who, .Some(doer)), .Emotion); because(mut causes, w.bond(who, doer).because, .Relationship)
+    let praised = w.record(.Some(who), .Praised, .Some(doer), w.deeds[fact.n].kind, spot, move causes)
+    w.learn(other, b.claim, b.sure * (820 + w.bond(other, who).trust / 5) / FULL, .Some(who), praised)
+    w.tie(who, other, 10, 12, praised); w.tie(other, who, 10, 12, praised)
+    if w.present(spot).contains(doer) || w.chance(250) {
+        w.feel(doer, .Joy, 120, .Some(who), praised); w.tie(doer, who, 24, 30, praised)
+        w.souls[doer.n].desires.retain { d => !(d.want is .Known { .. }) }
+    }
+    true
+}
+
+pub fn World.joy_because(w: World, who: Who, toward: Option<Who>) -> Option<Fact> {
+    let (best, most): (Option<Fact>, i64) = (.None, 40)
+    for f in w.souls[who.n].feelings { if f.mood == .Joy && (toward.is_none() || f.toward == toward) && f.strength > most { best = .Some(f.because); most = f.strength } }
+    best
+}
+pub fn World.already_accused(w: World, who: Who, doer: Who, fact: Fact) -> bool { w.recent(std.num.min((w.now - w.deeds[fact.n].at) / HOUR + 1, 24 * 14), { d => d.verb == .Accused && d.who == .Some(who) && d.to == .Some(doer) && d.because.any({ b => b.fact == fact }) }).is_some() }
+
+pub fn World.stakes(w: World, who: Who, verb: Verb, victim: Who, spot: Spot) -> i64 {
+    let friends: i64 = 0
+    for i in 0..w.souls.len() { let o = Who { n: i }; if w.is_person(o) && o != who && o != victim && w.bond(o, who).warmth > 80 { friends += if w.bond(o, victim).warmth > 80 { 110 } else { 35 } } }
+    let job: i64 = if w.promises.any({ v => v.live && v.from == who && v.duty is .Work { .. } }) { 75 } else { 0 }
+    w.scruple(who, verb, victim, spot) + std.num.max(w.bond(who, victim).warmth, 0) * 2 / 3 + std.num.min(friends, 260) + job + w.mood(who, .Joy, .None) / 2
+}
+
+pub fn World.extort_worth(w: World, who: Who, doer: Who, fact: Fact) -> Option<i64> {
+    let (purse, hunger, bond) = (w.souls[who.n].purse, w.lack(who, .Food), w.bond(who, doer))
+    let (anger, envy, fear) = (w.mood(who, .Anger, .Some(doer)), w.mood(who, .Envy, .Some(doer)), w.mood(who, .Fear, .Some(doer)))
+    let needy = purse < 115 || purse < 145 && hunger > 480
+    let grudge = bond.warmth < -15 || bond.trust < -10 || anger > 70 || envy > 70 || fear > 70 || w.wants_any(who, .Hurt { who: doer })
+    if !grudge && (!needy || bond.warmth > 60) { return .None }
+    let drive = (if needy { 520 - std.num.min(purse, 145) * 2 + hunger / 3 } else { 320 }) + std.num.max(-bond.warmth, 0) * 3 / 2 + std.num.max(-bond.trust, 0) + (anger + envy + fear) / 2 + (440 - w.souls[who.n].nature.conscience)
+    let worth = drive - w.stakes(who, .Extorted, doer, w.souls[doer.n].at) / 4
+    if worth > 80 { .Some(worth) } else { .None }
+}
+
+pub fn World.add_extort_motive(w: World, who: Who, doer: Who, mut causes: Vec<Because>) {
+    if w.souls[who.n].purse < 145 { because(mut causes, w.souls[who.n].purse_because, .Flow) }
+    if w.lack(who, .Food) > 480 { because(mut causes, w.souls[who.n].body_because[Need.Food.slot()], .Body) }
+    if w.bond(who, doer).warmth < -15 || w.bond(who, doer).trust < -10 { because(mut causes, w.bond(who, doer).because, .Relationship) }
+    for f in w.souls[who.n].feelings { if f.mood is .Anger | .Envy | .Fear && f.toward == .Some(doer) && f.strength > 70 { because(mut causes, .Some(f.because), .Emotion); break } }
+    desire_causes(w, who, { want => want == (Want.Hurt { who: doer }) }, mut causes)
+}

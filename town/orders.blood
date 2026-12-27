@@ -71,6 +71,13 @@ pub fn World.way_to(w: World, who: Who, command: Command) -> Option<Act> {
         .Clean(spot) => if w.can_clean(who, spot) { .Some(.Clean { spot }) } else { .None },
         .Post(spot) => if w.can_post(who, spot) { .Some(.Post { spot }) } else { .None },
         .Make(_) | .Tend(_) | .Harvest(_) | .Gift(_) | .Lend(_) | .Return(_) => w.way_to_make(who, command),
+        .Invite(other) => if w.is_person(other) && other != who && w.years(other) >= TODDLER {
+            let (spot, at) = w.pick_meeting(who, other)
+            .Some(.Invite { who: other, spot, at })
+        } else { .None },
+        .Help(other) => if w.is_person(other) && other != who { .Some(.Help { who: other }) } else { .None },
+        .Learn(other) => if w.lesson_from(who, other) is .Some(recipe) { .Some(.AskLesson { who: other, recipe }) } else { .None },
+        .MakePeace(other) => if w.is_person(other) && other != who && (w.bond(who, other).warmth < 20 || w.bond(other, who).warmth < 20 || w.mood(who, .Anger, .Some(other)) > 0 || w.mood(other, .Anger, .Some(who)) > 0) { .Some(.MakePeace { who: other }) } else { .None },
     }
 }
 
@@ -84,7 +91,7 @@ fn World.shift(w: World, who: Who) -> Option<Act> {
 
 priv fn World.lesson(w: World, who: Who, pupil: Who) -> Option<Act> {
     for c in 0..w.souls[who.n].crafts.len() {
-        if w.is_person(pupil) && !w.crafty(pupil, w.souls[who.n].crafts[c].recipe) { return .Some(.Teach { who: pupil, craft: c }) }
+        if w.is_person(pupil) && pupil != who && w.years(pupil) >= TODDLER && !w.crafty(pupil, w.souls[who.n].crafts[c].recipe) { return .Some(.Teach { who: pupil, craft: c }) }
     }
     .None
 }
@@ -146,7 +153,11 @@ priv fn World.touches(w: World, act: Act) -> Option<(Verb, Who)> {
         .Work(vow) => .Some((.Worked, w.promises[vow.n].to)),
         .Entrust(who) => .Some((.Entrusted, who)),
         .Clean(spot) => .Some((.Cleaned, w.sites[spot.n].owner)),
-        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Walk { .. } | .Extort { .. } | .Play { .. } | .Use { .. } | .Post(_) | .Make { .. } | .Tend { .. } | .Harvest { .. } => .None,
+        .Invite { who, .. } => .Some((.Invited, who)),
+        .Help(who) => .Some((.Helped, who)),
+        .AskLesson { who, .. } => .Some((.Taught, who)),
+        .MakePeace(who) => .Some((.Reconciled, who)),
+        .Stay | .Sleep | .Eat { .. } | .Buy { .. } | .Wait { .. } | .Beg { .. } | .Visit { .. } | .Walk { .. } | .Extort { .. } | .Play { .. } | .Use { .. } | .Post(_) | .Make { .. } | .Tend { .. } | .Harvest { .. } | .Keep(_) => .None,
     }
 }
 
@@ -154,6 +165,7 @@ pub fn World.reluctance(w: World, who: Who, act: Act) -> i64 {
     let .Some(touch) = w.touches(act) else { return 0 }
     let warmth = w.bond(who, touch.1).warmth
     let tired = (pressure(w.lack(who, .Rest)) + pressure(w.lack(who, .Health))) / 3
+    if touch.0 == .Reconciled { return tired + std.num.max(-warmth - 400, 0) / 2 }
     if touch.0.harm() == 0 { return tired + std.num.max(-warmth, 0) * 8 / 10 }
     let meek = (FULL - w.souls[who.n].nature.temper) * touch.0.harm() / 3000
     tired + meek + w.scruple(who, touch.0, touch.1, w.souls[touch.1.n].home) + std.num.max(warmth, 0) * 6 / 10 - w.mood(who, .Anger, .Some(touch.1)) / 2
