@@ -1,0 +1,119 @@
+namespace floors
+
+const STEP: i64 = 100
+const BODY: i64 = 250
+
+/// A floor as somebody walks it: where the middle of a body fits. The left lane of the stairs is taken by the steps up.
+struct Walk { columns: i64, rows: i64, free: Vec<bool>, been: Vec<bool> }
+
+fn Door.holds(door: Door, x: i64, z: i64, through: i64) -> bool {
+    let (along, over) = if door.is_across { (x - door.x, z - door.z) } else { (z - door.z, x - door.x) }
+    along.abs() <= door.wide / 2 - BODY && over.abs() <= through + BODY
+}
+
+fn Storey.fits(s: Storey, x: i64, z: i64) -> bool {
+    let steps = s.stairs()
+    let (lane, first, _) = s.flights()[0]
+    if s.level == 0 && steps.holds(x, z) && (x - lane).abs() < (steps.x1 - steps.x0) / 4 + BODY && z > first - BODY { return false }
+    for room in s.rooms { if room.use_ != .Well && x >= room.x0 + BODY && x <= room.x1 - BODY && z >= room.z0 + BODY && z <= room.z1 - BODY { return true } }
+    for door in s.doors { if door.holds(x, z, if door.role is .Street | .Yard | .Goods | .Wide { OUTER / 2 } else { STRONG }) { return true } }
+    false
+}
+
+fn Storey.walked(s: Storey, from: (i64, i64)) -> Walk {
+    let (columns, rows) = (s.w / STEP + 1, s.d / STEP + 1)
+    let walk = Walk { columns, rows, free: [s.fits(i % columns * STEP, i / columns * STEP) for i in 0..columns * rows], been: Vec.filled<bool>((columns * rows).to_u64(), false) }
+    let edge: Vec<i64> = [from.1 / STEP * columns + from.0 / STEP]
+    while (try edge.pop()) is .Ok(cell) {
+        if walk.been[cell.to_u64()] || !walk.free[cell.to_u64()] { continue }
+        walk.been[cell.to_u64()] = true
+        let (x, z) = (cell % columns, cell / columns)
+        for (dx, dz) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            if x + dx < 0 || x + dx >= columns || z + dz < 0 || z + dz >= rows { continue }
+            edge.push(cell + dz * columns + dx)
+        }
+    }
+    walk
+}
+
+fn Walk.enters(walk: Walk, room: Room) -> bool {
+    let (x, z) = (room.x0 / STEP, room.z0 / STEP)
+    let seen = 0u64
+    for i in x..=room.x1 / STEP { for k in z..=room.z1 / STEP { if walk.been[(k * walk.columns + i).to_u64()] && room.holds(i * STEP, k * STEP) { seen += 1 } } }
+    seen > 8
+}
+
+/// What is wrong with one floor, in words.
+fn Storey.faults(s: Storey) -> Vec<str> {
+    let faults: Vec<str> = []
+    for i in 0..s.rooms.len() {
+        let a = s.rooms[i]
+        if a.x1 - a.x0 < 1000 || a.z1 - a.z0 < 1000 { faults.push("${a.use_} is ${a.x1 - a.x0} by ${a.z1 - a.z0}") }
+        if a.x0 < PARTY || a.x1 > s.w - PARTY || a.use_ != .Gate && (a.z0 < PARTY || a.z1 > s.d - PARTY) { faults.push("${a.use_} is out of the house") }
+        for k in i + 1..s.rooms.len() {
+            let b = s.rooms[k]
+            if a.x0 < b.x1 && b.x0 < a.x1 && a.z0 < b.z1 && b.z0 < a.z1 { faults.push("${a.use_} is in ${b.use_}") }
+        }
+        if a.use_.needs_light() && !s.windows.any({ window => window.room == i }) && !s.doors.any({ door => door.role == .Wide }) { faults.push("${a.use_} has no window") }
+    }
+    for door in s.doors {
+        let (across, along): (i64, i64) = if door.is_across { (0i64, 1i64) } else { (1, 0) }
+        let deep = if door.role is .Street | .Yard | .Goods | .Wide { OUTER } else { STRONG + 60 }
+        let sides = 0u64
+        for way in [-1i64, 1] {
+            let edges = [-1i64, 1].all({ end => s.room_at(door.x + across * way * deep + along * end * (door.wide / 2 - 10), door.z + along * way * deep + across * end * (door.wide / 2 - 10)).is_some() })
+            if edges { sides += 1 }
+        }
+        let wanted: u64 = if door.role is .Street | .Yard | .Goods | .Wide && !(s.rooms[0].use_ == .Gate && door.role == .Street && !door.is_across) { 1 } else { 2 }
+        if sides != wanted { faults.push("a door ${door.role} at ${door.x} ${door.z} leads into a wall") }
+    }
+    let starts: Vec<(i64, i64)> = []
+    let head = s.flights()[0]
+    if s.level > 0 { starts.push((head.0, head.1 - 600)) } else { for door in s.doors { if door.role is .Street | .Yard && !s.rooms[s.room_at(door.x, if door.z < s.d / 2 { door.z + 400 } else { door.z - 400 }) ?? 0].use_.is_trade() { starts.push((door.x, door.z)) } } }
+    for start in starts {
+        let walk = s.walked(start)
+        for room in s.rooms { if !(room.use_ is .Well | .Gate) && !room.use_.is_trade() && !walk.enters(room) { faults.push("no way from ${start.0} ${start.1} to ${room.use_} of ${room.flat}") } }
+    }
+    faults
+}
+
+fn Use.is_trade(use_: Use) -> bool { use_ is .Shop | .Back | .Cook }
+
+fn House.faults(h: House) -> Vec<str> {
+    let faults: Vec<str> = []
+    let stairs = h.storey(0).stairs()
+    for s in h.storeys() {
+        for fault in s.faults() { faults.push("${h.kind} ${h.w}x${h.d} floor ${s.level}: $fault") }
+        let own = s.stairs()
+        if own.x0 != stairs.x0 || own.x1 != stairs.x1 || own.z1 != stairs.z1 { faults.push("${h.kind}: stairs of floor ${s.level} do not meet those below") }
+        if (own.x1 - own.x0) / 2 < 1000 { faults.push("${h.kind} ${h.w}: stairs are ${(own.x1 - own.x0) / 2} wide") }
+    }
+    faults
+}
+
+test "in every house of our block everybody gets everywhere, every room has its light and all stairs meet" {
+    let faults: Vec<str> = []
+    for site in BLOCK { for fault in site.house.faults() { faults.push(fault.clone()) } }
+    assert std.text.join(faults, "\n") == ""
+}
+
+test "our block has small and big homes and wastes no more on stairs than real houses do" {
+    let (homes, floors, stairs) = (0i64, 0i64, 0i64)
+    let sizes: Vec<i64> = []
+    for site in BLOCK {
+        for s in site.house.storeys() {
+            if s.level < site.house.floors { floors += s.w * s.d / 10000 }
+            for room in s.rooms { if room.use_ is .Stairs | .Close | .Gate && s.level < site.house.floors { stairs += room.area() } }
+            for flat in s.flats() {
+                let size: i64 = 0
+                for room in s.rooms { if room.flat == .Some(flat) { size += room.area() } }
+                sizes.push(size / 100)
+                homes += size
+            }
+        }
+    }
+    let average = homes / sizes.len().to_i64() / 100
+    assert sizes.len() > 80 && average > 65 && average < 85
+    assert sizes.any({ size => size < 40 }) && sizes.count({ size => size > 100 }) >= 5
+    assert stairs * 100 / floors <= 12 && homes * 100 / floors >= 60
+}

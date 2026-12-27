@@ -1,0 +1,265 @@
+namespace floors
+
+/// How a house is laid out. `Shut` has a neighbour behind it, `Inner` stands in the inner corner of a block, `Back` between two yards.
+@derive(Copy, Eq, Show) pub enum Kind { Narrow, Shut, Wide, Double, Corner, Inner, Back }
+
+/// A house to be laid out: its size, and how many windows wide it is to the street, to the yard and to the side street.
+@derive(Copy) pub struct House { pub kind: Kind, pub w: i64, pub d: i64, pub floors: u64, pub street: i64, pub yard: i64, pub side: i64, pub has_shop: bool = false, pub is_flipped: bool = false }
+
+/// How deep the rooms to the yard are, with the stairs among them.
+const DEEP: i64 = 4900
+const HALLWAY: i64 = 2050
+/// How far the room of the stairs reaches out to the street on the ground floor, so that everybody gets past the first step.
+const LOBBY: i64 = 1150
+const LANDING: i64 = 1460
+const SHAFT: i64 = 2550
+const PASSAGE: i64 = 1400
+
+/// The lines a floor is built along from the street to the yard.
+@derive(Copy) struct Bands { front: i64, hall: i64, edge: i64, core: i64, back: i64 }
+
+fn House.bands(h: House) -> Bands {
+    let back = h.d - if h.kind is .Corner | .Inner { PARTY } else { OUTER }
+    let core = back - DEEP
+    let edge = core - STRONG * 2
+    let hall = edge - HALLWAY
+    Bands { front: hall - LIGHT * 2, hall, edge, core, back }
+}
+
+/// Walls inside stand between two windows, so every front keeps its rhythm.
+fn House.street_line(h: House, column: i64) -> i64 { h.w * column / h.street }
+
+fn House.yard_line(h: House, column: i64) -> i64 { h.w * column / h.yard }
+
+fn House.side_line(h: House, z: i64) -> i64 { (z * h.side + h.d / 2) / h.d * h.d / h.side }
+
+/// One floor of a house. The attic of a back house is lived in, all others only keep things.
+pub fn House.storey(h: House, level: u64) -> Storey {
+    let s = Storey { w: h.w, d: h.d, level, rooms: [], doors: [], windows: [] }
+    if level >= h.floors {
+        if h.kind == .Back { h.lays_studios(mut s) } else { h.lays_loft(mut s) }
+    } else {
+        match h.kind {
+            .Narrow | .Shut => if level > 0 { h.lays_narrow(mut s) } else if h.has_shop { h.lays_narrow_shop(mut s) } else { h.lays_narrow_flat(mut s) },
+            .Wide => if level > 0 { h.lays_wide(mut s) } else { h.lays_wide_shop(mut s) },
+            .Double => if level > 0 { h.lays_double(mut s, level == 1) } else { h.lays_double_ground(mut s) },
+            .Back => if level > 0 { h.lays_double(mut s, false) } else { h.lays_works(mut s) },
+            .Corner => if level > 0 { h.lays_corner(mut s, level == 1) } else { h.lays_corner_shop(mut s) },
+            .Inner => if level > 0 { h.lays_inner(mut s) } else { h.lays_corner_shop(mut s) },
+        }
+    }
+    let done = if h.is_flipped { s.mirrored() } else { s }
+    h.lights(mut done)
+    done
+}
+
+pub fn House.storeys(h: House) -> Vec<Storey> { [h.storey(level) for level in 0..=h.floors] }
+
+/// Gives a window to every room that stands at a place where the front has one.
+fn House.lights(h: House, mut s: Storey) {
+    let sees_yard = !(h.kind is .Shut | .Corner | .Inner)
+    for (face, count, z) in [(Face.Street, h.street, OUTER), (.Yard, if sees_yard { h.yard } else { 0 }, h.d - OUTER)] {
+        for column in 0..count {
+            let x = h.w * (column * 2 + 1) / (count * 2)
+            let depth = if s.level < h.floors { 100 } else { 900 }
+            let inside = if face == .Street { z + depth } else { z - depth }
+            let is_door = s.doors.any({ door => door.is_across && (door.z - z).abs() < 300 && (door.x - x).abs() < door.wide / 2 + 600 })
+            if s.room_at(x, inside) is .Some(room) && !is_door && !(s.rooms[room].use_ is .Shop | .Gate | .Close | .Stairs && s.level == 0) {
+                s.windows.push(Window { x, z: if face == .Street { 0 } else { h.d }, face, column: column.to_u64(), room })
+            }
+        }
+    }
+    if h.kind == .Corner {
+        for column in 0..h.side {
+            let z = h.d * (column * 2 + 1) / (h.side * 2)
+            if s.room_at(if h.is_flipped { h.w - OUTER - 100 } else { OUTER + 100 }, z) is .Some(room) && !(s.rooms[room].use_ == .Shop) { s.windows.push(Window { x: if h.is_flipped { h.w } else { 0 }, z, face: .Side, column: column.to_u64(), room }) }
+        }
+    }
+    for well in s.rooms.clone() { if well.use_ == .Well { s.lights_from(well) } }
+}
+
+/// Rooms around a light well look into it.
+fn Storey.lights_from(mut s: Storey, well: Room) {
+    let (x, z) = ((well.x0 + well.x1) / 2, (well.z0 + well.z1) / 2)
+    for (at_x, at_z) in [(well.x0 - 250, z), (well.x1 + 250, z), (x, well.z0 - 250)] {
+        if s.room_at(at_x, at_z) is .Some(room) && !(s.rooms[room].use_ == .Hall) { s.windows.push(Window { x: if at_z == z { if at_x < x { well.x0 } else { well.x1 } } else { x }, z: if at_z == z { z } else { well.z0 }, face: .Well, column: 0, room }) }
+    }
+}
+
+fn middle(a: i64, b: i64) -> i64 { (a + b) / 2 }
+
+/// The door of a flat at the end of a landing, and the room of the stairs itself.
+fn Storey.climbs(mut s: Storey, x0: i64, x1: i64, b: Bands) { s.adds(.Stairs, x0, b.core, x1, b.back, .None) }
+
+/// The way in from the street: a passage, the foot of the stairs, and the door to the yard behind them.
+fn Storey.enters(mut s: Storey, x: i64, wide: i64, x0: i64, x1: i64, b: Bands, has_yard: bool) {
+    s.adds(.Close, x - wide / 2, OUTER, x + wide / 2, b.core - LOBBY, .None)
+    s.adds(.Stairs, x0, b.core - LOBBY, x1, b.back, .None)
+    s.opens(x, OUTER / 2, true, 1050, .Street)
+    s.opens(x, b.core - LOBBY, true, wide, .Gap)
+    if has_yard { s.opens(middle(middle(x0, x1), x1), b.back + OUTER / 2, true, 950, .Yard) }
+}
+
+fn House.lays_narrow(h: House, mut s: Storey) {
+    let (b, w, stairs, is_odd) = (h.bands(), h.w, h.yard_line(1), h.street % 2 == 1)
+    let split = h.street_line(if is_odd { h.street / 2 } else { h.street / 2 })
+    let end = if h.kind == .Shut { h.d - PARTY - SHAFT + 50 } else { b.back }
+    let mine: Option<u64> = .Some(0)
+    s.climbs(PARTY, stairs - STRONG, b)
+    s.adds(.Kitchen, stairs + STRONG, b.core, w - PARTY, end, mine)
+    s.adds(.Hall, PARTY, b.hall, w - 2500, b.edge, mine)
+    s.adds(.Bath, w - 2400, b.hall, w - PARTY, b.edge, mine)
+    let (left, right): (Use, Use) = if is_odd { (.Bedroom, .Living) } else { (.Living, .Bedroom) }
+    s.adds(left, PARTY, OUTER, split - LIGHT, b.front, mine)
+    s.adds(right, split + LIGHT, OUTER, w - PARTY, b.front, mine)
+    s.opens(middle(PARTY, stairs - STRONG), b.core - STRONG, true, 950, .Front)
+    s.opens(stairs + 600, b.core - STRONG, true, 850, .Inner)
+    s.opens(w - 2450, b.hall + 1500, false, 750, .Inner)
+    s.opens(std.num.min(1500, split - 560), b.front + LIGHT, true, 850, .Inner)
+    s.opens(split + 560, b.front + LIGHT, true, 850, .Inner)
+    if h.kind == .Shut { s.adds(.Well, stairs + STRONG, end + 150, w - PARTY, h.d - PARTY, .None) }
+}
+
+fn House.lays_narrow_shop(h: House, mut s: Storey) {
+    let (b, w, stairs, is_shut) = (h.bands(), h.w, h.yard_line(1), h.kind == .Shut)
+    let end = if is_shut { h.d - PARTY - SHAFT + 50 } else { b.back }
+    s.enters(PARTY + PASSAGE / 2, PASSAGE, PARTY, stairs - STRONG, b, !is_shut)
+    let shop = PARTY + PASSAGE + STRONG * 2
+    s.adds(.Shop, shop, OUTER, w - PARTY, b.core - LOBBY - STRONG * 2, .None)
+    s.adds(.Back, stairs + STRONG, b.core - LOBBY, w - PARTY, end, .None)
+    s.opens(shop + 850, OUTER / 2, true, 1040, .Street)
+    s.opens(w - 1500, b.core - LOBBY - STRONG, true, 900, .Inner)
+    if is_shut { s.adds(.Well, stairs + STRONG, end + 150, w - PARTY, h.d - PARTY, .None) } else { s.opens(h.yard_line(3) / 2, b.back + OUTER / 2, true, 1000, .Goods) }
+}
+
+fn House.lays_narrow_flat(h: House, mut s: Storey) {
+    let (b, w, stairs) = (h.bands(), h.w, h.yard_line(1))
+    let mine: Option<u64> = .Some(0)
+    s.enters(PARTY + PASSAGE / 2, PASSAGE, PARTY, stairs - STRONG, b, true)
+    s.adds(.Kitchen, stairs + STRONG, b.core, w - PARTY, b.back, mine)
+    s.adds(.Hall, stairs + STRONG, b.hall, w - 2500, b.edge, mine)
+    s.adds(.Bath, w - 2400, b.hall, w - PARTY, b.edge, mine)
+    s.adds(.Bedroom, PARTY + PASSAGE + STRONG * 2, OUTER, w - PARTY, b.front, mine)
+    s.opens(stairs, b.core - 650, false, 900, .Front)
+    s.opens(stairs + 650, b.core - STRONG, true, 850, .Inner)
+    s.opens(w - 2450, b.hall + 600, false, 750, .Inner)
+    s.opens(stairs + 650, b.front + LIGHT, true, 850, .Inner)
+}
+
+/// The left half of a wide house, from the party wall to its middle. `roles` are the rooms to the yard and the best one to the street.
+fn House.half(h: House, level: u64, to: i64, flat: Option<u64>, roles: [Use; 3]) -> Storey {
+    let (b, columns, half) = (h.bands(), h.street / 2, h.w / 2)
+    let s = Storey { w: h.w, d: h.d, level, rooms: [], doors: [], windows: [] }
+    let (kitchen, stairs) = (h.yard_line(h.yard / 2 - 1), h.yard_line(h.yard / 2))
+    let is_odd = columns % 2 == 1
+    let split = h.street_line(if is_odd { columns - 1 } else { columns / 2 })
+    s.adds(roles[0], PARTY, b.core, kitchen - LIGHT, b.back, flat)
+    s.adds(roles[1], kitchen + LIGHT, b.core, stairs - STRONG, b.back, flat)
+    s.adds(.Bath, PARTY, b.hall, 2300, b.edge, flat)
+    s.adds(.Hall, 2400, b.hall, to, b.edge, flat)
+    let (outer, inner) = if is_odd { (roles[2], Use.Bedroom) } else { (Use.Bedroom, roles[2]) }
+    s.adds(outer, PARTY, OUTER, split - LIGHT, b.front, flat)
+    s.adds(inner, split + LIGHT, OUTER, std.num.min(half - STRONG, to + 200), b.front, flat)
+    s.opens(2970, b.core - STRONG, true, 850, .Inner)
+    s.opens(middle(kitchen + LIGHT, std.num.min(stairs - STRONG, to)), b.core - STRONG, true, 850, .Inner)
+    s.opens(2350, b.hall + 1500, false, 750, .Inner)
+    s.opens(std.num.min(split - 560, 3900), b.front + LIGHT, true, 850, .Inner)
+    s.opens(split + 700, b.front + LIGHT, true, 850, .Inner)
+    s
+}
+
+const FLAT: [Use; 3] = [.Kitchen, .Nursery, .Living]
+
+/// Two flats on a landing, or a single one of seven rooms: the best flats of a house are on its first floor, where nobody has far to climb.
+fn House.lays_double(h: House, mut s: Storey, is_whole: bool) {
+    let (b, half) = (h.bands(), h.w / 2)
+    let (left, right) = (h.yard_line(h.yard / 2), h.yard_line(h.yard / 2 + 1))
+    s.climbs(left + STRONG, right - STRONG, b)
+    s.takes(h.half(s.level, half - STRONG, .Some(0), FLAT))
+    s.takes(h.half(s.level, half - STRONG, .Some(if is_whole { 0 } else { 1 }), if is_whole { [.Bedroom, .Study, .Library] } else { FLAT }).mirrored())
+    s.opens(half - 530, b.core - STRONG, true, 900, .Front)
+    if !is_whole {
+        s.opens(half + 530, b.core - STRONG, true, 900, .Front)
+        return
+    }
+    s.opens(half, b.hall + 1000, false, 1300, .Gap)
+    if h.street / 2 % 2 == 0 { s.opens(half, OUTER + 900, false, 1300, .Gap) }
+}
+
+/// Flats on both sides of the way in, and a room for prams and bicycles by the door to the yard.
+fn House.lays_double_ground(h: House, mut s: Storey) {
+    let (b, half) = (h.bands(), h.w / 2)
+    let (left, right) = (h.yard_line(h.yard / 2), h.yard_line(h.yard / 2 + 1))
+    s.enters(half, PASSAGE + 100, left + STRONG, right - STRONG, b, true)
+    s.takes(h.half(0, left - STRONG, .Some(0), FLAT))
+    let other = h.half(0, left - STRONG, .Some(1), FLAT)
+    let nursery = other.rooms[1]
+    other.rooms[1] = Room { use_: .Prams, flat: .None, ..nursery }
+    other.doors.retain { door => !(door.z > b.edge && nursery.holds(door.x, b.core + 1)) }
+    s.takes(other.mirrored())
+    for side in [left, right] { s.opens(side, b.core - 650, false, 900, .Front) }
+    s.opens(right, b.core + 800, false, 1000, .Inner)
+}
+
+/// Workshops to our yard with a small flat behind each. Nobody gets here but through the yard.
+fn House.lays_works(h: House, mut s: Storey) {
+    let (b, half) = (h.bands(), h.w / 2)
+    let (left, right) = (h.yard_line(h.yard / 2), h.yard_line(h.yard / 2 + 1))
+    s.adds(.Stairs, left + STRONG, b.hall, right - STRONG, b.back, .None)
+    s.opens(middle(half, right - STRONG), b.back + OUTER / 2, true, 950, .Yard)
+    for flat in 0..2u64 {
+        let own = Storey { w: h.w, d: h.d, level: 0, rooms: [], doors: [], windows: [] }
+        let (mine, columns): (Option<u64>, i64) = (.Some(flat), h.street / 2)
+        let split = h.street_line((columns + 1) / 2)
+        own.adds(.Works, PARTY, b.core, left - STRONG, b.back, mine)
+        own.adds(.Hall, 2400, b.hall, left - STRONG, b.edge, mine)
+        own.adds(.Bath, PARTY, b.hall, 2300, b.edge, mine)
+        own.adds(.Kitchen, PARTY, OUTER, split - LIGHT, b.front, mine)
+        own.adds(.Bedroom, split + LIGHT, OUTER, half - STRONG, b.front, mine)
+        own.opens(left, b.hall + 1000, false, 900, .Front)
+        own.opens(4000, b.core - STRONG, true, 950, .Inner)
+        own.opens(2350, b.hall + 1500, false, 750, .Inner)
+        own.opens(3150, b.front + LIGHT, true, 850, .Inner)
+        own.opens(split + 700, b.front + LIGHT, true, 850, .Inner)
+        own.opens(h.yard_line(1), b.back + OUTER / 2, true, 2400, .Wide)
+        s.takes(if flat == 0 { own } else { own.mirrored() })
+    }
+}
+
+/// How far the slope of a roof takes away from a room under it.
+const SLOPE: i64 = 1000
+
+/// Two studios to the street side, lofts to dry washing to the yard.
+fn House.lays_studios(h: House, mut s: Storey) {
+    let (b, half) = (h.bands(), h.w / 2)
+    let (left, right) = (h.yard_line(h.yard / 2), h.yard_line(h.yard / 2 + 1))
+    s.climbs(left + STRONG, right - STRONG, b)
+    for flat in 0..2u64 {
+        let own = Storey { w: h.w, d: h.d, level: s.level, rooms: [], doors: [], windows: [] }
+        let mine: Option<u64> = .Some(flat)
+        let split = h.street_line(1) + 400
+        own.adds(.Studio, split + LIGHT, SLOPE, half - STRONG, b.edge, mine)
+        own.adds(.Bath, PARTY, b.hall, split - LIGHT, b.edge, mine)
+        own.adds(.Nursery, PARTY, SLOPE, split - LIGHT, b.front, mine)
+        own.adds(.Loft, PARTY, b.core, left - STRONG, h.d - SLOPE, .None)
+        own.opens(half - 530, b.core - STRONG, true, 900, .Front)
+        own.opens(left, b.core + 750, false, 850, .Inner)
+        own.opens(split, b.hall + 1500, false, 750, .Inner)
+        own.opens(split, SLOPE + 600, false, 800, .Inner)
+        s.takes(if flat == 0 { own } else { own.mirrored() })
+    }
+}
+
+/// Under the roof there is room to dry washing and to keep things.
+fn House.lays_loft(h: House, mut s: Storey) {
+    let below = h.storey(1).stairs()
+    let stairs = if h.is_flipped { Room { x0: h.w - below.x1, x1: h.w - below.x0, ..below } } else { below }
+    s.adds(.Stairs, stairs.x0, stairs.z0, stairs.x1, stairs.z1, .None)
+    s.adds(.Loft, PARTY, SLOPE, h.w - PARTY, stairs.z0 - STRONG * 2, .None)
+    s.opens(middle(stairs.x0, stairs.x1), stairs.z0 - STRONG, true, 950, .Inner)
+    for (x0, x1) in [(PARTY, stairs.x0 - STRONG * 2), (stairs.x1 + STRONG * 2, h.w - PARTY)] {
+        if x1 - x0 < 1500 { continue }
+        s.adds(.Loft, x0, stairs.z0, x1, h.d - SLOPE, .None)
+        s.opens(middle(x0, x1), stairs.z0 - STRONG, true, 950, .Inner)
+    }
+}

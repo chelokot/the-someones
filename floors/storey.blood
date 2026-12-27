@@ -1,0 +1,95 @@
+namespace floors
+
+/// How thick walls are: to the street and the yard, between two houses, and around the stairs.
+pub const OUTER: i64 = 400
+pub const PARTY: i64 = 200
+const STRONG: i64 = 75
+const LIGHT: i64 = 60
+
+/// Whatever a room is for.
+@derive(Copy, Eq, Show)
+pub enum Use { Stairs, Close, Gate, Prams, Loft, Well, Shop, Cook, Back, Works, Living, Library, Study, Bedroom, Nursery, Kitchen, Hall, Bath, Studio }
+
+@derive(Copy) pub struct Room { pub use_: Use, pub x0: i64, pub z0: i64, pub x1: i64, pub z1: i64, pub flat: Option<u64> }
+
+/// `Front` is the door of a flat, `Goods` lets things in and out of a shop, `Gap` has no leaf.
+@derive(Copy, Eq, Show) pub enum Role { Inner, Front, Street, Yard, Goods, Wide, Gap }
+
+/// The middle of a doorway. A wall that runs along the front of the house is `across`.
+@derive(Copy) pub struct Door { pub x: i64, pub z: i64, pub is_across: bool, pub wide: i64, pub role: Role }
+
+@derive(Copy, Eq, Show) pub enum Face { Street, Yard, Side, Well }
+
+/// A window of a room: where it is, and which window of the front it is, counted from the left of the plan.
+@derive(Copy) pub struct Window { pub x: i64, pub z: i64, pub face: Face, pub column: u64, pub room: u64 }
+
+/// One floor of a house in millimetres: x runs along the front, z from the street to the yard. What is not a room is wall.
+pub struct Storey { pub w: i64, pub d: i64, pub level: u64, pub is_mirrored: bool = false, pub rooms: Vec<Room>, pub doors: Vec<Door>, pub windows: Vec<Window> }
+
+pub const GROUND: i64 = 3800
+pub const UPPER: i64 = 3200
+
+/// How high the floor of a storey lies. The ground floor is taller, for shops.
+pub fn base_of(level: u64) -> i64 { if level == 0 { 0 } else { GROUND + (level.to_i64() - 1) * UPPER } }
+
+/// The storey somebody is on whose feet are this high. Halfway up the stairs the next one begins.
+pub fn level_at(y: i64) -> u64 { if y < GROUND / 2 { 0 } else { ((y - GROUND + UPPER / 2) / UPPER + 1).to_u64() } }
+
+pub fn Room.area(r: Room) -> i64 { (r.x1 - r.x0) * (r.z1 - r.z0) / 10000 }
+
+pub fn Room.holds(r: Room, x: i64, z: i64) -> bool { x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1 }
+
+pub fn Use.is_shared(use_: Use) -> bool { use_ is .Stairs | .Close | .Gate | .Prams | .Loft }
+
+/// Rooms people stay in need a window.
+pub fn Use.needs_light(use_: Use) -> bool { use_ is .Living | .Library | .Study | .Bedroom | .Nursery | .Kitchen | .Studio }
+
+pub fn Storey.stairs(s: Storey) -> Room {
+    for room in s.rooms { if room.use_ == .Stairs { return room } }
+    s.rooms[0]
+}
+
+pub fn Storey.room_at(s: Storey, x: i64, z: i64) -> Option<u64> {
+    for i in 0..s.rooms.len() { if s.rooms[i].holds(x, z) { return .Some(i) } }
+    .None
+}
+
+/// The rooms of every flat, one flat after another.
+pub fn Storey.flats(s: Storey) -> Vec<u64> {
+    let flats: Vec<u64> = []
+    for room in s.rooms { if room.flat is .Some(flat) && !flats.contains(flat) { flats.push(flat) } }
+    flats
+}
+
+fn Storey.adds(mut s: Storey, use_: Use, x0: i64, z0: i64, x1: i64, z1: i64, flat: Option<u64>) { s.rooms.push(Room { use_, x0, z0, x1, z1, flat }) }
+
+fn Storey.opens(mut s: Storey, x: i64, z: i64, is_across: bool, wide: i64, role: Role) { s.doors.push(Door { x, z, is_across, wide, role }) }
+
+fn Storey.mirrored(move s: Storey) -> Storey {
+    s.rooms = [Room { x0: s.w - room.x1, x1: s.w - room.x0, ..room } for room in s.rooms]
+    for door in mut s.doors { door.x = s.w - door.x }
+    s.is_mirrored = !s.is_mirrored
+    s
+}
+
+/// Adds the other half of a floor.
+fn Storey.takes(mut s: Storey, half: Storey) {
+    s.rooms.append_copy(half.rooms)
+    s.doors.append_copy(half.doors)
+}
+
+/// The two flights between this floor and the one above it: up to the wall of the yard, and back.
+pub fn Storey.flights(s: Storey) -> [(i64, i64, i64); 4] {
+    let (stairs, floor, above) = (s.stairs(), base_of(s.level), base_of(s.level + 1))
+    let (middle, turn) = ((stairs.x0 + stairs.x1) / 2, stairs.z1 - HALF_LANDING)
+    let lane = (stairs.x1 - stairs.x0) / if s.is_mirrored { -4 } else { 4 }
+    let (rises, first): (i64, i64) = if s.level == 0 { (21i64, 13i64) } else { (18, 9) }
+    let half = floor + (above - floor) * first / rises
+    [
+        (middle - lane, turn - (first - 1) * TREAD, floor), (middle - lane, turn, half),
+        (middle + lane, turn, half), (middle + lane, turn - (rises - first - 1) * TREAD, above),
+    ]
+}
+
+pub const TREAD: i64 = 280
+pub const HALF_LANDING: i64 = 1200
