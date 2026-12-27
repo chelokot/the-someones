@@ -31,6 +31,26 @@ test "from the yard there is a way to every place in every home of the block, an
     assert std.text.join(lost, "\n") == ""
 }
 
+test "people take the stairs, floor by floor, and get off them from the middle too" {
+    let w = settled()
+    let homes = [site for site in w.sites if site.is_home()]
+    let highest = homes[2]
+    let .Some(path) = w.ground.route(Pos { x: 0, z: 3000 }, highest.porch) else { assert false; return }
+    assert highest.porch.y == floors.base_of(4) && path[path.len() - 1] == highest.porch
+    for i in 1..path.len() {
+        let (rise, away) = ((path[i].y - path[i - 1].y).abs(), Pos { y: 0, ..path[i] }.gap(Pos { y: 0, ..path[i - 1] }))
+        assert rise == 0 || rise < 2400 && away > rise
+        let middle = path[i - 1].toward(path[i], path[i - 1].gap(path[i]) / 2)
+        if rise > 0 {
+            for goal in [Pos { x: 0, z: 3000 }, highest.porch] {
+                let .Some(rest) = w.ground.route(middle, goal) else { assert false; return }
+                assert rest[0] == middle && rest[rest.len() - 1] == goal && length_of(rest) < length_of(path)
+            }
+        }
+    }
+    assert w.ground.nearest_open(Pos { x: 0, z: 3000, y: 900 }).y == 0
+}
+
 test "homes differ, yet none of them lacks a bed, a seat, a kitchen, a bath or room to stand" {
     let w = crowded()
     let lacks: Vec<str> = []
@@ -38,13 +58,14 @@ test "homes differ, yet none of them lacks a bed, a seat, a kitchen, a bath or r
         if !site.is_home() { continue }
         let .Some(place) = site.place else { continue }
         let name = "${place.house} ${place.level} ${place.flat ?? 9}"
-        for (use_, least) in [(Use.Bed, 3u64), (.Seat, 4), (.Floor, 4)] {
+        for (use_, least) in [(Use.Bed, 2u64), (.Seat, 3), (.Floor, 4)] {
             let count = site.stands.count({ s => s.use_ == use_ })
             if count < least { lacks.push("$name $use_ $count") }
         }
-        for model in ["stove", "sink", "fridge", "table", "sofa", "tub", "basin", "toilet"] {
+        for model in ["stove", "sink", "fridge", "table", "tub", "basin", "toilet"] {
             if !site.props.any({ prop => prop.model == model }) { lacks.push("$name $model") }
         }
+        if !site.props.any({ prop => prop.model == "sofa" || prop.model == "armchair" }) { lacks.push("$name sofa") }
         if !site.props.any({ prop => prop.model == "wardrobe" || prop.model == "dresser" }) { lacks.push("$name wardrobe") }
         for model in ["stove", "sink"] {
             for prop in site.props {

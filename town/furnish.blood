@@ -21,7 +21,7 @@ fn piece(model: str) -> Piece {
     let (x, z, front, is_tall): (i64, i64, i64, bool) = match model {
         "double_bed" => (850, 1050, 0, false), "bed" => (500, 1020, 0, false), "nightstand" => (220, 200, 0, false),
         "wardrobe" => (500, 300, 700, true), "dresser" => (500, 230, 700, false), "bookshelf" => (450, 170, 700, true),
-        "sofa" => (950, 400, 900, false), "armchair" => (400, 400, 700, false), "desk" => (600, 300, 1150, false),
+        "sofa" => (950, 400, 900, false), "armchair" => (400, 400, 700, false), 
         "lamp" => (150, 150, 0, false), "plant" => (200, 200, 0, false), "easel" => (300, 300, 850, false),
         "guitar" => (200, 200, 850, false), "amplifier" => (260, 180, 0, false), "fridge" => (330, 330, 700, true),
         "tub" => (780, 400, 150, false), "basin" => (260, 240, 300, false), "toilet" => (220, 320, 350, false),
@@ -208,7 +208,7 @@ fn spot_under(at: Pos) -> Patch { around(at, Pos { x: 1, z: 1 }) }
 fn Home.cooks(mut home: Home, n: u64) {
     let nook = home.nooks[n].clone()
     let rows: Vec<Vec<str>> = [["counter", "stove", "counter", "sink", "counter", "counter"], ["counter", "stove", "counter", "sink", "counter"], ["stove", "counter", "sink", "counter"], ["stove", "counter", "sink"], ["stove", "sink"]]
-    for row in rows.view_of()[if nook.room.use_ == .Studio { 2u64 } else if home.way == .Cooks { 0u64 } else { 1u64 }..] {
+    for row in rows.view_of()[if nook.room.use_ is .Studio | .Living { 2u64 } else if home.way == .Cooks { 0u64 } else { 1u64 }..] {
         for cold in [660i64, 0] {
             let half = Pos { x: row.len().to_i64() * 300 + cold / 2, z: 300 }
             let whole = Piece { model: "", half, front: 700 }
@@ -295,6 +295,9 @@ fn Home.receives(mut home: Home, n: u64) {
         }
         home.plan.puts("rug", before.x, before.z, turn, 0, 0)
         if home.way is .Cooks | .Hosts | .Reads { home.lounges(n, before) }
+    } else {
+        let middle = home.nooks[n].middle()
+        home.lounges(n, middle)
     }
     match home.way {
         .Mends => { home.writes(n); home.shelves(n) }
@@ -322,16 +325,14 @@ fn Home.lounges(mut home: Home, n: u64, near: Pos) {
 
 fn Home.shelves(mut home: Home, n: u64) { let _ = home.sets(n, "bookshelf", { nook, at, _ => nook.far_from_doors(at) / 4 }) }
 
+/// A desk by the window, with a chair at it.
 fn Home.writes(mut home: Home, n: u64) {
-    if home.sets(n, "desk", { nook, at, _ => -nook.light_at(at) }) is .Some((at, turn)) {
-        let seat = at.plus(Pos { x: 0, z: 460 }.turned(turn))
-        let from = at.plus(Pos { x: 0, z: 1180 }.turned(turn))
-        home.plan.seats("chair", seat.x, seat.z, (turn + 2) % 4, from.x, from.z)
-        home.nooks[n].bodies.push(around(seat, Pos { x: 220, z: 220 }))
-        home.nooks[n].fronts.pop() catch { _ => return }
-        home.nooks[n].goals.pop() catch { _ => return }
-        home.nooks[n].keeps(from)
-    }
+    let both = Piece { model: "", half: Pos { x: 600, z: 500 }, front: 680 }
+    let Some((at, turn)) = home.nooks[n].finds(both, { nook, at, _ => -nook.light_at(at) }) else { return }
+    let (desk, seat, from) = (at.plus(Pos { x: 0, z: -200 }.turned(turn)), at.plus(Pos { x: 0, z: 260 }.turned(turn)), at.plus(Pos { x: 0, z: 980 }.turned(turn)))
+    home.plan.puts("desk", desk.x, desk.z, turn, 600, 300)
+    home.plan.seats("chair", seat.x, seat.z, (turn + 2) % 4, from.x, from.z)
+    home.nooks[n].takes_up(at, turn, both.half, both.front)
 }
 
 /// How far a spot is from the nearest corner.
@@ -421,10 +422,12 @@ fn Home.finds_rooms(home: Home, uses: Vec<floors.Use>) -> Vec<u64> {
 /// Furnishes a whole flat the way somebody lives. The bed they wake up in comes first.
 pub fn furnished(s: floors.Storey, rooms: Vec<floors.Room>, way: Way) -> Plan {
     let home = Home { plan: Plan.new(), nooks: [Nook.new(s, room) for room in rooms], way, is_laid: false }
-    for n in home.finds_rooms([.Bedroom, .Studio, .Nursery, .Kitchen, .Study, .Living, .Library, .Works, .Bath, .Hall]) { home.furnishes(n) }
-    if home.finds_rooms([.Kitchen, .Studio]).is_empty() { for n in home.finds_rooms([.Living]) { home.cooks(n) } }
-    let tables = home.finds_rooms([.Kitchen, .Living, .Studio, .Library, .Works])
-    for least in [3u64, 2, 1] { for n in tables { home.dines(n, least) } }
+    for n in home.finds_rooms([.Bedroom, .Studio, .Nursery, .Kitchen, .Study]) { home.furnishes(n) }
+    for n in home.finds_rooms([.Kitchen]) { home.dines(n, 3) }
+    if home.finds_rooms([.Kitchen, .Studio]).is_empty() { for n in home.finds_rooms([.Living]) { home.cooks(n); home.dines(n, 2) } }
+    for n in home.finds_rooms([.Living, .Library, .Works, .Bath, .Hall]) { home.furnishes(n) }
+    if home.finds_rooms([.Living, .Studio, .Works]).is_empty() { for n in home.finds_rooms([.Kitchen]) { home.receives(n) } }
+    for least in [3u64, 2, 1] { for n in home.finds_rooms([.Living, .Kitchen, .Library, .Works]) { home.dines(n, least) } }
     for n in home.finds_rooms([.Bedroom, .Study, .Nursery, .Living, .Library, .Works, .Studio]) {
         if home.plan.stands.count({ stand => stand.use_ == .Bed }) < 3 { let _ = home.beds(n, "bed") }
     }
