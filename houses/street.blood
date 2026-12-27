@@ -1,14 +1,13 @@
 namespace houses
 
 const NEAR_UNIT: f64 = 256.0
-const CITY_UNIT: f64 = 2048.0
+const CITY_UNIT: f64 = 2400.0
 const ROAD_Y: f64 = -0.12
 const WATER_Y: f64 = -1.7
 const LAMP_HIGH: f64 = 3.35
 const CLOSE: f64 = 31.0
 const MIDDLING: f64 = 62.0
-/// Up to here from our block houses are built with everything they have, and up to there with less. The rest are only shapes.
-const FINE_WITHIN: f64 = 27.0
+const WALK_WITHIN: f64 = 27.0
 const PLAIN_WITHIN: f64 = 150.0
 const GARDENS_WITHIN: f64 = 130.0
 const LUMPY_WITHIN: f64 = 210.0
@@ -17,7 +16,7 @@ const BLOCK_Z: f64 = 28.0
 const HOLIDAY: [u32; 5] = [0xd4443f, 0xf2c14e, 0x4f8a8b, 0xf4f0e6, 0xe58ab0]
 const CAR_PAINTS: [u32; 8] = [0xb8402f, 0xe6c46a, 0x7fa8b8, 0xece5d6, 0x3d5a4c, 0x2f4468, 0xd98f56, 0x9aa1a6]
 
-pub struct Row { pub mesh: Mesh, pub low: (f64, f64, f64), pub high: (f64, f64, f64) }
+pub struct Row { pub mesh: Mesh, pub low: (f64, f64, f64), pub high: (f64, f64, f64), pub addresses: Vec<Address> }
 
 /// The city around our block: what is underfoot near it and far from it, and the houses, those that stand together drawn together.
 pub struct Street { pub near: Mesh, pub far: Mesh, pub rows: Vec<Row>, pub lamps: Vec<(f64, f64)> }
@@ -27,10 +26,10 @@ struct Shell { wall: u8, roof: Roof, colors: Vec<u32> }
 /// Which styles were built in which times.
 fn styles_of(era: u64) -> Vec<Style> {
     match era {
-        0 => [.Canal, .Terrace, .Canal],
+        0 => [.Canal, .Timber, .Canal, .Terrace],
         1 => [.Terrace, .Boulevard, .Terrace, .Canal, .Boulevard, .Loft],
-        2 => [.Terrace, .Deco],
-        3 => [.Loft],
+        2 => [.Terrace, .Painted, .Painted, .Deco],
+        3 => [.Deco],
         _ => [.Deco, .Loft],
     }
 }
@@ -56,31 +55,36 @@ fn Style.shells(style: Style) -> Vec<Shell> {
 
 fn pick(mut dice: carving.Dice, count: u64) -> u64 { (dice.roll() * count.to_f64()).to_u64() }
 
-fn building_of(h: city.House, mut dice: carving.Dice) -> Building {
+fn building_of(h: city.House, w: f64, mut dice: carving.Dice) -> Building {
     let styles = styles_of(h.era)
-    let style = styles[pick(mut dice, styles.len())]
+    let style: Style = if h.use_ == .Works { .Loft } else { styles[pick(mut dice, styles.len())] }
+    if w > 10.0 && style is .Canal | .Timber | .Painted { style = if h.era == 2 { .Deco } else { .Terrace } }
+    if h.floors == 1 { style = if h.use_ == .Homes { .Painted } else { .Loft } }
     let shells = style.shells()
     let shell = shells[pick(mut dice, shells.len())]
-    let w = h.front.long()
-    let is_wide = w > 10.0 && shell.roof is .Step | .Bell | .Gable
     Building {
-        style: if is_wide { .Terrace } else { style }, w, d: h.deep, floors: h.floors, wall: shell.wall, roof: if is_wide { .Mansard } else { shell.roof },
+        style, w, d: h.deep, floors: h.floors, wall: shell.wall, roof: shell.roof,
         seed: 1 + (dice.roll() * 99991.0).to_u64(), color: shell.colors[pick(mut dice, shell.colors.len())],
     }
 }
 
-fn flank_of(side: city.Side) -> Flank { Flank { gap: side.gap, height: if side.floors == 0 { 0.0 } else { floor_at(side.floors) } } }
+fn flank_of(side: city.Side) -> Flank { Flank { gap: side.gap, height: if side.floors == 0 { 0.0 } else { floor_at(side.floors) }, is_whole: true } }
 
 fn beyond(at: f64, reach: f64) -> f64 { (at.abs() - reach).max(0.0) }
 
 fn from_block(s: city.Spot) -> f64 { beyond(s.x, BLOCK_X).hypot(beyond(s.z, BLOCK_Z)) }
 
 /// Houses that stand together are drawn together.
-struct Group { cell: (i64, i64), m: Mason, low: (f64, f64, f64), high: (f64, f64, f64) }
+struct Group { cell: (i64, i64), m: Mason, low: (f64, f64, f64), high: (f64, f64, f64), addresses: Vec<Address> = [] }
 
 struct Groups { all: Vec<Group>, step: f64, unit: f64 }
 
 fn Groups.raises(mut g: Groups, at: city.Spot, turn: f64, w: f64, d: f64, tall: f64, draw: (mut Mason) -> ()) {
+    let i = g.stand(at, turn, w, d, tall)
+    draw(mut g.all[i].m)
+}
+
+fn Groups.stand(mut g: Groups, at: city.Spot, turn: f64, w: f64, d: f64, tall: f64) -> u64 {
     let cell = ((at.x / g.step).floor().to_i64(), (at.z / g.step).floor().to_i64())
     let own: Option<u64> = .None
     for i in 0..g.all.len() { if g.all[i].cell == cell { own = .Some(i) } }
@@ -96,15 +100,15 @@ fn Groups.raises(mut g: Groups, at: city.Spot, turn: f64, w: f64, d: f64, tall: 
         g.all[i].high = (g.all[i].high.0.max(corner.x), g.all[i].high.1.max(tall), g.all[i].high.2.max(corner.z))
     }
     g.all[i].m.place = stand
-    draw(mut g.all[i].m)
+    i
 }
 
 fn Groups.rows(move g: Groups) -> Vec<Row> {
     let rows: Vec<Row> = []
     while (try g.all.pop()) is .Ok(group) {
-        let Group { m, low, high, .. } = group
+        let Group { m, low, high, addresses, .. } = group
         m.mesh.settles()
-        rows.push(Row { mesh: m.mesh, low, high })
+        rows.push(Row { mesh: m.mesh, low, high, addresses })
     }
     rows
 }
@@ -113,37 +117,17 @@ fn Building.peak(b: Building) -> f64 { b.eaves() + 4.2 }
 
 pub fn street(c: city.City) -> Street {
     let dice = carving.Dice.new(2026)
-    let (fine, plain, rest) = (Groups { all: [], step: 26.0, unit: NEAR_UNIT }, Groups { all: [], step: 60.0, unit: NEAR_UNIT }, Groups { all: [], step: 420.0, unit: CITY_UNIT })
-    let plans = Groups { all: [], step: 45.0, unit: NEAR_UNIT }
-    let signs = 0u64
+    let rest = Groups { all: [], step: 420.0, unit: CITY_UNIT }
+    let streets = Groups { all: [], step: 240.0, unit: CITY_UNIT }
+    let gardens = Groups { all: [], step: 45.0, unit: NEAR_UNIT }
     for h in c.houses {
         let (middle, turn, w) = (h.front.middle(), h.front.turn(), h.front.long())
-        let away = from_block(middle)
-        let is_fine = away < FINE_WITHIN && h.use_ == .Homes
-        let b = building_of(h, mut dice)
-        let homes = if away < PLAIN_WITHIN { h.homes() } else { [] }
-        let at = -w / 2.0
-        for home in homes {
-            plans.raises(middle, turn, w, h.deep, WALL_CUT) { mut m => m.within(at + to_metres(home.w) / 2.0, 0.0, 0.0, 0.0) { mut m => m.marks_plan(Layout.of_strangers(home), b.style) } }
-            at += to_metres(home.w)
-        }
-        if is_fine {
-            signs += 1
-            let from = -w / 2.0
-            fine.raises(middle, turn, w, h.deep, b.peak()) { mut m =>
-                for i in 0..homes.len() {
-                    let (home, own) = (homes[i], to_metres(homes[i].w))
-                    let lot = Lot { left: if i == 0 { flank_of(h.left) } else { Flank { gap: 0.0, height: b.eaves() } }, right: if i == homes.len() - 1 { flank_of(h.right) } else { Flank { gap: 0.0, height: b.eaves() } } }
-                    m.within(from + own / 2.0, 0.0, 0.0, 0.0) { mut m => m.raises(Building { w: own, seed: b.seed + i * 7, ..b }, lot, Layout.of_strangers(home), signs + i) }
-                    from += own
-                }
-                if h.has_shop { for i in 0..(w / 3.6).to_u64() { m.outer_walk((i.to_f64() + 0.5) * 3.6 - w / 2.0, mut dice) } }
-            }
-        } else if away < PLAIN_WITHIN { plain.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_backdrop(b, Lot { left: flank_of(h.left), right: flank_of(h.right) }) } } else {
-            rest.raises(middle, turn, w, h.deep, b.peak()) { mut m => m.raises_shape(b, h.use_) }
+        let i = streets.stand(middle, turn, w, h.deep, floor_at(h.floors) + 8.0)
+        streets.all[i].builds(h, mut dice)
+        if h.has_shop && from_block(middle) < WALK_WITHIN {
+            gardens.raises(middle, turn, w, h.deep, 3.0) { mut m => for i in 0..(w / 3.6).to_u64() { m.outer_walk((i.to_f64() + 0.5) * 3.6 - w / 2.0, mut dice) } }
         }
     }
-    let gardens = Groups { all: [], step: 45.0, unit: NEAR_UNIT }
     for wall in c.walls {
         let long = wall.long()
         if from_block(wall.middle()) < GARDENS_WITHIN { gardens.raises(wall.a, wall.turn(), long * 2.0, 0.2, WALL_HIGH) { mut m => m.garden_wall(long, mut dice) } }
@@ -169,10 +153,8 @@ pub fn street(c: city.City) -> Street {
             }
         }
     }
-    let rows = fine.rows()
+    let rows = streets.rows()
     rows.append_move(gardens.rows())
-    rows.append_move(plans.rows())
-    rows.append_move(plain.rows())
     rows.append_move(rest.rows())
     let lamps = lamps_along(c)
     Street { near: near_ground(c, lamps, mut dice), far: far_ground(c), rows, lamps }

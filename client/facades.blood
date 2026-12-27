@@ -1,0 +1,78 @@
+namespace client
+
+const DETAIL_WITHIN: f64 = 54.0
+const KEPT: u64 = 40
+
+struct Detail { row: u64, index: u64, at: Point, built: Built, away: f64, shown: bool }
+@derive(Copy) struct Visit { row: u64, index: u64, away: f64, priority: f64, seen: bool }
+
+fn Block.draws_row(block: Block, part: u64) needs { stage.Stage } {
+    let piece = block.built.parts[part]
+    if piece.shown[0] == 0 { return }
+    places(point(0.0, 0.0, 0.0), block.built.unit)
+    let start = 0u32
+    for i in block.replaced {
+        let address = block.addresses[i]
+        let end = address.first[part - houses.FABRIC_PART]
+        if end > start { stage.Stage.draws(block.built.mesh.id, piece.from + start, end - start, 1, .Solid) }
+        start = address.last[part - houses.FABRIC_PART]
+    }
+    if start < piece.shown[0] { stage.Stage.draws(block.built.mesh.id, piece.from + start, piece.shown[0] - start, 1, .Solid) }
+}
+
+fn Outskirts.visits(around: Outskirts, lens: Lens) -> Vec<Visit> {
+    let visits: Vec<Visit> = []
+    for row in 0..around.blocks.len() {
+        let block = around.blocks[row]
+        if block.addresses.is_empty() || block.away(lens.eye) > DETAIL_WITHIN + 6.0 { continue }
+        for index in 0..block.addresses.len() {
+            let a = block.addresses[index]
+            let dx = a.x - lens.eye.x
+            let dz = a.z - lens.eye.z
+            if dx.abs().max(dz.abs()) > DETAIL_WITHIN + a.radius { continue }
+            let away = (dx.hypot(dz) - a.radius).max(0.0).hypot((lens.eye.y - a.height).max(0.0))
+            if away > DETAIL_WITHIN { continue }
+            let seen = lens.catches(point(a.x, a.height * 0.5, a.z), a.radius.hypot(a.height * 0.5))
+            visits.push(Visit { row, index, away, seen, priority: away + if seen { 0.0 } else { 22.0 } })
+        }
+    }
+    visits.sort_by { (a: Visit, b: Visit) -> std.Ordering => nearer(a.priority, b.priority) }
+    visits
+}
+
+/// Keep the street intact until the replacement has landed. Reuse the most distant buffer for one new address per frame.
+fn Street.approaches(mut street: Street, lens: Lens) needs { stage.Stage } {
+    let .Some(around) = street.city.take() else { return }
+    let visits = around.visits(lens)
+    for detail in mut around.detailed {
+        around.blocks[detail.row].replaced.clear()
+        detail.shown = false
+        detail.away = detail.at.minus(lens.eye).size() + DETAIL_WITHIN
+    }
+    let next: Option<Visit> = .None
+    for i in 0..std.num.min(KEPT, visits.len()) {
+        let v = visits[i]
+        let found = false
+        for detail in mut around.detailed {
+            if detail.row != v.row || detail.index != v.index { continue }
+            found = true
+            detail.away = v.away
+            detail.shown = v.seen
+            break
+        }
+        if !found && next.is_none() { next = .Some(v) }
+    }
+    if next is .Some(v) {
+        let a = around.blocks[v.row].addresses[v.index]
+        let oldest = 0u64
+        for i in 1..around.detailed.len() { if around.detailed[i].away > around.detailed[oldest].away { oldest = i } }
+        let id = if around.detailed.len() == KEPT { around.detailed[oldest].built.mesh.id } else { stage.Stage.mesh() }
+        let detail = Detail { row: v.row, index: v.index, at: point(a.x, 0.0, a.z), built: fills_house(id, a.build()), away: v.away, shown: v.seen }
+        if around.detailed.len() == KEPT { around.detailed[oldest] = detail } else { around.detailed.push(detail) }
+    }
+    for detail in around.detailed {
+        if detail.shown { around.blocks[detail.row].replaced.push(detail.index) }
+    }
+    for block in mut around.blocks { if !block.replaced.is_empty() { block.replaced.sort_by { (a: u64, b: u64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } } } }
+    street.city = .Some(around)
+}

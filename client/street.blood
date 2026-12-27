@@ -7,12 +7,12 @@ struct Built { mesh: Mesh, parts: [houses.Part; 4], unit: f64 }
 /// The houses around the yard, each with how far it is lifted, and the city around them once its map is here.
 struct Street { homes: Vec<u32>, rows: Vec<u32>, pane: u32, court: Vec<Home>, lamps: u32, city: Option<Outskirts> }
 
-struct Block { built: Built, low: Point, high: Point, lifted: f64 }
+struct Block { built: Built, low: Point, high: Point, lifted: f64, addresses: Vec<houses.Address> = [], replaced: Vec<u64> = [] }
 
 /// A house one can look into: where it is cut through, and the rooms and the glass inside its walls.
 struct Home { shell: Block, rooms: Built, glass: Built, floor: u64, cut: f64, floors: u64 }
 
-struct Outskirts { near: Built, far: Built, blocks: Vec<Block>, lamps: Vec<(f64, f64)> }
+struct Outskirts { near: Built, far: Built, blocks: Vec<Block>, lamps: Vec<(f64, f64)>, detailed: Vec<Detail> = [] }
 
 const LARGEST_LIFTED: f64 = 150.0
 /// Whatever is lower than this hides nothing.
@@ -29,8 +29,9 @@ const LIFTS: f64 = 7.0
 const LIFTED: f64 = 0.97
 const DOORSTEP: f64 = 1.4
 
-fn lands_house(mesh: houses.Mesh) -> Built needs { stage.Stage } {
-    let id = stage.Stage.mesh()
+fn lands_house(mesh: houses.Mesh) -> Built needs { stage.Stage } { fills_house(stage.Stage.mesh(), mesh) }
+
+fn fills_house(id: u32, mesh: houses.Mesh) -> Built needs { stage.Stage } {
     stage.Stage.shorts(id, stage.POSITION, mesh.position, 4)
     stage.Stage.signs(id, stage.NORMAL, mesh.normal, 4)
     stage.Stage.bytes(id, stage.TONE, mesh.tone, 4, true)
@@ -44,10 +45,10 @@ fn Built.whole(built: Built) needs { stage.Stage } {
     built.mesh.draws()
 }
 
-fn Built.part(built: Built, part: u64, reach: u64) needs { stage.Stage } {
+fn Built.part(built: Built, part: u64, reach: u64, at: Point = Point { x: 0.0, y: 0.0, z: 0.0 }) needs { stage.Stage } {
     let shown = built.parts[part].shown[reach]
     if shown == 0 { return }
-    places(point(0.0, 0.0, 0.0), built.unit)
+    places(at, built.unit)
     stage.Stage.draws(built.mesh.id, built.parts[part].from, shown, 1, .Solid)
 }
 
@@ -59,7 +60,7 @@ fn Home.draws(home: Home, part: u64, lens: Lens) needs { stage.Stage } {
     if home.shell.lifted > 0.0 || away < PEEKS_WITHIN { home.rooms.part(part, reach) }
 }
 
-fn Block.lands(row: houses.Row) -> Block needs { stage.Stage } { Block { built: lands_house(row.mesh), low: point(row.low.0, row.low.1, row.low.2), high: point(row.high.0, row.high.1, row.high.2), lifted: 0.0 } }
+fn Block.lands(row: houses.Row) -> Block needs { stage.Stage } { Block { built: lands_house(row.mesh), low: point(row.low.0, row.low.1, row.low.2), high: point(row.high.0, row.high.1, row.high.2), lifted: 0.0, addresses: row.addresses.clone() } }
 
 fn Block.is_seen(block: Block, lens: Lens) -> bool { lens.catches(block.low.toward(block.high, 0.5), block.high.minus(block.low).size() / 2.0) }
 
@@ -68,7 +69,8 @@ fn Block.away(block: Block, eye: Point) -> f64 { houses.nearest(eye.x, block.low
 fn Block.holds(block: Block, spot: Point) -> bool { houses.nearest(spot.x, block.low.x, block.high.x).max(houses.nearest(spot.z, block.low.z, block.high.z)) < DOORSTEP }
 
 fn Block.draws(block: Block, part: u64, lens: Lens) needs { stage.Stage } {
-    if block.lifted > LIFTED || !block.is_seen(lens) { return }
+    if block.lifted > LIFTED { return }
+    if !block.addresses.is_empty() { return block.draws_row(part) }
     numbers("uCut", gone(block.lifted), 4)
     block.built.part(part, houses.reach_at(block.away(lens.eye)))
 }
@@ -210,6 +212,8 @@ fn Street.draws(street: Street, art: Art, scene: Scene, shot: Shot) needs { stag
     for part in 0..PARTS {
         stage.Stage.uses(street.rows[part])
         street.lights(art, scene, shot)
+        numbers("uCut", gone(0.0), 4)
+        for detail in around.detailed { if detail.shown { detail.built.part(part, houses.reach_at(detail.away), detail.at) } }
         for (_, i) in seen { around.blocks[i].draws(part, shot.lens) }
         numbers("uCut", gone(0.0), 4)
         around.near.part(part, 1)
