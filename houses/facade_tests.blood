@@ -3,6 +3,28 @@ namespace houses
 /// Shop doors have glass from half a metre up.
 const BELOW_GLASS: f64 = 0.4
 
+test "the squares have room to walk between the stalls and distant yards have gardens and play" {
+    provide { std.sys.SystemFs } {
+        let map = city.City.read(std.sys.Fs.read("web/city.bin")?)?
+        let props = roadside(map, [])
+        for name in ["swing_set", "vegetable_bed", "bench", "picnic_table"] {
+            assert props.any({ p => p.name == name && from_block(p.at) > 500.0 })
+        }
+        for use in [city.What.Market, .Station, .Green, .Seat, .Ferry] {
+            assert map.things.any({ t => t.what == use })
+        }
+        for t in map.things {
+            if t.what != .Market { continue }
+            let stalls = [p.at for p in props if p.name.starts_with("stall_") && p.at.away(t.at) < 12.0]
+            assert stalls.len() >= 4
+            for i in 0..stalls.len() {
+                assert stalls[i].away(t.at) > 3.0
+                for j in 0..i { assert stalls[i].away(stalls[j]) > 3.2 }
+            }
+        }
+    }
+}
+
 test "landmarks have a roof above their walls and leave their courts open" {
     provide { std.sys.SystemFs } {
         let map = city.City.read(std.sys.Fs.read("web/city.bin")?)?
@@ -42,10 +64,11 @@ test "approaching any address replaces exactly its part of the street" {
                     assert (p.x - a.x).hypot(p.z - a.z) < a.radius
                 }
                 if count % 137 != 0 { continue }
-                let mesh = a.build()
+                let (mesh, glass) = a.build()
                 assert mesh.is_sound()
                 if a.home is .Some(plan) {
                     let layout = Layout.of_strangers(plan)
+                    if !layout.shops_in(.Street, a.b.w / 2.0).is_empty() { assert !glass.corners.is_empty() }
                     for door in layout.doors_in(.Street) {
                         if door.role != .Street { continue }
                         let x = layout.along(.Street, door.x, door.z)
