@@ -1,15 +1,17 @@
 namespace client
 
 const STUDIO_SHEET: f64 = 25.0
-const TABS: [(str, str, str, str); 10] = [
+const TABS: [(str, str, str, str); 11] = [
     ("shape", "Head|Forehead|Cheeks|Jaw|Ears", "", "Forehead|Cheeks|Jaw|Chin|Neck"), ("eyes", "Eyes|Brows", "Eyes|Eyebrows", "Eyelids|Eyes|Brow bone"), ("nose", "Nose", "", "Nose"), ("mouth", "Mouth", "Teeth", "Mouth"),
-    ("skin", "", "Skin|Lines", ""), ("hair", "", "Hair colour|Hair length|Hairline|Hair direction|Hair volume|Locks|Waves|Tied hair|Hair here", ""), ("beard", "", "Beard", ""), ("body", "", "", ""), ("clothes", "", "", ""), ("light", "", "Light|Background|Clothes", ""),
+    ("skin", "", "Skin|Lines", ""), ("hair", "", "Hair colour|Hair length|Hairline|Hair direction|Hair volume|Locks|Waves|Tied hair|Hair here", ""), ("beard", "", "Beard", ""), ("body", "", "", ""), ("clothes", "", "", ""), ("light", "", "Light|Background|Clothes", ""), ("person", "", "", ""),
 ]
 const HAIR_TAB: u64 = 5
 const BEARD_TAB: u64 = 6
 const BODY_TAB: u64 = 7
 const CLOTHES_TAB: u64 = 8
 const LIGHT_TAB: u64 = 9
+/// Who somebody is, which can be chosen only for a family that is being made.
+const PERSON_TAB: u64 = 10
 const WAY_REACH: f32 = 2.6
 const PULL_REACH: f32 = 4.0
 const STRANGERS: u64 = 12
@@ -32,7 +34,7 @@ const BRISK: f64 = 45.0
 const MOST_STEPS: u64 = 8
 const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
 
-@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64) }
+@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64) }
 
 struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32 }
 
@@ -46,15 +48,18 @@ struct Group { title: str, rows: Vec<Row>, is_open: bool }
 /// The table where somebody's looks are made.
 struct Studio {
     who: town.Who
+    /// The family that is being made, when this is not about somebody who lives in the yard already.
+    family: Option<Household>
     years: u64
     is_womanly: bool
     someone: Someone
     before: Someone
     /// The colours of all clothes as their sliders stand.
     dyes: Vec<f64>
-    /// The whole person on the podium, and whether something about them has changed since they were dressed.
-    whole: Folk
-    is_undressed: bool
+    /// The whole person on the podium, then the whole family, and bodies nobody has any more.
+    whole: [Folk; 2]
+    spare: Vec<Body>
+    stood: Vec<Stood>
     sitter: faces.Sitter
     /// The face as it is in the photo and since when it lets go of what it does there.
     posed: Option<(faces.Features, f64)>
@@ -131,8 +136,9 @@ fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
     let groups = [groups_of(easel, tab) for tab in TABS]
     groups[BODY_TAB] = frame_groups()
     groups[CLOTHES_TAB] = clothes_groups()
+    groups[PERSON_TAB] = person_groups()
     Studio {
-        who: town.Who { n: 0 }, years: 0, is_womanly: false, before: nobody.clone(), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: sits(easel, nobody.face, room.on_screen), model: sits(easel, nobody.face, room.on_cards), someone: nobody, dyes: [], whole: Folk { bodies: [], rows: [] }, is_undressed: true,
+        who: town.EVERYONE, family: .None, years: 30, is_womanly: false, before: nobody.clone(), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: sits(easel, nobody.face, room.on_screen), model: sits(easel, nobody.face, room.on_cards), someone: nobody, dyes: [], whole: [Folk { bodies: [], rows: [] }, Folk { bodies: [], rows: [] }], spare: [], stood: [],
         groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, painted: .Stale, painted_at: 0.0, moved_at: 0.0,
         study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, likeness: .None, looked_at: 0.0, shown_at: 0.0, stepped_at: 0.0, steps: 1, note: INVITES,
     }
@@ -140,13 +146,34 @@ fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
 
 /// Seats a person at the table, just as they look now.
 fn Studio.welcomes(mut studio: Studio, mut easel: faces.Easel, table: wire.Table, who: town.Who) needs { stage.Stage } {
-    let w = table.lobby.town
-    let someone = someone_of(easel, table, who)
     studio.who = who
-    studio.years = w.years(who)
-    studio.is_womanly = is_woman(w.souls[who.n].name, who)
-    studio.strangers = who.n * 1000 + 17
+    studio.family = .None
     studio.tab = 0
+    studio.strangers = who.n * 1000 + 17
+    let someone = someone_of(easel, table, who)
+    studio.seats(mut easel, someone, table.lobby.town.years(who), someone.shape.at[bodies.MASCULINE] < 0.5)
+}
+
+/// Seats whoever of the family that is being made has their turn.
+fn Studio.seats_kin(mut studio: Studio, mut easel: faces.Easel) needs { stage.Stage } {
+    let .Some(house) = studio.family.take() else { return }
+    let draft: view Draft = house.drafts[house.at]
+    let (someone, years, is_womanly) = (draft.someone.clone(), draft.one.years, draft.is_womanly)
+    studio.strangers = house.luck * 1000
+    studio.family = .Some(house)
+    studio.seats(mut easel, someone, years, is_womanly)
+}
+
+/// Remembers how whoever sits at the table looks by now.
+fn Studio.keeps_looks(mut studio: Studio) {
+    let .Some(house) = studio.family.take() else { return }
+    house.drafts[house.at].someone = studio.someone.clone()
+    studio.family = .Some(house)
+}
+
+fn Studio.seats(mut studio: Studio, mut easel: faces.Easel, someone: Someone, years: u64, is_womanly: bool) needs { stage.Stage } {
+    studio.years = years
+    studio.is_womanly = is_womanly
     studio.scroll = 0.0
     studio.turn_goal = 0.35
     studio.reach = 1.15
@@ -164,11 +191,21 @@ fn Studio.becomes(mut studio: Studio, mut easel: faces.Easel, someone: Someone) 
     studio.shows(mut easel, someone.face)
     studio.someone = someone.clone()
     studio.dyes = dyes_of(someone.wear)
-    studio.is_undressed = true
 }
 
 fn Studio.value(studio: Studio, slot: Slot) -> f32 {
-    match slot { .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32() }
+    match slot {
+        .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32(),
+        .Own(i) => if studio.family is .Some(house) { house.drafts[house.at].own(i).to_f32() } else { 0.0 },
+    }
+}
+
+/// Puts a face on the table as it is at the age of whoever has it.
+fn Studio.puts_on(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
+    let aged = face.aged(easel, studio.years.to_f32())
+    easel.reshapes(mut studio.sitter, points_of(easel, aged))
+    studio.sitter.look = move aged.look
+    studio.painted = .Stale
 }
 
 fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f32) needs { stage.Stage } {
@@ -177,27 +214,31 @@ fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f3
         .Knob(i) => { studio.someone.face.look[i] = value }
         .Frame(i) => {
             studio.someone.shape.at[i] = value.to_f64()
-            studio.is_undressed = true
             return
         }
         .Dye(i) => {
             studio.dyes[i] = value.to_f64()
             studio.someone.dyes(studio.dyes)
-            studio.is_undressed = true
             return
         }
+        .Own(i) => {
+            if studio.family.take() is .Some(house) {
+                house.sets_own(i, value.round().to_i64())
+                studio.family = .Some(house)
+            }
+            if i > 0 { return }
+            studio.years = value.round().to_u64()
+            studio.someone.shape = studio.someone.shape.aged(studio.years.to_f64())
+        }
     }
-    if slot is .Knob(_) { studio.sitter.look = studio.someone.face.look.clone() } else { easel.reshapes(mut studio.sitter, points_of(easel, studio.someone.face)) }
+    if slot is .Knob(_) { studio.sitter.look = studio.someone.face.aged(easel, studio.years.to_f32()).look } else { studio.puts_on(mut easel, studio.someone.face.clone()) }
     studio.painted = .Stale
 }
 
 fn Studio.shows(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
     studio.someone.face = face.clone()
-    easel.reshapes(mut studio.sitter, points_of(easel, face))
+    studio.puts_on(mut easel, face)
     easel.tints(studio.sitter, face.tone)
-    studio.sitter.look = face.look.clone()
-    studio.painted = .Stale
-    studio.is_undressed = true
 }
 
 fn Studio.resembles(mut studio: Studio, easel: faces.Easel, photo: image.Image) {
@@ -235,7 +276,7 @@ fn Studio.watches(mut studio: Studio, mut easel: faces.Easel, mut workshop: like
 }
 
 fn Studio.card_count(studio: Studio, easel: faces.Easel) -> u64 {
-    match studio.tab { HAIR_TAB => easel.style.haircuts.len(), BEARD_TAB => easel.style.beards.len(), BODY_TAB | CLOTHES_TAB | LIGHT_TAB => 0, _ => STRANGERS }
+    match studio.tab { HAIR_TAB => easel.style.haircuts.len(), BEARD_TAB => easel.style.beards.len(), BODY_TAB | CLOTHES_TAB | LIGHT_TAB | PERSON_TAB => 0, _ => STRANGERS }
 }
 
 fn Studio.lays_cards(mut studio: Studio, easel: faces.Easel) { studio.waiting = [i for i in 0..studio.card_count(easel)] }
@@ -243,6 +284,7 @@ fn Studio.lays_cards(mut studio: Studio, easel: faces.Easel) { studio.waiting = 
 fn Studio.card(studio: Studio, easel: faces.Easel, n: u64) -> faces.Features {
     if studio.tab != HAIR_TAB && studio.tab != BEARD_TAB {
         let seed = studio.strangers + n
+        if studio.family is .Some(house) { return house.face(easel, house.drafts[house.at].one.kin, faces.Birth { seed, is_woman: studio.is_womanly, years: studio.years, melanin: MELANINS[seed % 7] }) }
         return faces.Features.born(easel, faces.Birth { seed, is_woman: seed % 2 == 0, years: studio.years, melanin: [0.12f32, 0.25, 0.2, 0.42, 0.3, 0.68, 0.16][seed % 7] })
     }
     let face = studio.someone.face.clone()
@@ -254,7 +296,7 @@ fn Studio.card(studio: Studio, easel: faces.Easel, n: u64) -> faces.Features {
 fn Studio.paints_card(mut studio: Studio, mut easel: faces.Easel) needs { stage.Stage } {
     if studio.waiting.is_empty() || studio.is_at_work() { return }
     let n = studio.waiting.remove(0) catch { _ => return }
-    let face = studio.card(easel, n)
+    let face = studio.card(easel, n).aged(easel, studio.years.to_f32())
     let is_hair = studio.tab == HAIR_TAB || studio.tab == BEARD_TAB
     if !is_hair || n == 0 {
         easel.reshapes(mut studio.model, points_of(easel, face))
@@ -302,13 +344,10 @@ fn Studio.has_news(mut studio: Studio, now: f64) -> bool {
 }
 
 /// Lets the face from the photo go slack: first it stays as it was there, then only the person is left.
-fn Studio.relaxes(mut studio: Studio, easel: faces.Easel, now: f64) needs { stage.Stage } {
+fn Studio.relaxes(mut studio: Studio, mut easel: faces.Easel, now: f64) needs { stage.Stage } {
     let .Some(posed) = studio.posed.take() else { return }
     let share = std.f64.smoothstep(POSES_FOR, POSES_FOR + RELAXES_FOR, now - posed.1)
-    let face = posed.0.toward(studio.someone.face, share.to_f32())
-    easel.reshapes(mut studio.sitter, points_of(easel, face))
-    studio.sitter.look = move face.look
-    studio.painted = .Stale
+    studio.puts_on(mut easel, posed.0.toward(studio.someone.face, share.to_f32()))
     if share < 1.0 { studio.posed = .Some(posed) }
 }
 
@@ -391,6 +430,15 @@ fn Studio.rolls(mut studio: Studio, by: f64, paper: Paper) {
 /// What the person asked for by touching a word on the paper.
 fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>) needs { stage.Stage } {
     let n = if words.len() > 2 { std.num.parse_u64(words[2]) ?? 0 } else { 0 }
+    studio.keeps_looks()
+    if studio.family.take() is .Some(house) {
+        let before = (house.at, house.drafts.len(), studio.is_womanly)
+        let is_done = house.does(easel, words[1], n)
+        let is_other = words[1] == "anew" || before != (house.at, house.drafts.len(), house.drafts[house.at].is_womanly)
+        studio.family = .Some(house)
+        if is_other { studio.seats_kin(mut easel) }
+        if is_done { return }
+    }
     match words[1] {
         "tab" => {
             studio.tab = n
@@ -412,11 +460,9 @@ fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>) need
         }
         "wears" => {
             studio.someone.wears(n, std.num.parse_u64(words[3]) ?? 0)
-            studio.is_undressed = true
         }
         "weaves" => {
             studio.someone.weaves(n, CLOTHS[std.num.parse_u64(words[3]) ?? 0].1)
-            studio.is_undressed = true
         }
         _ => {}
     }
@@ -429,6 +475,16 @@ fn Studio.draws(mut studio: Studio, mut paper: Paper, easel: faces.Easel, name: 
     studio.draws_sheet(mut paper)
     studio.draws_cards(mut paper, easel)
     let rem = paper.rem
+    if studio.family is .Some(house) {
+        house.draws(mut paper, studio.note)
+        if !studio.is_portrait() { return }
+        for i in 0..std.num.min(studio.stood.len(), house.drafts.len()) {
+            let stood = studio.stood[i]
+            paper.notes(house.drafts[i].one.name, stood.x, stood.top - rem * 2.0, if i == house.at { MARIGOLD } else { WHITE })
+            paper.listens(stood.x, (stood.top + stood.foot) / 2.0, stood.half, (stood.foot - stood.top) / 2.0, "studio seat $i")
+        }
+        return
+    }
     paper.inks(name, rem * 1.6, rem * 3.6, rem * 2.0, WHITE, 0.04)
     let x = rem * 1.4
     for word in [("a photo of a face", "studio photo", MARIGOLD), ("as before", "studio before", WHITE), ("done", "studio done", WHITE)] {
@@ -441,9 +497,9 @@ fn Studio.draws_cards(studio: Studio, mut paper: Paper, easel: faces.Easel) {
     let rem = paper.rem
     let count = studio.card_count(easel)
     let wide = paper.width - (STUDIO_SHEET + 3.0) * rem
-    if studio.is_dressing() {
-        let words = if studio.tab == CLOTHES_TAB { "something else to wear" } else { "another body" }
-        let _ = paper.slips(words, rem * 1.6 + wide / 2.0 - paper.slip_width(words) / 2.0, paper.height - rem * 3.0, "studio others", WHITE)
+    if studio.is_dressing() || studio.is_portrait() {
+        let (words, action) = if studio.is_portrait() { ("somebody else", "studio anew") } else if studio.tab == CLOTHES_TAB { ("something else to wear", "studio others") } else { ("another body", "studio others") }
+        let _ = paper.slips(words, rem * 1.6 + wide / 2.0 - paper.slip_width(words) / 2.0, paper.height - rem * 3.0, action, WHITE)
     }
     if count == 0 { return }
     let step = CARD_WIDE * rem
@@ -476,10 +532,13 @@ fn Studio.draws_cards(studio: Studio, mut paper: Paper, easel: faces.Easel) {
 fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
     let rem = paper.rem
     let (wide, left) = (STUDIO_SHEET * rem, paper.width - STUDIO_SHEET * rem)
-    for i in 0..TABS.len() {
+    let shown = [i for i in 0..PERSON_TAB]
+    if studio.family.is_some() { shown = [(i + PERSON_TAB) % TABS.len() for i in 0..TABS.len()] }
+    for place in 0..shown.len() {
+        let i = shown[place]
         let is_open = i == studio.tab
         let size = rem * 1.15
-        let y = rem * (4.0 + 3.0 * i.to_f64())
+        let y = rem * (4.0 + 3.0 * place.to_f64())
         let half = rem * 3.4
         let is_over = !is_open && paper.is_over(left - half, y, half, rem * 1.3)
         paper.cuts(Shape { x: left - half + rem * 1.6, y, half_x: half, half_y: rem * 1.25, round: rem * 0.5, color: if is_open { WHITE } else if is_over { MARIGOLD } else { PLUM_LIGHT }, seed: i.to_f64() * 2.0 + 1.0 })
@@ -491,8 +550,8 @@ fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
     let from = left + rem * 1.4
     for g in 0..studio.groups[studio.tab].len() {
         let (title, is_open) = (studio.groups[studio.tab][g].title.clone(), studio.groups[studio.tab][g].is_open)
-        let picks = if studio.tab == CLOTHES_TAB { studio.someone.picks(g) } else { [] }
-        let count = if picks.is_empty() { studio.groups[studio.tab][g].rows.len() } else { studio.someone.dyes_shown(g) }
+        let picks = if studio.tab == CLOTHES_TAB { studio.someone.picks(g) } else if studio.tab == PERSON_TAB && studio.family is .Some(house) { house.picks(g) } else { [] }
+        let count = if studio.tab == CLOTHES_TAB { studio.someone.dyes_shown(g) } else { studio.groups[studio.tab][g].rows.len() }
         if y > 0.0 && y < paper.height + rem {
             let is_over = paper.is_over(left + wide / 2.0, y - rem * 0.4, wide / 2.0, rem * 0.95)
             paper.inks(title, from + rem * 1.2, y, rem * 1.35, if is_over { CORAL } else { PLUM }, 0.05)
@@ -518,7 +577,7 @@ fn Studio.draws_slider(mut studio: Studio, mut paper: Paper, group: u64, r: u64,
     let rem = paper.rem
     let (title, share, rest) = {
         let row = studio.groups[studio.tab][group].rows[r]
-        (row.title.clone(), row.place(studio.value(row.slot)), row.place(row.rest))
+        (if row.slot == .Own(0) { "${row.title}   ${studio.years}" } else { row.title.clone() }, row.place(studio.value(row.slot)), row.place(row.rest))
     }
     let (half, x) = (wide * 0.21, from + wide * 0.68)
     let is_held = studio.held is .Some(track) && track.group == group && track.row == r
