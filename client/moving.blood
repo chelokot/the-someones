@@ -5,7 +5,7 @@ const LOOKS_FROM: f64 = 27.0
 /// Ash Lane is narrow, so one has to look over the roofs across it.
 const OVER_THE_LANE: f64 = 0.98
 const LOOKS_DOWN: f64 = 0.3
-const TAKEN_WHILE: str = "Somebody else has just moved in there. Choose another one."
+const TAKEN_WHILE: str = "Somebody else was faster. Choose another one."
 
 /// A home nobody lives in, with everything that would stand in it.
 struct Offer { place: town.Place, plan: town.Plan, rooms: Vec<floors.Room>, doors: Vec<floors.Door>, windows: Vec<(floors.Window, bool)>, title: str, detail: str }
@@ -97,7 +97,10 @@ fn Client.minds_the_search(mut c: Client, words: Vec<str>) needs { stage.Stage }
     let .Some(search) = c.search.take() else { return }
     match words[1] {
         "page" => { search.page = n }
-        "look" => { search.at = n }
+        "look" => {
+            search.at = n
+            search.note = ""
+        }
         _ => {
             search.sent_at = .Some(c.drawn)
             search.note = "Packing the last boxes…"
@@ -123,6 +126,7 @@ fn Client.moved_in(mut c: Client) {
     let first = c.table.lobby.town.souls[mine[mine.len() - 1].n].members[0]
     c.leads(first)
     c.watches(first)
+    c.camera.turn_goal = PI
     c.camera.tilt_goal = 0.5
     c.is_following = true
 }
@@ -131,13 +135,16 @@ fn Client.draws_search(mut c: Client) {
     let .Some(search) = c.search.take() else { return }
     let was_empty = search.offers.is_empty()
     search.looks_on(c.table.lobby.town)
-    if search.sent_at is .Some(since) && c.drawn > since + ANSWERS_IN * 2.0 {
+    let is_refused = search.sent_at is .Some(since) && c.drawn > since + ANSWERS_IN * 2.0
+    let gone = [n for n in 0..search.offers.len() if is_refused && n == search.at || c.table.lobby.town.sites.any({ site => site.place == .Some(search.offers[n].place) })]
+    let is_lost = gone.contains(search.at)
+    if !gone.is_empty() { let _ = search.offers.remove(gone[0]) catch { _ => return } }
+    if is_lost {
         search.sent_at = .None
         search.note = TAKEN_WHILE
-        let _ = search.offers.remove(search.at) catch { _ => return }
         search.at = 0
-    }
-    let is_first = was_empty && !search.offers.is_empty()
+    } else if !gone.is_empty() && gone[0] < search.at { search.at -= 1 }
+    let is_first = is_lost || was_empty && !search.offers.is_empty()
     if search.at < search.offers.len() { search.offers[search.at].points_out(mut c.paper, c.camera, c.table.lobby.town, c.drawn) }
     search.draws(mut c.paper)
     c.search = .Some(search)
