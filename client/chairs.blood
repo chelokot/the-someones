@@ -1,0 +1,59 @@
+namespace client
+
+@derive(Copy)
+struct SeatMove { anchor: Point, shift: Point, hand: Point, side: f64, pull: f64 }
+
+fn eased_between(from: f64, to: f64, t: f64) -> f64 {
+    let u = held((t - from) / (to - from), 0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+}
+
+fn movable(cluster: Cluster, prop: town.Prop) -> Cluster {
+    if prop.model != "chair" && prop.model != "stool" && prop.model != "guitar" { return cluster }
+    let middle = metres(prop.at)
+    Cluster { middle, reach: cluster.reach + middle.minus(cluster.middle).size(), ..cluster }
+}
+
+fn Body.takes_seat(mut body: Body, w: town.World) -> Option<people.Stance> {
+    let d = w.souls[body.who.n].doing
+    let (spot, i) = d.stand ?? return .None
+    let stand = w.sites[spot.n].stands[i]
+    if stand.use_ != .Seat { return .None }
+    let (at, from, yaw) = (metres(stand.at), metres(stand.from), stand.turn.to_f64() * QUARTER)
+    let (front, right) = (heading(yaw), heading(yaw + QUARTER))
+    let before = from.minus(at)
+    let arriving = d.stage == .Walking
+    if arriving && (d.path.is_empty() || d.path[d.path.len() - 1] != stand.at || body.at.minus(at).size() > before.size()) { return .None }
+    let props = w.sites[spot.n].props
+    let seat = props.find { p => p.at == stand.at && (p.model == "chair" || p.model == "stool") } ?? return .None
+    let high = seat.model == "stool"
+    let edge = if high { 0.4 } else { 0.18 }
+    for prop in props {
+        if prop.model != "table" && prop.model != "desk" { continue }
+        let delta = metres(prop.at).minus(at)
+        if delta.dot(right).abs() > 0.12 || delta.dot(front) <= 0.0 || delta.size() > 1.2 { continue }
+        edge = delta.dot(front) - if prop.turn % 2 == stand.turn % 2 { prop.half.z } else { prop.half.x }.to_f64() / 1000.0
+    }
+    let side = if before.dot(right) < -0.02 { -1.0 } else { 1.0 }
+    let elapsed = (w.now - d.since).to_f64() / 1000.0
+    let remaining = (d.until.to_f64() - w.now.to_f64()) / 1000.0
+    let t = if arriving { 0.0 } else { elapsed.min(remaining) }
+    let out = eased_between(0.55, 1.08, t)
+    let seated = eased_between(2.85, 3.55, t)
+    let gap = mix(edge, mix(0.61, 0.33, seated), out)
+    let shift = front.times(edge - gap)
+    let hand = at.plus(shift).plus(right.times(side * 0.15)).plus(front.times(if high { 0.0 } else { -0.24 })).plus(point(0.0, if high { 0.69 } else { 0.89 }, 0.0))
+    let pull = eased_between(0.15, 0.55, t) * eased_between(1.43, 1.08, t)
+    body.chair = .Some(SeatMove { anchor: at, shift, hand, side: -side, pull })
+    body.turn = yaw
+    if t < 2.0 {
+        let beside = at.plus(right.times(side * 0.46))
+        let back = beside.plus(front.times(edge - 0.57 - out * 0.15))
+        let ahead = beside.plus(front.times(edge - 0.31))
+        body.at = from.toward(back, eased_between(0.0, 0.51, t)).toward(ahead, eased_between(1.13, 1.62, t)).toward(at.plus(front.times(edge - 0.31)), eased_between(1.55, 2.0, t))
+        body.turn -= side * 0.85 * eased_between(0.05, 0.5, t) * eased_between(1.96, 1.4, t)
+        return .Some(.Standing)
+    }
+    body.at = at.plus(shift)
+    .Some(.Sitting { height: rests_at(props, at) })
+}
