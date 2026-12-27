@@ -6,7 +6,9 @@ const FLEET: [str; 12] = ["bambino", "escargot", "cooper", "teardrop", "quatrell
 
 @derive(Copy) struct Parked { casting: Casting, at: Point, turn: f64, paint: Point, dust: f64, travelled: f64 = 0.0, steer: f64 = 0.0, signals: f64 = 0.0, half: f64 = 0.0, moved: f64 = 0.0 }
 
-struct Roads { program: u32, parked: Vec<Parked>, traffic: Traffic }
+struct Roads { program: u32, parked: Vec<Vec<Parked>>, traffic: Traffic }
+
+fn post_cell(metres: f64) -> u64 { held((metres + 2560.0) / 128.0, 0.0, 39.0).to_u64() }
 
 fn Heap.fits(mut heap: Heap, model: carving.Model, frame: carving.Frame, radius: f64 = 0.0) {
     let first = (heap.position.len() / 4).to_u32()
@@ -64,19 +66,25 @@ fn Casting.new(name: str) -> Option<Casting> needs { stage.Stage } {
     .Some(Casting { id: mesh.id, levels, glass: Span { from, count: mesh.corners - from }, reach: if name == "street_lamp" || name == "tram_section" { 4.5 } else { 2.8 } })
 }
 
-fn Roads.new(map: city.City, lamps: Vec<(f64, f64)>) -> Roads needs { stage.Stage } {
-    let parked: Vec<Parked> = []
+fn Roads.new(map: city.City, lamps: Vec<(f64, f64)>, table: u32) -> Roads needs { stage.Stage } {
+    let parked: Vec<Vec<Parked>> = [[] for _ in 0..1600]
     let dice = carving.Dice.new(5215)
     let known = Map.new<str, Casting>()
-    for prop in houses.roadside(map, lamps) {
+    let props = houses.roadside(map, lamps)
+    let all = houses.outer_lamps(map)
+    for (x, z) in all { props.push(houses.Roadside { name: "street_lamp", at: city.Spot { x, z }, turn: 0.0 }) }
+    all.append_copy(lamps)
+    stage.Stage.table_rows(table, houses.LAMP_CELLS.to_u32(), houses.lamp_table(all))
+    for i in 0..props.len() {
+        let prop = props[i]
         let name = if prop.name == "car" { FLEET[(dice.roll() * FLEET.len().to_f64()).to_u64()].clone() } else { prop.name.clone() }
         let casting = if known.get_view(name) is .Some(found) { found.to_owned() } else {
             let model = Casting.new(name) ?? continue
             known.insert(name.clone(), model)
             model
         }
-        let color = if vehicles.make(name) is .Some(make) { make.paints[(dice.roll() * make.paints.len().to_f64()).to_u64()] } else if name == "bicycle" { [0x964a34u32, 0x356780, 0xe7d5a5, 0x3e7357][parked.len() % 4] } else { 0xffffff }
-        parked.push(Parked { casting, at: point(prop.at.x, prop.y, prop.at.z), turn: prop.turn, paint: linear(color), dust: (dice.roll() - 0.75).max(0.0) * 3.2 })
+        let color = if vehicles.make(name) is .Some(make) { make.paints[(dice.roll() * make.paints.len().to_f64()).to_u64()] } else if name == "bicycle" { [0x964a34u32, 0x356780, 0xe7d5a5, 0x3e7357][i % 4] } else { 0xffffff }
+        parked[post_cell(prop.at.z) * 40 + post_cell(prop.at.x)].push(Parked { casting, at: point(prop.at.x, prop.y, prop.at.z), turn: prop.turn, paint: linear(color), dust: (dice.roll() - 0.75).max(0.0) * 3.2 })
     }
     Roads { program: stage.Stage.program(road_vertex(), road_fragment()), parked, traffic: Traffic.new(map, known) }
 }
@@ -95,10 +103,18 @@ fn Roads.draws(roads: Roads, art: Art, scene: Scene, shot: Shot) needs { stage.S
     stage.Stage.uses(roads.program)
     scene.street.lights(art, scene, shot)
     stage.Stage.sees("uTextures", art.patterns, 2)
+    let eye = shot.lens.eye
+    let visible = roads.traffic.seen.clone()
+    if eye.y < 105.0 {
+        for row in post_cell(eye.z - 105.0)..post_cell(eye.z + 105.0) + 1 {
+            for column in post_cell(eye.x - 105.0)..post_cell(eye.x + 105.0) + 1 {
+                for p in roads.parked[row * 40 + column] { if shot.lens.catches(p.at, p.casting.reach) { visible.push(p) } }
+            }
+        }
+    }
     for prop in scene.street.shops.seen { prop.draws(shot.lens.eye.minus(prop.at).size(), false) }
     let windows: Vec<(f64, Parked)> = []
-    for i in 0..roads.parked.len() + roads.traffic.seen.len() {
-        let p = if i < roads.parked.len() { roads.parked[i] } else { roads.traffic.seen[i - roads.parked.len()] }
+    for p in visible {
         if !shot.lens.catches(p.at, p.casting.reach) { continue }
         let away = shot.lens.eye.minus(p.at).size()
         if away > 105.0 { continue }
