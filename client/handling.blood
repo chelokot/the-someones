@@ -63,9 +63,23 @@ fn Body.prepare(mut body: Body, w: town.World, stance: people.Stance) {
         return
     }
     if job == .Free { return }
-    let settle = if body.chair.is_some() { SEATED_BY + 0.32 } else if stance is .Sitting { .. } { 1.5 } else { 0.0 }
+    let settle = if body.chair.is_some() { SEATED_BY + 0.32 } else if stance is .Sitting { .. } { 1.5 } else if job is .Chop | .Wash { 0.93 } else { 0.0 }
     let age = (w.now.to_f64() - d.since.to_f64()) * 0.001 - settle
     let remaining = (d.until.to_f64() - w.now.to_f64()) * 0.001 - settle
+    if job is .Chop | .Wash {
+        let closest = 1.65
+        let toward = body.at
+        for prop in w.sites[d.goal.n].props {
+            if !(if job == .Chop { prop.model == "counter" } else { prop.model == "sink" || prop.model == "ramen_sink" || prop.model == "basin" }) { continue }
+            let at = metres(prop.at)
+            let gap = at.minus(body.at).size()
+            if gap >= closest { continue }
+            closest = gap
+            body.turn = prop.turn.to_f64() * QUARTER + PI
+            toward = at.minus(heading(body.turn).times(0.62))
+        }
+        body.at = body.at.toward(toward, eased_between(-settle, 0.0, age.min(remaining)))
+    }
     if age < 0.0 || remaining < 0.0 { return }
     let length = (age + remaining).max(0.01)
     let time = age.min(remaining) / (length / 3.0).min(1.0)
@@ -82,10 +96,10 @@ fn Body.prepare(mut body: Body, w: town.World, stance: people.Stance) {
         .Use { opp, .. } => w.places.opportunities[opp].model.clone(),
         .Post(_) => "notice_board",
         .Make { craft, .. } => w.recipes[w.souls[body.who.n].crafts[craft].recipe].tool.clone(),
-        .Tend { .. } | .Harvest { .. } => if d.goal == w.yard { "vegetable_bed" } else { "plant" },
+        .Tend { .. } | .Harvest { .. } => if d.goal == w.yard { "planter" } else { "plant" },
         _ => "",
     }
-    if !model.is_empty() && !(stance is .Sitting { .. }) {
+    if !model.is_empty() && !(stance is .Sitting { .. }) && !(job is .Chop | .Wash) {
         let nearest = 1.65
         for prop in w.sites[d.goal.n].props {
             let at = metres(prop.at)
@@ -96,18 +110,19 @@ fn Body.prepare(mut body: Body, w: town.World, stance: people.Stance) {
     let gaze_height = match job { .Read | .Play => 1.14, .Sign | .Paint => 1.36, .Water | .Sweep => 0.23, _ => surface }
     body.person.looks_at = .Some(body.local(point(0.01, gaze_height, 0.46)).vector())
     body.person.leans = reach * match job { .Water | .Wash | .Chop => 0.27, .Play | .Read => 0.04, .Write | .Chess => 0.21, _ => 0.12 }
+    if job == .Water { body.person.crouch = reach * 0.072 }
     if job == .Eat { body.person.chews = use * eased_between(0.41, 0.51, phase.fract()) * eased_between(0.94, 0.79, phase.fract()) }
 }
 
 fn Body.holds(mut body: Body, side: f64, target: Point, fold: f64) -> Point {
     let at = body.local(target)
-    body.person.touch(side, at.vector(), body.task.reach, fold)
+    body.person.touch(side, at.vector(), body.task.reach, fold, body.task.job == .Play && side > 0.0)
     if body.task.reach == 1.0 { body.task.contacts.push((side, at)) }
     target.toward(turned(here(body.person.grip(side)).minus(body.at), -body.turn), body.task.use)
 }
 
-fn Body.shows_item(mut body: Body, tool: Tool, p: Point, roll: f64 = 0.0, tilt: f64 = 0.0, size: f64 = 1.0) {
-    let item = Held { tool, at: body.local(p), turn: body.turn, roll, tilt, size }
+fn Body.shows_item(mut body: Body, tool: Tool, p: Point, roll: f64 = 0.0, tilt: f64 = 0.0, size: f64 = 1.0, yaw: f64 = 0.0) {
+    let item = Held { tool, at: body.local(p), turn: body.turn + yaw, roll, tilt, size }
     body.task.items.push(item)
 }
 
@@ -143,7 +158,7 @@ fn Body.handles(mut body: Body) {
             body.shows_item(.Guitar, center, roll, QUARTER)
             let fret = 0.37 + 0.065 * (wave * 0.25).sin()
             let _ = body.holds(-1.0, center.plus(point(roll.cos() * fret, roll.sin() * fret - 0.016, 0.004)), 0.77)
-            let _ = body.holds(1.0, center.plus(point(-0.02, 0.067 * s * use, 0.042)), 0.45)
+            let _ = body.holds(1.0, center.plus(point(-0.02, 0.067 * s * use, 0.065)), 0.45)
         }
         .Write | .Sign | .Paint => {
             let wall = job != .Write
@@ -158,13 +173,13 @@ fn Body.handles(mut body: Body) {
         .Serve | .Wash | .Chop | .Repair => {
             let motion = match job {
                 .Serve => point(0.025 + 0.093 * s, 1.23 + 0.086 * c, 0.416 + 0.054 * s),
-                .Wash => point(0.046 + 0.063 * s, 0.977, 0.425 + 0.04 * c),
+                .Wash => point(-0.028 + 0.047 * s, 0.999, 0.502 + 0.037 * c),
                 .Chop => point(0.047 + 0.016 * (wave * 0.3).sin(), 0.965 + 0.045 * (1.0 - c), 0.34),
                 _ => point(0.11 + 0.077 * s, 1.1 + 0.022 * c, 0.397),
             }
             let target = point(0.16, 0.98, 0.36).toward(motion, use)
             let grip = body.holds(1.0, target, 0.8)
-            let other = body.holds(-1.0, point(-0.129, if job == .Serve { 1.094 } else { 0.979 }, 0.433), 0.48)
+            let other = body.holds(-1.0, point(-0.129, if job == .Serve { 1.094 } else { 0.979 }, if job == .Wash { 0.502 } else { 0.433 }), 0.48)
             match job {
                 .Serve => {
                     let bowl = other.plus(point(0.077, -0.045, 0.0))
@@ -173,10 +188,11 @@ fn Body.handles(mut body: Body) {
                     body.shows_item(.Ladle, grip, -0.48, 0.08)
                 }
                 .Wash => {
-                    body.shows_item(.Bowl, other.plus(point(0.086, -0.072, 0.0)))
+                    body.shows_item(.Bowl, other.plus(point(0.098, -0.058, 0.0)))
                     body.shows_item(.Cloth, grip)
                 }
                 .Chop => {
+                    body.shows_item(.CuttingBoard, point(-0.01, 0.919, 0.458))
                     body.shows_item(.Carrot, point(-0.026, 0.941, 0.458))
                     body.shows_item(.Knife, grip)
                 }
@@ -221,10 +237,12 @@ fn Body.meal(mut body: Body) {
     let bowl = point(-0.02, y, 0.444)
     let air = point(0.0, 0.049 * (PI * up).sin(), 0.063 * (PI * up).sin())
     if body.task.job == .Tea {
-        let center = bowl.toward(mouth.plus(point(0.0, -0.077, 0.058)), up).plus(air)
-        let handle = point(0.068, 0.052, 0.0)
+        let tilt = -0.42 * up
+        let rim = point(0.0, 0.084 * tilt.cos() + 0.046 * tilt.sin(), 0.084 * tilt.sin() - 0.046 * tilt.cos())
+        let center = bowl.toward(mouth.minus(rim), up).plus(air)
+        let handle = point(0.071, 0.051 * tilt.cos(), 0.051 * tilt.sin())
         let grip = body.holds(1.0, center.plus(handle), 0.64)
-        body.shows_item(.Cup, grip.minus(handle), 0.0, -0.34 * up)
+        body.shows_item(.Cup, grip.minus(handle), 0.0, tilt)
         return
     }
     body.shows_item(.Bowl, bowl)
@@ -232,8 +250,9 @@ fn Body.meal(mut body: Body) {
     let _ = body.holds(-1.0, bowl.plus(point(-0.098, 0.069, -0.032)), 0.44)
     let tip = bowl.plus(point(0.0, 0.057 + 0.04 * left, 0.0)).toward(mouth, up).plus(air)
     let roll = 0.53 - up * 0.5
-    let shaft = point(0.078 * roll.cos(), 0.078 * roll.sin(), 0.0)
+    let yaw = -0.7 * up
+    let shaft = turned(point(0.11 * roll.cos(), 0.11 * roll.sin(), 0.0), yaw)
     let grip = body.holds(1.0, tip.plus(shaft), 0.66)
-    body.shows_item(.Spoon, grip, roll)
+    body.shows_item(.Spoon, grip, roll, 0.0, 1.0, yaw)
     if t > 0.18 && t < 0.44 && use > 0.0 { body.shows_item(.Bite, grip.minus(shaft)) }
 }
