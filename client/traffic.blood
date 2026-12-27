@@ -10,7 +10,7 @@ const DWELL: u64 = 8000 / DRIVE_MS
 
 struct Lane { path: Vec<Point>, limits: Vec<f64>, cars: Vec<Driver> = [], priority: bool, stop: f64 = 0.0 }
 
-struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tram: Option<Motor> = .None, tick: u64 = 0, shown: u64 = 0, seen: Vec<Parked> = [] }
+struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tram: Option<Motor> = .None, tick: u64 = 0, shown: u64 = 0, seen: Vec<Parked> = [], pedestrians: Vec<Pedestrian> = [] }
 
 fn Lane.at(lane: Lane, distance: f64) -> Point {
     let d = held(distance, 0.0, (lane.path.len() - 1).to_f64())
@@ -77,6 +77,9 @@ fn Traffic.new(map: city.City, known: Map<str, Casting>) -> Traffic needs { stag
         for reverse in [false, true] { lanes.push(Lane.new(line, reverse, junctions, tracks)) }
     }
     let flow = Traffic { lanes, motors }
+    for (a, b) in houses.crosswalks(map) {
+        flow.pedestrians.push(Pedestrian { from: point(a.x, 0.0, a.z), to: point(b.x, 0.0, b.z) })
+    }
     if flow.lanes.any({ lane => lane.priority }) && Casting.new("tram_section") is .Some(casting) && vehicles.make("tram_section") is .Some(make) {
         flow.tram = .Some(Motor { casting, base: make.wheel_base(), half: make.size.long + vehicles.TRAM_COUPLING, paint: linear(make.paints[0]), tram: true })
     }
@@ -95,13 +98,19 @@ fn Driver.clearance(car: Driver, at: Point, dir: Point, walkers: [Point]) -> f64
     gap
 }
 
-fn Lane.advance(mut lane: Lane, walkers: [Point], crossing: [(Point, Point)]) {
+fn Lane.advance(mut lane: Lane, walkers: [Point], crossing: [(Point, Point)], pedestrians: [Pedestrian]) {
     let tail = 10000.0f64
     for i in 0..lane.cars.len() {
         let car = lane.cars[i]
         let at = lane.at(car.distance)
         let dir = lane.ahead(car.distance)
         let gap = car.clearance(at, dir, walkers).min(tail - car.distance - car.motor.half - 1.8)
+        for person in pedestrians {
+            if person.wait > 0 { continue }
+            let delta = person.middle().minus(at)
+            let front = dir.dot(delta) - car.motor.half
+            if front >= 2.0 && front < 30.0 && dir.cross(delta).y.abs() < 3.0 { gap = gap.min(front - 2.8) }
+        }
         for (p, velocity) in crossing {
             let delta = p.minus(at)
             let ahead = dir.dot(delta)
@@ -129,6 +138,7 @@ fn Lane.advance(mut lane: Lane, walkers: [Point], crossing: [(Point, Point)]) {
 }
 
 fn Traffic.step(mut flow: Traffic, walkers: [Point]) {
+    for person in mut flow.pedestrians { person.cross(flow.lanes) }
     let crossing: Vec<(Point, Point)> = []
     for lane in flow.lanes {
         if !lane.priority { continue }
@@ -141,7 +151,7 @@ fn Traffic.step(mut flow: Traffic, walkers: [Point]) {
             let motor = if flow.lanes[i].priority && (departure / spacing + i * 2) % 5 == 0 && flow.tram is .Some(tram) { tram } else { flow.motors[(departure / spacing + i * 5) % flow.motors.len()] }
             flow.lanes[i].cars.push(Driver { motor, distance: 0.0, speed: 7.0 })
         }
-        if flow.lanes[i].priority { flow.lanes[i].advance(walkers, []) } else { flow.lanes[i].advance(walkers, crossing) }
+        if flow.lanes[i].priority { flow.lanes[i].advance(walkers, [], flow.pedestrians) } else { flow.lanes[i].advance(walkers, crossing, flow.pedestrians) }
     }
     flow.tick += 1
 }
@@ -150,6 +160,7 @@ fn Traffic.runs(mut flow: Traffic, w: town.World) {
     let tick = w.now / DRIVE_MS
     if tick < flow.tick || tick > flow.tick + 900 {
         for lane in mut flow.lanes { lane.cars.clear() }
+        for person in mut flow.pedestrians { person.distance = 0.0; person.wait = 0; person.returning = false }
         flow.tick = tick - std.num.min(tick, 900u64)
     }
     while flow.tick < tick {

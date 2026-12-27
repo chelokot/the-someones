@@ -1,0 +1,72 @@
+namespace client
+
+struct Pedestrian { from: Point, to: Point, distance: f64 = 0.0, wait: u64 = 0, returning: bool = false, body: Option<Body> = .None, drawn: bool = false }
+
+fn Pedestrian.middle(p: Pedestrian) -> Point { p.from.toward(p.to, 0.5) }
+
+fn Pedestrian.cross(mut p: Pedestrian, lanes: [Lane]) {
+    if p.wait > 0 { p.wait -= 1; return }
+    if p.distance == 0.0 {
+        for lane in lanes {
+            for car in lane.cars {
+                let delta = p.middle().minus(lane.at(car.distance))
+                let dir = lane.ahead(car.distance)
+                if dir.cross(delta).y.abs() < 3.0 && dir.dot(delta).abs() < car.motor.half + 2.0 { return }
+            }
+        }
+    }
+    p.distance += 1.35 * DRIVE_STEP
+    if p.distance >= p.to.minus(p.from).size() {
+        p.returning = !p.returning
+        p.distance = 0.0
+        p.wait = 180
+    }
+}
+
+fn Pedestrian.feet(p: Pedestrian, fraction: f64) -> Point {
+    let length = p.to.minus(p.from).size()
+    let d = (p.distance - (1.0 - fraction) * 1.35 * DRIVE_STEP).max(0.0)
+    let at = p.from.toward(p.to, if p.returning { 1.0 - d / length } else { d / length })
+    point(at.x, houses.ROAD_Y * (d.min(length - d) / 1.6).min(1.0), at.z)
+}
+
+fn Client.street_people(mut c: Client, dt: f64) needs { stage.Stage } {
+    let .Some(room) = c.room else { return }
+    if !room.has_skins || c.folk.bodies.is_empty() { return }
+    let .Some(city) = c.scene.street.city.take() else { return }
+    let lens = c.camera.lens()
+    let now = c.table.lobby.town.now
+    for i in 0..city.roads.traffic.pedestrians.len() {
+        let p = city.roads.traffic.pedestrians[i]
+        let at = p.feet((now % DRIVE_MS).to_f64() / DRIVE_MS.to_f64())
+        let turn = if p.returning { facing(p.to, p.from) } else { facing(p.from, p.to) }
+        let stance: people.Stance = if p.distance > 0.0 { .Walking } else { .Standing }
+        if !lens.catches(at, 2.0) || lens.eye.minus(at).size() > 80.0 { continue }
+        let body = city.roads.traffic.pedestrians[i].body.take() ?? {
+            let look = people.Look.of("commuter $i")
+            let traveller = Body.new(room, c.table, c.folk.bodies[0].who, "", 34)
+            traveller.who = town.Who { n: 1000000 + i }
+            traveller.becomes(room, Someone { face: faces.Features.born(room.easel, faces.Birth { seed: 847 + i, is_woman: i % 2 == 0, years: 34, melanin: 0.29 }), shape: bodies.Shape.of(look, "commuter $i", 34.0), wear: bodies.Wear.of(look) })
+            traveller
+        }
+        body.at = at
+        body.turn = turn
+        body.person.step(stance, people.Place { at: people.v3(at.x, at.y, at.z), yaw: body.turn }, now.to_f64() / 1000.0, dt)
+        body.shod.bones.write(body.person, body.flesh, mut c.folk.rows)
+        c.folk.bodies.push(move body)
+        city.roads.traffic.pedestrians[i].drawn = true
+    }
+    c.scene.street.city = .Some(move city)
+}
+
+fn Client.leave_street(mut c: Client) {
+    let .Some(city) = c.scene.street.city.take() else { return }
+    let count = city.roads.traffic.pedestrians.len()
+    for k in 0..count {
+        let i = count - k - 1
+        if !city.roads.traffic.pedestrians[i].drawn { continue }
+        if (try c.folk.bodies.pop()) is .Ok(body) { city.roads.traffic.pedestrians[i].body = .Some(move body) }
+        city.roads.traffic.pedestrians[i].drawn = false
+    }
+    c.scene.street.city = .Some(move city)
+}

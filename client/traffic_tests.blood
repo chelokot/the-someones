@@ -14,12 +14,35 @@ test "oncoming traffic keeps right and a queue waits for someone crossing" {
         let walker = lane.at(60.0)
         for distance in [40.0f64, 26.0] { lane.cars.push(Driver { motor: test_motor(), distance, speed: 8.0 }) }
         for _ in 0..100 {
-            lane.advance([walker], [])
+            lane.advance([walker], [], [])
             assert lane.cars[0].distance - lane.cars[1].distance > 5.0
             assert lane.cars[0].distance < 58.0
         }
         for car in lane.cars { assert car.speed < 0.01 }
-        for _ in 0..50 { lane.advance([], []) }
+        for _ in 0..50 { lane.advance([], [], []) }
         assert lane.cars[1].distance > 60.0
     }
+}
+
+test "a pedestrian lets a car already on the stripes clear them and both lanes wait" {
+    let street = city.Line { way: .Street, width: 19.0, points: [city.Spot { x: -60.0, z: 0.0 }, city.Spot { x: 60.0, z: 0.0 }] }
+    let lanes = [Lane.new(street, reverse, [], true) for reverse in [false, true]]
+    lanes[0].cars.push(Driver { motor: test_motor(), distance: 59.0, speed: 6.0 })
+    for lane in mut lanes { lane.cars.push(Driver { motor: test_motor(), distance: 34.0, speed: 8.0 }) }
+    let crowd = [Pedestrian { from: point(0.0, 0.0, -7.5), to: point(0.0, 0.0, 7.5) }]
+    for tick in 0..160 {
+        crowd[0].cross(lanes)
+        if tick == 0 { assert crowd[0].distance == 0.0 }
+        if tick == 60 { assert crowd[0].distance > 4.0 }
+        for lane in mut lanes {
+            lane.advance([], [], crowd)
+            for car in lane.cars {
+                let delta = lane.at(car.distance).minus(crowd[0].feet(1.0))
+                assert delta.x.abs() > car.motor.half + 0.3 || delta.z.abs() > 1.4
+            }
+            if tick == 60 { assert lane.cars[lane.cars.len() - 1].speed < 0.05 }
+        }
+    }
+    assert crowd[0].feet(1.0).z > 7.0
+    for lane in lanes { assert lane.cars[0].distance > 60.0 }
 }
