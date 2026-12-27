@@ -1,0 +1,56 @@
+namespace likeness
+
+/// How a photo looks at a head: how the head is turned, as one axis as long as the angle, where it stands before the lens, and which square of the photo is shown: its middle and half of its side, counted in the longest side of the photo from its middle.
+@derive(Copy) pub struct Stance { pub turn: [f32; 3], pub place: [f32; 3], pub square: [f32; 3], middle: [f32; 3] }
+
+pub const WHOLE_PHOTO: [f32; 3] = [0.0, 0.0, 0.5]
+
+/// Looks at the head through a square of the photo, or through a piece of it that is `tall` times as high as it is wide. With the photo's own rows, the lowest row of what is painted is the top row of the piece.
+fn Pose.view(pose: Pose, middle: [f32; 3], square: [f32; 3], tall: f32, is_upright: bool, size: u64) -> faces.View {
+    let (x, y, half) = (square[0], square[1], square[2])
+    let moved = pose.turned(middle)
+    let shift = [pose.place[0] - moved[0], pose.place[1] - moved[1], pose.place[2] - moved[2]]
+    let (eye, t, up) = (pose.turned_back([-shift[0], -shift[1], -shift[2]]), pose.turn, if is_upright { 1.0f32 } else { -1.0 })
+    faces.View {
+        eye: faces.spot_at(eye[0], eye[1], eye[2]), lens: faces.lens(half / FOCAL, up * half * tall / FOCAL, (x / half, -up * y / (half * tall))), pixel: 2.0 * half / FOCAL / size.to_f32(),
+        place: [t[0], t[3], t[6], 0.0, t[1], t[4], t[7], 0.0, t[2], t[5], t[8], 0.0, shift[0], shift[1], shift[2], 1.0],
+    }
+}
+
+/// The way the photo looks at the head by now, close to the face. Nothing before the face is found.
+pub fn Likeness.stance(likeness: Likeness) -> Option<Stance> {
+    let photo: view Photo = likeness.photo
+    if photo.marks.is_empty() { return .None }
+    let (frame, longest) = (photo.frame(-0.13, 0.7), photo.wide.max(photo.high))
+    .Some(Stance {
+        turn: likeness.shape.pose.axis(), place: likeness.shape.pose.place, middle: likeness.shape.middle,
+        square: [(frame.x - photo.wide / 2.0) / longest, (frame.y - photo.high / 2.0) / longest, frame.half / longest],
+    })
+}
+
+fn nearer(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share, a[2] + (b[2] - a[2]) * share] }
+
+pub fn Stance.toward(a: Stance, b: Stance, share: f32) -> Stance { Stance { turn: nearer(a.turn, b.turn, share), place: nearer(a.place, b.place, share), square: nearer(a.square, b.square, share), middle: b.middle } }
+
+/// The head as the photo looks at it, on a picture `wide` pixels wide and `high` pixels high.
+pub fn Stance.view(stance: Stance, wide: u32, high: u32) -> faces.View {
+    let pose = Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: stance.place }
+    pose.swung(stance.turn, [0.0; 3]).view(stance.middle, stance.square, high.to_f32() / wide.to_f32(), true, wide.to_u64())
+}
+
+/// The whole photo as a square, the highest row first, to be shown beside the head. It never becomes a part of the head.
+pub fn Likeness.picture(likeness: Likeness, size: u64) -> Vec<u8> {
+    let sheet = likeness.photo.cut(likeness.frame, size)
+    let pixels = Vec.with_capacity<u8>(size * size * 4)
+    for i in 0..size * size {
+        for k in 0..3 { pixels.push((sheet.data[i * 3 + k] * 255.0).round().to_u8()) }
+        pixels.push(255)
+    }
+    pixels
+}
+
+/// How wide and how high the photo is, counted in its longest side.
+pub fn Likeness.outline(likeness: Likeness) -> [f32; 2] { [likeness.photo.wide / likeness.photo.wide.max(likeness.photo.high), likeness.photo.high / likeness.photo.wide.max(likeness.photo.high)] }
+
+/// The share of the work that is done.
+pub fn Likeness.progress(likeness: Likeness) -> f64 { (likeness.passed.to_f64() / TASKS).min(1.0) }

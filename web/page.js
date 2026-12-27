@@ -376,10 +376,18 @@ function watchHands() {
   addEventListener("keyup", ({ code }) => tell("unkey", 0, 0, 0, code))
 }
 
-const coming = FILES.map(async (name) => [name, new Uint8Array(await (await fetch(name)).arrayBuffer())])
+const bytesOf = async (name, tries = 4) => {
+  try {
+    return await (await fetch(name)).arrayBuffer()
+  } catch (lost) {
+    if (tries === 1) throw lost
+    return bytesOf(name, tries - 1)
+  }
+}
+const coming = FILES.map(async (name) => [name, new Uint8Array(await bytesOf(name))])
 const [{ instance }, letters] = await Promise.all([
   WebAssembly.instantiateStreaming(fetch("game.wasm"), { env: page }),
-  fetch("letters.ttf").then((answer) => answer.arrayBuffer()),
+  bytesOf("letters.ttf"),
 ])
 blood = instance.exports
 blood.__wasm_call_ctors?.()
