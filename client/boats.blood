@@ -1,0 +1,125 @@
+namespace client
+
+const FREEBOARD: f64 = 0.39
+const OFFSHORE: f64 = 3.08
+const OAK: u32 = 0xa66434
+const CANVAS: u32 = 0xede3c6
+const ROLL: f64 = 0.046
+const RISE: f64 = 0.042
+
+@derive(Copy) struct Berth { at: Point, turn: f64, phase: f64 }
+struct Docks { lamps: Vec<Point>, berths: Vec<Berth>, dinghies: Vec<Mesh>, gull: Mesh }
+
+fn berth(at: city.Spot, turn: f64) -> Berth {
+    let shore = point(at.x, houses.WATER_Y, at.z)
+    Berth { at: shore.plus(heading(turn).times(OFFSHORE)), turn, phase: at.x * 1.3 + at.z }
+}
+
+fn Docks.new(map: city.City) -> Docks needs { stage.Stage } {
+    let lamps = [point(lamp.at.x, lamp.y + 2.91, lamp.at.z) for lamp in houses.quay_lamps(map)]
+    let berths = [berth(at, turn) for (at, turn) in houses.landings(map)]
+    let dinghies: Vec<Mesh> = []
+    let lines = painters()
+    for paint in [0x1d5262u32, 0xbc4731, 0x3e7357] {
+        let hull = Heap.new(UNIT)
+        hull.fits(dinghy(paint), carving.STILL, 1.0)
+        hull.fits(lines, carving.STILL)
+        dinghies.push(hull.lands())
+    }
+    let bird = Heap.new(UNIT)
+    bird.fits(gull(), carving.STILL, 1.0)
+    Docks { lamps, berths, dinghies, gull: bird.lands() }
+}
+
+fn dinghy(paint: u32) -> carving.Model {
+    let a = carving.Carver.new(18, 0.48)
+    let stations: Vec<(f64, f64, f64)> = [(-2.66, 0.0, 0.16), (-2.38, 0.49, 0.1), (-1.88, 0.78, 0.048), (-1.06, 0.93, 0.012), (0.0, 0.99, 0.0), (1.0, 0.92, 0.01), (1.7, 0.73, 0.046), (2.31, 0.38, 0.13), (2.78, 0.0, 0.24)]
+    let ribs: Vec<(f64, f64)> = [(0.0, -0.29), (0.58, -0.14), (0.84, 0.04), (0.96, 0.26), (0.98, 0.32), (1.0, FREEBOARD), (0.92, FREEBOARD), (0.78, 0.108), (0.0, 0.108)]
+    for side in [-1.0f64, 1.0] {
+        let rows = [[(x, side * w * width, y + lift) for (width, y) in ribs] for (x, w, lift) in stations]
+        a.sheet(rows, carving.FLAT, 38.0) { _, band =>
+            carving.Skin { color: match band { 0 | 1 => 0x352d2b, 2 | 4 => paint, 3 | 6 => CANVAS, _ => OAK } }
+        }
+        a.tube([(x, side * w, lift + FREEBOARD) for (x, w, lift) in stations], 0.046, OAK, 8)
+        a.tube([(-1.83, side * 0.33, 0.29), (1.32, side * 0.34, 0.29)], 0.028, 0xbd874f, 7)
+        a.box((0.66, 0.135, 0.036), (-1.56, side * 0.33, 0.29), 0xc89255, bevel: 0.014)
+        a.ball(0.11, (0.2, side * 1.01, 0.18), CANVAS, 1, stretch: (1.0, 1.0, 1.91))
+        a.tube([(0.2, side * 1.01, 0.31), (0.2, side * 0.94, 0.41)], 0.018, 0x5c4832, 5)
+        a.box((0.14, 0.28, 0.28), (side * 2.42, 0.15, 0.43), 0x84522f, bevel: 0.015)
+    }
+    for i in 0..7 { a.box((3.45, 0.154, 0.035), (0.0, (i.to_f64() - 3.0) * 0.16, 0.147), 0x75452d) }
+    for x in [-1.34f64, -0.06, 1.27] {
+        let half = if x.abs() < 0.2 { 0.87f64 } else { 0.68 }
+        a.box((0.32, half * 2.0, 0.071), (x, 0.0, 0.225), 0x925935, bevel: 0.011)
+        for side in [-1.0f64, 1.0] { a.box((0.24, 0.14, 0.09), (x, side * (half - 0.09), 0.157), 0x61321b) }
+    }
+    a.build()
+}
+
+fn painters() -> carving.Model {
+    let a = carving.Carver.new(17, 0.0)
+    for side in [-1.0f64, 1.0] {
+        a.tube([(side * 2.42, 0.15, 0.53), (side * 3.5, 1.06, 0.48), (side * 4.77, 2.05, 0.63), (side * 6.0, OFFSHORE - 0.17, 0.91 - RISE)], 0.021, 0x95764a, 6)
+    }
+    a.build()
+}
+
+fn gull() -> carving.Model {
+    let a = carving.Carver.new(15, 0.0)
+    let white = 0xf6f5eb
+    a.ball(0.083, carving.FLAT, white, 1, stretch: (2.3, 0.94, 0.94))
+    a.ball(0.059, (0.183, 0.0, 0.051), white, 1)
+    a.ball(0.022, (0.253, 0.0, 0.043), 0xe7a532, 1, stretch: (2.1, 0.69, 0.63))
+    a.box((0.19, 0.16, 0.021), (-0.19, 0.0, 0.009), 0xe2e3dd, taper: 0.68)
+    for side in [-1.0f64, 1.0] {
+        a.ball(0.007, (0.206, side * 0.052, 0.063), 0x1d2121, 1)
+        let wing: Vec<(f64, f64, f64, f64)> = [(0.05, 0.029, 0.11, -0.143), (0.28, 0.109, 0.06, -0.18), (0.43, 0.114, 0.14, -0.073), (0.55, 0.08, 0.055, -0.094), (0.72, 0.024, -0.138, -0.152)]
+        a.sheet([[(fore, side * y, z), (fore * 0.6 + aft * 0.4, side * y, z + 0.022), (aft, side * y, z)] for (y, z, fore, aft) in wing], (0.0, 0.0, -1.0), 40.0) { row, _ =>
+            carving.Skin { color: if row == 3 { 0x293340 } else { 0xb2c2cc } }
+        }
+    }
+    a.build()
+}
+
+fn Mesh.afloat(mesh: Mesh, at: Point, turn: f64, bank: f64) needs { stage.Stage } {
+    places(at, UNIT)
+    numbers("uTurn", [turn.cos().to_f32(), turn.sin().to_f32(), bank.to_f32(), 0.0], 4)
+    numbers("uPaint", [1.0, 1.0, 1.0, 0.0], 4)
+    mesh.draws()
+}
+
+fn Docks.draws(d: Docks, shot: Shot) needs { stage.Stage } {
+    for i in 0..d.berths.len() {
+        let b = d.berths[i]
+        let distance = shot.lens.eye.minus(b.at).size()
+        if distance > 340.0 || !shot.lens.catches(b.at, 36.0) { continue }
+        let wave = shot.seconds * 1.87 + b.phase
+        if shot.lens.catches(b.at, 6.0) {
+            let lift = RISE + 0.021 * wave.sin() + 0.014 * (wave * 1.76).sin()
+            d.dinghies[i % d.dinghies.len()].afloat(b.at.plus(point(0.0, lift, 0.0)), b.turn, ROLL * wave.cos())
+        }
+        if i % 3 != 0 || distance > 145.0 { continue }
+        let middle = b.at.plus(heading(b.turn).times(19.0))
+        for k in 0..3 {
+            let arc = shot.seconds * 0.49 + b.phase + k.to_f64() * 0.68
+            let at = middle.plus(heading(arc).times(12.0 + k.to_f64())).plus(point(0.0, 8.0 + 1.2 * (arc * 2.0).sin() + k.to_f64(), 0.0))
+            d.gull.afloat(at, arc, -0.31 + 0.14 * (arc * 3.0).sin())
+        }
+    }
+}
+
+test "the floor stays dry at the lowest part of a roll" {
+    let hull = dinghy(0xbc4731)
+    assert hull.low.1 < 0.0 && hull.high.1 > FREEBOARD
+    for z in [-0.62f64, -0.16, 0.07, 0.61] {
+        let top = hull.low.1
+        for i in 0..hull.index.len() / 3 {
+            let p = [{ let (x, y, depth) = hull.spot(hull.index[3 * i + j].to_u64()); point(x - 0.55, y, depth - z) } for j in 0..3u64]
+            let weights = [p[(j + 1) % 3].cross(p[(j + 2) % 3]).y for j in 0..3u64]
+            let area = weights[0] + weights[1] + weights[2]
+            if area.abs() < 0.000001 || weights.any({ w => w * area < 0.0 }) { continue }
+            top = top.max((weights[0] * p[0].y + weights[1] * p[1].y + weights[2] * p[2].y) / area)
+        }
+        assert top + RISE - 0.035 - z.abs() * ROLL > 0.065
+    }
+}
