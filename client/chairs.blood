@@ -1,7 +1,26 @@
 namespace client
 
 @derive(Copy)
-struct SeatMove { anchor: Point, shift: Point, hand: Point, side: f64, pull: f64 }
+struct SeatMove { anchor: Point, shift: Point, hand: Point, side: f64, pull: f64, brace: f64, high: bool }
+
+const SEATED_BY: f64 = 4.12
+
+/// The path in the town ends at the reserved seat. The last leg belongs to the sitting motion.
+fn Body.leaves_seat(mut body: Body, w: town.World) -> bool {
+    let soul = w.souls[body.who.n]
+    let d = soul.doing
+    if d.stage != .Walking || d.path.len() < 2 { return false }
+    let distance = (w.now - d.since).to_i64() * w.pace(body.who) / 1000
+    if distance >= d.path[0].gap(d.path[1]) { return false }
+    for seat in w.sites[soul.at.n].stands {
+        if seat.use_ != .Seat || seat.at != d.path[0] || seat.from != d.path[1] { continue }
+        if !w.sites[soul.at.n].props.any({ p => p.at == seat.at && (p.model == "chair" || p.model == "stool") }) { return false }
+        body.at = metres(seat.from)
+        if d.path.len() > 2 { body.turn = facing(body.at, metres(d.path[2])) }
+        return true
+    }
+    false
+}
 
 fn eased_between(from: f64, to: f64, t: f64) -> f64 {
     let u = held((t - from) / (to - from), 0.0, 1.0)
@@ -23,7 +42,7 @@ fn Body.takes_seat(mut body: Body, w: town.World) -> Option<people.Stance> {
     let (front, right) = (heading(yaw), heading(yaw + QUARTER))
     let before = from.minus(at)
     let arriving = d.stage == .Walking
-    if arriving && (d.path.is_empty() || d.path[d.path.len() - 1] != stand.at || body.at.minus(at).size() > before.size()) { return .None }
+    if arriving && (d.path.len() < 2 || d.path[d.path.len() - 1] != stand.at || d.path[d.path.len() - 2] != stand.from || (d.until - w.now).to_i64() * w.pace(body.who) > stand.from.gap(stand.at) * 1000) { return .None }
     let props = w.sites[spot.n].props
     let seat = props.find { p => p.at == stand.at && (p.model == "chair" || p.model == "stool") } ?? return .None
     let high = seat.model == "stool"
@@ -35,23 +54,24 @@ fn Body.takes_seat(mut body: Body, w: town.World) -> Option<people.Stance> {
         edge = delta.dot(front) - if prop.turn % 2 == stand.turn % 2 { prop.half.z } else { prop.half.x }.to_f64() / 1000.0
     }
     let side = if before.dot(right) < -0.02 { -1.0 } else { 1.0 }
-    let elapsed = (w.now - d.since).to_f64() / 1000.0
+    let elapsed = (w.now.to_f64() - d.since.to_f64()) / 1000.0
     let remaining = (d.until.to_f64() - w.now.to_f64()) / 1000.0
     let t = if arriving { 0.0 } else { elapsed.min(remaining) }
-    let out = eased_between(0.55, 1.08, t)
-    let seated = eased_between(2.85, 3.55, t)
+    let out = eased_between(0.75, 1.35, t)
+    let seated = eased_between(3.42, SEATED_BY, t)
     let gap = mix(edge, mix(0.61, 0.33, seated), out)
     let shift = front.times(edge - gap)
     let hand = at.plus(shift).plus(right.times(side * 0.15)).plus(front.times(if high { 0.0 } else { -0.24 })).plus(point(0.0, if high { 0.69 } else { 0.89 }, 0.0))
-    let pull = eased_between(0.15, 0.55, t) * eased_between(1.43, 1.08, t)
-    body.chair = .Some(SeatMove { anchor: at, shift, hand, side: -side, pull })
+    let pull = eased_between(0.34, 0.75, t) * eased_between(1.63, 1.35, t)
+    let brace = eased_between(3.08, 3.42, t) * eased_between(SEATED_BY + 0.32, SEATED_BY, t)
+    body.chair = .Some(SeatMove { anchor: at, shift, hand, side: -side, pull, brace, high })
     body.turn = yaw
-    if t < 2.0 {
+    if t < if elapsed < remaining { 2.55 } else { 3.15 } {
         let beside = at.plus(right.times(side * 0.46))
-        let back = beside.plus(front.times(edge - 0.57 - out * 0.15))
+        let back = beside.plus(front.times(edge - if high { 0.64 + out * 0.22 } else { 0.57 + out * 0.29 }))
         let ahead = beside.plus(front.times(edge - 0.31))
-        body.at = from.toward(back, eased_between(0.0, 0.51, t)).toward(ahead, eased_between(1.13, 1.62, t)).toward(at.plus(front.times(edge - 0.31)), eased_between(1.55, 2.0, t))
-        body.turn -= side * 0.85 * eased_between(0.05, 0.5, t) * eased_between(1.96, 1.4, t)
+        body.at = from.toward(back, eased_between(0.0, 0.72, t)).toward(ahead, eased_between(1.35, 1.98, t)).toward(at.plus(front.times(edge - 0.31)), eased_between(1.95, 2.55, t))
+        body.turn -= side * (if high { 0.48 } else { 0.8 + out * 0.52 }) * eased_between(0.05, 0.68, t) * eased_between(2.43, 1.56, t)
         return .Some(.Standing)
     }
     body.at = at.plus(shift)
