@@ -65,17 +65,35 @@ test "everything there is to wear is in the file" {
     }
 }
 
-test "a strap or a scarf slides over clothes and never cuts them" {
+test "a strap or a scarf cuts no holes into what is worn under it, and whatever is under something lies deeper" {
     provide { std.sys.Host } {
         let kit = kit()?
-        for wear in [Wear { has_bag: true, ..NAKED }, Wear { has_scarf: true, ..NAKED }] {
-            let added = kit.corners(wear) - kit.corners(NAKED)
-            for top in TOPS { assert kit.corners(Wear { top, ..wear }) == kit.corners(Wear { top, ..NAKED }) + added }
+        let overs = [Wear { outer, ..NAKED } for outer in OUTERS]
+        overs.push(Wear { has_bag: true, ..NAKED })
+        overs.push(Wear { has_scarf: true, ..NAKED })
+        for wear in overs {
+            let (alone, _) = kit.cloth_of(wear)
+            for top in TOPS {
+                let ((under, _), (both, deepest)) = (kit.cloth_of(Wear { top, ..NAKED }), kit.cloth_of(Wear { top, ..wear }))
+                assert wear.outer != .Without || both == under + alone
+                assert (deepest > 0) == (under > 0 && alone > 0)
+            }
         }
     }
 }
 
-fn Kit.corners(kit: Kit, wear: Wear) -> u64 { kit.dress(Shape.usual(), wear, Skull {}).figure.index.len() }
+/// How many corners of the figure are cloth, and how deep the deepest of them counts as.
+fn Kit.cloth_of(kit: Kit, wear: Wear) -> (u64, i16) {
+    let figure = kit.dress(Shape.usual(), wear, Skull {}).figure
+    let (count, deepest) = (0u64, 0i16)
+    for corner in figure.index {
+        let n = corner.to_u64() * 4 + 3
+        if figure.tone[n] == 0 { continue }
+        count += 1
+        deepest = std.num.max(deepest, figure.position[n] / SEAMS)
+    }
+    (count, deepest)
+}
 
 test "a figure is whole: corners point at spots and every spot hangs fully on its bones" {
     provide { std.sys.Host } {
