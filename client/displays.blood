@@ -1,0 +1,106 @@
+namespace client
+
+fn Fittings.provisions(mut f: Fittings, mut heap: Heap, m: Mount, name: str) {
+    f.sets(mut heap, m, name) { => food.model(name) }
+}
+
+fn Fittings.back_rooms(mut f: Fittings, mut heap: Heap, w: town.World, front: Mount, local: floors.Storey) {
+    let place = town.Place { house: front.room.house - 1, level: 0, flat: .None }
+    for i in 0..w.sites.len() {
+        if w.sites[i].place != .Some(place) { continue }
+        let room = Spot { side: houses.site_mark(i), ..front.room }
+        for r in local.rooms {
+            let north = Mount { room, ..front }.offset((r.x0 + r.x1).to_f64() * 0.0005, 0.016, r.z0.to_f64() * 0.001)
+            if r.use_ == .Cook {
+                let wall = north.offset(0.35, 0.0, 0.0)
+                f.provisions(mut heap, wall.offset(0.0, 0.0, 0.32), "prep_bench")
+                f.provisions(mut heap, wall.offset(-0.49, 0.92, 0.31), "rice_pot")
+                f.provisions(mut heap, wall.offset(0.32, 0.92, 0.33), "cutting_board")
+                f.provisions(mut heap, wall.offset(0.0, 1.56, 0.135), "wall_shelf")
+                for j in 0..6u64 {
+                    f.provisions(mut heap, wall.offset(j.to_f64() * 0.23 - 0.58, 1.58, 0.14), "miso_jar")
+                }
+                f.provisions(mut heap, wall.offset(1.33, 0.0, 0.3), "soda_fridge")
+                let east = north.offset((r.x1 - r.x0).to_f64() * 0.0005, 0.0, 2.04).faces(3)
+                f.provisions(mut heap, east.offset(0.0, 0.0, 0.32), "prep_bench")
+                f.provisions(mut heap, east.offset(0.43, 0.92, 0.32), "dish_rack")
+                f.puts(mut heap, east.offset(0.0, 1.4, 0.0), "plate_shelf")
+                for j in 0..3u64 {
+                    f.provisions(mut heap, east.offset(1.22, 0.26 * j.to_f64(), 0.23), "cedar_crate")
+                }
+            } else if r.use_ == .Back {
+                f.puts(mut heap, north.offset(0.0, 0.0, 0.43), "worn_sofa")
+                f.puts(mut heap, north.offset(0.0, 1.82, 0.0), "wall_clock")
+                let table = north.offset(0.29, 0.0, 2.48).faces(3)
+                f.provisions(mut heap, table, "dining_table")
+                for side in [-1.0f64, 1.0] { f.provisions(mut heap, table.offset(0.0, 0.0, side * 0.59), "dining_bench") }
+                f.provisions(mut heap, table.offset(0.21, 0.75, 0.0), "teapot")
+                for side in [-1.0f64, 1.0] { f.puts(mut heap, table.offset(-0.04, 0.75, side * 0.22), "mug") }
+                f.puts(mut heap, north.offset(0.82, 0.0, 4.12), "coat_rack")
+            }
+        }
+    }
+}
+
+struct Displays {
+    court: Vec<Vec<houses.Roadside>> = []
+    fronts: Vec<(u32, Vec<houses.Roadside>)> = []
+    models: Vec<(str, Casting)> = []
+    seen: Vec<Parked> = []
+}
+
+fn Street.fitted(move court: Vec<houses.Raised>) -> Street needs { stage.Stage } {
+    let stock = [home.shell.stock.clone() for home in court]
+    let street = Street.new(court)
+    street.shops.court = stock
+    street
+}
+
+fn Displays.loads(mut shops: Displays, id: u32, mesh: houses.Mesh) -> Built needs { stage.Stage } {
+    for front in mut shops.fronts {
+        if front.0 == id { front.1 = mesh.stock.clone(); return fills_house(id, mesh) }
+    }
+    if !mesh.stock.is_empty() { shops.fronts.push((id, mesh.stock.clone())) }
+    fills_house(id, mesh)
+}
+
+fn stock_model(name: str) -> Option<carving.Model> {
+    if name.contains("/") { return crafts.model(name) }
+    if pavement.model(name) is .Some(model) { return .Some(model) }
+    if furniture.model(name) is .Some(model) { return .Some(model) }
+    food.model(name)
+}
+
+fn Displays.model(mut shops: Displays, name: str) -> Option<Casting> needs { stage.Stage } {
+    for (key, found) in shops.models { if key == name { return .Some(found) } }
+    let casting = Casting.new(name)?
+    shops.models.push((name.clone(), casting))
+    .Some(casting)
+}
+
+fn Displays.shows(mut shops: Displays, stock: Vec<houses.Roadside>, base: Point, lens: Lens) needs { stage.Stage } {
+    for item in stock {
+        let at = base.plus(point(item.at.x, item.y, item.at.z))
+        let delta = at.minus(lens.eye)
+        if delta.dot(delta) > 324.0 || !lens.catches(at, 2.2) { continue }
+        let casting = shops.model(item.name) ?? continue
+        shops.seen.push(Parked { casting, at, turn: item.turn, paint: point(1.0, 1.0, 1.0), dust: 0.0 })
+    }
+}
+
+fn Street.arranges(mut street: Street, lens: Lens) needs { stage.Stage } {
+    street.shops.seen.clear()
+    if lens.eye.y > 20.0 { return }
+    for i in 0..street.shops.court.len() {
+        let home = street.court[i]
+        if home.shell.lifted >= 0.5 || home.shell.away(lens.eye) > 18.0 || !home.shell.is_seen(lens) { continue }
+        street.shops.shows(street.shops.court[i], point(0.0, 0.0, 0.0), lens)
+    }
+    let .Some(around) = street.city else { return }
+    for detail in around.detailed {
+        if !detail.shown || detail.away > 18.0 { continue }
+        for (id, stock) in street.shops.fronts {
+            if detail.built.mesh.id == id { street.shops.shows(stock, detail.at, lens); break }
+        }
+    }
+}
