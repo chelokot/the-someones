@@ -13,6 +13,8 @@ struct Workroom {
     portrait: u32
     has_skins: bool
     workshop: Option<likeness.Workshop>
+    /// Prints a photo on the paper, once there is one.
+    photo_brush: Option<u32> = .None
     /// The table where looks are made, while nobody sits there.
     studio: Option<Studio>
     /// The family that is being made, while nobody of it sits there.
@@ -28,7 +30,10 @@ fn Client.unpacks(mut c: Client, name: str, bytes: Vec<u8>) needs { stage.Stage 
         c.scene.garden.grows(map)
         c.art.shaded = .None
     }
-    if name.ends_with(".net") { c.nets.insert(name.clone(), seeing.Net.read(bytes) catch { _ => return }) }
+    if name.ends_with(".net") {
+        c.nets.insert(name.clone(), seeing.Net.read(bytes) catch { _ => return })
+        if c.studio is .Some(studio) && studio.comparison.is_some() { c.opens_the_workshop() }
+    }
     if c.easel.is_none() || c.kit.is_none() { return }
     if c.easel.take() is .Some(easel) && c.kit.take() is .Some(kit) {
         let (on_screen, on_cards, in_yard) = (easel.plants(SCREEN_HAIRS), easel.plants(CARD_HAIRS), easel.plants(YARD_HAIRS))
@@ -52,7 +57,10 @@ fn Client.opens_the_workshop(mut c: Client) needs { stage.Stage } {
 fn Client.resembles(mut c: Client, photo: image.Image) needs { stage.Stage } {
     if c.studio.is_none() { return }
     c.opens_the_workshop()
-    c.studies { mut studio, mut room, _paper => studio.resembles(room.easel, photo) }
+    c.studies { mut studio, mut room, _paper =>
+        room.photo_brush = .Some(room.photo_brush ?? stage.Stage.program(WHOLE_VERTEX, photo_fragment()))
+        studio.resembles(room.easel, photo)
+    }
 }
 
 /// Lets something be done at the table where looks are made, when somebody sits there.
@@ -88,7 +96,10 @@ fn Client.minds_the_studio(mut c: Client, words: Vec<str>) needs { stage.Stage }
             room.studio = .Some(studio)
             c.room = .Some(room)
         },
-        _ => c.studies { mut studio, mut room, _paper => studio.does(mut room.easel, words) },
+        _ => {
+            let now = c.drawn
+            c.studies { mut studio, mut room, _paper => studio.does(mut room.easel, words, now) }
+        }
     }
 }
 
@@ -108,7 +119,13 @@ fn Client.draws_studio(mut c: Client, now: f64, dt: f64) -> bool needs { stage.S
     studio.lives(now, dt)
     studio.turns(dt, now)
     if room.has_skins { studio.paints_card(mut room.easel) }
-    if studio.has_news(now) {
+    studio.catches_up(mut room.easel, now, dt)
+    if room.photo_brush is .Some(brush) && studio.comparison.is_some() {
+        studio.paints_comparison(mut room.easel, brush, c.paper, c.sharpness, now)
+        c.paper.clears()
+        studio.draws(mut c.paper, room.easel, "")
+        if studio.comparison is .Some(comparison) && comparison.sheet is .Some(sheet) { c.paper.lands(sheet.0, 1.0) }
+    } else {
         if studio.is_dressing() || studio.is_portrait() { studio.paints_whole(mut room, mut c.art, mut c.scene, c.table, c.paper, now, dt) } else { studio.paints(mut room.easel, c.camera.width, c.camera.height, c.paper.rem, c.sharpness, now) }
         c.paper.clears()
         studio.draws(mut c.paper, room.easel, name_of(c.table.lobby.town, studio.who))

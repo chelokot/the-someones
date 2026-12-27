@@ -1,0 +1,326 @@
+namespace client
+
+/// The sheet on which all sliders lie at once.
+const EVERY_SHEET: f64 = 50.0
+const EVERY_COLUMNS: u64 = 4
+/// How far apart the rows of the sliders without names are.
+const CELL: f64 = 0.95
+const NAMELESS: u64 = 12
+const SPOTS: str = ", spot by spot"
+const PHOTO_SIZE: u32 = 1024
+/// How many times higher than wide the photo and the head are at most.
+const TALLEST: f64 = 1.5
+/// What the head does in a photo stays within this.
+const ACT_REACH: f32 = 1.5
+/// How quickly the shown face follows the one that is found, and how long it does so after the last find.
+const CATCHES_UP: f64 = 6.0
+const COMES_TO_REST: f64 = 1300.0
+/// While the photo is worked on, the head is painted anew after so many milliseconds.
+const REPAINTS_EVERY: f64 = 45.0
+const STANCES: [(str, f32); 6] = [("Turned", 1.2), ("Nodding", 0.9), ("Leaning", 0.9), ("Aside", 1.0), ("Up", 1.0), ("Away", 6.0)]
+const WITHOUT_NAMES: [str; 4] = ["Camera", "Expression", "Fine shape", "Spot by spot"]
+
+/// A photo and the head that is made after it, side by side, seen the same way.
+struct Comparison {
+    work: likeness.Likeness
+    /// The face before there was a photo, and the one that is found by now.
+    before: faces.Features
+    goal: faces.Features
+    stance: Option<likeness.Stance>
+    photo: u32
+    /// The photo and the head next to each other, and how wide and how high each of them is.
+    sheet: Option<(u32, u32, u32)>
+    study: Option<(u32, u32, u32)>
+    painted_at: f64
+    rests_at: Option<f64>
+    is_fine: bool
+    steps: u64
+    stepped_at: f64
+}
+
+/// The sliders nobody has given a name: how the photo looks at the head, what the face does, and the finest bends of its shape.
+fn nameless_groups() -> Vec<Group> {
+    let first = faces.NAMED + faces.FINE
+    [
+        Group { title: WITHOUT_NAMES[0].clone(), is_open: true, rows: [Row { title: STANCES[i].0.clone(), slot: .Stance(i), low: -STANCES[i].1, high: STANCES[i].1, rest: 0.0 } for i in 0..STANCES.len()] },
+        Group { title: WITHOUT_NAMES[1].clone(), is_open: true, rows: [Row { title: "Expression ${i + 1}", slot: .Way(first + i), low: -ACT_REACH, high: ACT_REACH, rest: 0.0 } for i in 0..faces.ACTS] },
+        Group { title: WITHOUT_NAMES[2].clone(), is_open: true, rows: [Row { title: "Fine shape ${i + 1}", slot: .Way(faces.NAMED + i), low: -WAY_REACH, high: WAY_REACH, rest: 0.0 } for i in 0..faces.FINE] },
+    ]
+}
+
+fn stance_of(stance: likeness.Stance, i: u64) -> f32 { match i { 0 => stance.turn[1], 1 => stance.turn[0], 2 => stance.turn[2], 3 => stance.place[0], 4 => stance.place[1], _ => stance.place[2] + STANCES[5].1 / 2.0 } }
+
+fn Comparison.stands(mut comparison: Comparison, i: u64, value: f32) {
+    let .Some(stance) = comparison.stance else { return }
+    match i {
+        0 => { stance.turn[1] = value }
+        1 => { stance.turn[0] = value }
+        2 => { stance.turn[2] = value }
+        3 => { stance.place[0] = value }
+        4 => { stance.place[1] = value }
+        _ => { stance.place[2] = (value - STANCES[5].1 / 2.0).min(-0.4) }
+    }
+    comparison.stance = .Some(stance)
+}
+
+/// Turns the head by hand, once the photo is done with it.
+fn Comparison.spins(mut comparison: Comparison, dx: f32, dy: f32) {
+    if comparison.rests_at.is_none() { return }
+    let .Some(stance) = comparison.stance else { return }
+    comparison.stands(0, stance.turn[1] + dx * 0.008)
+    comparison.stands(1, stance.turn[0] + dy * 0.006)
+}
+
+fn Studio.resembles(mut studio: Studio, easel: faces.Easel, picture: image.Image) needs { stage.Stage } {
+    let work = likeness.Likeness.starts(easel, picture.clone())
+    let photo = studio.album ?? stage.Stage.album(PHOTO_SIZE, 1, .Pages)
+    studio.album = .Some(photo)
+    stage.Stage.pours(photo, 0, work.picture(PHOTO_SIZE.to_u64()))
+    stage.Stage.shrinks(photo)
+    let before = if studio.comparison.take() is .Some(old) { old.before.clone() } else { studio.someone.face.clone() }
+    studio.posed = .None
+    studio.comparison = .Some(Comparison { work, before, goal: studio.someone.face.clone(), stance: .None, photo, sheet: .None, study: .None, painted_at: 0.0, rests_at: .None, is_fine: false, steps: 1, stepped_at: 0.0 })
+}
+
+/// Does a little more of the work on a likeness.
+fn Studio.watches(mut studio: Studio, mut easel: faces.Easel, mut workshop: likeness.Workshop, now: f64) needs { stage.Stage } {
+    let .Some(comparison) = studio.comparison.take() else { return }
+    if comparison.rests_at.is_none() {
+        comparison.steps = if now - comparison.stepped_at < BRISK { std.num.min(comparison.steps + 1, MOST_STEPS) } else { std.num.max(comparison.steps / 2, 1) }
+        comparison.stepped_at = now
+        let state = comparison.work.state
+        for _ in 0..comparison.steps { if state == .Busy { state = comparison.work.steps(mut easel, mut workshop) } }
+        if state == .Faceless {
+            studio.note = FACELESS
+            studio.shows(mut easel, comparison.before)
+            return
+        }
+        if comparison.work.face.ways.any({ way => way != 0.0 }) { comparison.goal = comparison.work.face.clone() }
+        if state == .Done { comparison.rests_at = .Some(now + COMES_TO_REST) }
+    }
+    studio.comparison = .Some(comparison)
+}
+
+/// The face and the way it is seen come nearer to what is found, so that everything can be watched on its way.
+fn Studio.catches_up(mut studio: Studio, mut easel: faces.Easel, now: f64, dt: f64) needs { stage.Stage } {
+    let .Some(comparison) = studio.comparison.take() else { return }
+    let is_moving = comparison.rests_at.is_none() || comparison.rests_at is .Some(end) && comparison.stepped_at < end
+    if is_moving {
+        let is_last = comparison.rests_at is .Some(end) && now >= end
+        let share = if is_last { 1.0f32 } else { follow(dt, CATCHES_UP).to_f32() }
+        if comparison.rests_at is .Some(_) { comparison.stepped_at = now }
+        if comparison.work.stance() is .Some(goal) {
+            let from = comparison.stance ?? likeness.Stance { square: likeness.WHOLE_PHOTO, ..goal }
+            comparison.stance = .Some(from.toward(goal, share))
+        }
+        let face = studio.someone.face.toward(comparison.goal, share)
+        if face != studio.someone.face {
+            if face.tone != studio.someone.face.tone { easel.tints(studio.sitter, face.tone) }
+            easel.reshapes(mut studio.sitter, points_of(easel, face))
+            studio.sitter.look = face.look.clone()
+            studio.someone.face = move face
+        }
+        comparison.is_fine = false
+    }
+    studio.comparison = .Some(comparison)
+}
+
+/// Where the photo and the head lie on the paper: how far their middles are from the left, how high, and half of how wide and how high they are.
+@derive(Copy) struct Panes { left: f64, right: f64, y: f64, half_x: f64, half_y: f64 }
+
+fn Panes.of(paper: Paper) -> Panes {
+    let rem = paper.rem
+    let (wide, high) = (paper.width - EVERY_SHEET * rem, paper.height - rem * 11.0)
+    let half_x = ((wide - rem * 3.6) / 4.0).min(high / 2.0).max(rem * 2.0)
+    let half_y = (half_x * TALLEST).min(high / 2.0)
+    Panes { left: wide / 2.0 - half_x - rem * 0.6, right: wide / 2.0 + half_x + rem * 0.6, y: rem * 4.0 + high / 2.0, half_x, half_y }
+}
+
+/// Moves the middle of a piece of the photo so that nothing beyond the edge of the photo is seen, if that is possible.
+fn kept_inside(middle: f32, half: f32, whole: f32) -> f32 {
+    let room = (whole / 2.0 - half).max(0.0)
+    middle.clamp(-room, room)
+}
+
+/// Paints the photo and the head next to each other on a sheet, both through the same square.
+fn Studio.paints_comparison(mut studio: Studio, mut easel: faces.Easel, brush: u32, paper: Paper, sharpness: f64, now: f64) needs { stage.Stage } {
+    let .Some(comparison) = studio.comparison.take() else { return }
+    let is_moving = comparison.rests_at.is_none() || comparison.rests_at is .Some(end) && now < end || studio.held.is_some()
+    if studio.painted == .Stale { comparison.is_fine = false }
+    studio.painted = .Rough
+    let panes = Panes.of(paper)
+    let (wide, high) = ((panes.half_x * 2.0 * sharpness).to_u32(), (panes.half_y * 2.0 * sharpness).to_u32())
+    if comparison.sheet is .Some(old) && (old.1 != wide || old.2 != high) {
+        stage.Stage.burns(old.0)
+        comparison.sheet = .None
+    }
+    let (sheet, _, _) = comparison.sheet ?? (stage.Stage.sheet(wide * 2, high), wide, high)
+    let is_new = comparison.sheet.is_none()
+    comparison.sheet = .Some((sheet, wide, high))
+    if is_new || if is_moving { now > comparison.painted_at + REPAINTS_EVERY } else { !comparison.is_fine } {
+        comparison.painted_at = now
+        comparison.is_fine = !is_moving
+        let (square, outline, tall) = (if comparison.stance is .Some(stance) { stance.square } else { likeness.WHOLE_PHOTO }, comparison.work.outline(), high.to_f32() / wide.to_f32())
+        square = [kept_inside(square[0], square[2], outline[0]), kept_inside(square[1], square[2] * tall, outline[1]), square[2]]
+        stage.Stage.patches(sheet, 0, 0, wide, high)
+        stage.Stage.frames(0, 0, wide, high)
+        stage.Stage.uses(brush)
+        stage.Stage.sees("tPhoto", comparison.photo, 0)
+        stage.Stage.numbers("uMiddle", [square[0], square[1]], 2)
+        stage.Stage.numbers("uHalf", [square[2], square[2] * tall], 2)
+        stage.Stage.numbers("uOutline", outline, 2)
+        stage.Stage.strips(3, 1)
+        let made = study_of(comparison.study, wide, high)
+        comparison.study = .Some(made)
+        if comparison.stance is .Some(stance) { easel.paints(mut studio.sitter, made.0, likeness.Stance { square, ..stance }.view(wide, high), faces.Mien {}, if is_moving { .Quick } else { .Fine }, 512, if is_moving { BUSY_SHARE } else { LIVELY_SHARE }) } else {
+            stage.Stage.opens(made.0, 0.02, 0.018, 0.028)
+            stage.Stage.develops(made.0)
+        }
+        stage.Stage.patches(sheet, wide, 0, wide, high)
+        stage.Stage.frames(wide, 0, wide, high)
+        easel.prints(made.0, studio.sitter.look)
+    }
+    stage.Stage.opens(stage.SCREEN, 0.115, 0.098, 0.15)
+    studio.comparison = .Some(comparison)
+}
+
+/// The photo is put away. What is left is the person: no longer what they did in it, only how they look.
+fn Studio.puts_photo_away(mut studio: Studio, mut easel: faces.Easel, is_kept: bool, now: f64) needs { stage.Stage } {
+    let .Some(comparison) = studio.comparison.take() else { return }
+    if comparison.sheet is .Some(sheet) { stage.Stage.burns(sheet.0) }
+    if comparison.study is .Some(study) { stage.Stage.burns(study.0) }
+    studio.note = INVITES
+    if is_kept {
+        studio.posed = .Some((studio.someone.face.clone(), now))
+        studio.someone.face = studio.someone.face.calm(easel)
+            studio.puts_on(mut easel, studio.someone.face.clone())
+        if studio.tab == PERSON_TAB || studio.is_dressing() { studio.tab = 0 }
+        if comparison.stance is .Some(stance) { studio.turn_goal = stance.turn[1].to_f64() }
+    } else { studio.shows(mut easel, comparison.before) }
+    studio.painted = .Stale
+    studio.lays_cards(easel)
+}
+
+fn Studio.draws_comparison(mut studio: Studio, mut paper: Paper) {
+    let .Some(comparison) = studio.comparison.take() else { return }
+    let rem = paper.rem
+    let panes = Panes.of(paper)
+    let (y, half_x, half_y) = (panes.y, panes.half_x, panes.half_y)
+    for (x, u, words) in [(panes.left, 0.0f64, "The photo"), (panes.right, 0.5, "The likeness")] {
+        paper.writes_amid(words, x, y - half_y - rem * 0.9, rem * 1.15, WHITE)
+        paper.cuts(Shape { x, y, half_x, half_y, round: rem * 0.5, color: WHITE, seed: u * 9.0 + 2.0 })
+        paper.puts(Shape { x, y, half_x: half_x - rem * 0.3, half_y: half_y - rem * 0.3, round: rem * 0.35, kind: PICTURE, u, span: 0.5, seed: 2.0 })
+    }
+    let (middle, below) = ((panes.left + panes.right) / 2.0, y + half_y + rem * 2.2)
+    if comparison.rests_at.is_none() {
+        let (half, done) = (half_x * 1.2, comparison.work.progress())
+        paper.writes_amid("${comparison.work.busy}…", middle, below, rem * 1.15, WHITE)
+        paper.puts(Shape { x: middle, y: below + rem * 1.2, half_x: half, half_y: rem * 0.2, round: rem * 0.2, color: PLUM_LIGHT })
+        paper.puts(Shape { x: middle - half * (1.0 - done), y: below + rem * 1.2, half_x: half * done, half_y: rem * 0.2, round: rem * 0.2, color: MARIGOLD })
+    } else {
+        let ways = [("take this face", "studio keep", MARIGOLD), ("another photo", "studio photo", WHITE), ("as before", "studio unlike", WHITE)]
+        let wide = -rem * 0.5
+        for way in ways { wide += paper.slip_width(way.0) + rem * 0.5 }
+        let x = middle - wide / 2.0
+        for way in ways { x += paper.slips(way.0, x, below + rem * 0.4, way.1, way.2) + rem * 0.5 }
+    }
+    studio.comparison = .Some(comparison)
+    studio.draws_every_slider(mut paper)
+}
+
+/// All sliders of the head at once: those with a name in columns, the many small ones below, close together.
+fn Studio.draws_every_slider(mut studio: Studio, mut paper: Paper) {
+    let rem = paper.rem
+    let (wide, left) = (EVERY_SHEET * rem, paper.width - EVERY_SHEET * rem)
+    paper.cuts(Shape { x: left + wide / 2.0 + rem, y: paper.height / 2.0, half_x: wide / 2.0 + rem * 0.8, half_y: paper.height / 2.0 + rem, round: rem * 0.4, color: WHITE, seed: 31.0 })
+    let (named, small, spots): (Vec<(u64, u64)>, Vec<Vec<(u64, u64, u64)>>, Vec<(u64, u64, u64)>) = ([], [], [])
+    for tab in 1..studio.groups.len() {
+        if tab == BODY_TAB || tab == CLOTHES_TAB || tab == PERSON_TAB { continue }
+        for g in 0..studio.groups[tab].len() {
+            let cells = [(tab, g, r) for r in 0..studio.groups[tab][g].rows.len()]
+            if tab == NAMELESS && g > 0 { small.push(move cells) } else if studio.groups[tab][g].title.contains(SPOTS) { spots.append_copy(cells) } else { named.push((tab, g)) }
+        }
+    }
+    small.push(move spots)
+    let (inner, from) = (wide - rem * 1.8, left + rem)
+    let across = (inner / (CELL * 1.7 * rem)).to_u64()
+    let cell = inner / across.to_f64()
+    let deep = [(cells.len() + across - 1) / across for cells in small].fold(0u64, { sum, n => sum + n })
+    let (top, bottom) = (rem * 1.6, paper.height - rem * (deep.to_f64() * CELL + small.len().to_f64() * 1.5 + 0.4))
+    let lines = [studio.groups[place.0][place.1].rows.len() for place in named].fold(0u64, { sum, n => sum + n }).to_f64() + named.len().to_f64() * 1.45
+    let step = ((bottom - top) / (lines / EVERY_COLUMNS.to_f64() + 1.5)).min(rem * 1.4)
+    let (column, y) = (0u64, top)
+    let column_wide = inner / EVERY_COLUMNS.to_f64()
+    let size = step / 1.2
+    for (tab, g) in named {
+        if y + step * 2.5 > bottom && column + 1 < EVERY_COLUMNS {
+            column += 1
+            y = top
+        }
+        paper.inks(studio.groups[tab][g].title, from + column.to_f64() * column_wide, y, size * 1.1, CORAL, 0.05)
+        y += step
+        for r in 0..studio.groups[tab][g].rows.len() {
+            if y > bottom && column + 1 < EVERY_COLUMNS {
+                column += 1
+                y = top
+            }
+            studio.draws_slider(mut paper, (tab, g, r), from + column.to_f64() * column_wide, y, column_wide - rem * 0.7, size)
+            y += step
+        }
+        y += step * 0.45
+    }
+    y = bottom + rem * 0.9
+    let told: Option<(str, f64, f64)> = .None
+    for i in 0..small.len() {
+        paper.inks(WITHOUT_NAMES[i + 1], from, y, rem * 0.95, CORAL, 0.05)
+        y += rem * 0.95
+        for n in 0..small[i].len() {
+            let place = small[i][n]
+            let (x, at) = (from + ((n % across).to_f64() + 0.5) * cell, y + (n / across).to_f64() * CELL * rem)
+            if studio.draws_cell(mut paper, place, x, at, cell * 0.4) {
+                let group: view Group = studio.groups[place.0][place.1]
+                told = .Some((if place.0 == NAMELESS { group.rows[place.2].title.clone() } else { "${group.title.replace(SPOTS, "")}: ${group.rows[place.2].title.lower()}" }, x, at))
+            }
+        }
+        y += rem * (((small[i].len() + across - 1) / across).to_f64() * CELL + 0.55)
+    }
+    if told is .Some((title, x, at)) { paper.notes(title, held(x, left + paper.note_width(title) / 2.0, paper.width - paper.note_width(title) / 2.0), at - rem * 1.5, MARIGOLD) }
+}
+
+/// A slider without room for its name. Says whether the mouse is over it.
+fn Studio.draws_cell(mut studio: Studio, mut paper: Paper, place: (u64, u64, u64), x: f64, y: f64, half: f64) -> bool {
+    let rem = paper.rem
+    let (share, rest) = {
+        let row = studio.groups[place.0][place.1].rows[place.2]
+        (row.place(studio.value(row.slot)), row.place(row.rest))
+    }
+    let is_over = studio.held is .Some(track) && track.place == place || studio.held.is_none() && paper.is_over(x, y, half + rem * 0.15, rem * CELL * 0.5)
+    paper.puts(Shape { x, y, half_x: half, half_y: rem * 0.09, round: rem * 0.09, color: 0xe2d6c4 })
+    paper.puts(Shape { x: x + (share + rest) / 2.0 * half, y, half_x: (share - rest).abs() / 2.0 * half + rem * 0.05, half_y: rem * 0.09, round: rem * 0.09, color: LAGOON })
+    paper.puts(Shape { x: x + share * half, y, half_x: rem * 0.24, half_y: rem * 0.24, round: rem * 0.24, color: if is_over { CORAL } else { MARIGOLD } })
+    studio.tracks.push(Track { place, x, y, half, high: rem * CELL * 0.5 })
+    is_over
+}
+
+/// Prints a square of the photo as it is.
+fn photo_fragment() -> str {
+    "$VERSION
+in vec2 vPlace;
+uniform sampler2DArray tPhoto;
+uniform vec2 uMiddle, uHalf, uOutline;
+out vec4 color;
+void main() {
+  vec2 at = uMiddle + vec2(vPlace.x, -vPlace.y) * uHalf;
+  vec2 beyond = abs(at) - uOutline * 0.5;
+  color = vec4(mix(texture(tPhoto, vec3(at + 0.5, 0.0)).rgb, vec3(0.15, 0.13, 0.19), step(0.0, max(beyond.x, beyond.y))), 1.0);
+}
+"
+}
+
+const WHOLE_VERTEX: str = "$VERSION
+out vec2 vPlace;
+void main() {
+  vPlace = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+  gl_Position = vec4(vPlace, 0.0, 1.0);
+}
+"

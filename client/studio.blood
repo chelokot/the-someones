@@ -30,13 +30,14 @@ const BRISK: f64 = 45.0
 const MOST_STEPS: u64 = 8
 const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
 
-@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64) }
+@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64), Stance(u64) }
 
 struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32 }
 
 struct Group { title: str, rows: Vec<Row>, is_open: bool }
 
-@derive(Copy) struct Track { group: u64, row: u64, x: f64, y: f64, half: f64 }
+/// Where a slider lies on the paper, and which one it is: its tab, its group and its row.
+@derive(Copy) struct Track { place: (u64, u64, u64), x: f64, y: f64, half: f64, high: f64 }
 
 /// How finely the head on the table is painted: not at all yet, quickly while something moves, or as well as we can.
 @derive(Copy, Eq) enum Painted { Stale, Rough, Fine }
@@ -84,11 +85,9 @@ struct Studio {
     cards: u32
     waiting: Vec<u64>
     strangers: u64
-    likeness: Option<likeness.Likeness>
-    looked_at: f64
-    shown_at: f64
-    stepped_at: f64
-    steps: u64
+    /// A photo and the head that is made after it, while they are looked at side by side.
+    comparison: Option<Comparison>
+    album: Option<u32>
     note: str
 }
 
@@ -103,10 +102,11 @@ fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
     let groups = [groups_of(rows, tab) for tab in TABS]
     groups[CLOTHES_TAB] = clothes_groups()
     groups[PERSON_TAB] = person_groups()
+    groups.push(nameless_groups())
     Studio {
         who: town.EVERYONE, family: .None, years: 30, is_womanly: false, before: nobody.clone(), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: sits(easel, nobody.face, room.on_screen), model: sits(easel, nobody.face, room.on_cards), someone: nobody, dyes: [], whole: [Folk { bodies: [], rows: [] }, Folk { bodies: [], rows: [] }], spare: [], stood: [],
         groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, painted: .Stale, painted_at: 0.0, moved_at: 0.0,
-        study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, likeness: .None, looked_at: 0.0, shown_at: 0.0, stepped_at: 0.0, steps: 1, note: INVITES,
+        study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, comparison: .None, album: .None, note: INVITES,
     }
 }
 
@@ -145,7 +145,7 @@ fn Studio.seats(mut studio: Studio, mut easel: faces.Easel, someone: Someone, ye
     studio.reach = 1.15
     studio.reach_goal = 1.0
     studio.high = 0.03
-    studio.likeness = .None
+    studio.comparison = .None
     studio.note = INVITES
     studio.before = someone.clone()
     studio.becomes(mut easel, someone)
@@ -163,12 +163,16 @@ fn Studio.value(studio: Studio, slot: Slot) -> f32 {
     match slot {
         .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32(),
         .Own(i) => if studio.family is .Some(house) { house.drafts[house.at].own(i).to_f32() } else { 0.0 },
+        .Stance(i) => if studio.comparison is .Some(comparison) && comparison.stance is .Some(stance) { stance_of(stance, i) } else { 0.0 },
     }
 }
 
+/// A face as it is at the age of whoever has it. Beside a photo it has the age it has there.
+fn Studio.aged(studio: Studio, easel: faces.Easel, face: faces.Features) -> faces.Features { if studio.comparison.is_some() { face.clone() } else { face.aged(easel, studio.years.to_f32()) } }
+
 /// Puts a face on the table as it is at the age of whoever has it.
 fn Studio.puts_on(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
-    let aged = face.aged(easel, studio.years.to_f32())
+    let aged = studio.aged(easel, face)
     easel.reshapes(mut studio.sitter, points_of(easel, aged))
     studio.sitter.look = move aged.look
     studio.painted = .Stale
@@ -196,8 +200,16 @@ fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f3
             studio.years = value.round().to_u64()
             studio.someone.shape = studio.someone.shape.aged(studio.years.to_f64())
         }
+        .Stance(i) => {
+            if studio.comparison.take() is .Some(comparison) {
+                comparison.stands(i, value)
+                studio.comparison = .Some(comparison)
+                studio.painted = .Stale
+            }
+            return
+        }
     }
-    if slot is .Knob(_) { studio.sitter.look = studio.someone.face.aged(easel, studio.years.to_f32()).look } else { studio.puts_on(mut easel, studio.someone.face.clone()) }
+    if slot is .Knob(_) { studio.sitter.look = studio.aged(easel, studio.someone.face).look } else { studio.puts_on(mut easel, studio.someone.face.clone()) }
     studio.painted = .Stale
 }
 
@@ -205,40 +217,6 @@ fn Studio.shows(mut studio: Studio, mut easel: faces.Easel, face: faces.Features
     studio.someone.face = face.clone()
     studio.puts_on(mut easel, face)
     easel.tints(studio.sitter, face.tone)
-}
-
-fn Studio.resembles(mut studio: Studio, easel: faces.Easel, photo: image.Image) {
-    studio.turn_goal = 0.0
-    studio.likeness = .Some(likeness.Likeness.starts(easel, photo.clone()))
-}
-
-/// Does a little more of the work on a likeness and shows from time to time how far it is.
-fn Studio.watches(mut studio: Studio, mut easel: faces.Easel, mut workshop: likeness.Workshop, now: f64) needs { stage.Stage } {
-    let .Some(work) = studio.likeness.take() else { return }
-    studio.steps = if now - studio.stepped_at < BRISK { std.num.min(studio.steps + 1, MOST_STEPS) } else { std.num.max(studio.steps / 2, 1) }
-    studio.stepped_at = now
-    let state = work.steps(mut easel, mut workshop)
-    for _ in 1..studio.steps { if state == .Busy { state = work.steps(mut easel, mut workshop) } }
-    if state == .Faceless {
-        studio.note = FACELESS
-        return
-    }
-    studio.note = "${work.busy}…"
-    if state == .Done || now > studio.looked_at + SHOWS_EVERY {
-        studio.looked_at = now
-        if work.face != studio.someone.face && work.face.ways.any({ way => way != 0.0 }) {
-            studio.shows(mut easel, work.face)
-            studio.turn_goal = work.stands().0[1].to_f64()
-        }
-    }
-    if state == .Done {
-        studio.note = INVITES
-        studio.posed = .Some((work.face.clone(), now))
-        studio.someone.face = work.face.calm(easel)
-        studio.lays_cards(easel)
-        return
-    }
-    studio.likeness = .Some(work)
 }
 
 fn Studio.card_count(studio: Studio, easel: faces.Easel) -> u64 {
@@ -260,7 +238,7 @@ fn Studio.card(studio: Studio, easel: faces.Easel, n: u64) -> faces.Features {
 
 /// Paints one of the waiting cards, so that a page of them fills up while everything else goes on.
 fn Studio.paints_card(mut studio: Studio, mut easel: faces.Easel) needs { stage.Stage } {
-    if studio.waiting.is_empty() || studio.is_at_work() { return }
+    if studio.waiting.is_empty() || studio.comparison.is_some() { return }
     let n = studio.waiting.remove(0) catch { _ => return }
     let face = studio.card(easel, n).aged(easel, studio.years.to_f32())
     let is_hair = studio.tab == HAIR_TAB || studio.tab == BEARD_TAB
@@ -302,13 +280,6 @@ fn study_of(known: Option<(u32, u32, u32)>, wide: u32, tall: u32) -> (u32, u32, 
     (stage.Stage.study(wide, tall, 4), wide, tall)
 }
 
-/// While a photo is worked on, the picture of the head stays on the screen until it changes, so that the card works for the photo alone.
-fn Studio.has_news(mut studio: Studio, now: f64) -> bool {
-    if studio.is_at_work() && studio.painted != .Stale && now < studio.shown_at + SHOWS_EVERY { return false }
-    studio.shown_at = now
-    true
-}
-
 /// Lets the face from the photo go slack: first it stays as it was there, then only the person is left.
 fn Studio.relaxes(mut studio: Studio, mut easel: faces.Easel, now: f64) needs { stage.Stage } {
     let .Some(posed) = studio.posed.take() else { return }
@@ -319,12 +290,10 @@ fn Studio.relaxes(mut studio: Studio, mut easel: faces.Easel, now: f64) needs { 
 
 /// Lets whoever sits at the table live, unless their face is being made right now.
 fn Studio.lives(mut studio: Studio, now: f64, dt: f64) {
-    let is_resting = !studio.is_at_work() && studio.posed.is_none() && studio.held.is_none()
+    let is_resting = studio.posed.is_none() && studio.held.is_none()
     studio.alive += (if is_resting { 1.0 } else { 0.0 } - studio.alive) * follow(dt, if is_resting { 2.5 } else { 9.0 })
     if dt > 0.0 { studio.actor.step(.Standing, people.Place { at: people.v3(0.0, 0.0, 0.0), yaw: 0.0 }, now / 1000.0, dt) }
 }
-
-fn Studio.is_at_work(studio: Studio) -> bool { studio.likeness.is_some() }
 
 fn Studio.turns(mut studio: Studio, dt: f64, now: f64) {
     let before = (studio.turn, studio.reach, studio.rise)
@@ -343,7 +312,7 @@ fn Studio.mien(studio: Studio) -> faces.Mien {
 
 /// Paints the head on the whole screen: quickly while something moves, with all the care there is while it holds the face of a photo, and again and again while it lives.
 fn Studio.paints(mut studio: Studio, mut easel: faces.Easel, wide: f64, tall: f64, rem: f64, sharpness: f64, now: f64) needs { stage.Stage } {
-    let is_moving = studio.is_at_work() || studio.painted == .Stale || now < studio.moved_at + SETTLES_AFTER
+    let is_moving = studio.painted == .Stale || now < studio.moved_at + SETTLES_AFTER
     let goal: Painted = if is_moving { .Rough } else { .Fine }
     let is_living = !is_moving && studio.posed.is_none()
     let aside = (STUDIO_SHEET * rem / wide).to_f32()
@@ -354,7 +323,7 @@ fn Studio.paints(mut studio: Studio, mut easel: faces.Easel, wide: f64, tall: f6
         let made = if goal == .Rough { study_of(studio.rough, w, h) } else { study_of(studio.study, w, h) }
         if goal == .Rough { studio.rough = .Some(made) } else { studio.study = .Some(made) }
         let view = view_of(studio.turn.to_f32(), studio.high.to_f32(), 1.25, (0.20 * studio.reach).to_f32(), (wide / tall).to_f32(), aside, h, (HEAD_AT.y.to_f64() - 0.022 * studio.rise * studio.reach).to_f32())
-        easel.paints(mut studio.sitter, made.0, view, studio.mien(), if goal == .Rough || is_living { .Quick } else { .Fine }, 512, if studio.is_at_work() { BUSY_SHARE } else { LIVELY_SHARE })
+        easel.paints(mut studio.sitter, made.0, view, studio.mien(), if goal == .Rough || is_living { .Quick } else { .Fine }, 512, LIVELY_SHARE)
         studio.painted = goal
     }
     stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
@@ -362,9 +331,10 @@ fn Studio.paints(mut studio: Studio, mut easel: faces.Easel, wide: f64, tall: f6
     if shown is .Some(made) { easel.prints(made.0, studio.sitter.look) }
 }
 
-fn Studio.presses(mut studio: Studio, mut easel: faces.Easel, x: f64, y: f64, rem: f64) -> bool needs { stage.Stage } {
+fn Studio.presses(mut studio: Studio, mut easel: faces.Easel, x: f64, y: f64) -> bool needs { stage.Stage } {
+    if studio.comparison is .Some(comparison) && comparison.rests_at.is_none() { return false }
     for track in studio.tracks {
-        if (x - track.x).abs() < track.half + rem * 0.7 && (y - track.y).abs() < rem * 0.75 {
+        if (x - track.x).abs() < track.half + track.high * 0.9 && (y - track.y).abs() < track.high {
             studio.held = .Some(track)
             studio.drags(mut easel, x)
             return true
@@ -377,24 +347,31 @@ fn Studio.drags(mut studio: Studio, mut easel: faces.Easel, x: f64) needs { stag
     let track = studio.held ?? return
     let share = held((x - track.x) / track.half * 0.5 + 0.5, 0.0, 1.0).to_f32()
     let (slot, low, high) = {
-        let row = studio.groups[studio.tab][track.group].rows[track.row]
+        let row = studio.groups[track.place.0][track.place.1].rows[track.place.2]
         (row.slot, row.low, row.high)
     }
     studio.sets(mut easel, slot, low + (high - low) * share)
 }
 
 fn Studio.spins(mut studio: Studio, dx: f64, dy: f64) {
+    if studio.comparison.take() is .Some(comparison) {
+        comparison.spins(dx.to_f32(), dy.to_f32())
+        studio.comparison = .Some(comparison)
+        studio.painted = .Stale
+        return
+    }
     studio.turn_goal -= dx * 0.008
     studio.high = held(studio.high + dy * 0.004, -0.6, 0.9)
     studio.painted = .Stale
 }
 
 fn Studio.rolls(mut studio: Studio, by: f64, paper: Paper) {
+    if studio.comparison.is_some() { return }
     if paper.mouse.0 > paper.width - STUDIO_SHEET * paper.rem { studio.scroll = (studio.scroll + by / 14.0).max(0.0) } else { studio.reach_goal = held(studio.reach_goal * (by * 0.0012).exp(), 0.34, 1.9) }
 }
 
 /// What the person asked for by touching a word on the paper.
-fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>) needs { stage.Stage } {
+fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>, now: f64) needs { stage.Stage } {
     let n = if words.len() > 2 { std.num.parse_u64(words[2]) ?? 0 } else { 0 }
     studio.keeps_looks()
     if studio.family.take() is .Some(house) {
@@ -406,6 +383,8 @@ fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>) need
         if is_done { return }
     }
     match words[1] {
+        "keep" => studio.puts_photo_away(mut easel, true, now),
+        "unlike" => studio.puts_photo_away(mut easel, false, now),
         "tab" => {
             studio.tab = n
             studio.scroll = 0.0
@@ -438,6 +417,10 @@ const CARD_WIDE: f64 = 5.6
 
 fn Studio.draws(mut studio: Studio, mut paper: Paper, easel: faces.Easel, name: str) {
     studio.tracks = []
+    if studio.comparison.is_some() {
+        studio.draws_comparison(mut paper)
+        return
+    }
     studio.draws_sheet(mut paper)
     studio.draws_cards(mut paper, easel)
     let rem = paper.rem
@@ -528,7 +511,7 @@ fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
         if !is_open { continue }
         if !picks.is_empty() { y = draws_picks(mut paper, picks, from, y, left + wide - rem) }
         for r in 0..count {
-            if y > 0.0 && y < paper.height + rem { studio.draws_slider(mut paper, g, r, from, y, wide) }
+            if y > 0.0 && y < paper.height + rem { studio.draws_slider(mut paper, (studio.tab, g, r), from, y, wide * 0.89, rem) }
             y += rem * 1.62
         }
         y += rem * 0.7
@@ -539,20 +522,19 @@ fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
 /// Where a value lies on its slider, from -1 on the left to 1 on the right.
 fn Row.place(row: Row, value: f32) -> f64 { held(((value - row.low) / (row.high - row.low)).to_f64(), 0.0, 1.0) * 2.0 - 1.0 }
 
-fn Studio.draws_slider(mut studio: Studio, mut paper: Paper, group: u64, r: u64, from: f64, y: f64, wide: f64) {
-    let rem = paper.rem
+fn Studio.draws_slider(mut studio: Studio, mut paper: Paper, place: (u64, u64, u64), from: f64, y: f64, wide: f64, rem: f64) {
     let (title, share, rest) = {
-        let row = studio.groups[studio.tab][group].rows[r]
+        let row = studio.groups[place.0][place.1].rows[place.2]
         (if row.slot == .Own(0) { "${row.title}   ${studio.years}" } else { row.title.clone() }, row.place(studio.value(row.slot)), row.place(row.rest))
     }
-    let (half, x) = (wide * 0.21, from + wide * 0.68)
-    let is_held = studio.held is .Some(track) && track.group == group && track.row == r
+    let (half, x) = (wide * 0.215, from + wide * 0.785)
+    let is_held = studio.held is .Some(track) && track.place == place
     let is_over = is_held || paper.is_over(x, y - rem * 0.3, half + rem * 0.7, rem * 0.75)
     paper.writes(title, from, y, rem * 0.98, if is_over { PLUM } else { INK_FAINT })
     paper.puts(Shape { x, y: y - rem * 0.32, half_x: half + rem * 0.2, half_y: rem * 0.15, round: rem * 0.15, color: 0xe2d6c4 })
     let (low, high) = (rest.min(share), rest.max(share))
     paper.puts(Shape { x: x + (low + high) / 2.0 * half, y: y - rem * 0.32, half_x: (high - low) / 2.0 * half + rem * 0.1, half_y: rem * 0.15, round: rem * 0.15, color: LAGOON })
     let size = rem * if is_over { 0.62 } else { 0.5 }
-    paper.cuts(Shape { x: x + share * half, y: y - rem * 0.32, half_x: size, half_y: size, round: size, color: if is_over { CORAL } else { MARIGOLD }, seed: r.to_f64() })
-    studio.tracks.push(Track { group, row: r, x, y: y - rem * 0.32, half })
+    paper.cuts(Shape { x: x + share * half, y: y - rem * 0.32, half_x: size, half_y: size, round: size, color: if is_over { CORAL } else { MARIGOLD }, seed: place.2.to_f64() })
+    studio.tracks.push(Track { place, x, y: y - rem * 0.32, half, high: rem * 0.75 })
 }
