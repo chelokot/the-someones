@@ -1,12 +1,13 @@
 namespace houses
 
 const DOOR_WIDE: f64 = 1.4
-const DOOR_HIGH: f64 = 2.4
-const DOOR_LEAF: f64 = 1.96
+const DOOR_HIGH: f64 = 2.8
+const DOOR_LEAF: f64 = 2.06
 const JAMB: f64 = 0.12
 const DOORSTEP: f64 = 0.05
 const SHOP_REVEAL: f64 = 0.3
 const DOOR_AT: f64 = -0.24
+const PANE_AT: f64 = -0.1
 const SHOP_IRON: u32 = 0x23272e
 const LETTERS: u32 = 0xede0bd
 
@@ -20,62 +21,72 @@ fn Style.front(style: Style) -> FrontStyle {
     }
 }
 
+/// The front of a shop from `x0` to `x1`: where its doors are, where its panes and how wide those are. Into an open one everybody sees.
+struct Shopfront { x0: f64, x1: f64, doors: Vec<f64>, panes: Vec<(f64, f64)>, sign: str, is_open: bool }
+
+fn FrontStyle.gap(style: FrontStyle) -> f64 { match style { .Timber => 0.26, .Steel => 0.16, .Arches => 0.5 } }
+
 fn Mason.shopfront(mut m: Mason, b: Building, sign: str) {
-    let (style, w, joinery) = (b.style.front(), b.w, b.joinery())
-    let dice = carving.Dice.new(b.seed + 5)
-    let plan = carving.Dice.new(b.seed + 17)
-    let cells = ((w - 0.4) / 2.15).round().max(2.0)
-    let bay = (w - 0.4) / cells
-    let door = (plan.roll() * cells).to_u64()
-    let (gap, base) = match style { .Timber => (0.26f64, 0.55f64), .Steel => (0.16f64, 0.24f64), .Arches => (0.5f64, 0.42f64) }
+    let half = b.w / 2.0
+    let cells = ((b.w - 0.4) / 2.15).round().max(2.0)
+    let bay = (b.w - 0.4) / cells
+    let dice = carving.Dice.new(b.seed + 17)
+    let door = (dice.roll() * cells).to_u64()
+    let spots = [(i.to_f64() + 0.5 - cells / 2.0) * bay for i in 0..cells.to_u64()]
+    m.fits_shop(b, Shopfront { x0: -half, x1: half, doors: [spots[door]], panes: [(spots[i], bay - b.style.front().gap()) for i in 0..cells.to_u64() if i != door], sign: sign.clone(), is_open: false })
+}
+
+fn Mason.fits_shop(mut m: Mason, b: Building, shop: Shopfront) {
+    let (style, joinery) = (b.style.front(), b.joinery())
+    let (dice, plan) = (carving.Dice.new(b.seed + 5), carving.Dice.new(b.seed + 18))
+    let (w, middle) = (shop.x1 - shop.x0, (shop.x0 + shop.x1) / 2.0)
+    let base = match style { .Timber => 0.55f64, .Steel => 0.26, .Arches => 0.42 }
     let front = match style { .Timber => joinery, .Steel => 0x2c3038, .Arches => if b.wall == STONE { b.color } else { 0xcfc5b3 } }
     let frame = if style == .Steel { SHOP_IRON } else { joinery }
-    let wide = bay - gap
-    let arch = if style == .Arches { (wide / 2.0).min(0.62) } else { 0.0 }
-    let holes = [
-        if i == door { Opening { x: (i.to_f64() + 0.5 - cells / 2.0) * bay, y: 0.0, w: DOOR_WIDE, h: DOOR_HIGH } }
-        else { Opening { x: (i.to_f64() + 0.5 - cells / 2.0) * bay, y: base, w: wide, h: DOOR_HIGH - base, arch } }
-        for i in 0..cells.to_u64()
-    ]
-    m.pierced(Span { x0: -w / 2.0, x1: w / 2.0, y0: 0.0, y1: DOOR_ZONE }, holes, Coat { color: front, code: if style == .Arches { STONE } else { PLAIN } }, .Some(Reveal { depth: SHOP_REVEAL, color: frame }))
     let tall = DOOR_HIGH - base
-    let rails: Vec<f64> = match style { .Timber => [1.98], .Steel => [base + tall * 0.36, base + tall * 0.7], .Arches => [DOOR_HIGH - arch - 0.05] }
-    let bars: u64 = if style == .Steel { (wide / 0.5).round().max(3.0).to_u64() } else if wide > 1.7 { 2 } else { 1 }
-    for i in 0..holes.len() {
-        let hole = holes[i]
-        if i == door {
-            m.shop_door(hole, frame)
-            continue
-        }
-        for bar in 1..bars { m.box(hole.x - wide / 2.0 + wide * bar.to_f64() / bars.to_f64(), base, -0.1, 0.045, tall, 0.06, frame) }
-        for rail in rails { m.box(hole.x, rail, -0.1, wide, 0.055, 0.07, frame) }
-        for side in SIDES { m.box(hole.x + side * (wide / 2.0 - 0.03), base, -0.1, 0.06, tall, 0.08, frame) }
-        m.box(hole.x, base, -0.1, wide, 0.07, 0.1, frame)
-        m.glazes(hole, -0.1, plan.roll(), SHOP_PANE, frame)
+    let doors = [Opening { x, y: 0.0, w: DOOR_WIDE, h: DOOR_HIGH } for x in shop.doors]
+    let panes = [Opening { x, y: base, w: wide, h: tall, arch: if style == .Arches { (wide / 2.0).min(0.62) } else { 0.0 } } for (x, wide) in shop.panes]
+    let holes = doors.clone()
+    holes.append_copy(panes)
+    m.pierced(Span { x0: shop.x0, x1: shop.x1, y0: 0.0, y1: DOOR_ZONE }, holes, Coat { color: front, code: if style == .Arches { STONE } else { PLAIN } }, .Some(Reveal { depth: SHOP_REVEAL, color: frame }))
+    for door in doors { m.shop_door(door, frame, shop.is_open) }
+    for hole in panes {
+        let (wide, arch) = (hole.w, hole.arch)
+        let rails: Vec<f64> = match style { .Timber => [2.3], .Steel => [base + tall * 0.36, base + tall * 0.7], .Arches => [DOOR_HIGH - arch - 0.05] }
+        let bars: u64 = if style == .Steel { (wide / 0.5).round().max(3.0).to_u64() } else if wide > 1.7 { 2 } else { 1 }
+        for bar in 1..bars { m.box(hole.x - wide / 2.0 + wide * bar.to_f64() / bars.to_f64(), base, PANE_AT, 0.045, tall, 0.06, frame) }
+        for rail in rails { m.box(hole.x, rail, PANE_AT, wide, 0.055, 0.07, frame) }
+        for side in SIDES { m.box(hole.x + side * (wide / 2.0 - 0.03), base, PANE_AT, 0.06, tall, 0.08, frame) }
+        m.box(hole.x, base, PANE_AT, wide, 0.07, 0.1, frame)
+        if shop.is_open { m.sees_through(hole, PANE_AT) } else { m.glazes(hole, PANE_AT, plan.roll(), SHOP_PANE, frame) }
         if style == .Timber { for side in SIDES { m.relief(hole.x + side * wide * 0.25, 0.14, wide * 0.42, 0.3, 0.035, joinery) } }
         if style == .Arches { m.archway(hole, 0.14, 0.06, TRIM) }
     }
     if style == .Timber {
-        for i in 0..=cells.to_u64() {
-            let x = (0.2 - w / 2.0 + i.to_f64() * bay).min(w / 2.0 - 0.11).max(0.11 - w / 2.0)
+        let posts: Vec<f64> = [shop.x0 + 0.11, shop.x1 - 0.11]
+        for hole in panes { for side in SIDES { posts.push(hole.x + side * (hole.w + style.gap()) / 2.0) } }
+        posts.sort_by { (a: f64, b: f64) -> std.Ordering => from_left(a, b) }
+        let last = -99.0f64
+        for x in posts {
+            if x - last < 0.24 || x > shop.x1 - 0.1 { continue }
+            last = x
             m.relief(x, 0.0, 0.2, 0.42, 0.13, joinery)
             m.relief(x, 0.42, 0.15, DOOR_HIGH - 0.42, 0.08, joinery)
-            if i % cells.to_u64() == 0 { m.relief(x, DOOR_HIGH - 0.06, 0.22, 0.62, 0.17, joinery) }
         }
+        for x in [shop.x0 + 0.11, shop.x1 - 0.11] { m.relief(x, DOOR_HIGH - 0.06, 0.22, 0.72, 0.17, joinery) }
     }
-    let board = if style == .Arches { joinery } else { front }
-    m.sign_board(sign,0.0, 2.46, w - 0.5, 0.52, board)
-    m.relief(0.0, DOOR_ZONE - 0.1, w + 0.12, 0.13, 0.3, TRIM)
+    m.sign_board(shop.sign, middle, DOOR_HIGH + 0.1, w - 0.5, 0.6, if style == .Arches { joinery } else { front })
+    m.relief(middle, DOOR_ZONE - 0.1, w + if w > b.w - 0.1 { 0.12 } else { 0.0 }, 0.13, 0.3, TRIM)
     if style != .Steel {
         let teeth = (w / 0.32).round()
-        for i in 0..teeth.to_u64() { m.relief((i.to_f64() + 0.5) * w / teeth - w / 2.0, DOOR_ZONE - 0.18, 0.12, 0.08, 0.22, TRIM) }
+        for i in 0..teeth.to_u64() { m.relief(shop.x0 + (i.to_f64() + 0.5) * w / teeth, DOOR_ZONE - 0.18, 0.12, 0.08, 0.22, TRIM) }
     }
     if style != .Arches && dice.roll() < 0.62 {
-        m.awning(0.2 - w / 2.0, w / 2.0 - 0.2, 2.48, 1.05, 0.3, 0.03, CLOTHS[(dice.roll() * 6.0).to_u64()])
+        m.awning(shop.x0 + 0.2, shop.x1 - 0.2, DOOR_HIGH + 0.08, 1.15, 0.36, 0.03, CLOTHS[(dice.roll() * 6.0).to_u64()])
     } else {
         for hole in holes {
-            m.beam((hole.x, 3.12), (hole.x, 3.2), 0.04, 0.5, SHOP_IRON)
-            m.box(hole.x, 3.02, 0.5, 0.2, 0.1, 0.2, LAMPLIGHT, LAMP)
+            m.beam((hole.x, DOOR_ZONE - 0.08), (hole.x, DOOR_ZONE), 0.04, 0.5, SHOP_IRON)
+            m.box(hole.x, DOOR_ZONE - 0.18, 0.5, 0.2, 0.1, 0.2, LAMPLIGHT, LAMP)
         }
     }
 }
@@ -86,13 +97,24 @@ fn Mason.sign_board(mut m: Mason, words: str, x: f64, y: f64, w: f64, h: f64, co
     m.writes(words, x, y + h / 2.0, 0.135, w * 0.8, h * 0.52, LETTERS)
 }
 
-fn Mason.shop_door(mut m: Mason, hole: Opening, color: u32) {
+/// The door of a shop. When it is open, its leaf stands inside and out of the way.
+fn Mason.shop_door(mut m: Mason, hole: Opening, color: u32, is_open: bool) {
     let (inner, high) = (hole.w - JAMB * 2.0, DOOR_LEAF + DOORSTEP)
-    for side in SIDES { m.box(hole.x + side * (hole.w - JAMB) / 2.0, DOORSTEP, DOOR_AT, JAMB, DOOR_HIGH - DOORSTEP, 0.12, color) }
+    for side in SIDES { m.box(hole.x + side * (hole.w - JAMB) / 2.0, 0.0, DOOR_AT, JAMB, DOOR_HIGH, 0.12, color) }
     for y in [high, DOOR_HIGH - 0.09] { m.box(hole.x, y, DOOR_AT, inner, 0.09, 0.1, color) }
+    let over = Opening { x: hole.x, y: high + 0.09, w: inner, h: DOOR_HIGH - high - 0.18 }
+    if is_open {
+        m.puts_glass(over, DOOR_AT)
+        m.within(hole.x - inner / 2.0, 0.0, DOOR_AT - 0.04, PI / 2.0 - 0.1) { mut m =>
+            for x in [0.05f64, inner - 0.05] { m.box(x, 0.02, 0.0, 0.1, DOOR_LEAF, 0.045, color) }
+            for (y, h) in [(0.02f64, 0.42f64), (DOOR_LEAF - 0.1, 0.1)] { m.box(inner / 2.0, y, 0.0, inner - 0.2, h, 0.045, color) }
+            m.box(inner - 0.1, 1.0, 0.0, 0.03, 0.3, 0.12, BRASS)
+        }
+        return
+    }
     m.relief(hole.x, 0.0, hole.w, DOORSTEP, 0.42, 0xb9ae9c, -SHOP_REVEAL)
     m.glazes(Opening { x: hole.x, y: DOORSTEP + 0.5, w: inner - 0.16, h: high - DOORSTEP - 0.6 }, DOOR_AT + 0.02, 0.3, SHOP_PANE, color)
     m.sheet(hole.x - inner / 2.0, hole.x + inner / 2.0, DOORSTEP, high, DOOR_AT, Coat { color })
-    m.glazes(Opening { x: hole.x, y: high + 0.09, w: inner, h: DOOR_HIGH - high - 0.18 }, DOOR_AT, 0.3, SHOP_PANE, color)
+    m.glazes(over, DOOR_AT, 0.3, SHOP_PANE, color)
     m.relief(hole.x + inner / 2.0 - 0.1, 1.0, 0.04, 0.3, 0.06, BRASS, DOOR_AT)
 }

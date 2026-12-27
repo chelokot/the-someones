@@ -82,26 +82,23 @@ fn Nursery.plants(mut n: Nursery, name: str, at: Point, turn: f64, scale: f64) n
     n.sows(name, plant, at, turn, scale)
 }
 
-fn Nursery.dresses(mut n: Nursery, site: town.Site, order: u64) needs { stage.Stage } {
-    let middle = metres(site.middle)
-    let half = metres(site.half)
-    let door = metres(site.door).minus(middle)
-    for code in 0..4u64 {
-        let out = heading(code.to_f64() * PI / 2.0)
-        let along = heading((code.to_f64() + 1.0) * PI / 2.0)
-        let (deep, wide) = if code % 2 == 0 { (half.z, half.x) } else { (half.x, half.z) }
-        let turn = code.to_f64() * PI / 2.0
-        if door.dot(out) > deep - 0.2 {
-            let at = door.dot(along)
-            for side in [-1.0f64, 1.0] { n.plants(PORCH[order % 6], middle.plus(out.times(deep + 0.55)).plus(along.times(at + side * 1.05)), order.to_f64() + side, 0.72) }
-            let (low, high) = (at + 1.6, wide - 0.3)
-            let (from, to) = if high - low > wide - 0.3 + at - 1.6 { (low, high) } else { (0.3 - wide, at - 1.6) }
-            if to - from > 1.0 {
-                let bed = nature.flower_bed(((to - from) / 2.0, 0.42), order + 3)
-                n.sows("bed$order", bed, middle.plus(out.times(deep + 0.62)).plus(along.times((from + to) / 2.0)), turn, 1.0)
-            }
-        }
-    }
+/// Pots on both sides of a door to the yard.
+fn Nursery.dresses(mut n: Nursery, door: Point, order: u64) needs { stage.Stage } {
+    let out = into_yard(door)
+    let along = point(-out.z, 0.0, out.x)
+    for side in [-1.0f64, 1.0] { n.plants(PORCH[order % 6], door.plus(out.times(0.62)).plus(along.times(side * 1.15)), order.to_f64() + side, 0.72) }
+}
+
+/// The doors through which houses let their people into the yard.
+fn yard_doors(w: town.World) -> Vec<Point> {
+    let doors: Vec<Point> = []
+    for house in w.houses { for door in house.storeys[0].doors { if door.role == .Yard { doors.push(metres(town.Pos { x: door.x, z: door.z })) } } }
+    [door for door in doors if door.x.abs() < YARD.x + 1.0 && door.z.abs() < YARD.z + 1.0]
+}
+
+/// From a door in the edge of the yard towards its middle.
+fn into_yard(door: Point) -> Point {
+    if YARD.x - door.x.abs() < YARD.z - door.z.abs() { point(-door.x.signum(), 0.0, 0.0) } else { point(0.0, 0.0, -door.z.signum()) }
 }
 
 /// Where the way from the street comes out into the yard.
@@ -119,9 +116,7 @@ fn lawn_of(w: town.World, trees: Vec<(Point, f64)>) -> nature.Lawn {
     }
     for (foot, reach) in trees { lawn.disc(place_of(foot), reach * 0.55, reach * 0.9, SHADED) }
     lawn.plaza((0.0, 0.0), TREE_BED, RING)
-    for site in w.sites {
-        if !site.dwelling { continue }
-        let door = metres(site.door)
+    for door in yard_doors(w) {
         lawn.path(place_of(door), place_of(door.unit().times(RING - 0.3)), PATH * 2.0)
     }
     let gate = to_gate()
@@ -142,12 +137,9 @@ fn tuft_mesh(steps: u64) -> Mesh needs { stage.Stage } {
 
 fn Garden.new(w: town.World, sheet: Mesh) -> Garden needs { stage.Stage } {
     let n = Nursery { kinds: [], stands: [], dice: carving.Dice.new(41) }
-    let order = 0u64
+    let doors = yard_doors(w)
+    for i in 0..doors.len() { n.dresses(doors[i], i) }
     for site in w.sites {
-        if site.sheltered {
-            n.dresses(site, order)
-            order += 1
-        }
         for prop in site.props { if prop.model == "tree" { n.plants("grand_oak", metres(prop.at), 0.6, 1.0) } }
     }
     for i in 0..CORNER_TREES.len() {
@@ -378,7 +370,7 @@ void main() {
   growBlade(cell, uEye, uNearer, uTime, spot, facing);
   lands(spot, facing);
   vLit = litThere(uSunView * vec4(spot + vec3(0.0, 0.03, 0.0), 1.0));
-  vBlade.a *= mix(0.4, 1.0, textureLod(uOpen, (spot.xz / 64.0 + 0.5) / vec2(3.0, 1.0), 0.0).x);
+  vBlade.a *= mix(0.4, 1.0, textureLod(uOpen, (spot.xz / $SPAN * 0.5 + 0.5) / vec2(3.0, $FLOORS.0), 0.0).x);
 }
 "
 }

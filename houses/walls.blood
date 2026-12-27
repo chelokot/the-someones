@@ -1,20 +1,19 @@
 namespace houses
 
 const REACHES_WALL: f64 = 0.45
-const CORNER: f64 = 0.34
-const APART_FROM: f64 = 0.24
-const SHIFT: f64 = 0.1
-const NARROWER: [f64; 3] = [1.0, 0.8, 0.62]
-const LOW_SILL: f64 = 1.05
 
 /// A window seen from the room: how far to the right of the middle of the wall, how high, how large.
 @derive(Copy) pub struct Window { pub x: f64, pub sill: f64, pub w: f64, pub h: f64 }
 
-/// A wall of a room seen from inside. `taken` are the stretches where nothing can hang: windows, doors and tall furniture.
+/// A wall of a room seen from inside: the site and the room it belongs to, on which floor of which house, and `side`, the headings it goes down for.
+/// `at` is the middle of its foot. `taken` are the stretches where nothing can hang: windows, doors and tall furniture.
 pub struct Wall {
     pub site: u64
+    pub use_: floors.Use
+    pub house: u64
+    pub level: u64
     pub side: i16
-    pub at: (f64, f64)
+    pub at: (f64, f64, f64)
     pub turn: f64
     pub half: f64
     pub windows: Vec<Window>
@@ -31,63 +30,28 @@ fn reaches(model: str) -> f64 {
     }
 }
 
-/// The stretches of a wall behind furniture higher than `least`, from left to right as seen from outside.
-fn Room.hidden(room: Room, props: [town.Prop], side: u64, least: f64) -> Vec<(f64, f64)> {
-    let (at, _, _) = room.place(side)
-    let code = (room.turn + side) % 4
-    let hidden: Vec<(f64, f64)> = []
+fn Mason.wall_of(mut m: Mason, l: Cut, room: Chamber, side: Side, holes: Vec<Opening>, site: u64, lowers: i16, props: [town.Prop], n: u64) -> Wall {
+    let middle = side.along * to_metres(side.from + side.to) / 2.0
+    let turn = side.heading.to_f64() * PI / 2.0 + PI
+    let out = if side.is_across() { point(0.0, 0.0, to_metres(side.at)) } else { point(to_metres(side.at), 0.0, 0.0) }
+    let foot = Place { at: m.place.puts(out), sin: m.place.sin * turn.cos() + m.place.cos * turn.sin(), cos: m.place.cos * turn.cos() - m.place.sin * turn.sin(), lean: 0.0 }
+    let taken: Vec<(f64, f64)> = [(hole.x - hole.w / 2.0 - middle, hole.x + hole.w / 2.0 - middle) for hole in holes]
     for prop in props {
-        if reaches(prop.model) <= least { continue }
-        let from = point(to_metres(prop.at.x), 0.0, to_metres(prop.at.z)).minus(at.at)
-        let is_along = (prop.turn.to_u64() + code) % 2 == 0
-        let (wide, deep) = if is_along { (prop.half.x, prop.half.z) } else { (prop.half.z, prop.half.x) }
-        let (x, out) = (from.x * at.cos - from.z * at.sin, from.x * at.sin + from.z * at.cos)
-        let has_back_here = (prop.turn.to_u64() + 2) % 4 == code
-        if -out - to_metres(deep) < REACHES_WALL && (has_back_here || prop.model != "double_bed") { hidden.push((x - to_metres(wide), x + to_metres(wide))) }
+        if reaches(prop.model) < 1.25 { continue }
+        let (x, away) = foot.finds_spot(point(to_metres(prop.at.x), 0.0, to_metres(prop.at.z)))
+        let is_along = ((prop.turn.to_f64() * PI / 2.0).sin() * foot.sin + (prop.turn.to_f64() * PI / 2.0).cos() * foot.cos).abs() > 0.5
+        let (wide, deep) = if is_along { (to_metres(prop.half.x), to_metres(prop.half.z)) } else { (to_metres(prop.half.z), to_metres(prop.half.x)) }
+        if away > 0.0 && away - deep < REACHES_WALL { taken.push((x - wide - middle, x + wide - middle)) }
     }
-    hidden
-}
-
-fn is_free(from: f64, to: f64, taken: [(f64, f64)]) -> bool {
-    for (left, right) in taken { if from < right && to > left { return false } }
-    true
-}
-
-/// The windows of a wall as near to where the front wants them as furniture allows, narrower or none where there is no room.
-fn fitted(light: Light, spots: [f64], half: f64, hidden: [(f64, f64)]) -> Vec<Opening> {
-    let taken = [span for span in hidden]
-    let holes: Vec<Opening> = []
-    for spot in spots {
-        let found: Option<Opening> = .None
-        for share in NARROWER {
-            for step in 0..24u64 {
-                let x = spot + ((step + 1) / 2).to_f64() * SHIFT * if step % 2 == 0 { 1.0 } else { -1.0 }
-                let w = light.w * share
-                if found.is_some() || x.abs() + w / 2.0 > half - CORNER || !is_free(x - w / 2.0 - APART_FROM / 2.0, x + w / 2.0 + APART_FROM / 2.0, taken) { continue }
-                found = .Some(Opening { w, arch: light.arch * share, ..light.at(x) })
-            }
-        }
-        if found is .Some(hole) {
-            holes.push(hole)
-            taken.push((hole.x - hole.w / 2.0 - APART_FROM, hole.x + hole.w / 2.0 + APART_FROM))
-        }
-    }
-    holes
-}
-
-fn Room.wall(room: Room, site: u64, props: [town.Prop], side: u64, holes: [Opening]) -> Wall {
-    let (at, code, half) = room.place(side)
-    let turn = ((room.turn + side) % 4).to_f64() * PI / 2.0
-    let taken = [(-right, -left) for (left, right) in room.hidden(props, side, LOW_SILL + 0.2)]
-    for hole in holes { taken.push((-hole.x - hole.w / 2.0, hole.w / 2.0 - hole.x)) }
+    let spot = foot.puts(point(middle, 0.0, 0.0))
     Wall {
-        site, side: code + ABOVE_CUT, at: (at.at.x - at.sin * HALF_WALL, at.at.z - at.cos * HALF_WALL), turn: turn + PI, half: half - HALF_WALL,
-        windows: [Window { x: -hole.x, sill: hole.y, w: hole.w, h: hole.h } for hole in holes if hole.y > 0.0], taken,
+        site, use_: room.use_, house: n, level: l.n, side: lowers, at: (spot.x, spot.y, spot.z), turn: turn + l.turn.to_f64() * PI / 2.0, half: to_metres(side.to - side.from) / 2.0,
+        windows: [Window { x: hole.x - middle, sill: hole.y, w: hole.w, h: hole.h } for hole in holes if hole.y > 0.0], taken,
     }
 }
 
 pub fn Wall.is_free(wall: Wall, x: f64, half: f64) -> bool {
-    x.abs() + half < wall.half && is_free(x - half, x + half, wall.taken)
+    x.abs() + half < wall.half && !wall.taken.any({ span => x - half < span.1 && x + half > span.0 })
 }
 
 /// The middle and the length of the longest free stretch of a wall.
@@ -102,3 +66,6 @@ pub fn Wall.widest(wall: Wall) -> (f64, f64) {
     }
     best
 }
+
+/// A light under the ceiling of a room: where it is, and the ground of that room it shines on.
+@derive(Copy) pub struct Fixture { pub at: (f64, f64, f64), pub low: (f64, f64), pub high: (f64, f64), pub house: u64, pub level: u64, pub site: Option<u64> }

@@ -1,0 +1,255 @@
+namespace houses
+
+/// What is behind a window of the front: a room nobody of ours lives in, one with somebody in it, or the stairs.
+@derive(Copy, Eq) enum View { Painted, Room, Stairs }
+
+@derive(Copy) struct Sight { face: floors.Face, level: u64, column: u64, view: View }
+
+/// A window one can look through: the middle of its foot on the front, and its shape over the floor it belongs to.
+@derive(Copy) struct Seen { level: u64, at: Point, hole: Opening }
+
+/// Who keeps a room. What nobody keeps is a light well.
+@derive(Copy, Eq) enum Keeper { Strangers, Neighbours, Nobody, Site(u64) }
+
+fn Keeper.is_known(keeper: Keeper) -> bool { keeper is .Neighbours | .Site(_) }
+
+/// A house of our block with all its floors, and which of its flats and shops are let to whom.
+struct Layout { house: floors.House, turn: u64, storeys: Vec<floors.Storey>, lets: Vec<(u64, Option<u64>, u64)> }
+
+/// How far the front of a house stands off its inner walls.
+const DEEP_WALL: f64 = 0.4
+const STAIR_SILL: f64 = 1.98
+const STAIR_PANE: f64 = 0.95
+const YARD_DOOR: f64 = 2.3
+const HOME_DOOR: f64 = 2.6
+const WORKS_DOOR: f64 = 2.9
+
+fn Layout.of(w: town.World, n: u64) -> Layout {
+    let site = floors.BLOCK[n]
+    let lets: Vec<(u64, Option<u64>, u64)> = []
+    for i in 0..w.sites.len() { if w.sites[i].place is .Some(place) && place.house == n { lets.push((place.level, place.flat, i)) } }
+    Layout { house: site.house, turn: site.turn.to_u64(), storeys: site.house.storeys(), lets }
+}
+
+fn Layout.keeper(l: Layout, level: u64, room: floors.Room) -> Keeper {
+    if room.use_ == .Well { return .Nobody }
+    if room.use_.is_shared() { return .Neighbours }
+    for (own, flat, site) in l.lets { if own == level && flat == room.flat { return .Site(site) } }
+    .Strangers
+}
+
+/// Where something of the plan is along a face of the house, from its middle to the right of whoever looks at it.
+fn Layout.along(l: Layout, face: floors.Face, x: i64, z: i64) -> f64 {
+    let h = l.house
+    match face {
+        .Street => to_metres(h.w - x * 2) / 2.0,
+        .Yard | .Well => to_metres(x * 2 - h.w) / 2.0,
+        .Side => to_metres(z * 2 - h.d) / if h.is_flipped { -2.0 } else { 2.0 },
+    }
+}
+
+fn Layout.columns(l: Layout, face: floors.Face) -> u64 { (match face { .Street => l.house.street, .Yard => l.house.yard, _ => l.house.side }).to_u64() }
+
+fn Layout.sights(l: Layout) -> Vec<Sight> {
+    let sights: Vec<Sight> = []
+    for s in l.storeys {
+        for window in s.windows {
+            if window.face == .Well { continue }
+            let (room, is_turned) = (s.rooms[window.room], window.face == .Street || window.face == .Side && l.house.is_flipped)
+            let view: View = if room.use_ == .Stairs { .Stairs } else if l.keeper(s.level, room).is_known() { .Room } else { .Painted }
+            sights.push(Sight { face: window.face, level: s.level, column: if is_turned { l.columns(window.face) - 1 - window.column } else { window.column }, view })
+        }
+    }
+    sights
+}
+
+fn Mason.view_at(m: Mason, front: Front, level: u64, column: u64) -> Option<View> {
+    let face = front.face ?? return .Some(.Painted)
+    for sight in m.sights { if sight.face == face && sight.level == level && sight.column == column { return .Some(sight.view) } }
+    .None
+}
+
+/// The bit of `side` that takes a wall away as soon as somebody looks at it from there.
+fn bit_of(heading: u64) -> i16 { 1i16 << (heading % 4).to_i16() }
+
+/// A house whose floors are known: every window of its fronts belongs to a room, and every door leads into one.
+fn Mason.raises_on_plan(mut m: Mason, move b: Building, lot: Lot, l: Layout, sign: str) -> House {
+    let house = m.begins(mut b, lot, 0.0)
+    let (w, d) = (house.b.w, house.b.d)
+    m.sights = l.sights()
+    let front = Front { w, columns: l.columns(.Street), is_street: true, face: .Some(.Street) }
+    m.side = bit_of(l.turn)
+    m.faces(house, front, l, sign)
+    m.drainpipe(house)
+    m.side = bit_of(l.turn + 2)
+    m.within(0.0, 0.0, -d, PI) { mut m =>
+        if l.house.kind is .Shut | .Corner | .Inner { m.sheet(-w / 2.0, w / 2.0, 0.0, house.top, -PARTY_GAP, Coat { color: FIREWALLS[0], code: BRICK }) } else {
+            m.faces(house, Front { w, columns: l.columns(.Yard), is_street: false, face: .Some(.Yard) }, l, sign)
+        }
+    }
+    for (side, flank) in [(-1.0f64, lot.left), (1.0, lot.right)] {
+        m.side = bit_of(l.turn + if side > 0.0 { 1 } else { 3 })
+        let is_street = l.house.kind == .Corner && (side < 0.0) == l.house.is_flipped
+        m.within(side * w / 2.0, 0.0, -d / 2.0, side * PI / 2.0) { mut m => if is_street { m.faces(house, Front { w: d, columns: l.columns(.Side), is_street: false, face: .Some(.Side) }, l, sign) } else { m.closed_wall(house, flank) } }
+    }
+    m.side = 0
+    match b.roof {
+        .Flat | .Crown => m.penthouse(house, l),
+        .Mansard => m.mansard_on_plan(house, l),
+        _ => m.raises_roof(house, front),
+    }
+    m.side = 0
+    house
+}
+
+fn Mason.faces(mut m: Mason, house: House, front: Front, l: Layout, sign: str) {
+    m.stands_on_plan(house, front, l, sign)
+    m.dresses(house, front)
+}
+
+/// Which doors of the ground floor are in a face of the house.
+fn Layout.doors_in(l: Layout, face: floors.Face) -> Vec<floors.Door> {
+    [door for door in l.storeys[0].doors if door.is_across && (face == .Street && door.z < floors.OUTER || face == .Yard && door.z > l.house.d - floors.OUTER)]
+}
+
+fn Layout.shop_in(l: Layout, face: floors.Face) -> Option<floors.Room> {
+    for room in l.storeys[0].rooms {
+        if room.use_ != .Shop { continue }
+        if face == .Street && room.z0 == floors.OUTER || face == .Side && (if l.house.is_flipped { room.x1 == l.house.w - floors.OUTER } else { room.x0 == floors.OUTER }) { return .Some(room) }
+    }
+    .None
+}
+
+/// Shop panes wherever `doors` leave room for one.
+fn panes_between(x0: f64, x1: f64, doors: Vec<f64>, gap: f64) -> Vec<(f64, f64)> {
+    let ends = doors.clone()
+    ends.sort_by { (a: f64, b: f64) -> std.Ordering => from_left(a, b) }
+    ends.push(x1 + DOOR_WIDE / 2.0 - 0.1)
+    let (panes, from): (Vec<(f64, f64)>, f64) = ([], x0 + 0.1)
+    for x in ends {
+        let long = x - DOOR_WIDE / 2.0 - from
+        if long > 0.8 {
+            let count = (long / 2.2).round().max(1.0)
+            for i in 0..count.to_u64() { panes.push((from + (i.to_f64() + 0.5) * long / count, long / count - gap)) }
+        }
+        from = x + DOOR_WIDE / 2.0
+    }
+    panes
+}
+
+/// The ground floor of one face: the shop with its panes, the doors of the house, the way through it, and windows.
+fn Mason.stands_on_plan(mut m: Mason, house: House, front: Front, l: Layout, sign: str) {
+    let (b, trim, half) = (house.b, m.trim, front.w / 2.0)
+    let face = front.face ?? return
+    let shop_doors: Vec<f64> = []
+    let homes: Vec<Opening> = []
+    let wide: Vec<Opening> = []
+    for door in l.doors_in(face) {
+        let x = l.along(face, door.x, door.z)
+        match door.role {
+            .Street => if l.storeys[0].sides(door).any({ side => side is .Some(room) && room.use_ == .Shop }) { shop_doors.push(x) } else { homes.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: HOME_DOOR }) },
+            .Yard => homes.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: YARD_DOOR }),
+            .Wide => wide.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: WORKS_DOOR }),
+            _ => wide.push(Opening { x, y: 0.0, w: to_metres(door.wide), h: YARD_DOOR }),
+        }
+    }
+    let gate: Option<Opening> = .None
+    for room in l.storeys[0].rooms {
+        if room.use_ == .Gate && face is .Street | .Yard { gate = .Some(Opening { x: (l.along(face, room.x0, 0) + l.along(face, room.x1, 0)) / 2.0, y: 0.0, w: to_metres(room.x1 - room.x0), h: 3.1, arch: 0.5 }) }
+    }
+    let windows: Vec<(Opening, View)> = []
+    for column in 0..front.columns {
+        if m.view_at(front, 0, column) is .Some(view) { windows.push((Opening { x: front.at(column), y: 1.0, w: (front.bay() - 0.5).min(1.16), h: 2.0, arch: if b.style == .Loft { 0.2 } else { 0.0 } }, view)) }
+    }
+    let (from, to) = (-half, half)
+    if l.shop_in(face) is .Some(room) {
+        let (a, c) = (l.along(face, room.x0, room.z0), l.along(face, room.x1, room.z1))
+        let (x0, x1) = (a.min(c) - 0.12, a.max(c) + 0.12)
+        let (left, right) = (if x0 + half < 0.5 { -half } else { x0 }, if half - x1 < 0.5 { half } else { x1 })
+        m.fits_shop(b, Shopfront { x0: left, x1: right, panes: panes_between(left, right, shop_doors, b.style.front().gap()), doors: shop_doors, sign: sign.clone(), is_open: l.keeper(0, room).is_known() })
+        if left - from > to - right { to = left } else { from = right }
+    }
+    if to - from < 0.02 { return }
+    let holes = homes.clone()
+    holes.append_copy(wide)
+    if gate is .Some(way) { holes.push(way) }
+    let gaps = holes.clone()
+    for (hole, _) in windows { holes.push(hole) }
+    m.pierced(Span { x0: from, x1: to, y0: 0.0, y1: DOOR_ZONE }, [hole for hole in holes if hole.x > from && hole.x < to], b.base(), .Some(Reveal { depth: REVEAL, color: trim }))
+    for door in homes { if front.is_street { m.entrance(house, door, true) } else { m.back_door(door, house) } }
+    for door in wide { m.barn_door(door, house) }
+    if gate is .Some(way) {
+        m.surround(way, 0.2, 0.09, trim)
+        m.relief(way.x, way.h - 0.04, 0.32, 0.42, 0.16, trim)
+    }
+    for (hole, view) in windows {
+        m.glazes_pane(house, Pane { hole, column: 0, floor: 0, view })
+        m.surround(hole, 0.12, 0.05, trim)
+        m.sill(hole, trim, 0.06)
+        if m.roll() < 0.3 {
+            let bloom = m.roll()
+            m.planted(hole, 0.12, bloom)
+        }
+    }
+    gaps.sort_by { (p: Opening, q: Opening) -> std.Ordering => from_left(p.x, q.x) }
+    let last = from
+    for gap in gaps {
+        m.plinth(last, gap.x - gap.w / 2.0 - 0.2)
+        last = gap.x + gap.w / 2.0 + 0.2
+    }
+    m.plinth(last, to)
+    m.relief((from + to) / 2.0, DOOR_ZONE - 0.1, to - from, 0.16, 0.14, trim)
+}
+
+fn Mason.back_door(mut m: Mason, door: Opening, house: House) {
+    m.keeps_clear(door, 0.0)
+    m.surround(door, 0.14, 0.06, m.trim)
+    m.box(door.x, door.h + 0.2, 0.45, door.w + 0.7, 0.08, 0.9, house.joinery)
+    for side in SIDES { m.bracket(door.x + side * (door.w / 2.0 + 0.2), door.h + 0.2, 0.7, 0.5, 0.06, IRON) }
+    m.lantern(door.x - door.w / 2.0 - 0.4, 1.8)
+}
+
+/// A door for things: two shut leaves of boards.
+fn Mason.barn_door(mut m: Mason, door: Opening, house: House) {
+    m.keeps_clear(door, 0.0)
+    m.surround(door, 0.14, 0.06, m.trim)
+    m.sheet(door.x - door.w / 2.0, door.x + door.w / 2.0, 0.0, door.h, -REVEAL, Coat { color: house.joinery, code: PLANKS })
+    for y in [0.4f64, door.h - 0.5] { m.relief(door.x, y, door.w - 0.1, 0.1, 0.03, IRON, -REVEAL) }
+    m.relief(door.x, 0.0, 0.05, door.h, 0.03, IRON, -REVEAL)
+    m.relief(door.x + 0.12, 1.0, 0.05, 0.22, 0.06, BRASS, -REVEAL)
+}
+
+/// A window with a frame of wood, bars and real glass, and what is behind it to be seen.
+fn Mason.frames(mut m: Mason, hole: Opening, house: House) {
+    let (columns, rows): (u64, u64) = match house.glazing { SASH => (3u64, 4u64), FRENCH | CROSS => (2, 3), GRID => (std.num.max((hole.w / 0.42).round().to_u64(), 2), 3), _ => (1, 2) }
+    m.within(0.0, 0.0, -REVEAL, 0.0) { mut m => m.joins_window(hole, columns, if hole.h < 1.2 { 2 } else { rows }, house.sash) }
+    m.sees_through(hole, -REVEAL)
+}
+
+fn level_of(y: f64) -> u64 { if y < DOOR_ZONE { 0 } else { ((y - DOOR_ZONE) / STOREY).to_u64() + 1 } }
+
+fn base_at(level: u64) -> f64 { if level == 0 { 0.0 } else { floor_at(level) } }
+
+/// Puts glass into a hole and remembers it for the rooms.
+fn Mason.sees_through(mut m: Mason, hole: Opening, z: f64) {
+    m.keeps_clear(hole, z)
+    let level = level_of(hole.y)
+    m.seen.push(Seen { level, at: m.place.puts(point(hole.x, 0.0, 0.0)), hole: Opening { x: 0.0, y: hole.y - base_at(level), ..hole } })
+    m.puts_glass(hole, z)
+}
+
+fn Mason.puts_glass(mut m: Mason, hole: Opening, z: f64) {
+    let (x0, x1, spring, tint) = (hole.x - hole.w / 2.0, hole.x + hole.w / 2.0, hole.y + hole.h - hole.arch, Coat { color: 0xbcd8dc })
+    m.panes(x0, x1, (hole.y, hole.y), (spring, spring), z, tint)
+    if hole.arch == 0.0 { return }
+    let bend = bend_of(hole)
+    for i in 1..bend.len() {
+        let (a, b) = (bend[i - 1], bend[i])
+        m.panes(hole.x + a.0 * hole.w / 2.0, hole.x + b.0 * hole.w / 2.0, (spring, spring), (spring + a.1 * hole.arch, spring + b.1 * hole.arch), z, tint)
+    }
+}
+
+fn Mason.panes(mut m: Mason, x0: f64, x1: f64, low: (f64, f64), high: (f64, f64), z: f64, coat: Coat) {
+    let (at, x, y) = (m.place, (x1 - x0) / 2.0, (high.0 - low.0) / 2.0)
+    m.glass.quad([at.puts(point(x0, low.0, z)), at.puts(point(x1, low.1, z)), at.puts(point(x1, high.1, z)), at.puts(point(x0, high.0, z))], [(-x, -y), (x, -y), (x, y), (-x, y)], (x, y), coat, m.side, ALWAYS)
+}

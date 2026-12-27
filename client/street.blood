@@ -5,14 +5,19 @@ const PARTS: u64 = 4
 struct Built { mesh: Mesh, parts: [houses.Part; 4], unit: f64 }
 
 /// The houses around the yard, each with how far it is lifted, and the city around them once its map is here.
-struct Street { homes: Vec<u32>, rows: Vec<u32>, pane: u32, walls: Built, ceilings: Built, glass: Built, court: Vec<Block>, lamps: u32, city: Option<Outskirts> }
+struct Street { homes: Vec<u32>, rows: Vec<u32>, pane: u32, court: Vec<Home>, lamps: u32, city: Option<Outskirts> }
 
 struct Block { built: Built, low: Point, high: Point, lifted: f64 }
+
+/// A house one can look into: where it is cut through, and the rooms and the glass inside its walls.
+struct Home { shell: Block, rooms: Built, glass: Built, floor: u64, cut: f64, floors: u64 }
 
 struct Outskirts { near: Built, far: Built, blocks: Vec<Block>, lamps: Vec<(f64, f64)> }
 
 const LARGEST_LIFTED: f64 = 150.0
 const CASTS_WITHIN: f64 = 420.0
+/// Through a window nobody sees further than this what stands in a room.
+const PEEKS_WITHIN: f64 = 24.0
 /// From further away than this the houses stay whole.
 const LIFTS_WITHIN: f64 = 95.0
 const LIFTS: f64 = 7.0
@@ -41,6 +46,14 @@ fn Built.part(built: Built, part: u64, reach: u64) needs { stage.Stage } {
     stage.Stage.draws(built.mesh.id, built.parts[part].from, shown, 1, .Solid)
 }
 
+fn Home.draws(home: Home, part: u64, lens: Lens) needs { stage.Stage } {
+    if !home.shell.is_seen(lens) { return }
+    let away = home.shell.away(lens.eye)
+    let reach = houses.reach_at(away)
+    home.shell.built.part(part, reach)
+    if home.shell.lifted > 0.0 || away < PEEKS_WITHIN { home.rooms.part(part, reach) }
+}
+
 fn Block.lands(row: houses.Row) -> Block needs { stage.Stage } { Block { built: lands_house(row.mesh), low: point(row.low.0, row.low.1, row.low.2), high: point(row.high.0, row.high.1, row.high.2), lifted: 0.0 } }
 
 fn Block.is_seen(block: Block, lens: Lens) -> bool { lens.catches(block.low.toward(block.high, 0.5), block.high.minus(block.low).size() / 2.0) }
@@ -51,19 +64,28 @@ fn Block.holds(block: Block, spot: Point) -> bool { houses.nearest(spot.x, block
 
 fn Block.draws(block: Block, part: u64, lens: Lens) needs { stage.Stage } {
     if block.lifted > LIFTED || !block.is_seen(lens) { return }
-    numbers("uGone", [block.lifted.to_f32()], 1)
+    numbers("uCut", gone(block.lifted), 4)
     block.built.part(part, houses.reach_at(block.away(lens.eye)))
 }
 
-fn Street.new(w: town.World, made: houses.Homes) -> Street needs { stage.Stage } {
+/// All of a house goes, or as much of it as `share`.
+fn gone(share: f64) -> Vec<f32> { [-1000.0, 0.0, share.to_f32(), 0.0] }
+
+fn Street.new(move made: Vec<houses.Raised>) -> Street needs { stage.Stage } {
     let vertex = thing_vertex()
-    let court = [Block.lands(row) for row in houses.court(w)]
+    let court: Vec<Home> = []
+    for house in made {
+        let n = court.len()
+        court.push(Home {
+            shell: Block { built: lands_house(house.shell), low: point(house.low.0, house.low.1, house.low.2), high: point(house.high.0, house.high.1, house.high.2), lifted: 0.0 },
+            rooms: lands_house(house.rooms), glass: lands_house(house.glass), floor: 0, cut: 0.0, floors: floors.BLOCK[n].house.floors,
+        })
+    }
     let more = "house.glow += houseStreetlight(vSpot, vNormal, house.color, uNight);"
     Street {
         homes: [stage.Stage.program(vertex, house_fragment(name, light(), more)) for name in ["houseTrim", "houseHome", "houseGlazed", "houseCut"]],
         rows: [stage.Stage.program(vertex, house_fragment(name, "#define FAR_AWAY\n${light()}", more)) for name in ["houseTrim", "houseFabric", "houseGlazed", "houseCut"]],
-        pane: stage.Stage.program(vertex, pane_fragment()),
-        walls: lands_house(made.walls), ceilings: lands_house(made.ceilings), glass: lands_house(made.glass), court, lamps: stage.Stage.table(), city: .None,
+        pane: stage.Stage.program(vertex, pane_fragment()), court, lamps: stage.Stage.table(), city: .None,
     }
 }
 
@@ -74,9 +96,18 @@ fn Street.grows(mut street: Street, map: city.City) needs { stage.Stage } {
     street.city = .Some(Outskirts { near: lands_house(made.near), far: lands_house(made.far), blocks: [Block.lands(row) for row in made.rows], lamps: made.lamps })
 }
 
-fn Block.makes_way(mut block: Block, eye: Point, aim: Point, spots: Vec<Point>, is_open: bool, share: f64) {
-    let is_hiding = is_open && (block.holds(aim) || ![spot for spot in spots if houses.crosses(block.low.reals(), block.high.reals(), eye.reals(), spot.reals())].is_empty())
+fn Block.is_hiding(block: Block, eye: Point, aim: Point, spots: Vec<Point>) -> bool { block.holds(aim) || spots.any({ spot => houses.crosses(block.low.reals(), block.high.reals(), eye.reals(), spot.reals()) }) }
+
+fn Block.goes(mut block: Block, is_hiding: bool, share: f64) {
     block.lifted = mix(block.lifted, if is_hiding { 1.0 } else { 0.0 }, share)
+    if !is_hiding && block.lifted < 0.01 { block.lifted = 0.0 }
+}
+
+/// Cuts a house through on the floor that is looked at, or takes it down to the ground when something behind it is.
+fn Home.goes(mut home: Home, is_hiding: bool, aim: Point, share: f64) {
+    if is_hiding { home.floor = if home.shell.holds(aim) { std.num.min(floor_of(aim.y), home.floors) } else { 0 } }
+    home.cut = if home.shell.lifted < 0.05 { base_of(home.floor) } else { mix(home.cut, base_of(home.floor), share) }
+    home.shell.goes(is_hiding, share)
 }
 
 /// Lifts the houses that hide the yard or whoever is looked at, and puts the others back.
@@ -89,25 +120,56 @@ fn Street.makes_way(mut street: Street, camera: Camera, dt: f64) {
             if spot.minus(aim).size() < camera.reach * 0.55 { spots.push(spot) }
         }
     }
-    for block in mut street.court { block.makes_way(eye, aim, spots, is_open, share) }
+    for home in mut street.court { home.goes(is_open && home.shell.is_hiding(eye, aim, spots), aim, share) }
     if street.city.take() is .Some(around) {
-        for block in mut around.blocks { if block.high.minus(block.low).size() < LARGEST_LIFTED { block.makes_way(eye, aim, spots, is_open, share) } }
+        for block in mut around.blocks { if block.high.minus(block.low).size() < LARGEST_LIFTED { block.goes(is_open && block.is_hiding(eye, aim, spots), share) } }
         street.city = .Some(around)
     }
 }
 
-/// How bare the rooms of every house are. What belongs to no house always is.
-fn Street.bareness(street: Street) -> Vec<f32> {
-    let bare: Vec<f32> = [1.0]
-    for block in street.court { bare.push(block.lifted.to_f32()) }
-    bare
+/// Where every house is cut: the height of that floor, how tall its rooms are and how much of all above is gone. The first is for what belongs to no house.
+fn Street.cuts(street: Street) -> Vec<f32> {
+    let cuts: Vec<f32> = [0.0, 0.0, 0.0, 0.0]
+    for home in street.court { cuts.append_copy([home.cut.to_f32(), houses.tall_at(home.floor, home.floors).to_f32(), home.shell.lifted.to_f32(), 0.0]) }
+    cuts
+}
+
+/// Whether a wall is down when these sides are low.
+fn is_down(side: i16, low: Vec<f32>) -> bool {
+    for heading in 0..4u64 { if side >> heading.to_i16() & 1 == 1 && (low[heading] > 0.5 || side >> ((heading + 2) % 4).to_i16() & 1 == 1) { return true } }
+    false
+}
+
+/// Whether anybody can see what is in a room: into a house that is cut open from above, into a whole one through its windows.
+fn Street.shows(street: Street, at: Spot, eye: Point, low: Vec<f32>) -> bool {
+    if at.house == 0 { return true }
+    let home = street.court[at.house - 1]
+    if home.shell.lifted < 0.5 { return home.shell.away(eye) < PEEKS_WITHIN }
+    at.floor == home.floor && !is_down(at.side, low)
+}
+
+/// Whether somebody who stands here is not above the cut of a house.
+fn Street.is_in_sight(street: Street, spot: Point) -> bool {
+    for home in street.court { if home.shell.lifted > 0.5 && home.shell.encloses(spot) { return floor_of(spot.y) <= home.floor } }
+    true
+}
+
+fn Block.encloses(block: Block, spot: Point) -> bool { spot.x > block.low.x && spot.x < block.high.x && spot.z > block.low.z && spot.z < block.high.z }
+
+/// The floor under a ray, that of a house which is cut open or the ground.
+fn Street.touched(street: Street, ray: Ray) -> Option<Point> {
+    for home in street.court {
+        if home.shell.lifted < 0.5 { continue }
+        if ray.meets_floor(base_of(home.floor)) is .Some(spot) && home.shell.encloses(spot) { return .Some(spot) }
+    }
+    ray.meets_floor(0.0)
 }
 
 fn Street.casts(street: Street, has_blocks: bool) needs { stage.Stage } {
-    street.walls.whole()
-    street.ceilings.whole()
-    if !has_blocks { return }
-    for block in street.court { for part in 0..PARTS - 1 { block.built.part(part, 0) } }
+    for home in street.court {
+        home.rooms.whole()
+        if has_blocks { for part in 0..PARTS - 1 { home.shell.built.part(part, 0) } }
+    }
 }
 
 /// The shadows of the city around, for whoever is in the sun of it.
@@ -125,14 +187,13 @@ fn Street.lights(street: Street, art: Art, scene: Scene, shot: Shot) needs { sta
 
 fn Street.draws(street: Street, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
     let eye = shot.lens.eye
+    let near = [(street.court[i].shell.away(eye), i) for i in 0..street.court.len()]
+    near.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => nearer(a.0, b.0) }
     stage.Stage.begins("homes")
     for part in 0..PARTS {
         stage.Stage.uses(street.homes[part])
         street.lights(art, scene, shot)
-        numbers("uGone", [0.0], 1)
-        street.walls.part(part, 2)
-        street.ceilings.part(part, 2)
-        for block in street.court { block.draws(part, shot.lens) }
+        for (_, i) in near { street.court[i].draws(part, shot.lens) }
     }
     let .Some(around) = street.city else { return }
     stage.Stage.begins("street")
@@ -142,7 +203,7 @@ fn Street.draws(street: Street, art: Art, scene: Scene, shot: Shot) needs { stag
         stage.Stage.uses(street.rows[part])
         street.lights(art, scene, shot)
         for (_, i) in seen { around.blocks[i].draws(part, shot.lens) }
-        numbers("uGone", [0.0], 1)
+        numbers("uCut", gone(0.0), 4)
         around.near.part(part, 1)
         around.far.part(part, 1)
     }
@@ -151,9 +212,17 @@ fn Street.draws(street: Street, art: Art, scene: Scene, shot: Shot) needs { stag
 fn Street.glazes(street: Street, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
     stage.Stage.uses(street.pane)
     art.lights(scene, shot)
-    places(point(0.0, 0.0, 0.0), street.glass.unit)
-    stage.Stage.draws(street.glass.mesh.id, 0, street.glass.mesh.corners, 1, .Over)
+    for home in street.court {
+        if home.glass.mesh.corners == 0 || !home.shell.is_seen(shot.lens) { continue }
+        places(point(0.0, 0.0, 0.0), home.glass.unit)
+        stage.Stage.draws(home.glass.mesh.id, 0, home.glass.mesh.corners, 1, .Over)
+    }
 }
+
+const GOES: str = "flat in float vCut;
+flat in float vGone;
+bool isGone() { return vGone > 0.0 && vSpot.y > vCut + 0.003 && jitter(gl_FragCoord.xy) < vGone; }
+"
 
 const HOUSE_SPOT: str = "in vec3 vTone;
 in vec3 vBed;
@@ -170,9 +239,9 @@ $light
 $HOUSE_SPOT
 struct Surface { vec3 color; float roughness; vec3 glow; };
 ${houses.surface_glsl()}
-uniform float uGone;
+$GOES
 void main() {
-  if (uGone > 0.0 && jitter(gl_FragCoord.xy) < uGone) discard;
+  if (isGone()) discard;
   Surface house = $paints(HouseSpot(vTone, int(vCode + 0.5), vSpot, vec4(vBed, vHigh), vReach, vNormal, uEye, uSkyTone, uNight, uHour));
   $more
   shine(house.color, house.roughness, house.glow * 2.6);
@@ -185,6 +254,10 @@ fn pane_fragment() -> str {
 ${light()}
 $HOUSE_SPOT
 ${houses.glass_glsl()}
-void main() { color = houseGlassAt(vTone, vSpot, vBed.xy, vNormal, uEye, uSun, uSunTone, uSkyTone, uNight, 1.0); }
+$GOES
+void main() {
+  if (isGone()) discard;
+  color = houseGlassAt(vTone, vSpot, vBed.xy, vNormal, uEye, uSun, uSunTone, uSkyTone, uNight, 1.0);
+}
 "
 }

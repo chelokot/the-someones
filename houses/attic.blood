@@ -1,0 +1,118 @@
+namespace houses
+
+const MANSARD_HIGH: f64 = 2.65
+const MANSARD_LEAN: f64 = 0.86
+const DORMER_FOOT: f64 = 0.5
+const DORMER_HALF: f64 = 0.52
+const DORMER_TOP: f64 = 1.5
+const PENTHOUSE_HIGH: f64 = 2.6
+const PARAPET: f64 = 0.95
+/// How far the highest floor of a house with a flat roof stands back from the street.
+const TERRACE: f64 = 0.6
+
+/// The two sides of a house that windows under its roof look to, each with how it is turned.
+fn Layout.long_sides(l: Layout, w: f64) -> [(Front, f64, f64, i16); 2] {
+    let is_blind = l.house.kind is .Shut | .Corner | .Inner
+    [
+        (Front { w, columns: l.columns(.Street), is_street: true, face: .Some(.Street) }, 0.0, 0.0, bit_of(l.turn)),
+        (Front { w, columns: if is_blind { 0 } else { l.columns(.Yard) }, is_street: false, face: .Some(.Yard) }, -to_metres(l.house.d), PI, bit_of(l.turn + 2)),
+    ]
+}
+
+/// A steep roof with a whole floor under it, and a dormer for every window of that floor.
+fn Mason.mansard_on_plan(mut m: Mason, house: House, l: Layout) {
+    let (b, y, trim) = (house.b, house.top, m.trim)
+    let (w, d) = (b.w, b.d)
+    let slate = Coat { color: m.any(SLATES), code: SLATE }
+    let is_round = m.roll() < 0.5
+    m.brackets(w, y - 0.3, if b.style == .Terrace { 0.3 } else { 0.62 }, if b.style == .Terrace { 0.12 } else { 0.34 }, 0.2, .None)
+    m.cornice(w, d, y, Ends { left: !house.lot.left.touches(), right: !house.lot.right.touches() })
+    for (front, z, turn, side) in l.long_sides(w) {
+        m.side = side
+        m.within(0.0, 0.0, z, turn) { mut m =>
+            let from = -w / 2.0
+            for column in 0..front.columns {
+                let view = m.view_at(front, b.floors, column) ?? continue
+                let x = front.at(column)
+                m.slope(from, x - DORMER_HALF, y, 0.0, slate)
+                m.slope(x - DORMER_HALF, x + DORMER_HALF, y, DORMER_FOOT + DORMER_TOP, slate)
+                m.slope_foot(x - DORMER_HALF, x + DORMER_HALF, y, slate)
+                from = x + DORMER_HALF
+                let seed = m.roll()
+                m.dormer(x, y + DORMER_FOOT, slate, is_round, seed, if view == .Painted { .None } else { .Some(house) })
+            }
+            m.slope(from, w / 2.0, y, 0.0, slate)
+            m.box(0.0, y + MANSARD_HIGH - 0.05, -MANSARD_LEAN, w, 0.13, 0.16, trim)
+        }
+    }
+    m.side = 0
+    let (top, ridge) = (y + MANSARD_HIGH, y + MANSARD_HIGH + (d / 2.0 - MANSARD_LEAN) * 0.3)
+    for (z0, side) in [(-MANSARD_LEAN, 1.0f64), (MANSARD_LEAN - d, -1.0)] { m.quad(point(-side * w / 2.0, top, z0), point(side * w / 2.0, top, z0), point(side * w / 2.0, ridge, -d / 2.0), point(-side * w / 2.0, ridge, -d / 2.0), slate) }
+    let color = m.any(FIREWALLS)
+    for side in SIDES {
+        let x = side * (w / 2.0 - 0.1)
+        m.side = bit_of(l.turn + if side > 0.0 { 1 } else { 3 })
+        m.box(x, y, -d / 2.0, 0.2, MANSARD_HIGH + 0.24, d - 0.5, color, BRICK)
+        m.side = 0
+        let peak = [point(x, top + 0.24, -0.4), point(x, top + 0.24, 0.4 - d), point(x, ridge + 0.24, -d / 2.0), point(x, ridge + 0.24, -d / 2.0)]
+        m.quad(peak[0], peak[1], peak[2], peak[3], Coat { color, code: BRICK })
+        let (long, z) = (0.8 + m.roll() * 1.1, -d * (0.35 + m.roll() * 0.3))
+        m.stack(x - side * 0.15, top + 0.2, z, ridge - top + 0.9, long, color)
+    }
+}
+
+/// A piece of a steep slope over a wall, from so far up its height to the top.
+fn Mason.slope(mut m: Mason, x0: f64, x1: f64, y: f64, from: f64, coat: Coat) { m.slope_between(x0, x1, y, from, MANSARD_HIGH, coat) }
+
+fn Mason.slope_foot(mut m: Mason, x0: f64, x1: f64, y: f64, coat: Coat) { m.slope_between(x0, x1, y, 0.0, DORMER_FOOT + 0.1, coat) }
+
+fn Mason.slope_between(mut m: Mason, x0: f64, x1: f64, y: f64, from: f64, to: f64, coat: Coat) {
+    if x1 - x0 < 0.02 { return }
+    let (low, high) = (0.05 - (0.05 + MANSARD_LEAN) * from / MANSARD_HIGH, 0.05 - (0.05 + MANSARD_LEAN) * to / MANSARD_HIGH)
+    m.quad(point(x0, y + from, low), point(x1, y + from, low), point(x1, y + to, high), point(x0, y + to, high), coat)
+}
+
+/// A flat roof with one more floor on it, set back behind a terrace to the street.
+fn Mason.penthouse(mut m: Mason, house: House, l: Layout) {
+    let (b, y, trim) = (house.b, house.top, m.trim)
+    let (w, d) = (b.w, b.d)
+    let wall = Coat { color: b.color, code: b.wall }
+    m.brackets(w, y - 0.3, 0.62, 0.34, 0.2, .None)
+    m.cornice(w, d, y, Ends { left: !house.lot.left.touches(), right: !house.lot.right.touches() })
+    for (front, z, turn, side) in l.long_sides(w) {
+        m.side = side
+        m.within(0.0, 0.0, z, turn) { mut m =>
+            let back = if front.is_street { TERRACE } else { 0.0 }
+            if front.is_street {
+                m.level(-w / 2.0, w / 2.0, y + 0.03, -back, 0.0, Coat { color: DECK, code: PLANKS })
+                m.box(0.0, y, -0.12, w, 0.4, 0.24, b.color)
+                m.sheet(-w / 2.0, w / 2.0, y + 0.4, y + PARAPET, -0.12, Coat { color: IRON, code: RAIL })
+                m.box(0.0, y + PARAPET, -0.12, w, 0.04, 0.05, IRON)
+            }
+            m.within(0.0, 0.0, -back, 0.0) { mut m =>
+                let panes: Vec<Pane> = []
+                for column in 0..front.columns {
+                    let view = m.view_at(front, b.floors, column) ?? continue
+                    panes.push(Pane { hole: Opening { x: front.at(column), y: y + 0.5, w: (front.bay() - 0.5).min(1.6), h: 1.6 }, column, floor: b.floors, view })
+                }
+                m.pierced(Span { x0: -w / 2.0, x1: w / 2.0, y0: y, y1: y + PENTHOUSE_HIGH }, [pane.hole for pane in panes], wall, .Some(Reveal { depth: REVEAL, color: trim }))
+                for pane in panes {
+                    m.glazes_pane(house, pane)
+                    m.surround(pane.hole, 0.08, 0.05, trim)
+                }
+            }
+        }
+    }
+    for side in SIDES {
+        m.side = bit_of(l.turn + if side > 0.0 { 1 } else { 3 })
+        m.within(side * w / 2.0, 0.0, -d / 2.0, side * PI / 2.0) { mut m => m.sheet(TERRACE - d / 2.0, d / 2.0 - TERRACE, y, y + PENTHOUSE_HIGH, -PARTY_GAP, wall) }
+    }
+    m.side = 0
+    let top = y + PENTHOUSE_HIGH
+    m.box(0.0, top, -(d + TERRACE) / 2.0, w, 0.24, d - TERRACE + 0.6, trim)
+    m.level(-w / 2.0, w / 2.0, top + 0.25, -d - 0.3, 0.3 - TERRACE, Coat { color: 0x6d6963, code: GRAVEL })
+    m.stack(w * 0.3, top + 0.2, -d * 0.4, 1.2, 0.9, FIREWALLS[1])
+    m.box(-w * 0.2, top + 0.24, -d * 0.5, 0.9, 0.2, 0.9, trim)
+    m.tube(-w * 0.3, top + 0.24, -d * 0.6, 1.9, 0.022, 0.018, 4, IRON)
+    for (level, reach) in [(1.8f64, 0.3f64), (1.62, 0.38), (1.44, 0.46)] { m.box(-w * 0.3, top + 0.24 + level, -d * 0.6, reach * 2.0, 0.02, 0.02, IRON) }
+}

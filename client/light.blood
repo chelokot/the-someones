@@ -3,7 +3,7 @@ namespace client
 const LAMPS: u64 = 36
 const PEOPLE_TAKE: f64 = 0.8
 /// How much more a window gives than its share of the sky, as eyes get used to a room.
-const WINDOWS: f64 = 15.0
+const WINDOWS: f64 = 21.0
 
 const VERSION: str = "#version 300 es
 precision highp float;
@@ -34,7 +34,7 @@ in vec4 tone;
 in vec4 bed;
 uniform vec4 uPlace;
 uniform vec4 uLow;
-uniform float uBare[$HOUSES];
+uniform vec4 uCut[$HOUSES];
 uniform float uTime;
 out vec3 vTone;
 out vec3 vBed;
@@ -42,16 +42,23 @@ out float vHigh;
 flat out float vCode;
 flat out float vSeed;
 flat out vec2 vReach;
+flat out float vCut;
+flat out float vGone;
 $VIEW
 ${carving.vertex_glsl()}
+float lowered(int side) {
+  if ((side & 5) == 5 || (side & 10) == 10) return 1.0;
+  float low = 0.0;
+  for (int k = 0; k < 4; k++) if ((side >> k & 1) == 1) low = max(low, uLow[k]);
+  return low;
+}
 void main() {
   vec3 spot = position.xyz * uPlace.w + uPlace.xyz;
   int side = int(round(position.w * 32767.0));
-  if (side > 0) {
-    float low = side > 8 ? max(max(uLow.x, uLow.y), max(uLow.z, uLow.w)) : uLow[(side - 1) % 4];
-    low *= uBare[int(round(normal.w * 127.0))];
-    spot.y = min(spot.y, mix($WALL_TALL, side > 4 ? $WALL_GONE : $WALL_CUT, low));
-  }
+  vec4 cut = uCut[int(round(normal.w * 127.0))];
+  vGone = cut.z;
+  vCut = cut.x + (side >= 32 ? 0.0 : mix(cut.y, ${houses.WALL_CUT}, lowered(side & 15)));
+  if (side >= 16 && side < 32 && cut.z > 0.0 && spot.y > cut.x && spot.y < cut.x + cut.y + 0.2) spot.y = min(spot.y, vCut);
   int code = codeOf(tone);
   vCode = float(code);
   vSeed = bed.w;
@@ -150,17 +157,19 @@ float sunlit(vec3 seen) {
 #endif
 }
 struct Heaven { float open; vec2 side; float roofed; };
+$LEVEL_AT
 float between(vec3 seen, float high) {
   vec3 levels = $HEIGHTS;
   return high < levels.y ? mix(seen.x, seen.y, clamp((high - levels.x) / (levels.y - levels.x), 0.0, 1.0)) : mix(seen.y, seen.z, min((high - levels.y) / (levels.z - levels.y), 1.0));
 }
 Heaven skySeen(vec3 at, vec3 normal) {
 #ifndef FAR_AWAY
-  vec3 spot = vec3((at.x + normal.x * 0.3) / 64.0 + 0.5, (at.z + normal.z * 0.3) / 64.0 + 0.5, 0.5 - (at.y + 0.04 + normal.y * 0.08) / 24.0);
-  if (abs(at.x) < 31.0 && abs(at.z) < 31.0) {
-    vec2 place = spot.xy / vec2(3.0, 1.0);
-    float high = at.y + normal.y * 0.2;
-    float above = smoothstep(2.3, 12.0, high);
+  vec3 spot = vec3((at.x + normal.x * 0.3) / $SPAN * 0.5 + 0.5, (at.z + normal.z * 0.3) / $SPAN * 0.5 + 0.5, 0.5 - (at.y + 0.04 + normal.y * 0.08) / 48.0);
+  if (max(abs(at.x), abs(at.z)) < $SPAN - 1.0) {
+    int level = levelAt(at.y);
+    vec2 place = (spot.xy + vec2(0.0, float(level))) / vec2(3.0, $FLOORS.0);
+    float high = at.y + normal.y * 0.2 - baseOf(level);
+    float above = smoothstep(17.5, 21.0, at.y);
     vec2 side = vec2(between(textureLod(uOpen, place + vec2(1.0 / 3.0, 0.0), 0.0).rgb, high), between(textureLod(uOpen, place + vec2(2.0 / 3.0, 0.0), 0.0).rgb, high));
     return Heaven(mix(between(textureLod(uOpen, place, 0.0).rgb, high), 1.0, above), side * (1.0 - above), 1.0 - texture(uAbove, spot));
   }
@@ -185,8 +194,8 @@ float underLamp(int bulb, vec3 way, vec3 normal) {
 vec3 lampsAt(vec3 at, vec3 normal) {
   vec3 light = vec3(0.0);
 #ifndef FAR_AWAY
-  if (uNight <= 0.0 || max(abs(at.x), abs(at.z)) > 31.9) return light;
-  vec4 known = texelFetch(uNearLamps, ivec2(at.xz + 32.0), 0);
+  if (uNight <= 0.0 || max(abs(at.x), abs(at.z)) > $SPAN - 0.1) return light;
+  vec4 known = texelFetch(uNearLamps, ivec2(at.xz + $SPAN) + ivec2(0, levelAt(at.y) * $LAMP_CELLS), 0);
   for (int k = 0; k < 4 && known[k] >= 0.0; k++) {
     int i = int(known[k]);
     vec4 room = uRooms[i];
@@ -203,7 +212,8 @@ vec3 skyLight(vec3 at, vec3 normal, Heaven heaven) {
   float high = normal.y * 0.5 + 0.5;
   float aside = dot(normal.xz, heaven.side);
   vec3 outdoors = mix(uEarthTone * (0.45 + 0.55 * heaven.open), uSkyTone * (0.22 + 0.78 * heaven.open), high) + uSkyTone * aside * 0.8;
-  vec3 indoors = uRoomTone * (0.7 + 0.35 * high + $WINDOWS * max(0.0, heaven.open * 0.55 + aside));
+  float through = max(0.0, heaven.open * 0.55 + aside);
+  vec3 indoors = uRoomTone * (0.7 + 0.35 * high + $WINDOWS * through / (1.0 + 6.0 * through));
   return max(mix(outdoors, indoors, heaven.roofed), 0.0);
 }
 "
@@ -305,6 +315,14 @@ void main() {
 
 const HEIGHTS: str = "vec3(0.35, 1.3, 2.3)"
 
+const GROUND_HIGH: f64 = 3.8
+const FLOOR_HIGH: f64 = 3.2
+
+/// Which floor something is on, and how high that floor lies.
+const LEVEL_AT: str = "int levelAt(float y) { return y < $GROUND_HIGH - 0.05 ? 0 : min(1 + int((y - $GROUND_HIGH + 0.05) / $FLOOR_HIGH), $FLOORS - 1); }
+float baseOf(int level) { return level == 0 ? 0.0 : $GROUND_HIGH + float(level - 1) * $FLOOR_HIGH; }
+"
+
 /// Whether one part of the sky is seen from everywhere in the yard. All of them together say how much of it is seen, and on which side.
 const HEAVEN_FRAGMENT: str = "$VERSION
 in vec2 vPlace;
@@ -313,12 +331,13 @@ uniform mat4 uSunView;
 uniform vec3 uSun;
 uniform float uPart;
 out vec4 color;
+$LEVEL_AT
 void main() {
-  vec2 at = vec2(vPlace.x * 0.5 + 0.5, vPlace.y) * vec2(3.0, 1.0);
+  vec2 at = vec2(vPlace.x * 1.5 + 1.5, (vPlace.y * 0.5 + 0.5) * $FLOORS.0);
   int which = int(at.x);
   vec3 high = $HEIGHTS, seen;
   for (int i = 0; i < 3; i++) {
-    vec3 spot = (uSunView * vec4((fract(at.x) * 2.0 - 1.0) * $UNIT, high[i], at.y * $UNIT, 1.0)).xyz;
+    vec3 spot = (uSunView * vec4((fract(at.x) * 2.0 - 1.0) * $SPAN, high[i] + baseOf(int(at.y)), (fract(at.y) * 2.0 - 1.0) * $SPAN, 1.0)).xyz;
     seen[i] = max(abs(spot.x), abs(spot.y)) > 0.98 ? 1.0 : texture(uShade, vec3(spot.xy, spot.z - 0.001) * 0.5 + 0.5);
   }
   color = vec4(seen * uPart * (which == 0 ? 1.0 : which == 1 ? uSun.x : uSun.z), 1.0);

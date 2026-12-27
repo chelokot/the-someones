@@ -1,0 +1,73 @@
+namespace houses
+
+const SLAB: f64 = 0.18
+const HANDRAIL: f64 = 0.92
+const RAIL_GAP: f64 = 0.07
+
+/// The stairs of one floor: the floor around them, the two flights up with the landing between them, and railings.
+fn Mason.steps(mut m: Mason, s: floors.Storey, top: u64) {
+    let room = s.stairs()
+    let half = to_metres(s.w) / 2.0
+    let (x0, x1, core, end) = (half - to_metres(room.x1), half - to_metres(room.x0), -to_metres(room.z0), -to_metres(room.z1))
+    let (middle, y) = ((x0 + x1) / 2.0, base_at(s.level))
+    let floor = Coat { color: 0xcabfa9, code: CHECKER }
+    let (has_more, ways) = (s.level < top, s.flights())
+    let below: Option<[floors.Turn; 4]> = if s.level > 0 { .Some(floors.Storey { level: s.level - 1, ..s.clone() }.flights()) } else { .None }
+    if below is .Some(steps) {
+        let hole = -to_metres(steps[3].z)
+        let foot = if has_more { -to_metres(ways[0].z) } else { hole }
+        let is_left = to_metres(steps[3].x) > half - middle
+        for (from, to, is_head) in [(x0, middle, is_left), (middle, x1, !is_left)] {
+            let edge = if is_head { hole } else { foot }
+            m.level(from, to, y + FLOOR_Y, edge, core, floor)
+            m.level(from, to, y - SLAB, edge, core, Coat { color: 0xe9e2d4 })
+            m.quad(point(from, y - SLAB, edge), point(to, y - SLAB, edge), point(to, y + FLOOR_Y, edge), point(from, y + FLOOR_Y, edge), Coat { color: STAIR_STONE, code: STONE })
+        }
+        if !has_more { m.rails(point(middle, y, hole), point(if is_left { x1 } else { x0 }, y, hole)) }
+    }
+    if !has_more { return }
+    let (turn, landing) = (-to_metres(ways[1].z), to_metres(ways[1].y))
+    for (from, to) in [(ways[0], ways[1]), (ways[3], ways[2])] {
+        let x = half - to_metres(from.x)
+        let (left, right) = if x < middle { (x0, middle - RAIL_GAP) } else { (middle + RAIL_GAP, x1) }
+        m.flight(left, right, point(0.0, to_metres(from.y), -to_metres(from.z)), point(0.0, to_metres(to.y), -to_metres(to.z)), if x < middle { middle - RAIL_GAP } else { middle + RAIL_GAP })
+    }
+    m.level(x0, x1, landing + FLOOR_Y, end, turn, floor)
+    m.level(x0, x1, landing - SLAB, end, turn, Coat { color: 0xe9e2d4 })
+    m.quad(point(x0, landing - SLAB, turn), point(x1, landing - SLAB, turn), point(x1, landing + FLOOR_Y, turn), point(x0, landing + FLOOR_Y, turn), Coat { color: STAIR_STONE, code: STONE })
+}
+
+/// Steps between two heights from `x0` to `x1`, with a railing over the edge at `open`. The last step up is the floor there.
+fn Mason.flight(mut m: Mason, x0: f64, x1: f64, from: Point, to: Point, open: f64) {
+    let (low, high) = if from.y < to.y { (from, to) } else { (to, from) }
+    let count = ((high.z - low.z).abs() / to_metres(floors.TREAD)).round() + 1.0
+    let (rise, tread) = ((high.y - low.y) / count, (high.z - low.z) / (count - 1.0).max(1.0))
+    let stone = Coat { color: STAIR_STONE, code: STONE }
+    for i in 0..count.to_u64() {
+        let (y, z) = (low.y + i.to_f64() * rise, low.z + i.to_f64() * tread)
+        m.quad(point(x0, y, z), point(x1, y, z), point(x1, y + rise, z), point(x0, y + rise, z), stone)
+        if i + 1 == count.to_u64() { continue }
+        m.level(x0, x1, y + rise, z.min(z + tread), z.max(z + tread), Coat { color: 0xc9bfae, code: STONE })
+        for x in [x0, x1] { m.quad(point(x, y - 0.12, z), point(x, y + rise - 0.12, z + tread), point(x, y + rise, z + tread), point(x, y + rise, z), stone) }
+    }
+    m.quad(point(x0, low.y - 0.12, low.z), point(x1, low.y - 0.12, low.z), point(x1, high.y - rise - 0.12, high.z), point(x0, high.y - rise - 0.12, high.z), Coat { color: 0xe9e2d4 })
+    m.rails(point(open, low.y + rise, low.z), point(open, high.y, high.z))
+}
+
+/// A railing of thin iron with a rail of wood on it.
+fn Mason.rails(mut m: Mason, from: Point, to: Point) {
+    let way = to.minus(from)
+    let count = (way.size() / 0.14).round().max(1.0)
+    for i in 0..=count.to_u64() {
+        let share = i.to_f64() / count
+        let is_post = i == 0 || i == count.to_u64()
+        let thick = if is_post { 0.05f64 } else { 0.016 }
+        m.box(from.x + way.x * share, from.y + way.y * share, from.z + way.z * share, thick, HANDRAIL, thick, IRON)
+    }
+    let aside = if way.x.abs() > way.z.abs() { point(0.0, 0.0, 0.03) } else { point(0.03, 0.0, 0.0) }
+    let (a, b) = (point(from.x, from.y + HANDRAIL, from.z), point(to.x, to.y + HANDRAIL, to.z))
+    for low in [0.0f64, 0.05] {
+        m.quad(point(a.x - aside.x, a.y + low, a.z - aside.z), point(b.x - aside.x, b.y + low, b.z - aside.z), point(b.x + aside.x, b.y + low, b.z + aside.z), point(a.x + aside.x, a.y + low, a.z + aside.z), Coat { color: 0x5b3a26, code: WOOD })
+    }
+    for way in SIDES { m.quad(point(a.x + way * aside.x, a.y, a.z + way * aside.z), point(b.x + way * aside.x, b.y, b.z + way * aside.z), point(b.x + way * aside.x, b.y + 0.05, b.z + way * aside.z), point(a.x + way * aside.x, a.y + 0.05, a.z + way * aside.z), Coat { color: 0x5b3a26, code: WOOD }) }
+}

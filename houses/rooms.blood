@@ -1,0 +1,452 @@
+namespace houses
+
+const FLOOR_Y: f64 = 0.015
+const GROUND_TALL: f64 = 3.5
+const UPPER_TALL: f64 = 2.9
+const ATTIC_TALL: f64 = 2.4
+const DOOR_HEAD: f64 = 2.1
+const RAIL_HIGH: f64 = 0.95
+/// How low a wall gets when it is in the way, and how high the walls of homes are whose doors are shut for us.
+pub const WALL_CUT: f64 = 0.24
+const WALL_TOP: u32 = 0x5a4639
+const STUMPS: u32 = 0xa08d78
+/// The top of a wall comes down with it.
+const CAP: i16 = 16
+/// What goes as soon as a floor is looked into, wherever from.
+const OVERHEAD: i16 = 32
+const ALWAYS_LOW: i16 = 15
+const PROBE: i64 = 80
+const PROBES: i64 = 6
+const EAVES: i64 = 1000
+const WAYS: [(i64, i64); 4] = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+
+@derive(Copy) struct Chamber { use_: floors.Use, keeper: Keeper, x0: i64, z0: i64, x1: i64, z1: i64, taste: Taste }
+
+@derive(Copy) struct Doorway { x: i64, z: i64, is_across: bool, wide: i64, deep: i64, role: floors.Role }
+
+/// What a piece of a floor is. A wall is known by the headings it goes down for, a stub stands between two strangers.
+@derive(Copy, Eq) enum Cell { Room(u64), Wall(i16), Door(i16), Stub, Eaves, Corner }
+
+/// `is_open` is a loft right under the tiles of a steep roof, with no walls of its own.
+/// One floor cut along every edge of its rooms and doors, in millimetres to the right of the middle of the front and out from it.
+struct Cut { n: u64, tall: f64, high: f64, is_attic: bool, is_open: bool, setback: f64, turn: u64, w: i64, d: i64, chambers: Vec<Chamber>, doors: Vec<Doorway>, xs: Vec<i64>, zs: Vec<i64>, cells: Vec<Cell> }
+
+/// How high the rooms of a floor are.
+pub fn tall_at(level: u64, floors_in_all: u64) -> f64 { if level == 0 { GROUND_TALL } else if level < floors_in_all { UPPER_TALL } else { ATTIC_TALL } }
+
+fn Doorway.head(door: Doorway) -> f64 {
+    match door.role { .Street => if door.is_across { HOME_DOOR } else { YARD_DOOR }, .Yard | .Goods => YARD_DOOR, .Wide => WORKS_DOOR, .Gap => 2.5, _ => DOOR_HEAD }
+}
+
+fn Doorway.is_outer(door: Doorway) -> bool { door.is_across && door.role is .Street | .Yard | .Goods | .Wide }
+
+fn Doorway.covers(door: Doorway, x: i64, z: i64) -> bool {
+    let (along, over) = if door.is_across { (x - door.x, z - door.z) } else { (z - door.z, x - door.x) }
+    along.abs() * 2 < door.wide && over.abs() * 2 <= door.deep + 60
+}
+
+fn sorted(move lines: Vec<i64>) -> Vec<i64> {
+    lines.sort_by { (a: i64, b: i64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let kept: Vec<i64> = []
+    for line in lines { if kept.is_empty() || line > kept[kept.len() - 1] { kept.push(line) } }
+    kept
+}
+
+fn Cut.of(l: Layout, s: floors.Storey, house: House, seed: u64) -> Cut {
+    let style = house.b.style
+    let (w, d) = (l.house.w, l.house.d)
+    let chambers: Vec<Chamber> = []
+    for room in s.rooms {
+        let keeper = l.keeper(s.level, room)
+        let own = carving.Dice.new(seed * 131 + s.level * 17 + (room.flat ?? 7) * 5 + 3)
+        let taste = style.taste(mut own)
+        let apart = carving.Dice.new(seed * 31 + s.level * 7 + chambers.len() * 13)
+        let _ = apart.roll()
+        chambers.push(Chamber {
+            use_: room.use_, keeper, x0: w / 2 - room.x1, x1: w / 2 - room.x0, z0: -room.z1, z1: -room.z0,
+            taste: if keeper is .Site(_) { if room.flat.is_some() { taste.suits(room.use_, mut apart) } else if l.house.kind == .Wide { Trade.Noodles.taste() } else { Trade.Remedies.taste() } } else { shared_taste(style, room.use_) },
+        })
+    }
+    let doors = [Doorway { x: w / 2 - door.x, z: -door.z, is_across: door.is_across, wide: door.wide, deep: door.deep(), role: door.role } for door in s.doors]
+    let (xs, zs): (Vec<i64>, Vec<i64>) = ([-w / 2, w / 2], [-d, 0])
+    for room in chambers {
+        xs.append_copy([room.x0, room.x1])
+        zs.append_copy([room.z0, room.z1])
+    }
+    for door in doors { if door.is_across { xs.append_copy([door.x - door.wide / 2, door.x + door.wide / 2]) } else { zs.append_copy([door.z - door.wide / 2, door.z + door.wide / 2]) } }
+    let is_attic = s.level == l.house.floors
+    let level = Cut { n: s.level, tall: tall_at(s.level, l.house.floors), high: if s.level == 0 { DOOR_ZONE } else { STOREY }, is_attic, setback: if is_attic && house.b.roof is .Flat | .Crown { TERRACE } else { 0.0 }, is_open: is_attic && house.b.roof is .Step | .Bell | .Gable, turn: l.turn, w, d, chambers, doors, xs: sorted(xs), zs: sorted(zs), cells: [] }
+    level.sorts_cells()
+    level
+}
+
+fn Cut.room_at(l: Cut, x: i64, z: i64) -> Option<u64> {
+    for i in 0..l.chambers.len() {
+        let room = l.chambers[i]
+        if x > room.x0 && x < room.x1 && z > room.z0 && z < room.z1 { return .Some(i) }
+    }
+    .None
+}
+
+fn Cut.next_to(l: Cut, x: i64, z: i64, heading: u64) -> Option<Keeper> {
+    let (dx, dz) = WAYS[heading]
+    for step in 1..=PROBES { if l.room_at(x + dx * step * PROBE, z + dz * step * PROBE) is .Some(i) { return .Some(l.chambers[i].keeper) } }
+    .None
+}
+
+/// Whether the house ends within reach of a spot.
+fn Cut.is_edge(l: Cut, x: i64, z: i64, heading: u64) -> bool {
+    let ((dx, dz), far) = (WAYS[heading], PROBES * PROBE)
+    (x + dx * far).abs() * 2 > l.w || z + dz * far > 0 || z + dz * far < -l.d
+}
+
+/// A wall goes down when it hides a room of ours from whoever looks from there. Walls to the outside go down for every room.
+fn Cut.wall_at(l: Cut, x: i64, z: i64) -> Cell {
+    for axis in 0..2u64 {
+        let (near, far) = (l.next_to(x, z, axis), l.next_to(x, z, axis + 2))
+        if near.is_none() && far.is_none() || near.is_none() && !l.is_edge(x, z, axis) || far.is_none() && !l.is_edge(x, z, axis + 2) { continue }
+        let lowers: i16 = 0
+        for (ahead, behind, heading) in [(near, far, axis), (far, near, axis + 2)] {
+            let is_outer = ahead is .None | .Some(.Nobody)
+            if behind is .Some(keeper) && (keeper.is_known() || keeper == .Strangers && is_outer) { lowers |= bit_of(heading) }
+        }
+        return if lowers == 0 && (near == .Some(.Strangers) || far == .Some(.Strangers)) { .Stub } else { .Wall(lowers) }
+    }
+    .Corner
+}
+
+fn Cut.cell(l: Cut, i: u64, k: u64) -> Cell { l.cells[i * (l.zs.len() - 1) + k] }
+
+fn Cut.sorts_cells(mut l: Cut) {
+    for i in 1..l.xs.len() {
+        for k in 1..l.zs.len() {
+            let (x, z) = ((l.xs[i - 1] + l.xs[i]) / 2, (l.zs[k - 1] + l.zs[k]) / 2)
+            let cell = if l.room_at(x, z) is .Some(n) { Cell.Room(n) } else if l.is_attic && (z > -EAVES || z < EAVES - l.d) { Cell.Eaves } else {
+                let wall = l.wall_at(x, z)
+                if wall is .Wall(lowers) && l.doors.any({ door => door.covers(x, z) }) { Cell.Door(lowers) } else { wall }
+            }
+            l.cells.push(cell)
+        }
+    }
+    for _ in 0..4u64 {
+        let known = l.cells.clone()
+        for i in 0..l.xs.len() - 1 { for k in 0..l.zs.len() - 1 { if l.cell(i, k) == .Corner { known[i * (l.zs.len() - 1) + k] = l.corner_at(i, k) } } }
+        l.cells = known
+    }
+}
+
+/// A corner goes with the wall that runs through it, or else with every wall that ends in it.
+fn Cut.corner_at(l: Cut, i: u64, k: u64) -> Cell {
+    let around: [Option<i16>; 4] = [.None; 4]
+    for heading in 0..4u64 {
+        let (dx, dz) = WAYS[heading]
+        let (x, z) = (i.to_i64() + dx, k.to_i64() + dz)
+        if x < 0 || z < 0 || x >= l.xs.len().to_i64() - 1 || z >= l.zs.len().to_i64() - 1 { continue }
+        around[heading] = match l.cell(x.to_u64(), z.to_u64()) { .Wall(lowers) | .Door(lowers) => .Some(lowers), .Stub => .Some(ALWAYS_LOW), _ => .None }
+    }
+    let through: Option<i16> = .None
+    let all: i16 = 0
+    for heading in 0..4u64 {
+        let .Some(lowers) = around[heading] else { continue }
+        all |= lowers
+        if around[(heading + 2) % 4] == .Some(lowers) && (through.is_none() || through is .Some(other) && is_always_low(other)) { through = .Some(lowers) }
+    }
+    if through is .Some(lowers) { return if lowers == ALWAYS_LOW { .Stub } else { .Wall(lowers) } }
+    if around.all({ side => side.is_none() }) { .Corner } else if all == ALWAYS_LOW { .Stub } else { .Wall(all) }
+}
+
+fn is_always_low(lowers: i16) -> bool { lowers & 5 == 5 || lowers & 10 == 10 }
+
+/// The rooms of a house, all that is in them but furniture, and the walls something can hang on.
+/// The highest floors come first: whoever looks from above never sees those below them.
+fn Mason.fills(mut m: Mason, w: town.World, l: Layout, house: House, n: u64) -> (Vec<Wall>, Vec<Fixture>) {
+    let (walls, fixtures): (Vec<Wall>, Vec<Fixture>) = ([], [])
+    let ground = m.place
+    for from_top in 1..=l.storeys.len() {
+        let s = l.storeys[l.storeys.len() - from_top].clone()
+        let level = Cut.of(l, s, house, n)
+        m.place = Place { at: ground.at.plus(point(0.0, base_at(s.level), 0.0)), ..ground }
+        m.opens_wells(s, house)
+        m.lays_floors(level)
+        for room in level.chambers { if room.keeper.is_known() && room.use_ != .Shop && !level.is_open { fixtures.push(m.lights_room(level, room, n)) } }
+        if !level.is_open {
+            for i in 0..level.chambers.len() { m.raises_room(level, i, w, n, mut walls) }
+            m.tops_walls(level)
+            for door in level.doors { m.hangs(level, door, house.joinery) }
+        }
+        m.place = ground
+        m.steps(s, l.house.floors)
+    }
+    (walls, fixtures)
+}
+
+/// A bowl of glass under the ceiling. In the room of the stairs it hangs over the landing.
+fn Mason.lights_room(mut m: Mason, l: Cut, room: Chamber, n: u64) -> Fixture {
+    let (x, z) = (to_metres(room.x0 + room.x1) / 2.0, if room.use_ == .Stairs { to_metres(room.z1) - 0.8 } else { to_metres(room.z0 + room.z1) / 2.0 })
+    m.side = OVERHEAD
+    m.tube(x, l.tall - 0.12, z, 0.1, 0.09, 0.16, 10, LAMPLIGHT, false, LAMP)
+    m.level(x - 0.07, x + 0.07, l.tall - 0.12, z - 0.07, z + 0.07, Coat { color: LAMPLIGHT, code: LAMP })
+    m.tube(x, l.tall - 0.02, z, 0.02, 0.17, 0.17, 10, BRASS)
+    m.side = 0
+    let (at, a, b) = (m.place.puts(point(x, l.tall - 0.15, z)), m.place.puts(point(to_metres(room.x0) - 0.08, 0.0, to_metres(room.z0) - 0.08)), m.place.puts(point(to_metres(room.x1) + 0.08, 0.0, to_metres(room.z1) + 0.08)))
+    Fixture { at: (at.x, at.y, at.z), low: (a.x.min(b.x), a.z.min(b.z)), high: (a.x.max(b.x), a.z.max(b.z)), house: n, level: l.n, site: if room.keeper is .Site(site) { .Some(site) } else { .None } }
+}
+
+/// Windows of rooms that look into a light well.
+fn Mason.opens_wells(mut m: Mason, s: floors.Storey, house: House) {
+    for window in s.windows {
+        if window.face != .Well { continue }
+        for room in s.rooms {
+            if room.use_ != .Well { continue }
+            let turn = if window.z == room.z0 { PI } else if window.x == room.x0 { -PI / 2.0 } else if window.x == room.x1 { PI / 2.0 } else { continue }
+            let is_wet = s.rooms[window.room].use_ == .Bath
+            m.within(to_metres(s.w) / 2.0 - to_metres(window.x), 0.0, -to_metres(window.z), turn) { mut m => m.within(0.0, 0.0, REVEAL - 0.08, 0.0) { mut m => m.frames(Opening { x: 0.0, y: if is_wet { 1.5 } else { 0.95 }, w: if is_wet { 0.6 } else { 0.9 }, h: if is_wet { 0.9 } else { 1.5 } }, house) } }
+        }
+    }
+}
+
+fn Mason.lays_floors(mut m: Mason, l: Cut) {
+    for room in l.chambers {
+        let (x0, x1, z0, z1) = (to_metres(room.x0), to_metres(room.x1), to_metres(room.z0), to_metres(room.z1))
+        if room.keeper == .Nobody {
+            if l.n == 0 { m.level(x0, x1, FLOOR_Y, z0, z1, Coat { color: 0x9a9388, code: PAVERS }) }
+            continue
+        }
+        if room.use_ == .Stairs && l.n > 0 { continue }
+        m.level(x0, x1, FLOOR_Y, z0, z1, if room.keeper == .Strangers { Coat { color: DUSK, code: PLANKS } } else { room.taste.floor })
+        m.ceils(l, room)
+    }
+}
+
+fn Mason.ceils(mut m: Mason, l: Cut, room: Chamber) {
+    if l.is_open { return }
+    m.side = OVERHEAD
+    m.level(to_metres(room.x0), to_metres(room.x1), l.tall - 0.004, to_metres(room.z0), to_metres(room.z1), Coat { color: room.taste.ceiling, code: PLASTER })
+    m.side = 0
+}
+
+/// One side of a room: the heading it is at, the line it stands on, and which way it runs when seen from the middle of the room.
+@derive(Copy) struct Side { heading: u64, at: i64, from: i64, to: i64, along: f64 }
+
+fn Chamber.side(room: Chamber, heading: u64) -> Side {
+    match heading {
+        0 => Side { heading, at: room.z1, from: room.x0, to: room.x1, along: -1.0 },
+        1 => Side { heading, at: room.x1, from: room.z0, to: room.z1, along: 1.0 },
+        2 => Side { heading, at: room.z0, from: room.x0, to: room.x1, along: 1.0 },
+        _ => Side { heading, at: room.x0, from: room.z0, to: room.z1, along: -1.0 },
+    }
+}
+
+fn Side.is_across(side: Side) -> bool { side.heading % 2 == 0 }
+
+/// Into the room, with the foot of the wall ahead of the middle of the house at nought.
+fn Mason.facing(mut m: Mason, side: Side, draw: (mut Mason) -> ()) {
+    let (at, turn) = (to_metres(side.at), side.heading.to_f64() * PI / 2.0 + PI)
+    m.within(if side.is_across() { 0.0 } else { at }, 0.0, if side.is_across() { at } else { 0.0 }, turn, draw)
+}
+
+/// The stretches of a side that behave alike, with the headings each goes down for.
+fn Cut.stretches(l: Cut, side: Side) -> Vec<(i64, i64, i16)> {
+    let (lines, across) = if side.is_across() { (l.xs.clone(), l.zs.clone()) } else { (l.zs.clone(), l.xs.clone()) }
+    let edge: u64 = 0
+    while across[edge] < side.at { edge += 1 }
+    let beyond = edge.to_i64() - if side.heading < 2 { 0 } else { 1 }
+    let found: Vec<(i64, i64, i16)> = []
+    if beyond < 0 || beyond >= across.len().to_i64() - 1 { return found }
+    for i in 1..lines.len() {
+        if lines[i] <= side.from || lines[i - 1] >= side.to { continue }
+        let cell = if side.is_across() { l.cell(i - 1, beyond.to_u64()) } else { l.cell(beyond.to_u64(), i - 1) }
+        let lowers: i16 = match cell { .Wall(lowers) | .Door(lowers) => lowers, .Eaves => if side.is_across() { bit_of(side.heading) } else { bit_of(side.heading) | bit_of(side.heading + 2) }, _ => ALWAYS_LOW }
+        if lowers == ALWAYS_LOW { continue }
+        if found.len() > 0 && found[found.len() - 1].1 == lines[i - 1] && found[found.len() - 1].2 == lowers { found[found.len() - 1].1 = lines[i] } else { found.push((lines[i - 1], lines[i], lowers)) }
+    }
+    found
+}
+
+/// How far it is from the inner face of an outer wall to the outer one.
+fn Cut.outside(l: Cut, side: Side) -> f64 {
+    let gap = match side.heading { 0 => to_metres(-side.at) - l.setback, 2 => to_metres(side.at + l.d), _ => DEEP_WALL }
+    if gap > to_metres(EAVES) { DEEP_WALL } else { gap }
+}
+
+/// The doors and windows in a side of a room, measured along it.
+fn Mason.holes_in(m: Mason, l: Cut, side: Side) -> Vec<Opening> {
+    let holes: Vec<Opening> = []
+    for door in l.doors {
+        let (at, along) = if door.is_across { (door.z, door.x) } else { (door.x, door.z) }
+        if door.is_across == side.is_across() && (at - side.at).abs() * 2 <= door.deep + 60 && along > side.from && along < side.to {
+            holes.push(Opening { x: side.along * to_metres(along), y: 0.0, w: to_metres(door.wide), h: door.head() })
+        }
+    }
+    let (house, out) = (Place { at: point(m.place.at.x, 0.0, m.place.at.z), ..m.place }, if side.heading < 2 { 1.0f64 } else { -1.0 })
+    for seen in m.seen {
+        if seen.level != l.n { continue }
+        let (x, z) = house.finds_spot(seen.at)
+        let (at, along) = if side.is_across() { (z, x) } else { (x, z) }
+        let gap = (at - to_metres(side.at)) * out
+        if gap > -0.2 && gap < (if l.is_attic { 1.05 } else { 0.62 }) && along > to_metres(side.from) && along < to_metres(side.to) { holes.push(Opening { x: side.along * along, ..seen.hole }) }
+    }
+    holes.sort_by { (a: Opening, b: Opening) -> std.Ordering => from_left(a.x, b.x) }
+    holes
+}
+
+/// All four walls of a room as they are seen from inside it.
+fn Mason.raises_room(mut m: Mason, l: Cut, i: u64, w: town.World, n: u64, mut walls: Vec<Wall>) {
+    let room = l.chambers[i]
+    for heading in 0..4u64 {
+        let side = room.side(heading)
+        if l.is_attic && room.use_ == .Loft && (side.at == -EAVES || side.at == EAVES - l.d) { continue }
+        let holes = m.holes_in(l, side)
+        let longest = (0i64, 0i64, 0i16)
+        for (from, to, lowers) in l.stretches(side) {
+            if to - from > longest.1 - longest.0 { longest = (from, to, lowers) }
+            let (a, b) = (side.along * to_metres(from), side.along * to_metres(to))
+            let (x0, x1) = (a.min(b), a.max(b))
+            let own = [hole for hole in holes if hole.x > x0 && hole.x < x1]
+            m.side = turned_bits(lowers, l.turn)
+            m.facing(side) { mut m => m.papers(l, room, own, x0, x1, l.outside(side) - REVEAL) }
+            m.side = 0
+        }
+        if room.keeper is .Site(site) && longest.1 > longest.0 { walls.push(m.wall_of(l, room, side, holes, site, turned_bits(longest.2, l.turn), w.sites[site].props, n)) }
+    }
+}
+
+fn turned_bits(lowers: i16, turn: u64) -> i16 {
+    let bits: i16 = 0
+    for heading in 0..4u64 { if lowers & bit_of(heading) != 0 { bits |= bit_of(heading + turn) } }
+    bits
+}
+
+fn Mason.papers(mut m: Mason, l: Cut, room: Chamber, holes: Vec<Opening>, x0: f64, x1: f64, deep: f64) {
+    if room.keeper == .Nobody {
+        m.pierced(Span { x0, x1, y0: 0.0, y1: l.high }, holes, Coat { color: 0xcfc6b4, code: STUCCO }, .None)
+        return
+    }
+    if room.keeper == .Strangers {
+        m.pierced(Span { x0, x1, y0: 0.0, y1: l.tall }, [hole for hole in holes if hole.y == 0.0], Coat { color: STUMPS, code: PLASTER }, .None)
+        return
+    }
+    let taste = room.taste
+    m.pierced(Span { x0, x1, y0: 0.0, y1: l.tall }, holes, taste.paper, .None)
+    for hole in holes {
+        if hole.y == 0.0 { continue }
+        m.jambs(hole, 0.0, Reveal { depth: deep, color: taste.skirting })
+        m.moulds(hole, ARCHITRAVE, taste.skirting)
+        m.runs(hole.x - hole.w / 2.0 - 0.13, hole.x + hole.w / 2.0 + 0.13, hole.y + 0.004, NOSING, taste.skirting)
+        m.relief(hole.x, hole.y - 0.12, hole.w + 0.16, 0.08, 0.018, taste.skirting)
+    }
+    if room.use_ == .Gate { return }
+    let stretches = between_doors(holes, x0, x1, 0.094)
+    for (from, to) in stretches { m.runs(from, to, 0.0, SKIRTING, taste.skirting) }
+    if room.keeper == .Neighbours { return }
+    m.runs(x0, x1, l.tall, CORNICE, taste.skirting)
+    if !(taste.paper.code is WAINSCOT | STRIPES | BLOOMS) { return }
+    let panel = carving.blend(taste.paper.color, taste.skirting, 0.55)
+    for (left, right) in stretches {
+        m.panels(left, right, panel)
+        let from = left
+        for hole in holes {
+            if hole.y == 0.0 || hole.y > RAIL_HIGH + 0.04 || hole.x < left || hole.x > right { continue }
+            m.runs(from, hole.x - hole.w / 2.0 - 0.096, RAIL_HIGH, DADO, taste.skirting)
+            from = hole.x + hole.w / 2.0 + 0.096
+        }
+        m.runs(from, right, RAIL_HIGH, DADO, taste.skirting)
+    }
+}
+
+/// The tops of walls, the ends of those that stand beside a lower one, and the low walls of homes that are shut for us.
+fn Mason.tops_walls(mut m: Mason, l: Cut) {
+    let top = Coat { color: WALL_TOP }
+    for k in 0..l.zs.len() - 1 {
+        let from: u64 = 0
+        let (z0, z1) = (to_metres(l.zs[k]), to_metres(l.zs[k + 1]))
+        for i in 0..l.xs.len() - 1 {
+            let cell = l.cell(i, k)
+            if i + 2 < l.xs.len() && l.cell(i + 1, k) == cell { continue }
+            let (x0, x1) = (to_metres(l.xs[from]), to_metres(l.xs[i + 1]))
+            from = i + 1
+            match cell {
+                .Wall(lowers) => {
+                    m.side = turned_bits(lowers, l.turn) | CAP
+                    m.level(x0, x1, l.tall, z0, z1, top)
+                },
+                .Door(lowers) => {
+                    m.side = turned_bits(lowers, l.turn)
+                    m.level(x0, x1, l.tall - 0.004, z0, z1, top)
+                },
+                .Stub => {
+                    m.side = 0
+                    m.box((x0 + x1) / 2.0, 0.0, (z0 + z1) / 2.0, x1 - x0, WALL_CUT, z1 - z0, STUMPS)
+                },
+                _ => {},
+            }
+        }
+    }
+    for i in 0..l.xs.len() - 1 {
+        for k in 0..l.zs.len() - 1 {
+            let .Wall(own) = l.cell(i, k) else { continue }
+            m.side = turned_bits(own, l.turn)
+            let (x0, x1, z0, z1) = (to_metres(l.xs[i]), to_metres(l.xs[i + 1]), to_metres(l.zs[k]), to_metres(l.zs[k + 1]))
+            for (dx, dz, a, b) in [(-1i64, 0i64, (x0, z0), (x0, z1)), (1, 0, (x1, z1), (x1, z0)), (0, -1, (x1, z0), (x0, z0)), (0, 1, (x0, z1), (x1, z1))] {
+                let (x, z) = (i.to_i64() + dx, k.to_i64() + dz)
+                if x < 0 || z < 0 || x >= l.xs.len().to_i64() - 1 || z >= l.zs.len().to_i64() - 1 { continue }
+                let is_end = match l.cell(x.to_u64(), z.to_u64()) { .Wall(other) => other != own, .Stub => true, _ => false }
+                if is_end { m.quad(point(a.0, 0.0, a.1), point(b.0, 0.0, b.1), point(b.0, l.tall, b.1), point(a.0, l.tall, a.1), top) }
+            }
+        }
+    }
+    m.side = 0
+}
+
+fn Cut.over(l: Cut, x: i64, z: i64) -> Cell {
+    for i in 1..l.xs.len() { for k in 1..l.zs.len() { if x >= l.xs[i - 1] && x < l.xs[i] && z >= l.zs[k - 1] && z < l.zs[k] { return l.cell(i - 1, k - 1) } } }
+    .Eaves
+}
+
+fn Cut.beside(l: Cut, door: Doorway, heading: u64) -> Option<Chamber> {
+    let ((dx, dz), far) = (WAYS[heading % 4], door.deep / 2 + 60)
+    let i = l.room_at(door.x + dx * far, door.z + dz * far) ?? return .None
+    .Some(l.chambers[i])
+}
+
+fn is_ours(room: Option<Chamber>) -> bool { room is .Some(known) && known.keeper.is_known() }
+
+/// Whether a door between two rooms opens into this one: into a home rather than out of it, and into a room rather than a hall.
+fn Chamber.takes_door(room: Chamber) -> bool { room.keeper != .Neighbours && !(room.use_ is .Hall | .Shop) }
+
+/// A doorway: its lining, its casing on both sides, and the door, which stands open where people of ours go through.
+fn Mason.hangs(mut m: Mason, l: Cut, door: Doorway, joinery: u32) {
+    let heading: u64 = if door.role == .Yard { 2 } else if door.is_across { 0 } else { 1 }
+    let (near, far) = (l.beside(door, heading), l.beside(door, heading + 2))
+    if !is_ours(near) && !is_ours(far) || door.role is .Goods | .Wide { return }
+    let (wide, deep, head, is_outer) = (to_metres(door.wide), to_metres(door.deep), door.head(), door.is_outer())
+    let is_shut = near is .Some(room) && room.keeper == .Strangers || far is .Some(room) && room.keeper == .Strangers
+    let into: f64 = if near is .Some(room) && !is_outer && (is_shut && is_ours(near) || !is_shut && room.takes_door()) { 1.0 } else { -1.0 }
+    let .Some(room) = (if into > 0.0 { near } else { far }) else { return }
+    let color = room.taste.skirting
+    let .Door(lowers) = l.over(door.x, door.z) else { return }
+    m.side = turned_bits(lowers, l.turn)
+    let hole = Opening { x: 0.0, y: 0.0, w: wide, h: head }
+    m.within(to_metres(door.x), 0.0, to_metres(door.z), heading.to_f64() * PI / 2.0) { mut m =>
+        m.jambs(hole, deep / 2.0 - if is_outer { REVEAL } else { 0.0 }, Reveal { depth: deep - if is_outer { REVEAL } else { 0.0 }, color })
+        for (side, turn, own) in [(1.0f64, 0.0f64, near), (-1.0, PI, far)] {
+            if own is .Some(known) && known.keeper.is_known() && known.use_ != .Gate { m.within(0.0, 0.0, side * deep / 2.0, turn) { mut m => m.moulds(hole, ARCHITRAVE, known.taste.skirting) } }
+        }
+        let (floor, side) = (if is_outer { Coat { color: 0xb9ae9c, code: STONE } } else { Coat { color: 0x8a6a4c } }, m.side)
+        m.side = 0
+        m.level(-wide / 2.0, wide / 2.0, FLOOR_Y + 0.006, -deep / 2.0, deep / 2.0, floor)
+        m.side = side
+        if door.role == .Gap || is_outer && room.use_ == .Shop { return }
+        let leaf = if is_outer { joinery } else { room.taste.leaf }
+        let long = wide - 0.06
+        if is_shut {
+            m.within(-long / 2.0, 0.0, into * (deep / 2.0 - 0.06), 0.0) { mut m => m.hangs_door(leaf, long, head) }
+            return
+        }
+        let (low, high) = if door.is_across { (to_metres(room.x0 - door.x), to_metres(room.x1 - door.x)) } else { (to_metres(door.z - room.z1), to_metres(door.z - room.z0)) }
+        let (left, right) = if heading == 2 { (high, -low) } else { (-low, high) }
+        let hinge: f64 = if left < right { -1.0 } else { 1.0 }
+        m.within(hinge * long / 2.0, 0.0, into * deep / 2.0, -into * (PI / 2.0 - hinge * 0.1)) { mut m => m.hangs_door(leaf, long, if is_outer { LEAF_HEIGHT + 0.06 } else { head }) }
+    }
+    m.side = 0
+}

@@ -1,7 +1,7 @@
 namespace houses
 
-const DOOR_ZONE: f64 = 3.1
-const STOREY: f64 = 2.75
+const DOOR_ZONE: f64 = 3.8
+const STOREY: f64 = 3.2
 const REVEAL: f64 = 0.2
 const TOWER_REACH: f64 = 1.95
 const TOUCHING: f64 = 0.3
@@ -14,7 +14,7 @@ const PASSAGE: f64 = 4.6
 @derive(Copy) struct Building { style: Style, seed: u64, w: f64, d: f64, floors: u64, wall: u8, roof: Roof, color: u32, sign: Option<u64> }
 
 /// Walls of two neighbours keep apart, so that each shades the other even when a house is lifted.
-const PARTY_GAP: f64 = 0.25
+const PARTY_GAP: f64 = 0.05
 
 /// What stands beside a house. A whole wall is there even where the neighbour hides it.
 @derive(Copy) struct Flank { gap: f64, height: f64, is_whole: bool = false }
@@ -35,11 +35,12 @@ const PARTY_GAP: f64 = 0.25
     top: f64
 }
 
-@derive(Copy) struct Front { w: f64, columns: u64, is_street: bool }
+/// One face of a house. When it is one of a plan, its windows are where the rooms of the plan have them.
+@derive(Copy) struct Front { w: f64, columns: u64, is_street: bool, face: Option<floors.Face> = .None }
 
 @derive(Copy) struct Hole { w: f64, h: f64, sill: f64, arch: f64 = 0.0 }
 
-@derive(Copy) struct Pane { hole: Opening, column: u64, floor: u64 }
+@derive(Copy) struct Pane { hole: Opening, column: u64, floor: u64, view: View }
 
 struct Look { bay: f64, glazing: u8, sashes: Vec<u32>, trims: Vec<u32> }
 
@@ -95,28 +96,29 @@ fn Building.weathered(b: Building, mut dice: carving.Dice) -> u32 {
     carving.blend(b.color, wash, 0.6 * dice.roll())
 }
 
-fn Mason.raises(mut m: Mason, move b: Building, lot: Lot, hollow: Option<Hollow> = .None) {
+fn Mason.begins(mut m: Mason, mut b: Building, lot: Lot, turret: f64) -> House {
     m.dice = carving.Dice.new(b.seed)
     m.openings.clear()
     let look = b.style.look()
     b.color = b.weathered(mut m.dice)
-    let turret = turret_side(b, lot)
     let (shutter, cloth, sash) = (m.any(JOINERY), m.any(CLOTHS), m.any(look.sashes))
-    let (joinery, top) = (b.joinery(), b.eaves())
     let wall = Coat { color: b.color, code: if b.style == .Terrace && b.wall == BRICK { QUOINED } else { b.wall } }
-    let house = House { b, lot, turret, joinery, shutter, cloth, sash, glazing: look.glazing, character: m.roll(), wall, top }
+    let house = House { b, lot, turret, joinery: b.joinery(), shutter, cloth, sash, glazing: look.glazing, character: m.roll(), wall, top: b.eaves() }
     m.trim = m.any(look.trims)
-    let w = house.b.w
-    let wide = if turret == 0.0 { w } else { w - TOWER_REACH }
-    let front = Front { w: wide, columns: std.num.max((wide / look.bay).round().to_u64(), 2), is_street: true }
-    if hollow is .Some(rooms) { m.raises_around(house, front, look.bay, rooms) } else {
-        m.raises_front(house, front)
-        m.raises_back(house)
-    }
-    m.raises_flank(house, -1.0, lot.left, look.bay)
-    m.raises_flank(house, 1.0, lot.right, look.bay)
+    house
+}
+
+fn Mason.raises(mut m: Mason, b: Building, lot: Lot) {
+    let house = m.begins(mut b.clone(), lot, turret_side(b, lot))
+    let (turret, bay) = (house.turret, b.style.look().bay)
+    let wide = if turret == 0.0 { b.w } else { b.w - TOWER_REACH }
+    let front = Front { w: wide, columns: std.num.max((wide / bay).round().to_u64(), 2), is_street: true }
+    m.raises_front(house, front)
+    m.raises_back(house)
+    m.raises_flank(house, -1.0, lot.left, bay)
+    m.raises_flank(house, 1.0, lot.right, bay)
     if turret != 0.0 { m.turret(house, turret) }
-    m.raises_roof(house, look.bay, front)
+    m.raises_roof(house, front)
     m.drainpipe(house)
 }
 
@@ -190,7 +192,7 @@ fn Mason.raises_flank(mut m: Mason, house: House, side: f64, flank: Flank, bay: 
 fn Mason.side_street(mut m: Mason, house: House) {
     let (w, b) = (house.b.d, house.b)
     let count = std.num.max((w / 2.1).floor().to_u64(), 1)
-    let holes = [Opening { x: (i.to_f64() + 0.5) * w / count.to_f64() - w / 2.0, y: 0.9, w: 1.16, h: 1.62, arch: if b.style == .Loft { 0.2 } else { 0.0 } } for i in 0..count]
+    let holes = [Opening { x: (i.to_f64() + 0.5) * w / count.to_f64() - w / 2.0, y: 1.0, w: 1.16, h: 2.0, arch: if b.style == .Loft { 0.2 } else { 0.0 } } for i in 0..count]
     m.pierced(Span { x0: -w / 2.0, x1: w / 2.0, y0: 0.0, y1: DOOR_ZONE }, holes, b.base(), .Some(Reveal { depth: 0.14, color: m.trim }))
     for hole in holes {
         let seed = m.roll()
@@ -255,9 +257,10 @@ fn Mason.raises_storey(mut m: Mason, house: House, front: Front, floor: u64, rev
     let (bay, y) = (front.w / front.columns.to_f64(), floor_at(floor))
     let panes: Vec<Pane> = []
     for column in 0..front.columns {
-        if shape(floor, column) is .Some(hole) {
-            panes.push(Pane { hole: Opening { x: (column.to_f64() + 0.5) * bay - front.w / 2.0, y: y + hole.sill, w: hole.w, h: hole.h, arch: hole.arch }, floor, column })
-        }
+        let .Some(view) = m.view_at(front, floor, column) else { continue }
+        let .Some(own) = shape(floor, column) else { continue }
+        let hole = if view == .Stairs { Hole { w: own.w.min(1.1), h: STAIR_PANE, sill: STAIR_SILL } } else { own }
+        panes.push(Pane { hole: Opening { x: (column.to_f64() + 0.5) * bay - front.w / 2.0, y: y + hole.sill, w: hole.w, h: hole.h, arch: hole.arch }, floor, column, view })
     }
     let holes = [pane.hole for pane in panes]
     if alcove is .Some(hole) { holes.push(hole) }
@@ -273,6 +276,7 @@ fn Mason.raises_storeys(mut m: Mason, house: House, front: Front, reveal: u32, s
 
 fn Mason.glazes_pane(mut m: Mason, house: House, pane: Pane) {
     let seed = m.roll()
+    if pane.view != .Painted { return m.frames(pane.hole, house) }
     m.glazes(pane.hole, -REVEAL, seed, house.glazing, house.sash)
 }
 

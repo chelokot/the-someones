@@ -1,67 +1,135 @@
 namespace client
 
-const WALL_TALL: f64 = 2.6
-const WALL_CUT: f64 = 0.22
-const WALL_GONE: f64 = -0.8
 const RING: f64 = 4.1
 const PATH: f64 = 0.75
-const LAMP_CELLS: u64 = 64
+/// The ground all light is known on: so many metres each way around the middle of the yard.
+const SPAN: f64 = 48.0
+const LAMP_CELLS: u64 = 96
+const FLOORS: u64 = 6
 const LAMP_REACH: f64 = 9.8
 const YARD: Point = Point { x: 19.6, y: 0.0, z: 15.4 }
+/// Lamps are chosen anew when the look has gone so far.
+const LOOKED_AWAY: f64 = 3.0
+const FLOOR_APART: f64 = 4.0
+const CEILING_LIGHT: f64 = 2.6
 
-struct Scene { near: Furnished, sheet: Mesh, ring: Mesh, lamps: Vec<f32>, rooms: Vec<f32>, near_lamps: u32, street: Street, garden: Garden, heavens: Heavens }
+/// A lamp: how bright it is, and the ground of the room that it lights.
+@derive(Copy) struct Lamp { at: Point, power: f64, low: Point, high: Point, floor: u64 }
 
-fn lamps_by_cell(lamps: Vec<f32>, rooms: Vec<f32>) -> Vec<f32> {
-    let cells: Vec<f32> = []
-    for row in 0..LAMP_CELLS {
-        for column in 0..LAMP_CELLS {
-            let (x, z) = (column.to_f64() - UNIT, row.to_f64() - UNIT)
-            let near: Vec<(f64, f32)> = []
-            for i in 0..LAMPS {
-                let n = i * 4
-                let is_in = rooms[n].to_f64() < x + 1.0 && rooms[n + 1].to_f64() < z + 1.0 && rooms[n + 2].to_f64() > x && rooms[n + 3].to_f64() > z
-                let far = (lamps[n].to_f64() - x - 0.5).hypot(lamps[n + 2].to_f64() - z - 0.5)
-                if is_in && far < LAMP_REACH { near.push((far * far / lamps[n + 3].to_f64(), i.to_f32())) }
+/// `lit` are the lamps that shine now, the nearest to what is looked at, each in its own slot. `stale` slots have no shadows yet.
+struct Lamps { all: Vec<Lamp>, lit: Vec<Option<u64>>, stale: Vec<u64>, chosen_at: Option<Point>, near: u32, places: Vec<f32>, rooms: Vec<f32> }
+
+struct Scene { near: Furnished, sheet: Mesh, ring: Mesh, lamps: Lamps, street: Street, garden: Garden, heavens: Heavens }
+
+fn floor_of(y: f64) -> u64 { std.num.min(floors.level_at((y * 1000.0).to_i64()), FLOORS - 1) }
+
+fn base_of(floor: u64) -> f64 { floors.base_of(floor).to_f64() / 1000.0 }
+
+fn Lamp.lights(lamp: Lamp, x: f64, z: f64) -> bool { lamp.low.x < x + 1.0 && lamp.low.z < z + 1.0 && lamp.high.x > x && lamp.high.z > z }
+
+fn Lamps.new(move all: Vec<Lamp>) -> Lamps needs { stage.Stage } {
+    Lamps { all, lit: [.None for _ in 0..LAMPS], stale: [], chosen_at: .None, near: stage.Stage.table(), places: [0.0f32 for _ in 0..LAMPS * 4], rooms: [0.0f32 for _ in 0..LAMPS * 4] }
+}
+
+/// For every metre of every floor up to four lamps that light it.
+fn Lamps.by_cell(lamps: Lamps) -> Vec<f32> {
+    let cells: Vec<f32> = [-1.0f32 for _ in 0..FLOORS * LAMP_CELLS * LAMP_CELLS * 4]
+    let far: Vec<f64> = [std.f64.INFINITY for _ in 0..FLOORS * LAMP_CELLS * LAMP_CELLS * 4]
+    for slot in 0..LAMPS {
+        let .Some(n) = lamps.lit[slot] else { continue }
+        let lamp = lamps.all[n]
+        for row in 0..LAMP_CELLS {
+            for column in 0..LAMP_CELLS {
+                let (x, z) = (column.to_f64() - SPAN, row.to_f64() - SPAN)
+                let away = (lamp.at.x - x - 0.5).hypot(lamp.at.z - z - 0.5)
+                if away >= LAMP_REACH || !lamp.lights(x, z) { continue }
+                let first = ((lamp.floor * LAMP_CELLS + row) * LAMP_CELLS + column) * 4
+                let (k, dim, own) = (first + 4, away * away / lamp.power, slot.to_f32())
+                while k > first && far[k - 1] > dim { k -= 1 }
+                for later in 0..first + 4 - k {
+                    let at = first + 3 - later
+                    if at > k {
+                        far[at] = far[at - 1]
+                        cells[at] = cells[at - 1]
+                    } else {
+                        far[at] = dim
+                        cells[at] = own
+                    }
+                }
             }
-            near.sort_by { (a: (f64, f32), b: (f64, f32)) -> std.Ordering => nearer(a.0, b.0) }
-            for k in 0..4 { cells.push(if k < near.len() { near[k].1 } else { -1.0 }) }
         }
     }
     cells
 }
 
+/// Lights the lamps around what is looked at and puts out those that are far from it now.
+fn Lamps.follow(mut lamps: Lamps, aim: Point) needs { stage.Stage } {
+    if lamps.chosen_at is .Some(old) && old.minus(aim).size() < LOOKED_AWAY { return }
+    lamps.chosen_at = .Some(aim)
+    let order = [(lamps.all[i].at.x - aim.x).hypot(lamps.all[i].at.z - aim.z) + (floor_of(aim.y).to_f64() - lamps.all[i].floor.to_f64()).abs() * FLOOR_APART for i in 0..lamps.all.len()]
+    let nearest = [i for i in 0..lamps.all.len()]
+    nearest.sort_by { (a: u64, b: u64) -> std.Ordering => nearer(order[a], order[b]) }
+    let wanted = [nearest[i] for i in 0..std.num.min(nearest.len(), LAMPS)]
+    let is_same = true
+    for slot in 0..LAMPS { if lamps.lit[slot] is .Some(n) && !wanted.contains(n) { lamps.lit[slot] = .None } }
+    for n in wanted {
+        if lamps.lit.contains(Option<u64>.Some(n)) { continue }
+        for slot in 0..LAMPS {
+            if lamps.lit[slot].is_some() { continue }
+            lamps.lit[slot] = .Some(n)
+            if !lamps.stale.contains(slot) { lamps.stale.push(slot) }
+            is_same = false
+            break
+        }
+    }
+    if is_same { return }
+    lamps.places = []
+    lamps.rooms = []
+    for slot in lamps.lit {
+        let lamp = if slot is .Some(n) { lamps.all[n] } else { Lamp { at: point(0.0, 0.0, 0.0), power: 0.0, low: point(0.0, 0.0, 0.0), high: point(0.0, 0.0, 0.0), floor: 0 } }
+        for value in [lamp.at.x, lamp.at.y, lamp.at.z, lamp.power] { lamps.places.push(value.to_f32()) }
+        for value in [lamp.low.x, lamp.low.z, lamp.high.x, lamp.high.z] { lamps.rooms.push(value.to_f32()) }
+    }
+    stage.Stage.table_rows(lamps.near, LAMP_CELLS.to_u32(), lamps.by_cell())
+}
+
 fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
-    let near = Heap.new(UNIT)
-    let lamps: Vec<f32> = []
-    let rooms: Vec<f32> = []
+    let near = Heap.new(BLOCK)
+    let lamps: Vec<Lamp> = []
     let shed = Shed { known: Map.new<(str, u64), carving.Model>(), taste: 0, clusters: [] }
-    let made = houses.homes(w)
+    let court = houses.court(w)
     for n in 0..w.sites.len() {
         let site = w.sites[n]
         shed.taste = n
+        let own: Spot = if site.place is .Some(place) { Spot { house: place.house + 1, floor: place.level } } else { Spot {} }
         for prop in site.props {
             let from = near.corners.len()
             shed.furnishes(mut near, prop)
-            if near.corners.len() > from { shed.clusters.push(near.cluster(from)) }
-            let .Some(lamp) = lamp_height(prop.model) else { continue }
-            if lamps.len() >= LAMPS * 4 { continue }
+            if near.corners.len() > from { shed.clusters.push(near.cluster(from, own)) }
+            let .Some((high, power)) = lamp_height(prop.model) else { continue }
             let at = metres(prop.at)
-            for value in [at.x, lamp.0, at.z, lamp.1] { lamps.push(value.to_f32()) }
-            let (middle, half) = if site.sheltered { (metres(site.middle), metres(site.half)) } else { (at, point(9.0, 0.0, 9.0)) }
-            for value in [middle.x - half.x, middle.z - half.z, middle.x + half.x, middle.z + half.z] { rooms.push(value.to_f32()) }
+            let (low, far) = (at.minus(point(9.0, 0.0, 9.0)), at.plus(point(9.0, 0.0, 9.0)))
+            let rooms: Vec<floors.Room> = if site.place is .Some(place) { w.rooms_of(place) } else { [] }
+            for room in rooms {
+                if !room.holds(prop.at.x, prop.at.z) { continue }
+                low = metres(town.Pos { x: room.x0 - 80, z: room.z0 - 80 })
+                far = metres(town.Pos { x: room.x1 + 80, z: room.z1 + 80 })
+            }
+            lamps.push(Lamp { at: at.plus(point(0.0, high, 0.0)), power, low, high: far, floor: own.floor })
         }
     }
-    shed.dresses(mut near, w, made.inside.clone())
-    while lamps.len() < LAMPS * 4 {
-        lamps.push(0.0)
-        rooms.push(0.0)
+    for house in court {
+        for light in house.fixtures {
+            let (low, high) = (point(light.low.0, 0.0, light.low.1), point(light.high.0, 0.0, light.high.1))
+            if lamps.any({ lamp => lamp.floor == light.level && lamp.power > CEILING_LIGHT && lamp.at.x > low.x && lamp.at.x < high.x && lamp.at.z > low.z && lamp.at.z < high.z }) { continue }
+            lamps.push(Lamp { at: point(light.at.0, light.at.1, light.at.2), power: CEILING_LIGHT, low, high, floor: light.level })
+        }
+        shed.dresses(mut near, w, house.walls)
     }
     let sheet = Heap.new(1.0)
     sheet.quad([point(-1.0, -1.0, 0.0), point(1.0, -1.0, 0.0), point(1.0, 1.0, 0.0), point(-1.0, 1.0, 0.0)], Paint { color: 0 })
     let ring = Heap.new(UNIT)
     ring.disc(point(0.0, 0.03, 0.0), 0.36, 0.42, Paint { color: 0xffc35a, code: GLOW })
     let flat = sheet.lands()
-    let near_lamps = stage.Stage.table()
-    stage.Stage.table_rows(near_lamps, LAMP_CELLS.to_u32(), lamps_by_cell(lamps, rooms))
-    Scene { near: near.furnishes(shed.clusters), sheet: flat, ring: ring.lands(), lamps, rooms, near_lamps, street: Street.new(w, made), garden: Garden.new(w, flat), heavens: Heavens.new() }
+    Scene { near: near.furnishes(shed.clusters), sheet: flat, ring: ring.lands(), lamps: Lamps.new(lamps), street: Street.new(court), garden: Garden.new(w, flat), heavens: Heavens.new() }
 }
