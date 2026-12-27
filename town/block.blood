@@ -1,36 +1,209 @@
 namespace town
 
+/// A piece of ground with its own way to look.
 @derive(Copy)
 pub struct Lot { pub at: Pos, pub turn: i64 }
+
+/// A house as it stands: the ground it takes, and all its floors in the measures of the world.
+pub struct House { pub low: Pos, pub high: Pos, pub turn: i64, pub storeys: Vec<floors.Storey> }
+
+/// Where a home or a shop is: the house, the floor, and which flat on it. Shops are no flat.
+@derive(Copy, Eq, Show)
+pub struct Place { pub house: u64, pub level: u64, pub flat: Option<u64> }
 
 /// The middle of the yard inside our block, between the houses, and how far it reaches.
 pub const COURT: Pos = Pos { x: 19600, z: 15400 }
 /// The passage under a house that leads out to Salt Road.
-pub const GATE: (i64, i64) = (-5000, -2400)
+pub const GATE: (i64, i64) = (-4800, -2500)
 
-const OUTDOORS: [(Pos, Pos); 3] = [
-    (Pos { x: 0, z: 0 }, Pos { x: 19400, z: 15200 }),
-    (Pos { x: -3700, z: -22200 }, Pos { x: 1100, z: 7000 }),
-    (Pos { x: 0, z: -30500 }, Pos { x: 31900, z: 1300 }),
+/// The yard, the passage out of it, and the pavements of the three streets around our block.
+const OUTDOORS: [(Pos, Pos); 5] = [
+    (Pos { x: -19400, z: -15200 }, Pos { x: 19400, z: 15200 }),
+    (Pos { x: -4600, z: -29200 }, Pos { x: -2700, z: -15200 }),
+    (Pos { x: -34600, z: -31800 }, Pos { x: 31900, z: -29200 }),
+    (Pos { x: -34600, z: 28000 }, Pos { x: 31900, z: 30600 }),
+    (Pos { x: -34600, z: -31800 }, Pos { x: -32200, z: 30600 }),
 ]
 
-/// Homes on the ground floor of the houses around the yard, all with their doors to it.
-const HOMES: [Lot; 17] = [
-    Lot { at: Pos { x: 1300, z: -18500 }, turn: 0 }, Lot { at: Pos { x: 11500, z: -18500 }, turn: 0 }, Lot { at: Pos { x: 22700, z: -3900 }, turn: 3 },
-    Lot { at: Pos { x: -8700, z: -18500 }, turn: 0 }, Lot { at: Pos { x: -7900, z: 18500 }, turn: 2 }, Lot { at: Pos { x: -22700, z: 3900 }, turn: 1 },
-    Lot { at: Pos { x: 7900, z: 18500 }, turn: 2 }, Lot { at: Pos { x: 22700, z: 3900 }, turn: 3 }, Lot { at: Pos { x: -16100, z: -18500 }, turn: 0 },
-    Lot { at: Pos { x: 100, z: 18500 }, turn: 2 }, Lot { at: Pos { x: -22700, z: -3900 }, turn: 1 }, Lot { at: Pos { x: 15900, z: 18500 }, turn: 2 },
-    Lot { at: Pos { x: 22700, z: 11700 }, turn: 3 }, Lot { at: Pos { x: -15900, z: 18500 }, turn: 2 }, Lot { at: Pos { x: -22700, z: 11700 }, turn: 1 },
-    Lot { at: Pos { x: 22700, z: -11700 }, turn: 3 }, Lot { at: Pos { x: -22700, z: -11700 }, turn: 1 },
+/// The first homes of our story: over the ramen bar, under the roof of the back house, over the pharmacy, behind a workshop.
+const FIRST: [Place; 5] = [
+    Place { house: 3, level: 1, flat: .Some(0) }, Place { house: 3, level: 1, flat: .Some(1) }, Place { house: 16, level: 4, flat: .Some(0) },
+    Place { house: 2, level: 1, flat: .Some(0) }, Place { house: 16, level: 0, flat: .Some(0) },
 ]
 
-/// Shops look at Salt Road: the ramen bar beside the passage, the pharmacy on its other side.
-const SHOPS: [Lot; 2] = [Lot { at: Pos { x: 2700, z: -25300 }, turn: 2 }, Lot { at: Pos { x: -8700, z: -25700 }, turn: 2 }]
+/// The ramen bar beside the passage and the pharmacy on its other side, then all the others.
+const SHOPS: [u64; 10] = [3, 2, 1, 4, 5, 6, 0, 7, 12, 14]
 
-fn World.lot_for(w: World, spot: Spot) -> Lot {
-    let site = w.sites[spot.n]
-    if !site.sheltered { return Lot { at: NOWHERE, turn: 0 } }
-    let before = 0u64
-    for i in 0..spot.n { if w.sites[i].sheltered && w.sites[i].sells == site.sells { before += 1 } }
-    if site.sells { SHOPS[before % SHOPS.len()] } else { HOMES[before % HOMES.len()] }
+fn our_block() -> Vec<House> {
+    [(House { low: Pos { x: site.outline().0, z: site.outline().1 }, high: Pos { x: site.outline().2, z: site.outline().3 }, turn: site.turn, storeys: site.storeys() }) for site in floors.BLOCK]
+}
+
+/// Opens everything outdoors and all that the neighbours of a house share: the ways in, the stairs, the lofts.
+fn World.opens_block(mut w: World) {
+    for (low, high) in OUTDOORS { w.ground.opens(low, high) }
+    for h in 0..w.houses.len() {
+        for level in 0..w.houses[h].storeys.len() {
+            let s = w.houses[h].storeys[level].clone()
+            for room in s.rooms { if room.use_.is_shared() && room.use_ != .Gate { w.ground.opens_room(room, level) } }
+            for door in s.doors {
+                let is_open = !(door.role is .Goods | .Wide) && s.sides(door).all({ side => match side { .Some(room) => room.use_.is_shared(), .None => true } })
+                if is_open { w.ground.opens_door(door, level) }
+            }
+            w.ground.shuts_stairs(s, if level > 0 { w.houses[h].storeys[level - 1].steps } else { .None })
+        }
+        for s in w.houses[h].storeys { if s.steps is .Some(steps) { w.ground.climbs([spot_of(steps[0]), spot_of(steps[1]), spot_of(steps[2]), spot_of(steps[3])]) } }
+    }
+}
+
+fn spot_of(at: floors.Turn) -> Pos { Pos { x: at.x, z: at.z, y: at.y } }
+
+fn Ground.opens_room(mut g: Ground, room: floors.Room, level: u64) {
+    let y = floors.base_of(level)
+    g.opens(Pos { x: room.x0 + CLEARANCE, z: room.z0 + CLEARANCE, y }, Pos { x: room.x1 - CLEARANCE, z: room.z1 - CLEARANCE, y })
+}
+
+fn Ground.opens_door(mut g: Ground, door: floors.Door, level: u64) {
+    let (y, along, through) = (floors.base_of(level), door.wide / 2 - CLEARANCE, door.deep() / 2 + CLEARANCE + CELL / 2)
+    let reach = if door.is_across { Pos { x: along, z: through } } else { Pos { x: through, z: along } }
+    g.opens(Pos { x: door.x - reach.x, z: door.z - reach.z, y }, Pos { x: door.x + reach.x, z: door.z + reach.z, y })
+}
+
+/// Shuts the floor under the steps up and the hole above the steps down. Under the higher flight of the ground floor people walk to the yard.
+fn Ground.shuts_stairs(mut g: Ground, s: floors.Storey, below: Option<[floors.Turn; 4]>) {
+    let (room, y) = (s.stairs(), floors.base_of(s.level))
+    let ends: Vec<(floors.Turn, floors.Turn)> = []
+    if s.steps is .Some(own) { ends.push((own[0], own[1])) }
+    if below is .Some(steps) {
+        ends.push((steps[3], steps[2]))
+        if s.steps.is_none() { ends.push((floors.Turn { x: steps[0].x, z: steps[3].z, y: 0 }, steps[1])) }
+    }
+    for (from, to) in ends {
+        let is_along_x = (to.x - from.x).abs() > (to.z - from.z).abs()
+        let (low, high) = (Pos { x: room.x0, z: room.z0, y }, Pos { x: room.x1, z: room.z1, y })
+        let (middle_x, middle_z) = ((room.x0 + room.x1) / 2, (room.z0 + room.z1) / 2)
+        if is_along_x {
+            if from.z < middle_z { high.z = middle_z } else { low.z = middle_z }
+            if to.x > from.x { low.x = from.x - CLEARANCE / 2 } else { high.x = from.x + CLEARANCE / 2 }
+        } else {
+            if from.x < middle_x { high.x = middle_x } else { low.x = middle_x }
+            if to.z > from.z { low.z = from.z - CLEARANCE / 2 } else { high.z = from.z + CLEARANCE / 2 }
+        }
+        for cell in cells_between(low, high) { g.cells[cell] = .Shut }
+    }
+}
+
+/// The house and the floor of it that a spot is on.
+fn World.floor_at(w: World, p: Pos) -> Option<(u64, u64)> {
+    for h in 0..w.houses.len() {
+        let house = w.houses[h]
+        if p.x > house.low.x && p.x < house.high.x && p.z > house.low.z && p.z < house.high.z { return .Some((h, floors.level_at(p.y))) }
+    }
+    .None
+}
+
+/// Half the thickness of a wall inside a house, and a little more.
+const THIN: i64 = 80
+
+fn World.place_at(w: World, p: Pos) -> Option<Place> {
+    let Some((house, level)) = w.floor_at(p) else { return .None }
+    if level >= w.houses[house].storeys.len() { return .None }
+    for room in w.houses[house].storeys[level].rooms {
+        if room.use_.is_shared() || room.use_ == .Well { continue }
+        if p.x > room.x0 - THIN && p.x < room.x1 + THIN && p.z > room.z0 - THIN && p.z < room.z1 + THIN { return .Some(Place { house, level, flat: room.flat }) }
+    }
+    .None
+}
+
+pub fn World.site_at(w: World, p: Pos) -> Spot {
+    let place = w.place_at(p)
+    if place.is_some() { for i in 0..w.sites.len() { if w.sites[i].place == place { return Spot { n: i } } } }
+    w.yard
+}
+
+pub fn World.is_in_a_wall(w: World, p: Pos) -> bool {
+    let Some((house, level)) = w.floor_at(p) else { return false }
+    if level >= w.houses[house].storeys.len() { return true }
+    let s = w.houses[house].storeys[level]
+    !s.rooms.any({ room => room.use_ != .Well && room.holds(p.x, p.z) }) && !s.doors.any({ door => door.spans(p.x, p.z, 50, 50) })
+}
+
+/// The rooms that belong to a home or a shop.
+pub fn World.rooms_of(w: World, place: Place) -> Vec<floors.Room> {
+    [room for room in w.houses[place.house].storeys[place.level].rooms if room.flat == place.flat && !room.use_.is_shared() && room.use_ != .Well]
+}
+
+/// The next home nobody lives in yet: the five of our story, then floor after floor all over the block.
+fn World.empty_home(w: World) -> Place {
+    for place in FIRST { if !w.sites.any({ site => site.place == .Some(place) }) { return place } }
+    for level in [1u64, 2, 3, 0, 4, 5] {
+        for house in 0..w.houses.len() {
+            if level >= w.houses[house].storeys.len() { continue }
+            for flat in w.houses[house].storeys[level].flats() {
+                let place = Place { house, level, flat: .Some(flat) }
+                if !w.sites.any({ site => site.place == .Some(place) }) { return place }
+            }
+        }
+    }
+    FIRST[0]
+}
+
+fn World.empty_shop(w: World) -> Place {
+    for house in SHOPS { if !w.sites.any({ site => site.place == .Some(Place { house, level: 0, flat: .None }) }) { return Place { house, level: 0, flat: .None } } }
+    Place { house: SHOPS[0], level: 0, flat: .None }
+}
+
+/// The door people come home by, or the one from the street into a shop, with a spot in it and a spot before it.
+fn World.way_in(w: World, place: Place) -> (floors.Door, Pos, Pos) {
+    let s = w.houses[place.house].storeys[place.level]
+    let y = floors.base_of(place.level)
+    for door in s.doors {
+        let sides = s.sides(door)
+        for i in 0..2u64 {
+            let .Some(room) = sides[i] else { continue }
+            if room.flat != place.flat || room.use_.is_shared() || !(door.role == (if place.flat.is_some() { floors.Role.Front } else { .Street })) { continue }
+            let out = (if i == 0 { 1 } else { -1 }) * (door.deep() / 2 + 360)
+            return (door, Pos { x: door.x, z: door.z, y }, Pos { x: door.x + if door.is_across { 0 } else { out }, z: door.z + if door.is_across { out } else { 0 }, y })
+        }
+    }
+    (s.doors[0], NOWHERE, NOWHERE)
+}
+
+/// A shop is measured from the middle of its floor, with the street ahead.
+fn World.lot_of(w: World, place: Place) -> Lot {
+    for room in w.rooms_of(place) { if room.use_ == .Shop { return Lot { at: Pos { x: (room.x0 + room.x1) / 2, z: (room.z0 + room.z1) / 2 }, turn: w.houses[place.house].turn } } }
+    Lot { at: NOWHERE, turn: 0 }
+}
+
+priv fn Lot.places(lot: Lot, p: Pos) -> Pos { lot.at.plus(p.turned(lot.turn)) }
+
+/// Opens the rooms of a place, puts everything of the plan into them and finds out where one can stand.
+fn World.lays_out(mut w: World, spot: Spot, lot: Lot, move plan: Plan) {
+    let inside: Vec<u64> = []
+    if w.sites[spot.n].place is .Some(place) {
+        let (door, at, out) = w.way_in(place)
+        let s = w.houses[place.house].storeys[place.level].clone()
+        for room in w.rooms_of(place) {
+            w.ground.opens_room(room, place.level)
+            let y = floors.base_of(place.level)
+            inside.append_copy(cells_between(Pos { x: room.x0 - THIN, z: room.z0 - THIN, y }, Pos { x: room.x1 + THIN, z: room.z1 + THIN, y }))
+        }
+        for other in s.doors {
+            let is_mine = s.sides(other).any({ side => side is .Some(room) && room.flat == place.flat && !room.use_.is_shared() })
+            if is_mine && !(other.role is .Goods | .Wide | .Street) { w.ground.opens_door(other, place.level) }
+        }
+        w.ground.opens_door(door, place.level)
+        w.sites[spot.n].door = at
+        w.sites[spot.n].porch = out
+    }
+    for prop in plan.props {
+        let turn = (prop.turn + lot.turn) % 4
+        let at = lot.places(prop.at)
+        let reach = if turn % 2 == 0 { prop.half } else { Pos { x: prop.half.z, z: prop.half.x } }
+        if prop.half.x > 0 { w.ground.shuts(Pos { x: at.x - reach.x, z: at.z - reach.z, y: at.y }, at.plus(reach)) }
+        w.sites[spot.n].props.push(Prop { model: prop.model.clone(), at, turn, half: prop.half })
+    }
+    if !inside.is_empty() { w.ground.shuts_pockets(w.sites[spot.n].door, inside) }
+    for stand in plan.stands {
+        w.sites[spot.n].stands.push(Stand { use_: stand.use_, at: lot.places(stand.at), from: lot.places(stand.from), turn: (stand.turn + lot.turn) % 4 })
+    }
 }

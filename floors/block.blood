@@ -23,3 +23,34 @@ pub const BLOCK: [Site; 17] = [
     Site { x: 30700, z: -7700, turn: 1, house: House { kind: .Back, w: 15400, d: 11100, floors: 4, street: 8, yard: 7, side: 0 } },
     Site { x: 30700, z: 7700, turn: 1, house: House { kind: .Back, w: 15400, d: 11100, floors: 4, street: 8, yard: 7, side: 0 } },
 ]
+
+/// Where a spot of the plan is in the world.
+fn Site.places(site: Site, x: i64, z: i64) -> (i64, i64) {
+    let (across, back) = (site.house.w / 2 - x, -z)
+    let (dx, dz) = match site.turn { 0 => (across, back), 1 => (back, -across), 2 => (-across, -back), _ => (-back, across) }
+    (site.x + dx, site.z + dz)
+}
+
+fn Site.spans(site: Site, x0: i64, z0: i64, x1: i64, z1: i64) -> (i64, i64, i64, i64) {
+    let ((ax, az), (bx, bz)) = (site.places(x0, z0), site.places(x1, z1))
+    (std.num.min(ax, bx), std.num.min(az, bz), std.num.max(ax, bx), std.num.max(az, bz))
+}
+
+/// The ground a house takes: its western and northern, then its eastern and southern edges.
+pub fn Site.outline(site: Site) -> (i64, i64, i64, i64) { site.spans(0, 0, site.house.w, site.house.d) }
+
+/// A floor of the house where it stands: everything in it is measured in the world, not along the front any more.
+pub fn Site.storey(site: Site, level: u64) -> Storey {
+    let s = site.house.storey(level)
+    if level < site.house.floors {
+        let steps = s.flights()
+        for at in mut steps { let (x, z) = site.places(at.x, at.z); at = Turn { x, z, y: at.y } }
+        s.steps = .Some(steps)
+    }
+    for room in mut s.rooms { let (x0, z0, x1, z1) = site.spans(room.x0, room.z0, room.x1, room.z1); room = Room { x0, z0, x1, z1, ..room } }
+    for door in mut s.doors { let (x, z) = site.places(door.x, door.z); door = Door { x, z, is_across: door.is_across == (site.turn % 2 == 0), ..door } }
+    for window in mut s.windows { let (x, z) = site.places(window.x, window.z); window = Window { x, z, ..window } }
+    s
+}
+
+pub fn Site.storeys(site: Site) -> Vec<Storey> { [site.storey(level) for level in 0..=site.house.floors] }

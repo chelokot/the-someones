@@ -24,7 +24,10 @@ pub enum Use { Stairs, Close, Gate, Prams, Loft, Well, Shop, Cook, Back, Works, 
 @derive(Copy) pub struct Window { pub x: i64, pub z: i64, pub face: Face, pub column: u64, pub room: u64 }
 
 /// One floor of a house in millimetres: x runs along the front, z from the street to the yard. What is not a room is wall.
-pub struct Storey { pub w: i64, pub d: i64, pub level: u64, pub is_mirrored: bool = false, pub rooms: Vec<Room>, pub doors: Vec<Door>, pub windows: Vec<Window> }
+pub struct Storey { pub w: i64, pub d: i64, pub level: u64, pub is_mirrored: bool = false, pub rooms: Vec<Room>, pub doors: Vec<Door>, pub windows: Vec<Window>, pub steps: Option<[Turn; 4]> = .None }
+
+/// A turn on the way up: the foot of the stairs, both ends of the half landing, the head.
+@derive(Copy) pub struct Turn { pub x: i64, pub z: i64, pub y: i64 }
 
 pub const GROUND: i64 = 3800
 pub const UPPER: i64 = 3200
@@ -36,6 +39,26 @@ pub fn base_of(level: u64) -> i64 { if level == 0 { 0 } else { GROUND + (level.t
 pub fn level_at(y: i64) -> u64 { if y < GROUND / 2 { 0 } else { ((y - GROUND + UPPER / 2) / UPPER + 1).to_u64() } }
 
 pub fn Room.area(r: Room) -> i64 { (r.x1 - r.x0) * (r.z1 - r.z0) / 10000 }
+
+/// How far a door reaches from one side of its wall to the other.
+pub fn Door.deep(door: Door) -> i64 { if door.role is .Street | .Yard | .Goods | .Wide { OUTER } else { STRONG * 2 } }
+
+/// Whether a spot is in the doorway, up to `more` past both its faces and `less` from its posts.
+pub fn Door.spans(door: Door, x: i64, z: i64, more: i64, less: i64) -> bool {
+    let (along, over) = if door.is_across { (x - door.x, z - door.z) } else { (z - door.z, x - door.x) }
+    along.abs() <= door.wide / 2 - less && over.abs() <= door.deep() / 2 + more
+}
+
+/// The rooms on both sides of a door, or nothing where it leads outside.
+pub fn Storey.sides(s: Storey, door: Door) -> [Option<Room>; 2] {
+    let far = door.deep() / 2 + 60
+    let sides: [Option<Room>; 2] = [.None, .None]
+    for way in 0..2u64 {
+        let off = far * (way.to_i64() * 2 - 1)
+        if s.room_at(door.x + if door.is_across { 0 } else { off }, door.z + if door.is_across { off } else { 0 }) is .Some(i) { sides[way] = .Some(s.rooms[i]) }
+    }
+    sides
+}
 
 pub fn Room.holds(r: Room, x: i64, z: i64) -> bool { x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1 }
 
@@ -79,15 +102,15 @@ fn Storey.takes(mut s: Storey, half: Storey) {
 }
 
 /// The two flights between this floor and the one above it: up to the wall of the yard, and back.
-pub fn Storey.flights(s: Storey) -> [(i64, i64, i64); 4] {
+pub fn Storey.flights(s: Storey) -> [Turn; 4] {
     let (stairs, floor, above) = (s.stairs(), base_of(s.level), base_of(s.level + 1))
     let (middle, turn) = ((stairs.x0 + stairs.x1) / 2, stairs.z1 - HALF_LANDING)
     let lane = (stairs.x1 - stairs.x0) / if s.is_mirrored { -4 } else { 4 }
     let (rises, first): (i64, i64) = if s.level == 0 { (21i64, 13i64) } else { (18, 9) }
     let half = floor + (above - floor) * first / rises
     [
-        (middle - lane, turn - (first - 1) * TREAD, floor), (middle - lane, turn, half),
-        (middle + lane, turn, half), (middle + lane, turn - (rises - first - 1) * TREAD, above),
+        Turn { x: middle - lane, z: turn - (first - 1) * TREAD, y: floor }, Turn { x: middle - lane, z: turn, y: half },
+        Turn { x: middle + lane, z: turn, y: half }, Turn { x: middle + lane, z: turn - (rises - first - 1) * TREAD, y: above },
     ]
 }
 

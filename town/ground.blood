@@ -1,36 +1,39 @@
 namespace town
 
 const CELL: i64 = 200
-const COLS: i64 = 320
+const COLS: i64 = 340
 const ROWS: i64 = 320
-const WEST: i64 = -32000
+const LEVELS: u64 = 6
+const WEST: i64 = -36000
 const NORTH: i64 = -32000
-const WALL: i64 = 100
 const CLEARANCE: i64 = 200
-const DOORWAY: i64 = 460
 const STRAIGHT: u64 = 10
 const SLANTED: u64 = 14
+/// What climbing one floor costs at the very least.
+const CLIMB: u64 = 250
 const REMEMBERED: u64 = 20000
 
-@derive(Copy, Eq, Hash, Show) pub struct Pos { pub x: i64, pub z: i64 }
+/// A spot in millimetres. `y` is how high it lies: people walk on floors and on stairs between them.
+@derive(Copy, Eq, Hash, Show) pub struct Pos { pub x: i64, pub z: i64, pub y: i64 = 0 }
 
 pub fn Pos.gap(a: Pos, b: Pos) -> i64 {
-    let across = a.x - b.x
-    let along = a.z - b.z
-    (across * across + along * along).to_u64().isqrt().to_i64()
+    let (across, along, up) = (a.x - b.x, a.z - b.z, a.y - b.y)
+    (across * across + along * along + up * up).to_u64().isqrt().to_i64()
 }
 
 pub fn Pos.toward(a: Pos, b: Pos, by: i64) -> Pos {
     let gap = std.num.max(a.gap(b), 1)
-    Pos { x: a.x + (b.x - a.x) * by / gap, z: a.z + (b.z - a.z) * by / gap }
+    Pos { x: a.x + (b.x - a.x) * by / gap, z: a.z + (b.z - a.z) * by / gap, y: a.y + (b.y - a.y) * by / gap }
 }
+
+pub fn Pos.plus(a: Pos, b: Pos) -> Pos { Pos { x: a.x + b.x, z: a.z + b.z, y: a.y + b.y } }
 
 pub fn Pos.turned(p: Pos, quarters: i64) -> Pos {
     match quarters % 4 {
         0 => p,
-        1 => Pos { x: p.z, z: -p.x },
-        2 => Pos { x: -p.x, z: -p.z },
-        _ => Pos { x: -p.z, z: p.x },
+        1 => Pos { x: p.z, z: -p.x, y: p.y },
+        2 => Pos { x: -p.x, z: -p.z, y: p.y },
+        _ => Pos { x: -p.z, z: p.x, y: p.y },
     }
 }
 
@@ -42,11 +45,9 @@ pub struct Stand { pub use_: Use, pub at: Pos, pub from: Pos, pub turn: i64 }
 
 pub struct Prop { pub model: str, pub at: Pos, pub turn: i64, pub half: Pos }
 
-pub struct Plan { pub half: Pos, pub door: Pos, pub props: Vec<Prop>, pub stands: Vec<Stand> }
+pub struct Plan { pub props: Vec<Prop>, pub stands: Vec<Stand> }
 
-pub fn Plan.new(width: i64, depth: i64, door: i64) -> Plan {
-    Plan { half: Pos { x: width / 2, z: depth / 2 }, door: Pos { x: door, z: depth / 2 }, props: [], stands: [] }
-}
+pub fn Plan.new() -> Plan { Plan { props: [], stands: [] } }
 
 pub fn Plan.puts(mut plan: Plan, model: str, x: i64, z: i64, turn: i64, half_width: i64, half_depth: i64) {
     plan.props.push(Prop { model: model.clone(), at: Pos { x, z }, turn, half: Pos { x: half_width, z: half_depth } })
@@ -63,26 +64,29 @@ pub fn Plan.seats(mut plan: Plan, model: str, x: i64, z: i64, turn: i64, from_x:
     plan.offers(.Seat, x, z, turn, from_x, from_z)
 }
 
-priv fn Lot.places(lot: Lot, p: Pos) -> Pos {
-    let turned = p.turned(lot.turn)
-    Pos { x: lot.at.x + turned.x, z: lot.at.z + turned.z }
-}
-
 /// What the last search that came through a cell left there.
 @derive(Copy) struct Mark { round: u32, cost: u32, came: u32 }
 
+/// `Foot` is open floor as well, and stairs begin or end there.
+@derive(Copy, Eq) enum Cell { Shut, Open, Foot }
+
+/// Stairs between two cells of floor, with the turns on the way up.
+@derive(Copy) struct Flight { ends: [u64; 2], way: [Pos; 4] }
+
 pub struct Ground {
-    priv shut: Vec<bool>
+    priv cells: Vec<Cell>
+    priv flights: Vec<Flight>
     priv known: Map<(u64, u64), Vec<Pos>>
     priv marks: Vec<Mark>
     priv round: u32
 }
 
-const CELLS: u64 = 102400
+const FLOOR: u64 = 108800
+const CELLS: u64 = FLOOR * LEVELS
 
 pub fn Ground.new() -> Ground {
     Ground {
-        shut: Vec.filled<bool>(CELLS, true), known: Map.new<(u64, u64), Vec<Pos>>(),
+        cells: Vec.filled<Cell>(CELLS, .Shut), flights: [], known: Map.new<(u64, u64), Vec<Pos>>(),
         marks: Vec.filled<Mark>(CELLS, Mark { round: 0, cost: 0, came: 0 }), round: 0,
     }
 }
@@ -90,93 +94,60 @@ pub fn Ground.new() -> Ground {
 priv fn cell_of(p: Pos) -> u64 {
     let col = std.num.clamp((p.x - WEST) / CELL, 0, COLS - 1)
     let row = std.num.clamp((p.z - NORTH) / CELL, 0, ROWS - 1)
-    (row * COLS + col).to_u64()
+    std.num.min(floors.level_at(p.y), LEVELS - 1) * FLOOR + (row * COLS + col).to_u64()
 }
 
 priv fn middle_of(cell: u64) -> Pos {
-    let n = cell.to_i64()
-    Pos { x: WEST + n % COLS * CELL + CELL / 2, z: NORTH + n / COLS * CELL + CELL / 2 }
+    let n = (cell % FLOOR).to_i64()
+    Pos { x: WEST + n % COLS * CELL + CELL / 2, z: NORTH + n / COLS * CELL + CELL / 2, y: floors.base_of(cell / FLOOR) }
 }
 
-pub fn Ground.is_open(g: Ground, p: Pos) -> bool { !g.shut[cell_of(p)] }
+pub fn Ground.is_open(g: Ground, p: Pos) -> bool { g.cells[cell_of(p)] != .Shut }
 
-priv fn Ground.shuts(mut g: Ground, middle: Pos, half: Pos) {
-    let row = middle.z - half.z
-    while row <= middle.z + half.z {
-        let col = middle.x - half.x
-        while col <= middle.x + half.x {
-            g.shut[cell_of(Pos { x: col, z: row })] = true
-            col += CELL / 2
+/// All cells of one floor whose middles lie between two corners.
+priv fn cells_between(low: Pos, high: Pos) -> Vec<u64> {
+    let cells: Vec<u64> = []
+    let row = (low.z - NORTH + CELL / 2) / CELL
+    while row < ROWS && NORTH + row * CELL + CELL / 2 <= high.z {
+        let col = (low.x - WEST + CELL / 2) / CELL
+        while col < COLS && WEST + col * CELL + CELL / 2 <= high.x {
+            cells.push(floors.level_at(low.y) * FLOOR + (row * COLS + col).to_u64())
+            col += 1
         }
-        row += CELL / 2
+        row += 1
     }
+    cells
 }
 
-priv fn Ground.opens(mut g: Ground, middle: Pos, half: Pos) {
-    for cell in 0..CELLS {
-        let spot = middle_of(cell)
-        if (spot.x - middle.x).abs() <= half.x && (spot.z - middle.z).abs() <= half.z { g.shut[cell] = false }
-    }
+priv fn Ground.opens(mut g: Ground, low: Pos, high: Pos) { for cell in cells_between(low, high) { g.cells[cell] = .Open } }
+
+priv fn Ground.shuts(mut g: Ground, low: Pos, high: Pos) {
+    let more = Pos { x: CLEARANCE + CELL / 2, z: CLEARANCE + CELL / 2 }
+    for cell in cells_between(Pos { x: low.x - more.x, z: low.z - more.z, y: low.y }, high.plus(more)) { g.cells[cell] = .Shut }
 }
 
-/// Shuts the floor of a home that cannot be walked to from its door, or people would be sent there for ever.
-priv fn Ground.shuts_pockets(mut g: Ground, door: Pos, middle: Pos, half: Pos) {
-    let inside_a_wall = cell_of(Pos { x: middle.x + half.x, z: middle.z + half.z })
-    let _ = g.searches(cell_of(door), inside_a_wall)
-    for cell in 0..CELLS {
-        let spot = middle_of(cell)
-        if (spot.x - middle.x).abs() < half.x && (spot.z - middle.z).abs() < half.z && g.marks[cell].round != g.round { g.shut[cell] = true }
+/// Shuts all of the given floor that cannot be walked to from its door, or people would be sent there for ever.
+priv fn Ground.shuts_pockets(mut g: Ground, door: Pos, inside: Vec<u64>) {
+    g.round += 1
+    for cell in inside { g.marks[cell] = Mark { round: g.round, cost: 0, came: 0 } }
+    let edge: Vec<u64> = [cell_of(door)]
+    while (try edge.pop()) is .Ok(cell) {
+        if g.marks[cell].round != g.round || g.marks[cell].cost == 1 || g.cells[cell] == .Shut { continue }
+        g.marks[cell].cost = 1
+        for next in [cell - 1, cell + 1, cell - COLS.to_u64(), cell + COLS.to_u64()] { edge.push(next) }
     }
+    for cell in inside { if g.marks[cell].cost == 0 { g.cells[cell] = .Shut } }
 }
 
-pub fn World.lays_out(mut w: World, spot: Spot, move plan: Plan) {
-    let lot = w.lot_for(spot)
-    let door = lot.places(plan.door)
-    let middle = lot.places(Pos { x: 0, z: 0 })
-    let half = if lot.turn % 2 == 0 { plan.half } else { Pos { x: plan.half.z, z: plan.half.x } }
-    if w.sites[spot.n].sheltered {
-        w.ground.opens(middle, Pos { x: half.x - CLEARANCE, z: half.z - CLEARANCE })
-        for cell in 0..CELLS {
-            if middle_of(cell).gap(door) < DOORWAY { w.ground.shut[cell] = false }
-        }
-    } else {
-        for (at, reach) in OUTDOORS { w.ground.opens(at, reach) }
-    }
-    for prop in plan.props {
-        let turn = (prop.turn + lot.turn) % 4
-        let at = lot.places(prop.at)
-        let reach = if turn % 2 == 0 { prop.half } else { Pos { x: prop.half.z, z: prop.half.x } }
-        if prop.half.x > 0 { w.ground.shuts(at, Pos { x: reach.x + CLEARANCE, z: reach.z + CLEARANCE }) }
-        w.sites[spot.n].props.push(Prop { model: prop.model.clone(), at, turn, half: prop.half })
-    }
-    if w.sites[spot.n].sheltered { w.ground.shuts_pockets(door, middle, half) }
-    for stand in plan.stands {
-        w.sites[spot.n].stands.push(Stand { use_: stand.use_, at: lot.places(stand.at), from: lot.places(stand.from), turn: (stand.turn + lot.turn) % 4 })
-    }
-    w.sites[spot.n].middle = middle
-    w.sites[spot.n].half = half
-    w.sites[spot.n].door = door
+/// Joins two floors by the stairs between them.
+priv fn Ground.climbs(mut g: Ground, way: [Pos; 4]) {
+    let ends = [cell_of(way[0].plus(away(way[1], way[0]))), cell_of(way[3].plus(away(way[2], way[3])))]
+    for end in ends { g.cells[end] = .Foot }
+    g.flights.push(Flight { ends, way })
 }
 
-pub fn World.site_at(w: World, p: Pos) -> Spot {
-    for i in 0..w.sites.len() {
-        let site = w.sites[i]
-        let inside = p.x > site.middle.x - site.half.x && p.x < site.middle.x + site.half.x && p.z > site.middle.z - site.half.z && p.z < site.middle.z + site.half.z
-        if site.sheltered && inside { return Spot { n: i } }
-    }
-    w.yard
-}
-
-pub fn World.is_in_a_wall(w: World, p: Pos) -> bool {
-    for site in w.sites {
-        if !site.sheltered || p.gap(site.door) < DOORWAY { continue }
-        let across = std.num.max(p.x - site.middle.x, site.middle.x - p.x) - site.half.x
-        let along = std.num.max(p.z - site.middle.z, site.middle.z - p.z) - site.half.z
-        let edge = std.num.max(across, along)
-        if edge > -WALL && edge < WALL { return true }
-    }
-    false
-}
+/// A short step off the stairs, the way they run.
+priv fn away(from: Pos, to: Pos) -> Pos { Pos { x: (to.x - from.x).signum() * 260, z: (to.z - from.z).signum() * 260 } }
 
 pub fn length_of(path: Vec<Pos>) -> i64 {
     let total: i64 = 0
@@ -194,13 +165,27 @@ pub fn along(path: Vec<Pos>, walked: i64) -> Pos {
     path[path.len() - 1]
 }
 
+/// Which part of which stairs somebody is on, if they are on any.
+priv fn Ground.climbed(g: Ground, p: Pos) -> Option<(Flight, u64)> {
+    if p.y == floors.base_of(floors.level_at(p.y)) { return .None }
+    for flight in g.flights {
+        let (foot, half, turn, head) = (flight.way[0], flight.way[1], flight.way[2], flight.way[3])
+        if p.y < foot.y || p.y > head.y { continue }
+        let step: u64 = if p.y < half.y { 0 } else if p.y == half.y { 1 } else { 2 }
+        let (a, b) = if step == 0 { (foot, half) } else if step == 1 { (half, turn) } else { (turn, head) }
+        if a.gap(p) + p.gap(b) <= a.gap(b) + CELL { return .Some((flight, step)) }
+    }
+    .None
+}
+
 pub fn Ground.nearest_open(g: Ground, p: Pos) -> Pos {
+    if g.climbed(p) is .Some((flight, step)) { return middle_of(flight.ends[if step == 2 { 1 } else { 0 }]) }
     if g.is_open(p) { return p }
     let best = p
     let least: i64 = std.i64.MAX
     for down in -8..=8i64 {
         for across in -8..=8i64 {
-            let near = middle_of(cell_of(Pos { x: p.x + across * CELL, z: p.z + down * CELL }))
+            let near = middle_of(cell_of(Pos { x: p.x + across * CELL, z: p.z + down * CELL, y: p.y }))
             let gap = p.gap(near)
             if gap < least && g.is_open(near) {
                 best = near
@@ -212,6 +197,7 @@ pub fn Ground.nearest_open(g: Ground, p: Pos) -> Pos {
 }
 
 pub fn Ground.route(mut g: Ground, from: Pos, to: Pos) -> Option<Vec<Pos>> {
+    if g.climbed(from) is .Some((flight, step)) { return g.leaves_stairs(from, flight, step, to) }
     let start = cell_of(g.nearest_open(from))
     let end = cell_of(g.nearest_open(to))
     if g.known.lookup((start, end)) is .Some(steps) { return .Some(joined(from, move steps, to)) }
@@ -219,6 +205,20 @@ pub fn Ground.route(mut g: Ground, from: Pos, to: Pos) -> Option<Vec<Pos>> {
     if g.known.len() >= REMEMBERED { g.known.clear() }
     g.known.insert((start, end), steps.clone())
     .Some(joined(from, move steps, to))
+}
+
+/// From the middle of the stairs on, up or down, whichever is shorter.
+priv fn Ground.leaves_stairs(mut g: Ground, from: Pos, flight: Flight, step: u64, to: Pos) -> Option<Vec<Pos>> {
+    let best: Option<Vec<Pos>> = .None
+    for end in 0..2u64 {
+        let path: Vec<Pos> = [from]
+        if end == 1 { for i in step + 1..4 { path.push(flight.way[i]) } } else { for i in 0..=step { path.push(flight.way[step - i]) } }
+        let Some(rest) = g.route(middle_of(flight.ends[end]), to) else { continue }
+        path.append_copy(rest)
+        let is_shorter = match best { .Some(known) => length_of(path) < length_of(known), .None => true }
+        if is_shorter { best = .Some(path) }
+    }
+    best
 }
 
 priv fn joined(from: Pos, move steps: Vec<Pos>, to: Pos) -> Vec<Pos> {
@@ -231,13 +231,11 @@ priv fn joined(from: Pos, move steps: Vec<Pos>, to: Pos) -> Vec<Pos> {
 }
 
 priv fn guess(cell: u64, end: u64) -> u64 {
-    let a = cell.to_i64()
-    let b = end.to_i64()
-    let across = a % COLS - b % COLS
-    let down = a / COLS - b / COLS
-    let wide = std.num.max(across, -across).to_u64()
-    let deep = std.num.max(down, -down).to_u64()
-    std.num.max(wide, deep) * STRAIGHT + std.num.min(wide, deep) * (SLANTED - STRAIGHT)
+    let (from, to) = (cell / FLOOR, end / FLOOR)
+    let (a, b) = ((cell % FLOOR).to_i64(), (end % FLOOR).to_i64())
+    let (across, down) = (a % COLS - b % COLS, a / COLS - b / COLS)
+    let (wide, deep) = (across.abs().to_u64(), down.abs().to_u64())
+    std.num.max(wide, deep) * STRAIGHT + std.num.min(wide, deep) * (SLANTED - STRAIGHT) + (std.num.max(from, to) - std.num.min(from, to)) * CLIMB
 }
 
 priv fn Ground.searches(mut g: Ground, start: u64, end: u64) -> bool {
@@ -252,48 +250,63 @@ priv fn Ground.searches(mut g: Ground, start: u64, end: u64) -> bool {
         let promised = (std.u64.MAX - key) >> 32
         if promised > g.marks[cell].cost.to_u64() + guess(cell, end) { continue }
         let n = cell.to_i64()
-        let col = n % COLS
-        let row = n / COLS
+        let col = (cell % FLOOR).to_i64() % COLS
+        let row = (cell % FLOOR).to_i64() / COLS
         for down in -1..=1i64 {
             for across in -1..=1i64 {
                 if down == 0 && across == 0 || col + across < 0 || col + across >= COLS || row + down < 0 || row + down >= ROWS { continue }
                 let next = (n + down * COLS + across).to_u64()
-                if g.shut[next] { continue }
+                if g.cells[next] == .Shut { continue }
                 let slanted = down != 0 && across != 0
-                if slanted && (g.shut[(n + across).to_u64()] || g.shut[(n + down * COLS).to_u64()]) { continue }
+                if slanted && (g.cells[(n + across).to_u64()] == .Shut || g.cells[(n + down * COLS).to_u64()] == .Shut) { continue }
                 let cost = g.marks[cell].cost.to_u64() + if slanted { SLANTED } else { STRAIGHT }
                 if g.marks[next].round == round && g.marks[next].cost.to_u64() <= cost { continue }
                 g.marks[next] = Mark { round, cost: cost.to_u32(), came: cell.to_u32() }
                 edge.push(std.u64.MAX - ((cost + guess(next, end)) << 32 | next))
             }
         }
+        if g.cells[cell] != .Foot { continue }
+        for i in 0..g.flights.len() {
+            let flight = g.flights[i]
+            if flight.ends[0] != cell && flight.ends[1] != cell { continue }
+            let next = if flight.ends[0] == cell { flight.ends[1] } else { flight.ends[0] }
+            let cost = g.marks[cell].cost.to_u64() + length_of([at for at in flight.way]).to_u64() * STRAIGHT / CELL.to_u64()
+            if g.marks[next].round == round && g.marks[next].cost.to_u64() <= cost { continue }
+            g.marks[next] = Mark { round, cost: cost.to_u32(), came: cell.to_u32() }
+            edge.push(std.u64.MAX - ((cost + guess(next, end)) << 32 | next))
+        }
     }
     false
 }
 
 priv fn Ground.straightened(g: Ground, start: u64, end: u64) -> Vec<Pos> {
-    let cells: Vec<Pos> = [middle_of(end)]
+    let cells: Vec<u64> = [end]
     let cell = end
     while cell != start {
         cell = g.marks[cell].came.to_u64()
-        cells.push(middle_of(cell))
+        cells.push(cell)
     }
-    let path: Vec<Pos> = [cells[cells.len() - 1]]
+    let path: Vec<Pos> = [middle_of(start)]
     let i = cells.len() - 1
     while i > 0 {
         let next = i - 1
-        while next > 0 && g.sees(cells[i], cells[next - 1]) { next -= 1 }
-        path.push(cells[next])
+        while next > 0 && g.sees(middle_of(cells[i]), middle_of(cells[next - 1])) { next -= 1 }
+        for flight in g.flights {
+            if flight.ends == [cells[i], cells[next]] { for at in flight.way { path.push(at) } }
+            if flight.ends == [cells[next], cells[i]] { for k in 0..4u64 { path.push(flight.way[3 - k]) } }
+        }
+        path.push(middle_of(cells[next]))
         i = next
     }
     path
 }
 
 priv fn Ground.sees(g: Ground, a: Pos, b: Pos) -> bool {
+    if a.y != b.y { return false }
     let gap = std.num.max(a.gap(b), 1)
     let step: i64 = 0
     while step < gap {
-        if !g.is_open(Pos { x: a.x + (b.x - a.x) * step / gap, z: a.z + (b.z - a.z) * step / gap }) { return false }
+        if !g.is_open(Pos { x: a.x + (b.x - a.x) * step / gap, z: a.z + (b.z - a.z) * step / gap, y: a.y }) { return false }
         step += CELL / 2
     }
     true

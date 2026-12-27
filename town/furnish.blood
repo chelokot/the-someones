@@ -1,0 +1,379 @@
+namespace town
+
+/// Five ways to live. Everybody gets another one than their neighbours.
+@derive(Copy, Eq, Show)
+pub enum Way { Mends, Cooks, Hosts, Sings, Reads }
+
+pub fn way_of(n: u64) -> Way { [Way.Mends, .Cooks, .Hosts, .Sings, .Reads][n % 5] }
+
+@derive(Copy) struct Patch { x0: i64, z0: i64, x1: i64, z1: i64 }
+
+fn Patch.meets(a: Patch, b: Patch) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.z0 < b.z1 && b.z0 < a.z1 }
+
+fn around(at: Pos, half: Pos) -> Patch { Patch { x0: at.x - half.x, z0: at.z - half.z, x1: at.x + half.x, z1: at.z + half.z } }
+
+fn upright(half: Pos, turn: i64) -> Pos { if turn % 2 == 0 { half } else { Pos { x: half.z, z: half.x } } }
+
+/// Something that stands with its back to a wall and needs `front` free ahead of it. `Tall` things never stand before a window.
+@derive(Copy) struct Piece { model: str, half: Pos, front: i64, is_tall: bool = false }
+
+fn piece(model: str) -> Piece {
+    let (x, z, front, is_tall): (i64, i64, i64, bool) = match model {
+        "double_bed" => (850, 1050, 500, false), "bed" => (500, 1020, 300, false), "nightstand" => (220, 200, 0, false),
+        "wardrobe" => (500, 300, 650, true), "dresser" => (500, 230, 600, false), "bookshelf" => (450, 170, 650, true),
+        "sofa" => (950, 400, 900, false), "armchair" => (400, 400, 700, false), "desk" => (600, 300, 1150, false),
+        "lamp" => (150, 150, 0, false), "plant" => (200, 200, 0, false), "easel" => (300, 300, 850, false),
+        "guitar" => (200, 200, 850, false), "amplifier" => (260, 180, 0, false), "fridge" => (330, 330, 650, true),
+        "tub" => (780, 400, 500, false), "basin" => (270, 260, 550, false), "toilet" => (220, 320, 500, false),
+        _ => (300, 300, 600, false),
+    }
+    Piece { model, half: Pos { x, z }, front, is_tall }
+}
+
+/// A room while it is being furnished: the floor before its doors, under its windows, of its furniture and before it.
+struct Nook { room: floors.Room, doors: Vec<Patch>, panes: Vec<Patch>, bodies: Vec<Patch>, fronts: Vec<Patch> }
+
+const FREE: i64 = 300
+const STEP: i64 = 100
+const HALF_BODY: i64 = 250
+
+fn Nook.new(s: floors.Storey, room: floors.Room) -> Nook {
+    let nook = Nook { room, doors: [], panes: [], bodies: [], fronts: [] }
+    let deep: i64 = if room.use_ is .Bath | .Hall { 650 } else { 850 }
+    for door in s.doors {
+        for side in s.sides(door) {
+            if side is .Some(own) && own.x0 == room.x0 && own.z0 == room.z0 && own.x1 == room.x1 {
+                let (along, through) = (door.wide / 2 + 50, door.deep() / 2 + deep)
+                nook.doors.push(around(Pos { x: door.x, z: door.z }, if door.is_across { Pos { x: along, z: through } } else { Pos { x: through, z: along } }))
+            }
+        }
+    }
+    for window in s.windows {
+        let at = Pos { x: window.x, z: window.z }
+        if s.rooms[window.room].x0 == room.x0 && s.rooms[window.room].z0 == room.z0 { nook.panes.push(around(at, Pos { x: 650, z: 650 })) }
+    }
+    nook
+}
+
+fn Nook.middle(nook: Nook) -> Pos { Pos { x: (nook.room.x0 + nook.room.x1) / 2, z: (nook.room.z0 + nook.room.z1) / 2 } }
+
+fn Nook.holds(nook: Nook, a: Patch) -> bool { a.x0 >= nook.room.x0 && a.z0 >= nook.room.z0 && a.x1 <= nook.room.x1 && a.z1 <= nook.room.z1 }
+
+fn Nook.takes(nook: Nook, body: Patch) -> bool {
+    nook.holds(body) && !nook.doors.any({ door => door.meets(body) }) && !nook.bodies.any({ other => other.meets(body) }) && !nook.fronts.any({ other => other.meets(body) })
+}
+
+fn Nook.is_clear(nook: Nook, front: Patch) -> bool { nook.holds(front) && !nook.bodies.any({ other => other.meets(front) }) }
+
+fn Nook.far_from_doors(nook: Nook, at: Pos) -> i64 {
+    let least: i64 = 9000
+    for door in nook.doors { least = std.num.min(least, at.gap(Pos { x: (door.x0 + door.x1) / 2, z: (door.z0 + door.z1) / 2 })) }
+    least
+}
+
+/// Whether somebody who came in can still get to every other door and to the front of everything.
+fn Nook.lets_through(nook: Nook, body: Patch, front: Patch) -> bool {
+    let (columns, rows) = ((nook.room.x1 - nook.room.x0) / STEP + 1, (nook.room.z1 - nook.room.z0) / STEP + 1)
+    let shut = Vec.filled<bool>((columns * rows).to_u64(), false)
+    let bodies = nook.bodies.clone()
+    bodies.push(body)
+    for other in bodies {
+        for row in std.num.max((other.z0 - FREE - nook.room.z0) / STEP, 0)..=std.num.min((other.z1 + FREE - nook.room.z0) / STEP, rows - 1) {
+            for column in std.num.max((other.x0 - FREE - nook.room.x0) / STEP, 0)..=std.num.min((other.x1 + FREE - nook.room.x0) / STEP, columns - 1) { shut[(row * columns + column).to_u64()] = true }
+        }
+    }
+    let edge: Vec<i64> = []
+    let goals: Vec<Patch> = nook.doors.clone()
+    goals.append_copy(nook.fronts)
+    goals.push(front)
+    let cell = { a: Patch => std.num.clamp(((a.z0 + a.z1) / 2 - nook.room.z0) / STEP, 1, rows - 2) * columns + std.num.clamp(((a.x0 + a.x1) / 2 - nook.room.x0) / STEP, 1, columns - 2) }
+    let been = Vec.filled<bool>(shut.len(), false)
+    edge.push(cell(goals[0]))
+    while (try edge.pop()) is .Ok(at) {
+        if been[at.to_u64()] || shut[at.to_u64()] { continue }
+        been[at.to_u64()] = true
+        let (x, z) = (at % columns, at / columns)
+        if x > 1 { edge.push(at - 1) }
+        if x < columns - 2 { edge.push(at + 1) }
+        if z > 1 { edge.push(at - columns) }
+        if z < rows - 2 { edge.push(at + columns) }
+    }
+    goals.all({ goal => been[cell(goal).to_u64()] })
+}
+
+/// The best spot along the walls for something, by how much `likes` it there.
+fn Nook.finds(nook: Nook, thing: Piece, likes: (Pos, i64) -> i64) -> Option<(Pos, i64)> {
+    let best: Option<(Pos, i64)> = .None
+    let most: i64 = std.i64.MIN
+    for turn in 0..4i64 {
+        let half = upright(thing.half, turn)
+        let (from, to) = if turn % 2 == 0 { (nook.room.x0 + half.x, nook.room.x1 - half.x) } else { (nook.room.z0 + half.z, nook.room.z1 - half.z) }
+        let slide = from
+        while from <= to {
+            let at = match turn {
+                0 => Pos { x: slide, z: nook.room.z0 + half.z }, 1 => Pos { x: nook.room.x0 + half.x, z: slide },
+                2 => Pos { x: slide, z: nook.room.z1 - half.z }, _ => Pos { x: nook.room.x1 - half.x, z: slide },
+            }
+            let worth = likes(at, turn)
+            let body = around(at, half)
+            let ahead = Pos { x: 0, z: thing.half.z + std.num.max(thing.front, 1) / 2 }.turned(turn)
+            let front = around(at.plus(ahead), upright(Pos { x: thing.half.x, z: std.num.max(thing.front, 1) / 2 }, turn))
+            if worth > most && nook.takes(body) && !(thing.is_tall && nook.panes.any({ pane => pane.meets(body) })) && (thing.front == 0 || nook.is_clear(front)) && nook.lets_through(body, if thing.front > 0 { front } else { nook.doors[0] }) {
+                best = .Some((at, turn))
+                most = worth
+            }
+            if slide == to { break }
+            slide = std.num.min(slide + STEP, to)
+        }
+    }
+    best
+}
+
+/// Everything in a home, and the rooms it is in.
+struct Home { plan: Plan, nooks: Vec<Nook>, way: Way }
+
+fn Home.puts(mut home: Home, n: u64, model: str, at: Pos, turn: i64) {
+    let thing = piece(model)
+    home.plan.puts(model, at.x, at.z, turn, thing.half.x, thing.half.z)
+    home.nooks[n].bodies.push(around(at, upright(thing.half, turn)))
+    if thing.front > 0 {
+        let ahead = Pos { x: 0, z: thing.half.z + thing.front / 2 }.turned(turn)
+        home.nooks[n].fronts.push(around(at.plus(ahead), upright(Pos { x: thing.half.x, z: thing.front / 2 }, turn)))
+    }
+}
+
+/// Puts something where it is liked best, if there is room for it.
+fn Home.sets(mut home: Home, n: u64, model: str, likes: (Pos, i64) -> i64) -> Option<(Pos, i64)> {
+    let found = home.nooks[n].finds(piece(model), likes)
+    if found is .Some((at, turn)) { home.puts(n, model, at, turn) }
+    found
+}
+
+fn Home.seat(mut home: Home, at: Pos, turn: i64, from: Pos) { home.plan.offers(.Seat, at.x, at.z, turn, from.x, from.z) }
+
+/// A bed with its places. People get out of it on a side, or over its foot where the side is against a wall.
+fn Home.beds(mut home: Home, n: u64, model: str) -> bool {
+    let nook = home.nooks[n]
+    let Some((at, turn)) = home.sets(n, model, { at, _ => nook.far_from_doors(at) * 2 - if nook.panes.any({ pane => pane.meets(around(at, Pos { x: 900, z: 900 })) }) { 700 } else { 0 } }) else { return false }
+    let half = piece(model).half
+    let sides: Vec<i64> = if model == "bed" { [0] } else { [350, -350] }
+    for side in sides {
+        let ways: Vec<Pos> = []
+        for way in if side < 0 { [-1i64, 1] } else { [1, -1] } { for z in [0i64, 500, -400] { ways.push(Pos { x: way * (half.x + 450), z }) } }
+        ways.push(Pos { x: side, z: half.z + 400 })
+        for way in ways {
+            let from = at.plus(way.turned(turn))
+            let spot = around(from, Pos { x: HALF_BODY, z: HALF_BODY })
+            if !home.nooks[n].is_clear(spot) || !home.nooks[n].lets_through(spot_under(at), spot) { continue }
+            let lying = at.plus(Pos { x: side, z: 0 }.turned(turn))
+            home.plan.offers(.Bed, lying.x, lying.z, turn, from.x, from.z)
+            home.nooks[n].fronts.push(spot)
+            break
+        }
+    }
+    for side in [1i64, -1] {
+        let beside = at.plus(Pos { x: side * (half.x + 230), z: 200 - half.z }.turned(turn))
+        let body = around(beside, upright(piece("nightstand").half, turn))
+        if home.nooks[n].takes(body) && home.nooks[n].lets_through(body, home.nooks[n].doors[0]) { home.puts(n, "nightstand", beside, turn) }
+    }
+    true
+}
+
+fn spot_under(at: Pos) -> Patch { around(at, Pos { x: 1, z: 1 }) }
+
+/// A row of units along a wall, with a place to cook, one to wash up, and a fridge at its end.
+fn Home.cooks(mut home: Home, n: u64) {
+    let nook = home.nooks[n]
+    let rows: Vec<Vec<str>> = [["counter", "stove", "counter", "sink", "counter", "counter"], ["counter", "stove", "counter", "sink", "counter"], ["stove", "counter", "sink", "counter"], ["stove", "counter", "sink"], ["stove", "sink"]]
+    for row in rows.view_of()[if home.way == .Cooks { 0 } else { 1 }..] {
+        let whole = Piece { model: "", half: Pos { x: row.len().to_i64() * 300, z: 300 }, front: 700 }
+        let Some((at, turn)) = nook.finds(whole, { at, turn => nook.far_from_doors(at) - if nook.panes.any({ pane => pane.meets(around(at, upright(whole.half, turn))) }) { 1500 } else { 0 } }) else { continue }
+        let along = Pos { x: 600, z: 0 }.turned(turn)
+        let first = at.plus(Pos { x: 300 - whole.half.x, z: 0 }.turned(turn))
+        for i in 0..row.len() {
+            let unit = first.plus(Pos { x: along.x * i.to_i64(), z: along.z * i.to_i64() })
+            home.plan.puts(row[i], unit.x, unit.z, turn, 300, 300)
+            if row[i] is "stove" | "sink" {
+                let cook = unit.plus(Pos { x: 0, z: 750 }.turned(turn))
+                home.plan.leaves_room(cook.x, cook.z, (turn + 2) % 4)
+            }
+        }
+        home.nooks[n].bodies.push(around(at, upright(whole.half, turn)))
+        home.nooks[n].fronts.push(around(at.plus(Pos { x: 0, z: 650 }.turned(turn)), upright(Pos { x: whole.half.x, z: 350 }, turn)))
+        let _ = home.sets(n, "fridge", { other, way => -other.gap(at) + if way == turn { 800 } else { 0 } })
+        return
+    }
+}
+
+/// A table where the most people can sit around it. Tells how many do.
+fn Home.dines(mut home: Home, n: u64, least: u64) -> u64 {
+    let nook = home.nooks[n]
+    let best: Option<(Pos, i64, u64)> = .None
+    let most: i64 = std.i64.MIN
+    for turn in 0..2i64 {
+        let half = upright(Pos { x: 600, z: 400 }, turn)
+        for column in 0..(nook.room.x1 - nook.room.x0) / STEP {
+            for row in 0..(nook.room.z1 - nook.room.z0) / STEP {
+                let at = Pos { x: nook.room.x0 + half.x + column * STEP, z: nook.room.z0 + half.z + row * STEP }
+                if !nook.takes(around(at, half)) { continue }
+                let seats = nook.seats_at(at, turn)
+                let worth = seats.len().to_i64() * 4000 - at.gap(nook.middle())
+                if seats.len() < std.num.max(least, 1) || worth <= most { continue }
+                let tried = nook.clone()
+                for seat in seats { tried.bodies.push(around(seat.0, Pos { x: 220, z: 220 })); tried.fronts.push(around(seat.2, Pos { x: HALF_BODY, z: HALF_BODY })) }
+                if !tried.lets_through(around(at, half), nook.doors[0]) { continue }
+                best = .Some((at, turn, seats.len()))
+                most = worth
+            }
+        }
+    }
+    let Some((at, turn, count)) = best else { return 0 }
+    let half = upright(Pos { x: 600, z: 400 }, turn)
+    home.plan.puts("table", at.x, at.z, turn, 600, 400)
+    home.nooks[n].bodies.push(around(at, half))
+    for (seat, way, from) in nook.seats_at(at, turn) {
+        home.plan.seats("chair", seat.x, seat.z, way, from.x, from.z)
+        home.nooks[n].bodies.push(around(seat, Pos { x: 220, z: 220 }))
+        home.nooks[n].fronts.push(around(from, Pos { x: HALF_BODY, z: HALF_BODY }))
+    }
+    count
+}
+
+/// Chairs around a table, those with room behind them to get up.
+fn Nook.seats_at(nook: Nook, at: Pos, turn: i64) -> Vec<(Pos, i64, Pos)> {
+    let half = upright(Pos { x: 600, z: 400 }, turn)
+    let seats: Vec<(Pos, i64, Pos)> = []
+    for side in 0..4i64 {
+        let out = if side % 2 == 0 { half.z } else { half.x }
+        let (seat, from) = (at.plus(Pos { x: 0, z: out + 180 }.turned(side)), at.plus(Pos { x: 0, z: out + 800 }.turned(side)))
+        let free = around(from, Pos { x: HALF_BODY, z: HALF_BODY })
+        if nook.takes(around(seat, Pos { x: 220, z: 220 })) && nook.is_clear(free) { seats.push((seat, (side + 2) % 4, from)) }
+    }
+    seats
+}
+
+/// Where people sit together: a sofa with a low table and a rug before it, and what this home is about.
+fn Home.receives(mut home: Home, n: u64) {
+    let nook = home.nooks[n]
+    let low = Pos { x: 500, z: 260 }
+    let sofa = home.sets(n, "sofa", { at, turn => nook.far_from_doors(at) - at.gap(nook.middle()) / 2 + if nook.takes(around(at.plus(Pos { x: 0, z: 1320 }.turned(turn)), upright(low, turn))) { 2500 } else { 0 } })
+    if sofa is .Some((at, turn)) {
+        for side in [-450i64, 450] { home.seat(at.plus(Pos { x: side, z: 0 }.turned(turn)), turn, at.plus(Pos { x: side, z: 750 }.turned(turn))) }
+        let before = at.plus(Pos { x: 0, z: 1320 }.turned(turn))
+        let body = around(before, upright(low, turn))
+        let seats = around(at.plus(Pos { x: 0, z: 750 }.turned(turn)), Pos { x: 100, z: 100 })
+        if !home.nooks[n].doors.any({ door => door.meets(body) }) && home.nooks[n].holds(around(before, Pos { x: 750, z: 750 })) && home.nooks[n].lets_through(body, seats) {
+            home.plan.puts("coffee_table", before.x, before.z, turn, low.x, low.z)
+            home.nooks[n].bodies.push(body)
+        }
+        home.plan.puts("rug", before.x, before.z, turn, 0, 0)
+        if home.way is .Cooks | .Hosts | .Reads { home.lounges(n, before) }
+    }
+    match home.way {
+        .Mends => { home.writes(n); home.shelves(n) }
+        .Cooks => {}
+        .Hosts => { let _ = home.sets(n, "easel", { at, _ => -home_light(nook, at) }) }
+        .Sings => if home.sets(n, "guitar", { at, _ => nook.far_from_doors(at) }) is .Some((at, _)) { let _ = home.sets(n, "amplifier", { other, _ => -other.gap(at) }) },
+        .Reads => { home.shelves(n); home.shelves(n) }
+    }
+}
+
+/// How far a spot is from the nearest window.
+fn home_light(nook: Nook, at: Pos) -> i64 {
+    let least: i64 = 9000
+    for pane in nook.panes { least = std.num.min(least, at.gap(Pos { x: (pane.x0 + pane.x1) / 2, z: (pane.z0 + pane.z1) / 2 })) }
+    least
+}
+
+fn Home.lounges(mut home: Home, n: u64, near: Pos) {
+    if home.sets(n, "armchair", { at, _ => -at.gap(near) }) is .Some((at, turn)) { home.seat(at, turn, at.plus(Pos { x: 0, z: 800 }.turned(turn))) }
+}
+
+fn Home.shelves(mut home: Home, n: u64) { let _ = home.sets(n, "bookshelf", { at, _ => home.nooks[n].far_from_doors(at) / 4 }) }
+
+fn Home.writes(mut home: Home, n: u64) {
+    let nook = home.nooks[n]
+    if home.sets(n, "desk", { at, _ => -home_light(nook, at) }) is .Some((at, turn)) {
+        let seat = at.plus(Pos { x: 0, z: 460 }.turned(turn))
+        let from = at.plus(Pos { x: 0, z: 1180 }.turned(turn))
+        home.plan.seats("chair", seat.x, seat.z, (turn + 2) % 4, from.x, from.z)
+        home.nooks[n].bodies.push(around(seat, Pos { x: 220, z: 220 }))
+        home.nooks[n].fronts.pop() catch { _ => return }
+        home.nooks[n].fronts.push(around(from, Pos { x: HALF_BODY, z: HALF_BODY }))
+    }
+}
+
+/// Small things for the corners that are left.
+fn Home.greens(mut home: Home, n: u64) {
+    let nook = home.nooks[n]
+    let cornered = { at: Pos => std.num.min(at.x - nook.room.x0, nook.room.x1 - at.x) + std.num.min(at.z - nook.room.z0, nook.room.z1 - at.z) }
+    let _ = home.sets(n, "plant", { at, _ => -cornered(at) * 4 - home_light(nook, at) })
+    let _ = home.sets(n, "lamp", { at, _ => home_light(nook, at) - cornered(at) * 4 })
+}
+
+/// Spots where people stand and talk, away from the furniture.
+fn Home.leaves_room(mut home: Home, n: u64, count: u64) {
+    let nook = home.nooks[n]
+    let spots: Vec<Pos> = []
+    for column in 4..(nook.room.x1 - nook.room.x0) / STEP - 3 {
+        for row in 4..(nook.room.z1 - nook.room.z0) / STEP - 3 {
+            let at = Pos { x: nook.room.x0 + column * STEP, z: nook.room.z0 + row * STEP }
+            let body = around(at, Pos { x: 380, z: 380 })
+            if spots.len() == count || spots.any({ spot => spot.gap(at) < 900 }) || !nook.is_clear(body) || nook.doors.any({ door => door.meets(body) }) || !nook.lets_through(spot_under(nook.room_corner()), around(at, Pos { x: 1, z: 1 })) { continue }
+            spots.push(at)
+        }
+    }
+    for at in spots {
+        let (across, along) = (nook.middle().x - at.x, nook.middle().z - at.z)
+        let turn: i64 = if across.abs() > along.abs() { if across > 0 { 1 } else { 3 } } else if along > 0 { 0 } else { 2 }
+        home.plan.leaves_room(at.x, at.z, turn)
+    }
+}
+
+fn Nook.room_corner(nook: Nook) -> Pos { Pos { x: nook.room.x0, z: nook.room.z0 } }
+
+fn Home.furnishes(mut home: Home, n: u64) {
+    match home.nooks[n].room.use_ {
+        .Bedroom => {
+            if !home.beds(n, "double_bed") { let _ = home.beds(n, "bed") }
+            if home.sets(n, "wardrobe", { at, _ => -home.nooks[n].far_from_doors(at) / 4 }).is_none() { let _ = home.sets(n, "dresser", { _, _ => 0 }) }
+        }
+        .Nursery => { let _ = home.beds(n, "bed"); home.writes(n); home.shelves(n) }
+        .Study => { home.writes(n); home.shelves(n) }
+        .Library => { home.shelves(n); home.shelves(n); home.shelves(n); home.writes(n); home.lounges(n, home.nooks[n].middle()); home.greens(n) }
+        .Works => { home.writes(n); home.shelves(n); home.shelves(n) }
+        .Kitchen => home.cooks(n),
+        .Living => home.receives(n),
+        .Studio => { let _ = home.beds(n, "double_bed"); home.cooks(n); home.receives(n) }
+        .Bath => {
+            let nook = home.nooks[n]
+            for model in ["tub", "toilet", "basin"] { let _ = home.sets(n, model, { at, _ => nook.far_from_doors(at) }) }
+        }
+        .Hall => { let _ = home.sets(n, "wardrobe", { at, _ => home.nooks[n].far_from_doors(at) / 4 }) }
+        _ => {}
+    }
+}
+
+fn Home.finds_rooms(home: Home, uses: Vec<floors.Use>) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for use_ in uses { for n in 0..home.nooks.len() { if home.nooks[n].room.use_ == use_ { found.push(n) } } }
+    found
+}
+
+/// Furnishes a whole flat the way somebody lives. The bed they wake up in comes first.
+pub fn furnished(s: floors.Storey, rooms: Vec<floors.Room>, way: Way) -> Plan {
+    let home = Home { plan: Plan.new(), nooks: [Nook.new(s, room) for room in rooms], way }
+    for n in home.finds_rooms([.Bedroom, .Studio, .Nursery, .Kitchen, .Study, .Living, .Library, .Works, .Bath, .Hall]) { home.furnishes(n) }
+    let tables = home.finds_rooms([.Kitchen, .Living, .Studio, .Library, .Works])
+    let seated: u64 = 0
+    for least in [3u64, 2, 1] { for n in tables { if seated == 0 { seated = home.dines(n, least) } } }
+    for n in home.finds_rooms([.Bedroom, .Study, .Nursery, .Living, .Library, .Works, .Studio]) {
+        if home.plan.stands.count({ stand => stand.use_ == .Bed }) < 3 { let _ = home.beds(n, "bed") }
+    }
+    for n in home.finds_rooms([.Living, .Studio]) { home.greens(n); home.leaves_room(n, 4) }
+    for n in home.finds_rooms([.Kitchen, .Bedroom]) { home.leaves_room(n, 1) }
+    let y = floors.base_of(s.level)
+    for prop in mut home.plan.props { prop.at.y = y }
+    for stand in mut home.plan.stands { stand.at.y = y; stand.from.y = y }
+    home.plan
+}
