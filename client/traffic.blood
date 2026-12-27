@@ -2,14 +2,15 @@ namespace client
 
 const DRIVE_MS: u64 = 100
 const DRIVE_STEP: f64 = 0.1
+const DWELL: u64 = 8000 / DRIVE_MS
 
-@derive(Copy) struct Motor { casting: Casting, base: f64, half: f64, paint: Point }
+@derive(Copy) struct Motor { casting: Casting, base: f64, half: f64, paint: Point, tram: bool = false }
 
-@derive(Copy) struct Driver { motor: Motor, distance: f64, speed: f64, braking: bool = false }
+@derive(Copy) struct Driver { motor: Motor, distance: f64, speed: f64, braking: bool = false, waited: u64 = 0 }
 
-struct Lane { path: Vec<Point>, limits: Vec<f64>, cars: Vec<Driver> = [], priority: bool }
+struct Lane { path: Vec<Point>, limits: Vec<f64>, cars: Vec<Driver> = [], priority: bool, stop: f64 = 0.0 }
 
-struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tick: u64 = 0, seen: Vec<Parked> = [] }
+struct Traffic { lanes: Vec<Lane>, motors: Vec<Motor>, tram: Option<Motor> = .None, tick: u64 = 0, seen: Vec<Parked> = [] }
 
 fn Lane.at(lane: Lane, distance: f64) -> Point {
     let d = held(distance, 0.0, (lane.path.len() - 1).to_f64())
@@ -23,8 +24,8 @@ fn Lane.bend(lane: Lane, d: f64) -> f64 {
     lane.ahead(d - 2.0).cross(lane.ahead(d + 2.0)).y / 4.0
 }
 
-fn Lane.new(line: city.Line, reverse: bool, junctions: [city.Edge]) -> Lane {
-    let lane = Lane { path: [], limits: [], priority: line.width >= 18.0 }
+fn Lane.new(line: city.Line, reverse: bool, junctions: [city.Edge], priority: bool) -> Lane {
+    let lane = Lane { path: [], limits: [], priority }
     let next = 0.0f64
     for i in 1..line.points.len() {
         let a = line.points[if reverse { line.points.len() - i } else { i - 1 }]
@@ -45,6 +46,7 @@ fn Lane.new(line: city.Line, reverse: bool, junctions: [city.Edge]) -> Lane {
         let at = lane.at(d - 2.0).toward(lane.at(d + 2.0), 0.5).toward(lane.path[i], 0.5)
         shifted.push(at.plus(point(-dir.z, 0.0, dir.x).times(houses.TRACK)))
         let near = junctions.any({ edge => edge.away(city.Spot { x: at.x, z: at.z }) < 12.0 })
+        if !near && at.size() < lane.path[lane.stop.to_u64()].size() { lane.stop = d }
         let limit: f64 = if near { if lane.priority { 5.2 } else { 3.6 } } else { 8.5 }
         lane.limits.push(limit.min((0.9 / lane.bend(d).abs().max(0.001)).sqrt()))
     }
@@ -57,7 +59,7 @@ fn Lane.new(line: city.Line, reverse: bool, junctions: [city.Edge]) -> Lane {
     lane
 }
 
-fn Traffic.new(map: city.City, known: Map<str, Casting>) -> Traffic {
+fn Traffic.new(map: city.City, known: Map<str, Casting>) -> Traffic needs { stage.Stage } {
     let motors: Vec<Motor> = []
     for name in FLEET {
         let .Some(model) = known.get_view(name) else { continue }
@@ -71,9 +73,14 @@ fn Traffic.new(map: city.City, known: Map<str, Casting>) -> Traffic {
         for other in map.lines {
             if other.way == .Street && other.width != line.width { junctions.append_copy(other.edges()) }
         }
-        for reverse in [false, true] { lanes.push(Lane.new(line, reverse, junctions)) }
+        let tracks = map.lines.any({ rail => rail.way == .Tram && rail.points.len() == line.points.len() && rail.points[0].away(line.points[0]) < 0.01 })
+        for reverse in [false, true] { lanes.push(Lane.new(line, reverse, junctions, tracks)) }
     }
-    Traffic { lanes, motors }
+    let flow = Traffic { lanes, motors }
+    if flow.lanes.any({ lane => lane.priority }) && Casting.new("tram_section") is .Some(casting) && vehicles.make("tram_section") is .Some(make) {
+        flow.tram = .Some(Motor { casting, base: make.wheel_base(), half: make.size.long + vehicles.TRAM_COUPLING, paint: linear(make.paints[0]), tram: true })
+    }
+    flow
 }
 
 fn Driver.clearance(car: Driver, at: Point, dir: Point, walkers: [Point]) -> f64 {
@@ -106,7 +113,12 @@ fn Lane.advance(mut lane: Lane, walkers: [Point], crossing: [(Point, Point)]) {
             }
         }
         tail = car.distance - car.motor.half
+        if car.motor.tram && car.waited < DWELL {
+            gap = gap.min(lane.stop - car.distance)
+            if lane.stop - car.distance < 0.03 { car.waited += 1; gap = 0.0 }
+        }
         let target = lane.limits[car.distance.to_u64()].min((5.0 * gap.max(0.0)).sqrt()).min(gap.max(0.0) * 1.6)
+        if car.motor.tram { target = target.min(6.6) }
         car.braking = target + 0.05 < car.speed || target < 0.2
         car.speed = target.min(car.speed + 1.8 * DRIVE_STEP)
         car.distance += car.speed * DRIVE_STEP
@@ -126,7 +138,7 @@ fn Traffic.step(mut flow: Traffic, walkers: [Point]) {
         let departure = flow.tick + 53 * i
         let spacing: u64 = if flow.lanes[i].priority { 127 } else { 187 }
         if departure % spacing == 0 && !flow.lanes[i].cars.any({ c => c.distance < 20.0 }) {
-            let motor = flow.motors[(departure / spacing + i * 5) % flow.motors.len()]
+            let motor = if flow.lanes[i].priority && (departure / spacing + i * 2) % 5 == 0 && flow.tram is .Some(tram) { tram } else { flow.motors[(departure / spacing + i * 5) % flow.motors.len()] }
             flow.lanes[i].cars.push(Driver { motor, distance: 0.0, speed: 7.0 })
         }
         if flow.lanes[i].priority { flow.lanes[i].advance(walkers, []) } else { flow.lanes[i].advance(walkers, crossing) }
@@ -153,8 +165,17 @@ fn Traffic.runs(mut flow: Traffic, w: town.World) {
     for lane in flow.lanes {
         for car in lane.cars {
             let d = car.distance + car.speed * (w.now % DRIVE_MS).to_f64() / 1000.0
-            let dir = lane.ahead(d)
-            flow.seen.push(Parked { casting: car.motor.casting, at: lane.at(d), turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: d, steer: (lane.bend(d) * car.motor.base).atan(), signals: if car.braking { 3.0 } else { 1.0 } })
+            if car.motor.tram {
+                for side in [1.0f64, -1.0] {
+                    let centre = d + side * car.motor.half * 0.5
+                    let dir = lane.ahead(centre).times(side)
+                    let at = lane.at(centre).plus(point(0.0, 0.021, 0.0))
+                    flow.seen.push(Parked { casting: car.motor.casting, at, turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: side * d, signals: if side > 0.0 { 1.0 } else { 2.0 } })
+                }
+            } else {
+                let dir = lane.ahead(d)
+                flow.seen.push(Parked { casting: car.motor.casting, at: lane.at(d), turn: dir.x.atan2(dir.z), paint: car.motor.paint, dust: 0.0, travelled: d, steer: (lane.bend(d) * car.motor.base).atan(), signals: if car.braking { 3.0 } else { 1.0 } })
+            }
         }
     }
 }
