@@ -10,10 +10,8 @@ const PAN: f64 = 0.85
 const EASE: f64 = 11.0
 const STAGED_EASE: f64 = 5.0
 const HIGHEST_AIM: f64 = 22.0
-const FOLLOWED_AT: f64 = 0.7
-const COMPANION_REACH: f64 = 8.6
-const COMPANION_TILT: f64 = 0.4
-const OVER_FURNITURE: f64 = 0.36
+const SLANT: f64 = 0.2
+const NEAR_HORIZON: f64 = 0.05
 
 struct Camera {
     focus: Option<Focus> = .None, walls: Walls = .Cut, enclosed: bool = false,
@@ -22,18 +20,21 @@ struct Camera {
     aim: Point, turn: f64, tilt: f64, reach: f64,
     goal: Point, turn_goal: f64, tilt_goal: f64, reach_goal: f64,
     width: f64, height: f64,
-    is_inside: bool, head: Point, look: f64, nod: f64, lift: f64, staged: Option<Frame>,
+    is_inside: bool, head: Point, look: f64, nod: f64, staged: Option<Frame>,
     /// How far the eyes are used to the shade of a room.
     shelter: f64,
 }
 
 @derive(Copy) struct Frame { aim: Point, turn: f64, tilt: f64, reach: f64, has_roofs: bool = false }
 
+/// The point of the world that the hand took hold of, and whether it lies on the ground or stands before the eye.
+@derive(Copy) struct Grip { at: Point, is_flat: bool }
+
 fn Camera.new() -> Camera {
     let aim = point(1.0, 0.0, -1.5)
     Camera {
         aim, turn: 0.42, tilt: 0.72, reach: 58.0, goal: aim, turn_goal: 0.42, tilt_goal: 0.6, reach_goal: 36.0,
-        width: 1.0, height: 1.0, is_inside: false, head: aim, look: 0.0, nod: 0.0, lift: 0.0, staged: .None, shelter: 0.0,
+        width: 1.0, height: 1.0, is_inside: false, head: aim, look: 0.0, nod: 0.0, staged: .None, shelter: 0.0,
     }
 }
 
@@ -53,7 +54,7 @@ fn Camera.eases(mut camera: Camera, dt: f64) {
     let map = std.f64.smoothstep(650.0, 1600.0, camera.reach)
     let atlas = std.f64.smoothstep(2200.0, FURTHEST, camera.reach_goal)
     let north = camera.turn_goal + around(camera.turn_goal, 0.0) * atlas
-    let wish = camera.staged ?? Frame { aim: camera.goal, turn: north, tilt: mix((camera.tilt_goal + camera.lift).min(1.55), PI / 2.0, map), reach: camera.reach_goal }
+    let wish = camera.staged ?? Frame { aim: camera.goal, turn: north, tilt: mix(camera.tilt_goal, PI / 2.0, map), reach: camera.reach_goal }
     camera.aim = camera.aim.toward(wish.aim, share)
     camera.turn += around(camera.turn, wish.turn) * share
     camera.tilt = mix(camera.tilt, wish.tilt, share)
@@ -63,14 +64,13 @@ fn Camera.eases(mut camera: Camera, dt: f64) {
 
 fn Camera.has_roofs(camera: Camera) -> bool { camera.is_inside || camera.enclosed || camera.walls == .Up || camera.staged is .Some(frame) && frame.has_roofs }
 
-fn Camera.follows(mut camera: Camera, spot: Point, is_indoors: bool) {
-    camera.goal = spot.plus(point(0.0, FOLLOWED_AT, 0.0))
-    camera.lift = if is_indoors { OVER_FURNITURE } else { 0.0 }
-}
-
-fn Camera.comes_close(mut camera: Camera) {
-    camera.reach_goal = camera.reach_goal.min(COMPANION_REACH)
-    camera.tilt_goal = camera.tilt_goal.min(COMPANION_TILT)
+/// Makes what is seen in the middle the point that everything turns about, without moving the eye.
+fn Camera.turns_about(mut camera: Camera, middle: Point) {
+    let nearer = middle.minus(camera.lens().eye).size() / camera.reach
+    camera.goal = middle.plus(camera.goal.minus(camera.aim))
+    camera.aim = middle
+    camera.reach *= nearer
+    camera.reach_goal *= nearer
 }
 
 fn Camera.pointer(camera: Camera, x: f64, y: f64) -> Ray {
@@ -97,11 +97,13 @@ fn Camera.slides(mut camera: Camera, across: f64, along: f64) {
     camera.goal = camera.goal.plus(right.times(across)).minus(heading(camera.turn).times(along))
 }
 
-fn Camera.drags(mut camera: Camera, x: f64, y: f64, dx: f64, dy: f64) {
-    let (a, b) = (camera.pointer(x - dx, y - dy), camera.pointer(x, y))
-    let normal = if a.way.y < -0.12 && b.way.y < -0.12 && a.from.y > camera.aim.y { point(0.0, 1.0, 0.0) } else { camera.lens().ahead }
-    let deep = camera.aim.minus(a.from).dot(normal)
-    camera.goal = camera.aim.plus(a.way.times(deep / normal.dot(a.way))).minus(b.way.times(deep / normal.dot(b.way)))
+/// Moves so that what the hand holds stays under it.
+fn Camera.drags(mut camera: Camera, x: f64, y: f64, grip: Grip) {
+    let ray = camera.pointer(x, y)
+    if grip.is_flat && ray.way.y > -NEAR_HORIZON { return }
+    let normal = if grip.is_flat { point(0.0, 1.0, 0.0) } else { camera.lens().ahead }
+    let hit = ray.from.plus(ray.way.times(grip.at.minus(ray.from).dot(normal) / ray.way.dot(normal)))
+    camera.goal = camera.aim.plus(grip.at.minus(hit))
     camera.aim = camera.goal
 }
 

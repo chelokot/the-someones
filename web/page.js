@@ -1,4 +1,4 @@
-const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost"]
+const EVENTS = ["frame", "size", "move", "look", "down", "up", "wheel", "key", "unkey", "type", "hold", "past", "line", "clock", "lost", "kept"]
 const PLACES = ["position", "normal", "tone", "skin", "cloth", "bed", "place", "self", "cell"]
 const FILES = ["city.bin", "bodies.bin", "faces.bin", "landmarks.net", "parts.net", "beard.net"]
 const LARGEST_PICTURE = 1600
@@ -291,6 +291,7 @@ const page = {
     for (const event of ["past", "line", "clock"]) heard.addEventListener(event, ({ data }) => tell(event, 0, 0, 0, data))
     heard.onerror = () => tell("lost")
   },
+  page_keeps: (at, count) => void (localStorage.settings = text(at, count)),
   page_says: (at, count) => void fetch(`say?key=${key}`, { method: "POST", body: text(at, count) }),
   page_holds(hand) {
     if (hand === 2) return void canvas.requestPointerLock()
@@ -357,7 +358,7 @@ function watchHands() {
     tell("down", event.button)
   })
   canvas.addEventListener("pointerup", ({ button }) => tell("up", button))
-  canvas.addEventListener("contextmenu", (event) => event.preventDefault())
+  for (const event of ["contextmenu", "mousedown"]) canvas.addEventListener(event, (press) => press.preventDefault())
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault()
     tell("wheel", event.deltaY)
@@ -385,6 +386,7 @@ blood.__wasm_call_ctors?.()
 const name = writer.encode(localStorage.name ?? "")
 yard = handOver(new Uint8Array(letters), (at, count) => handOver(name, (nameAt, nameCount) => blood.opens(at, count, nameAt, nameCount)))
 fit()
+if (localStorage.settings) tell("kept", 0, 0, 0, localStorage.settings)
 watchHands()
 requestAnimationFrame(frame)
 await bringFiles()

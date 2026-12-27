@@ -2,6 +2,12 @@ namespace client
 
 /// How far from a wall the eye stops.
 const WALL_ROOM: f64 = 0.35
+const FOLLOWED_AT: f64 = 0.7
+const COMES_WITHIN: f64 = 19.0
+/// From further away than this no house stands open.
+const OPENS_WITHIN: f64 = 32.0
+/// How far beside an open house one may look before it closes.
+const STRAYS: f64 = 6.0
 
 @derive(Copy, Eq) enum Walls { Up, Cut, Down }
 @derive(Copy, Eq) struct Focus { house: u64, level: u64, site: town.Spot }
@@ -63,15 +69,35 @@ fn Client.connects(mut c: Client, focus: Focus) {
     c.is_following = false
     c.camera.focus = .Some(focus)
     c.camera.goal = focus.middle(c.table.lobby.town)
-    c.camera.lift = 0.0
     c.camera.tilt_goal = 0.92
     c.camera.reach_goal = if focus.site == c.table.lobby.town.yard { 12.0 } else { 16.0 }
+}
+
+/// Another floor of the same house, seen from the same side and from as far as this one.
+fn Client.climbs(mut c: Client, focus: Focus, level: u64) {
+    let site = if c.home() is .Some(home) && home.house == focus.house && home.level == level { home.site } else { c.table.lobby.town.yard }
+    c.is_following = false
+    c.camera.focus = .Some(Focus { house: focus.house, level, site })
+    c.camera.goal.y += base_of(level) - base_of(focus.level)
+}
+
+/// Turns to a spot and opens the floor it is on, as far as it is open to this player.
+fn Client.turns_to(mut c: Client, spot: Point) {
+    let focus = if c.camera.reach_goal > OPENS_WITHIN { Option<Focus>.None } else { focus_at(c.table.lobby.town, spot) }
+    c.camera.focus = if focus is .Some(f) && c.allowed(f) { focus } else { .None }
+    c.camera.goal = spot.plus(point(0.0, FOLLOWED_AT, 0.0))
+}
+
+/// Goes to a spot once. From there on the camera belongs to the player again.
+fn Client.goes_to(mut c: Client, spot: Point) {
+    c.is_following = false
+    c.camera.reach_goal = c.camera.reach_goal.min(COMES_WITHIN)
+    c.turns_to(spot)
 }
 
 fn Client.leaves_home(mut c: Client) {
     c.camera.focus = .None
     c.is_following = false
-    c.camera.lift = 0.0
     c.camera.goal = point(0.0, 0.0, 0.0)
     c.camera.reach_goal = 58.0
     c.camera.tilt_goal = 0.78
@@ -144,54 +170,63 @@ fn Client.view_key(mut c: Client, key: str) {
         if c.offers_yard(home) { c.leaves_home() } else if home is .Some(f) { c.connects(f) }
         return
     }
+    if key == "KeyG" && c.picked.is_some() {
+        c.is_following = !c.is_following
+        c.camera.reach_goal = c.camera.reach_goal.min(COMES_WITHIN)
+        return
+    }
     let focus = c.camera.focus ?? return
     let top = floors.BLOCK[focus.house].house.floors
     if key == "KeyT" { c.connects(Focus { site: c.table.lobby.town.yard, ..focus }); return }
     if key != "PageUp" && key != "PageDown" { return }
     if key == "PageUp" && focus.level == top || key == "PageDown" && focus.level == 0 { return }
-    let level = if key == "PageUp" { focus.level + 1 } else { focus.level - 1 }
-    if c.home() is .Some(home) && home.house == focus.house && home.level == level { c.connects(home) }
-    else { c.connects(Focus { house: focus.house, level, site: c.table.lobby.town.yard }) }
+    c.climbs(focus, if key == "PageUp" { focus.level + 1 } else { focus.level - 1 })
 }
 
-fn Client.tracks(mut c: Client, dt: f64) {
-    let w = c.table.lobby.town
-    if c.is_following && c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) {
-        let focus = focus_at(w, spot)
-        c.camera.focus = if focus is .Some(f) && c.allowed(f) { focus } else { .None }
-        if focus.is_some() && c.camera.focus.is_none() {
-            c.camera.goal = point(0.0, 0.0, 0.0)
-            c.camera.reach_goal = c.camera.reach_goal.max(38.0)
-        } else { c.camera.follows(spot, c.camera.focus.is_some()) }
-    } else if c.camera.focus is .Some(focus) {
-        if !c.allowed(focus) { c.leaves_home(); return }
-        let h = w.houses[focus.house]
-        let (low, high, y, p) = (metres(h.low), metres(h.high), base_of(focus.level), c.camera.goal)
-        c.camera.goal = point(held(p.x, low.x, high.x), held(p.y, y + 0.2, y + 2.4), held(p.z, low.z, high.z))
-    } else { c.camera.lift = mix(c.camera.lift, 0.0, follow(dt, EASE)) }
+fn Client.tracks(mut c: Client) {
+    if c.is_following && c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) { c.turns_to(spot); return }
+    let focus = c.camera.focus ?? return
+    let h = c.table.lobby.town.houses[focus.house]
+    let (low, high, p) = (metres(h.low), metres(h.high), c.camera.goal)
+    if !c.allowed(focus) || p.x < low.x - STRAYS || p.x > high.x + STRAYS || p.z < low.z - STRAYS || p.z > high.z + STRAYS { c.camera.focus = .None }
+}
+
+/// What can be seen along a ray, as far as a hand could take hold of it: the open floor, a house or the ground.
+fn Client.meets_world(c: Client, ray: Ray) -> Option<Point> {
+    let found = ray.meets_floor(0.0)
+    if c.camera.focus is .Some(f) && ray.meets_floor(base_of(f.level)) is .Some(at) && building_at(c.table.lobby.town, at) == .Some(f.house) { found = .Some(at) }
+    let far = if found is .Some(at) { at.minus(ray.from).size() } else { FAR }
+    if c.scene.street.first_house(ray) is .Some((_, d)) && d > 0.0 && d < far { return .Some(ray.from.plus(ray.way.times(d))) }
+    found
+}
+
+fn Client.takes_hold(mut c: Client) {
+    if c.inside.is_some() || c.studio.is_some() { return }
+    let ray = c.camera.pointer(c.paper.mouse.0, c.paper.mouse.1)
+    let before_eye = ray.from.plus(ray.way.times(c.camera.reach / ray.way.dot(c.camera.lens().ahead)))
+    c.grip = .Some(if c.meets_world(ray) is .Some(at) && ray.way.y < -SLANT { Grip { at, is_flat: true } } else { Grip { at: before_eye, is_flat: false } })
+}
+
+fn Client.steadies(mut c: Client) {
+    if c.is_following || c.inside.is_some() || c.camera.pull < 1.0 { return }
+    if c.meets_world(c.camera.lens().ray(0.0, 0.0)) is .Some(middle) && middle.minus(c.camera.aim).size() < c.camera.reach { c.camera.turns_about(middle) }
 }
 
 fn Client.zoom_view(mut c: Client, by: f64) {
     if c.inside.is_some() || c.camera.staged.is_some() { return }
-    let (x, y) = c.paper.mouse
-    let ray = c.camera.pointer(x, y)
+    let ray = c.camera.pointer(c.paper.mouse.0, c.paper.mouse.1)
     let target = c.camera.aim
     if !c.is_following {
-        if ray.way.y < -0.12 && ray.from.y > target.y { target = ray.meets_floor(target.y) ?? target }
-        else { target = ray.from.plus(ray.way.times(c.camera.reach / ray.way.dot(c.camera.lens().ahead))) }
-        let depth = target.minus(ray.from).size()
-        if by < 0.0 && c.scene.street.first_house(ray) is .Some((_, d)) && d > 0.0 && d < depth {
-            target = ray.from.plus(ray.way.times(d))
-            depth = d
-        }
+        target = ray.from.plus(ray.way.times(c.camera.reach))
+        if c.meets_world(ray) is .Some(at) && at.minus(ray.from).size() < c.camera.reach * 3.0 { target = at }
         if by < 0.0 && c.someone_on(ray) is .Some(who) && c.folk.find(who) is .Some(i) {
             let body = c.folk.bodies[i]
             let (_, along) = ray.misses_by(body.at, body.tall)
-            if along < depth { target = ray.from.plus(ray.way.times(along)) }
+            if along < target.minus(ray.from).size() { target = ray.from.plus(ray.way.times(along)) }
         }
     }
     c.camera.zooms(by, target)
-    if c.camera.reach_goal > 32.0 { c.camera.focus = .None; c.is_following = false }
+    if c.camera.reach_goal > OPENS_WITHIN { c.camera.focus = .None }
 }
 
 fn Client.view_buttons(mut c: Client) {
@@ -201,8 +236,9 @@ fn Client.view_buttons(mut c: Client) {
     let home = c.home()
     let walls = match c.camera.walls { .Up => "Walls up", .Cut => "Cutaway", .Down => "Walls down" }
     c.paper.view_button(walls, "KeyV", "Cycle walls   V", x, y + 1.3 * r, true)
+    if c.picked is .Some(who) { c.paper.view_button(if c.is_following { "Following" } else { "Follow" }, "KeyG", "${if c.is_following { "Stop following" } else { "Follow" }} ${name_of(c.table.lobby.town, who)}   G", x, y + 3.9 * r, true, c.is_following) }
     let yard = c.offers_yard(home)
-    c.paper.view_button(if yard { "Yard" } else { "Home" }, "KeyH", if yard { "Leave   Esc" } else if home.is_some() { "Go home   H" } else { "Give an order to claim a family" }, x, y - 1.3 * r, yard || home.is_some())
+    c.paper.view_button(if yard { "Yard" } else { "Home" }, "KeyH", if yard { "See the yard   H" } else if home.is_some() { "Go home   H" } else { "Give an order to claim a family" }, x, y - 1.3 * r, yard || home.is_some())
     if focus is .Some(f) {
         let level = if f.level == 0 { "Ground" } else { "Floor ${f.level}" }
         c.paper.view_button("Up", "PageUp", "Page Up", x, y - 10.9 * r, f.level < floors.BLOCK[f.house].house.floors)
@@ -212,10 +248,10 @@ fn Client.view_buttons(mut c: Client) {
     }
 }
 
-fn Paper.view_button(mut paper: Paper, label: str, key: str, hint: str, x: f64, y: f64, enabled: bool) {
+fn Paper.view_button(mut paper: Paper, label: str, key: str, hint: str, x: f64, y: f64, enabled: bool, is_on: bool = false) {
     let r = paper.rem
     let over = paper.is_over(x, y, r * 3.6, r * 1.1)
-    paper.cuts(Shape { x, y, half_x: r * 3.6, half_y: r * 1.1, round: r * 0.48, color: if over && enabled { MARIGOLD } else { WHITE }, seed: y / r })
+    paper.cuts(Shape { x, y, half_x: r * 3.6, half_y: r * 1.1, round: r * 0.48, color: if is_on || over && enabled { MARIGOLD } else { WHITE }, seed: y / r })
     paper.writes_amid(label, x, y + r * 0.35, r, if enabled { PLUM } else { INK_FAINT })
     paper.listens(x, y, r * 3.6, r * 1.1, if enabled { "view $key" } else { "" })
     if over { paper.notes(hint, x - 4.2 * r - paper.note_width(hint) / 2.0, y, WHITE) }
