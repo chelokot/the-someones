@@ -20,26 +20,52 @@ const HOURS: [Hour; 11] = [
     Hour { at: 22.2, zenith: 0x14204a, horizon: 0x4a6494, glow: 0x34507a, fog: 0x34507a, sun: 0xa9c4ff, power: 0.65, sky: 0x40579a, ground: 0x263248, ambient: 0.5, dust: 0.0038, exposure: 2.0 },
 ]
 
-@derive(Copy) struct Sky { sun: Point, sun_tone: Point, sky_tone: Point, earth_tone: Point, room_tone: Point, haze: Point, night: f64, exposure: f64, dust: f64, disc: f64, air: nature.Sky }
+@derive(Copy) struct Sky { sun: Point, orb: Point, phase: f64, rain: f64, sun_tone: Point, sky_tone: Point, earth_tone: Point, room_tone: Point, haze: Point, night: f64, exposure: f64, dust: f64, disc: f64, air: nature.Sky }
 
-fn Sky.at(moment: u64) -> Sky {
+fn rain_at(w: town.World) -> f64 {
+    let .Some(fact) = w.sites[w.yard.n].traits_because[town.Trait.Wet.slot()] else { return 0.0 }
+    let deed = w.deeds[fact.n]
+    if deed.verb != .Rained { return 0.0 }
+    let age = (w.now - deed.at).to_f64() / town.MINUTE.to_f64()
+    std.f64.smoothstep(0.0, 6.0, age) * (1.0 - std.f64.smoothstep(25.0, 58.0, age))
+}
+
+fn luminary(hour: f64) -> Point {
+    let day = (hour - SUNRISE) / (SUNSET - SUNRISE) * PI
+    let night = (hour - SUNSET).rem_euclid(24.0) / (24.0 - SUNSET + SUNRISE) * PI
+    let sun = point(day.cos() * 0.9, day.sin() * 0.85 + 0.075, 0.42)
+    if hour >= SUNRISE && hour <= SUNSET { return sun.unit() }
+    let moon = point(night.cos(), night.sin() * 0.76, 0.54)
+    let across = std.f64.smoothstep(0.0, 0.21, night) * (1.0 - std.f64.smoothstep(PI - 0.21, PI, night))
+    let edge = point(if hour > 12.0 { -0.9 } else { 0.9 }, 0.075, 0.42)
+    edge.toward(moon, across).unit()
+}
+
+fn Sky.at(moment: u64, rain: f64 = 0.0) -> Sky {
     let hour = (moment % town.DAY).to_f64() / town.HOUR.to_f64()
     let i = HOURS.len() - 1
     while HOURS[i].at > hour { i -= 1 }
     let (from, to) = (HOURS[i], HOURS[(i + 1) % HOURS.len()])
     let share = std.f64.smoothstep(0.0, 1.0, (hour - from.at) / (to.at - from.at).rem_euclid(24.0))
-    let (is_up, arc) = (hour > SUNRISE && hour < SUNSET, (hour - SUNRISE) / (SUNSET - SUNRISE) * PI)
-    let sun_tone = linear(from.sun).toward(linear(to.sun), share).times(mix(from.power, to.power, share))
+    let phase = moment.to_f64() / town.DAY.to_f64() * (2.0 * PI / 29.53)
+    let twilight = std.f64.smoothstep(5.0, SUNRISE, hour) * (1.0 - std.f64.smoothstep(SUNSET, 20.2, hour))
+    let moonlight = 0.65 + 0.35 * phase.cos()
+    let power = mix(from.power, to.power, share) * (1.0 - rain * 0.87) * mix(moonlight, 1.0, twilight)
+    let sun_tone = linear(from.sun).toward(linear(to.sun), share).times(power)
     let sky_tone = linear(from.sky).toward(linear(to.sky), share).times(mix(from.ambient, to.ambient, share))
     let night = 1.0 - std.f64.smoothstep(5.0, 6.6, hour) * (1.0 - std.f64.smoothstep(18.3, 19.6, hour))
-    let air = nature.Sky.at(1.0 - night, 0.0)
+    let air = nature.Sky.at(1.0 - night, rain)
+    let storm = rain * (1.0 - night * 0.85)
+    let fog = linear(from.fog).toward(linear(to.fog), share)
+    let horizon = linear(from.horizon).toward(linear(to.horizon), share).toward(fog, storm * 0.7)
+    let zenith = linear(from.zenith).toward(linear(to.zenith), share).toward(fog, storm * 0.65)
     Sky {
-        sun: if is_up { point(arc.cos() * 0.9, arc.sin() * 0.85 + 0.14, 0.42).unit() } else { point(-0.45, 0.8, 0.35).unit() },
+        sun: luminary(((moment - moment % SUN_WAITS) % town.DAY).to_f64() / town.HOUR.to_f64()), orb: luminary(hour), phase, rain,
         sun_tone, sky_tone, earth_tone: linear(from.ground).toward(linear(to.ground), share).times(mix(from.ambient, to.ambient, share)),
-        room_tone: sky_tone.times(0.62).plus(sun_tone.times(0.1)), haze: linear(from.fog).toward(linear(to.fog), share), night,
-        exposure: mix(from.exposure, to.exposure, share), dust: mix(from.dust, to.dust, share),
-        disc: std.f64.smoothstep(0.06, 0.4, mix(from.power, to.power, share)),
-        air: nature.Sky { zenith: linear(from.zenith).toward(linear(to.zenith), share).triple(), horizon: linear(from.horizon).toward(linear(to.horizon), share).triple(), glow: linear(from.glow).toward(linear(to.glow), share).triple(), ..air },
+        room_tone: sky_tone.times(0.62).plus(sun_tone.times(0.1)), haze: fog.toward(horizon, 0.18), night,
+        exposure: mix(from.exposure, to.exposure, share), dust: mix(from.dust, to.dust, share) + 0.002 * rain,
+        disc: std.f64.smoothstep(0.06, 0.4, mix(from.power, to.power, share)) * (1.0 - rain) * (1.0 - 4.0 * twilight * (1.0 - twilight)),
+        air: nature.Sky { zenith: zenith.triple(), horizon: horizon.triple(), glow: linear(from.glow).toward(linear(to.glow), share).triple(), ..air },
     }
 }
 

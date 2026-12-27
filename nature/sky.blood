@@ -1,7 +1,7 @@
 namespace nature
 
 pub const NOISE_SIZE: u32 = 96
-pub const DOME: (u32, u32) = (2048, 512)
+pub const DOME: (u32, u32) = (1600, 400)
 const TILES: (u32, u32) = (8, 8)
 const SLICES_AT_ONCE: u32 = 4
 const DRIFT_PER_SECOND: f64 = 0.008
@@ -34,7 +34,7 @@ pub fn Sky.at(day: f64, rain: f64) -> Sky {
     Sky {
         zenith: tones[0], horizon: tones[1], glow: tones[2], sun: tones[3], clouds: tones[4],
         mix: (std.f64.smoothstep(0.2, 0.45, day) * (1.0 - rain * 0.95), dusk * (1.0 - rain * 0.8), 1.0 - std.f64.smoothstep(0.08, 0.36, day)),
-        cover: 0.64 + rain * 0.34,
+        cover: 0.6 + rain * 0.38,
     }
 }
 
@@ -131,7 +131,7 @@ out vec4 color;
 const float EARTH = 42.0;
 const float FLOOR = 1.05;
 const float CEILING = 3.7;
-const int STEPS = 72;
+const int STEPS = 64;
 float reach(float up, float height) {
   float b = EARTH * up;
   return sqrt(b * b + 2.0 * EARTH * height + height * height) - b;
@@ -170,7 +170,7 @@ void main() {
   float stride = (min(reach(up, CEILING), from + 15.0) - from) / float(STEPS);
   float t = from + stride * mix(0.35, 0.65, fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))));
   float cosine = dot(way, uSun);
-  float phase = mix(lobe(cosine, 0.62), lobe(cosine, -0.15), 0.62);
+  float phase = mix(lobe(cosine, 0.65), lobe(cosine, -0.15), 0.66);
   float clear = 1.0;
   float sunny = 0.0;
   float ambient = 0.0;
@@ -188,7 +188,7 @@ void main() {
         hop *= 1.75;
       }
       float optical = shade * 9.0;
-      float glow = max(exp(-optical), exp(-optical * 0.22) * 0.62) * (1.0 - 0.55 * exp(-d * 9.0));
+      float glow = (exp(-optical) + 0.37 * exp(-optical * 0.24)) * (1.0 - 0.38 * exp(-d * 9.0));
       float h = clamp((altitude(p) - FLOOR) / (CEILING - FLOOR), 0.0, 1.0);
       float kept = exp(-d * stride * 13.0);
       float share = clear * (1.0 - kept);
@@ -221,6 +221,7 @@ uniform vec3 uSunGlow;
 uniform vec3 uSunOnClouds;
 uniform vec3 uSkyOnClouds;
 uniform vec3 uSkyMix;
+uniform vec2 uPhase;
 uniform float uDisc;
 vec3 airTowards(vec3 way, vec3 sunward) {
   float up = max(way.y, 0.0);
@@ -228,6 +229,10 @@ vec3 airTowards(vec3 way, vec3 sunward) {
   float toSun = max(dot(way, sunward), 0.0);
   vec3 air = mix(uHorizon, uZenith, 1.0 - pow(1.0 - up, 2.6));
   float band = exp(-up * 5.5) * (0.25 + 0.75 * facing * facing);
+  float low = exp(-up * 12.0);
+  float amber = exp(-max(sunward.y, 0.0) * 6.0) * uSkyMix.x;
+  air += vec3(0.064, 0.024, 0.012) * uSkyMix.z * low;
+  air += vec3(0.54, 0.16, 0.025) * amber * exp(-up * 3.0) * facing;
   return mix(air, uSunGlow, clamp(band * uSkyMix.y + pow(toSun, 7.0) * (0.16 + 0.3 * uSkyMix.y) * uSkyMix.x, 0.0, 0.84));
 }
 float starsTowards(vec3 way, float time) {
@@ -247,9 +252,9 @@ float starsTowards(vec3 way, float time) {
   float aside = dot(way, pole);
   vec2 flow = vec2(atan(dot(way, cross(pole, east)), dot(way, east)) * 2.0 + 9.0, aside * 3.0);
   float dust = softNoise(flow * 3.0 + 1.7) * 0.5 + softNoise(flow * 7.0) * 0.3 + softNoise(flow * 17.0) * 0.2;
-  float lane = exp(-pow((aside + (dust - 0.5) * 0.12) * 4.6, 2.0));
-  float river = smoothstep(0.3, 0.75, dust) * (1.0 - 0.6 * exp(-pow((aside + (dust - 0.5) * 0.3) * 16.0, 2.0)));
-  return stars * (1.0 + lane) + lane * river * 0.1;
+  float lane = exp(-pow(abs(aside + (dust - 0.5) * 0.12) * 4.6, 2.0));
+  float river = smoothstep(0.3, 0.75, dust) * (1.0 - 0.6 * exp(-pow(abs(aside + (dust - 0.5) * 0.3) * 16.0, 2.0)));
+  return stars * (0.64 + lane) + lane * river * 0.085;
 }
 vec3 skyTowards(vec3 way, vec3 sunward, float time) {
   float up = max(way.y, 0.0);
@@ -261,15 +266,20 @@ vec3 skyTowards(vec3 way, vec3 sunward, float time) {
     vec2 face = vec2(dot(way, across), dot(way, cross(across, sunward))) / 0.034;
     float disc = (1.0 - smoothstep(0.96, 1.02, length(face))) * step(0.0, toSun) * uDisc;
     float seas = smoothstep(0.38, 0.66, softNoise(face * 1.7 + 11.0) * 0.65 + softNoise(face * 4.1 + 2.0) * 0.35);
-    sky = mix(sky, vec3(1.0, 0.97, 0.88) * (1.12 - 0.34 * seas) * (1.0 - 0.22 * dot(face, face)), disc * uSkyMix.z);
-    sky += vec3(0.5, 0.62, 0.85) * (pow(max(toSun, 0.0), 260.0) * 0.32 + pow(max(toSun, 0.0), 26.0) * 0.07) * uDisc * uSkyMix.z * (1.0 - disc);
+    float light = dot(vec2(face.x, sqrt(max(0.0, 1.0 - dot(face, face)))), uPhase);
+    vec3 moon = mix(vec3(0.024, 0.036, 0.068), vec3(1.0, 0.97, 0.88), smoothstep(-0.035, 0.035, light));
+    sky = mix(sky, moon * (1.12 - 0.34 * seas) * (1.0 - 0.22 * dot(face, face)), disc * uSkyMix.z);
+    sky += vec3(0.5, 0.62, 0.85) * (pow(max(toSun, 0.0), 260.0) * 0.32 + pow(max(toSun, 0.0), 26.0) * 0.07) * uDisc * uSkyMix.z * (1.0 - disc) * (0.5 + 0.5 * uPhase.y);
   }
   sky += uSunOnClouds * uSkyMix.x * uDisc * (smoothstep(0.99935, 0.9996, toSun) * 5.0 + pow(max(toSun, 0.0), 1400.0) * 1.1 + pow(max(toSun, 0.0), 90.0) * 0.16);
   vec2 place = vec2(atan(way.z, way.x) / 6.2831853 + 0.5, pow(up, 0.75));
   vec4 cloud = mix(textureLod(uCloudsFrom, place, 0.0), textureLod(uCloudsTo, place, 0.0), uCloudBlend);
   float wisp = softNoise(place * vec2(900.0, 260.0)) * 0.6 + softNoise(place * vec2(2100.0, 600.0)) * 0.4;
   float cover = smoothstep(0.0, 1.0, cloud.a + (wisp - 0.5) * 0.24 * cloud.a * (1.0 - cloud.a));
-  vec3 body = uSunOnClouds * cloud.r * cloud.r * (0.98 + wisp * 0.04) * (3.0 - 1.3 * uSkyMix.y) + uSkyOnClouds * cloud.g;
+  float edge = (1.0 - cover) * pow(max(toSun, 0.0), 12.0);
+  float amber = exp(-max(sunward.y, 0.0) * 6.0) * uSkyMix.x;
+  vec3 beam = mix(uSunOnClouds, uSunGlow, amber);
+  vec3 body = beam * cloud.r * cloud.r * (0.94 + wisp * 0.12) * (2.36 - 1.2 * uSkyMix.y + edge * 2.4) + uSkyOnClouds * cloud.g * 0.82;
   body = mix(body, airTowards(vec3(way.x, 0.02, way.z), sunward), cloud.b * 0.72);
   return mix(sky, body, cover * smoothstep(0.004, 0.06, up));
 }
