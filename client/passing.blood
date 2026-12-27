@@ -1,0 +1,42 @@
+namespace client
+
+fn path_direction(w: town.World, who: town.Who) -> Point {
+    let start = std.num.max(w.now, w.souls[who.n].doing.since + 180) - 180
+    metres(w.stands_at(who, w.now + 180)).minus(metres(w.stands_at(who, start)))
+}
+
+fn Body.makes_room(mut body: Body, w: town.World, dt: f64) {
+    let at = body.at
+    let step = path_direction(w, body.who)
+    let aside = point(0.0, 0.0, 0.0)
+    for who in w.people() {
+        if who == body.who { continue }
+        let delta = at.minus(metres(w.stands_at(who, w.now)))
+        if delta.dot(delta) > 1.44 { continue }
+        let passing = w.souls[who.n].doing.stage == .Walking
+        let relative = if passing { step.minus(path_direction(w, who)) } else { step }
+        let across = point(relative.z, 0.0, -relative.x)
+        if across.size() < 0.01 { continue }
+        let normal = across.unit()
+        let gap = delta.dot(normal)
+        let side = if gap + body.sidestep.dot(normal) < -0.035 { -1.0 } else { 1.0 }
+        let clearance = (0.50 - gap * side).max(0.0)
+        let share = if passing { 0.5 } else { 1.0 }
+        let amount = clearance * share * eased_between(1.2, 0.32, delta.size())
+        aside = aside.plus(normal.times(side * amount))
+    }
+    if aside.size() > 0.001 {
+        let way = aside.unit()
+        let ahead = metres(w.stands_at(body.who, w.now + 160))
+        let room = aside.size()
+        while room > 0.0 {
+            let check = way.times(room + 0.125)
+            if !w.is_in_a_wall(millimetres(at.plus(check))) && !w.is_in_a_wall(millimetres(ahead.plus(check))) { break }
+            room -= 0.04
+        }
+        aside = way.times(room.max(0.0))
+    }
+    let change = aside.minus(body.sidestep)
+    body.sidestep = body.sidestep.plus(change.times((dt * 14.0).min(1.0).min(dt * 1.4 / change.size().max(0.001))))
+    body.at = at.plus(body.sidestep)
+}
