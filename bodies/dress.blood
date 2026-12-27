@@ -9,6 +9,12 @@ const HIDES_CLOTH: u8 = 64
 const HEIGHTS: u8 = 64
 const MM: f32 = 0.001
 const LAYER_MM: u8 = 2
+const SEAMS: i16 = 256
+/// How much farther away every layer under another one counts as, and the neck inside the head.
+const DEEPER_MM: u8 = 14
+const DEEPEST_MM: u8 = 127
+const NECK_DEEPER_MM: f64 = 24.0
+const NECK_SINKS: f64 = 0.016
 const BETWEEN_LAYERS: f32 = 0.0022
 const UNDERMOST: f32 = 0.0012
 const OVER_SKIN: f32 = 0.003
@@ -62,16 +68,16 @@ fn facing(spots: [f32], faces: [u16], twins: [u16]) -> Vec<f32> {
     out
 }
 
-struct Hung { sewn: u64, cloth: Cloth, spots: Vec<f32>, is_hidden: Vec<bool>, is_under: Vec<bool>, accent: u64 }
+struct Hung { sewn: u64, cloth: Cloth, spots: Vec<f32>, is_hidden: Vec<bool>, is_under: Vec<bool>, deep: Vec<u8>, accent: u64 }
 
 fn Shape.models(shape: Shape) -> [f32; 4] {
     let (man, heavy) = (shape.at[MASCULINE], over(shape.at[WEIGHT]))
     [((1.0 - man) * (1.0 - heavy)).to_f32(), (man * (1.0 - heavy)).to_f32(), ((1.0 - man) * heavy).to_f32(), (man * heavy).to_f32()]
 }
 
-fn Kit.hang(kit: Kit, n: u64, layer: Layer, body: [f32], out: [f32], cover: [u8], models: [f32; 4], size: f32) -> Hung {
+fn Kit.hang(kit: Kit, n: u64, layer: Layer, body: [f32], out: [f32], cover: [u8], deep: [u8], models: [f32; 4], size: f32) -> Hung {
     let sewn: view Sewn = kit.clothes[n]
-    let hung = Hung { sewn: n, cloth: layer.cloth, spots: Vec.with_capacity<f32>(sewn.spots * 3), is_hidden: [], is_under: [], accent: layer.accent }
+    let hung = Hung { sewn: n, cloth: layer.cloth, spots: Vec.with_capacity<f32>(sewn.spots * 3), is_hidden: [], is_under: [], deep: [], accent: layer.accent }
     for i in 0..sewn.spots {
         let (a, b, c) = (sewn.anchors[i * 3].to_u64(), sewn.anchors[i * 3 + 1].to_u64(), sewn.anchors[i * 3 + 2].to_u64())
         let (v, w) = (sewn.shares[i * 2].to_f32() * SHARE, sewn.shares[i * 2 + 1].to_f32() * SHARE)
@@ -89,6 +95,7 @@ fn Kit.hang(kit: Kit, n: u64, layer: Layer, body: [f32], out: [f32], cover: [u8]
         let is_under = is_on_skin && cover[a] > 0 && cover[b] > 0 && cover[c] > 0
         hung.is_hidden.push(is_under && cover[a] & cover[b] & cover[c] & HIDES_CLOTH != 0)
         hung.is_under.push(is_under)
+        hung.deep.push(if is_under { std.num.min(deep[a], std.num.min(deep[b], deep[c])) } else { 0 })
         if is_on_skin {
             let way = Spot { x: 0.0, y: 0.0, z: 0.0 }.along(spot(out, a), u).along(spot(out, b), v).along(spot(out, c), w).unit()
             let high = away.dot(way)
@@ -104,7 +111,7 @@ fn Kit.hang(kit: Kit, n: u64, layer: Layer, body: [f32], out: [f32], cover: [u8]
 
 fn Kit.put_on(kit: Kit, n: u64, layer: Layer, head: HeadPlace, skull: Skull) -> Hung {
     let sewn: view Sewn = kit.clothes[n]
-    let hung = Hung { sewn: n, cloth: layer.cloth, spots: Vec.with_capacity<f32>(sewn.spots * 3), is_hidden: Vec.filled<bool>(sewn.spots, false), is_under: Vec.filled<bool>(sewn.spots, false), accent: layer.accent }
+    let hung = Hung { sewn: n, cloth: layer.cloth, spots: Vec.with_capacity<f32>(sewn.spots * 3), is_hidden: Vec.filled<bool>(sewn.spots, false), is_under: Vec.filled<bool>(sewn.spots, false), deep: Vec.filled<u8>(sewn.spots, 0), accent: layer.accent }
     for i in 0..sewn.spots {
         let from = i * PER_CLOTH * 3
         let own = people.v3(sewn.away[from].to_f64(), sewn.away[from + 1].to_f64(), sewn.away[from + 2].to_f64()).times(GRAIN.to_f64())
@@ -129,16 +136,17 @@ fn packed(value: f32) -> i16 { (value * PACKED).round().to_i16() }
 
 fn signed(value: f32) -> i8 { (value * 127.0).round().to_i8() }
 
-@derive(Copy) struct Look { color: u32, code: u8, open: u8, seam: u8 }
+/// How a spot is painted. `deep` is how many millimetres farther away than it is it counts as, so that what is worn over it covers it however the body bends.
+@derive(Copy) struct Look { color: u32, code: u8, open: u8, seam: u8, deep: u8 }
 
 fn Figure.put(mut figure: Figure, at: Spot, way: Spot, look: Look, across: i16, along: i16) {
-    figure.position.append_copy([packed(at.x), packed(at.y), packed(at.z), look.seam.to_i16()])
+    figure.position.append_copy([packed(at.x), packed(at.y), packed(at.z), look.deep.to_i16() * SEAMS + look.seam.to_i16()])
     figure.normal.append_copy([signed(way.x), signed(way.y), signed(way.z), (look.open / 2).to_i8()])
     figure.tone.append_copy([(look.color >> 16).to_u8(), ((look.color >> 8) & 255).to_u8(), (look.color & 255).to_u8(), look.code])
     figure.cloth.append_copy([across, along])
 }
 
-struct Part { spots: Vec<f32>, faces: Vec<u16>, rough: Vec<u16>, is_hidden: Vec<bool>, is_under: Vec<bool>, looks: Vec<Look>, twins: Vec<u16>, flat: Vec<i16>, bones: Vec<u8>, weights: Vec<u8> }
+struct Part { spots: Vec<f32>, faces: Vec<u16>, rough: Vec<u16>, is_hidden: Vec<bool>, looks: Vec<Look>, twins: Vec<u16>, flat: Vec<i16>, bones: Vec<u8>, weights: Vec<u8> }
 
 fn Figure.sew(mut figure: Figure, mut rough: Vec<u32>, part: Part, out: [f32]) {
     let places = Vec.filled<u32>(part.looks.len(), NOWHERE)
@@ -146,7 +154,7 @@ fn Figure.sew(mut figure: Figure, mut rough: Vec<u32>, part: Part, out: [f32]) {
         let faces: view Vec<u16> = if is_rough { part.rough } else { part.faces }
         for f in 0..faces.len() / 3 {
             let three = [faces[f * 3].to_u64(), faces[f * 3 + 1].to_u64(), faces[f * 3 + 2].to_u64()]
-            if part.is_under[three[0]] && part.is_under[three[1]] && part.is_under[three[2]] && (part.is_hidden[three[0]] || part.is_hidden[three[1]] || part.is_hidden[three[2]]) { continue }
+            if part.is_hidden[three[0]] && part.is_hidden[three[1]] && part.is_hidden[three[2]] { continue }
             for n in three {
                 if places[n] == NOWHERE {
                     places[n] = (figure.position.len() / 4).to_u32()
@@ -187,7 +195,7 @@ pub fn Kit.dress(kit: Kit, shape: Shape, wear: Wear, skull: Skull) -> Dressed {
     }
     let size = held(bare.joint(bare.parts + CROWN).x / USUAL_STATURE, 0.3, 1.08).to_f32()
     let models = shape.models()
-    let cover = Vec.filled<u8>(kit.skins, 0)
+    let (cover, deep) = (Vec.filled<u8>(kit.skins, 0), Vec.filled<u8>(kit.skins, 0))
     let hung: Vec<Hung> = []
     let accents: [u32; 4] = [0; 4]
     for layer in wear.layers() {
@@ -197,14 +205,20 @@ pub fn Kit.dress(kit: Kit, shape: Shape, wear: Wear, skull: Skull) -> Dressed {
             hung.push(kit.put_on(n, layer, bare.head(), skull))
             continue
         }
-        hung.push(kit.hang(n, layer, bare.spots, out, cover, models, size))
+        hung.push(kit.hang(n, layer, bare.spots, out, cover, deep, models, size))
         cover_with(mut cover, kit.clothes[n].cover, layer.name == "bag" || layer.name == "scarf")
+        for i in 0..kit.skins { if kit.clothes[n].cover[i] > 0 { deep[i] = std.num.min(deep[i] + DEEPER_MM, DEEPEST_MM) } }
+    }
+    let head = bare.head()
+    for i in 0..kit.skins {
+        let at = people.v3(body[i * 3].to_f64(), body[i * 3 + 1].to_f64(), body[i * 3 + 2].to_f64()).minus(head.at).times(1.0 / head.size)
+        deep[i] = std.num.min(deep[i] + (people.smooth(0.0, NECK_SINKS, at.y - head.neck_ends(at)) * NECK_DEEPER_MM).to_u8(), DEEPEST_MM)
     }
     let figure = Figure { position: [], normal: [], tone: [], bones: [], weights: [], cloth: [], index: [], fine: 0 }
     let rough: Vec<u32> = []
     let shell = Part {
-        spots: move body, faces: kit.fine.clone(), rough: kit.rough.clone(), is_hidden: [over_ >= HIDES_SKIN for over_ in cover], is_under: [over_ >= HIDES_SKIN for over_ in cover],
-        looks: [Look { color: kit.flush(i), code: 0, open: if cover[i] > 0 { (kit.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { kit.open[i] }, seam: 255 } for i in 0..kit.skins],
+        spots: move body, faces: kit.fine.clone(), rough: kit.rough.clone(), is_hidden: [over_ >= HIDES_SKIN for over_ in cover],
+        looks: [Look { color: kit.flush(i), code: 0, open: if cover[i] > 0 { (kit.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { kit.open[i] }, seam: 255, deep: deep[i] } for i in 0..kit.skins],
         twins: [], flat: [], bones: kit.bones.clone(), weights: kit.weights.clone(),
     }
     figure.sew(mut rough, shell, out)
@@ -213,10 +227,10 @@ pub fn Kit.dress(kit: Kit, shape: Shape, wear: Wear, skull: Skull) -> Dressed {
         let way = facing(one.spots, sewn.fine, sewn.twins)
         let codes = [one.cloth.fabric.slot() + one.accent * ACCENTS_FROM, Fabric.Rubber.slot(), Fabric.Jersey.slot()]
         let part = Part {
-            spots: one.spots.clone(), faces: sewn.fine.clone(), rough: sewn.rough.clone(), is_hidden: one.is_hidden.clone(), is_under: one.is_under.clone(),
+            spots: one.spots.clone(), faces: sewn.fine.clone(), rough: sewn.rough.clone(), is_hidden: one.is_hidden.clone(),
             looks: [Look {
                 color: if sewn.tone[i] == 0 { one.cloth.color } else { one.cloth.second }, code: codes[sewn.tone[i].to_u64()].to_u8(),
-                open: if one.is_under[i] { (sewn.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { sewn.open[i] }, seam: sewn.seam[i],
+                open: if one.is_under[i] { (sewn.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { sewn.open[i] }, seam: sewn.seam[i], deep: one.deep[i],
             } for i in 0..sewn.spots],
             twins: sewn.twins.clone(), flat: sewn.flat.clone(), bones: sewn.bones.clone(), weights: sewn.weights.clone(),
         }
