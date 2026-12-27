@@ -1,0 +1,146 @@
+namespace client
+
+const GROVE: f64 = 96.0
+const GROVE_RADIUS: f64 = GROVE * 0.71 + 14.0
+const PARK_TREES: [str; 8] = ["oak_a", "birch", "plane", "oak_b", "pine_a", "maple", "grand_oak", "linden"]
+const STREET_TREES: [str; 4] = ["linden", "robinia", "street_tree", "maple"]
+const GARDEN_TREES: [str; 5] = ["birch", "oak_b", "cherry", "linden", "maple"]
+
+struct Grove { middle: Point, trees: Vec<Stand>, mesh: u32 }
+struct Woods { groves: Vec<Grove>, canopy: Canopy }
+struct PlotTrees { middle: Point, trees: Vec<city.Tree>, houses: Vec<city.House> }
+
+fn district(x: f64) -> i64 { (x / GROVE).floor().to_i64() }
+
+fn districts(map: city.City) -> Vec<PlotTrees> {
+    let places = Map.new<(i64, i64), u64>()
+    let rows: Vec<PlotTrees> = []
+    for tree in map.trees {
+        let key = (district(tree.at.x), district(tree.at.z))
+        if places.get_view(key) is .Some(i) { rows[i.to_owned()].trees.push(tree) } else {
+            places.insert(key, rows.len())
+            rows.push(PlotTrees { middle: point((key.0.to_f64() + 0.5) * GROVE, 0.0, (key.1.to_f64() + 0.5) * GROVE), trees: [tree], houses: [] })
+        }
+    }
+    for h in map.houses {
+        let (a, b) = (h.front.a, h.front.b)
+        let margin = h.deep + 7.0
+        for x in district(a.x.min(b.x) - margin)..=district(a.x.max(b.x) + margin) {
+            for z in district(a.z.min(b.z) - margin)..=district(a.z.max(b.z) + margin) {
+                if places.get_view((x, z)) is .Some(i) { rows[i.to_owned()].houses.push(h) }
+            }
+        }
+    }
+    rows
+}
+
+fn room_for_tree(tree: city.Tree, buildings: Vec<city.House>, walls: Vec<city.Edge>) -> f64 {
+    let room = tree.reach
+    for house in buildings {
+        let (a, b) = (house.front.a, house.front.b)
+        let (x, z) = (tree.at.x - a.x, tree.at.z - a.z)
+        let long = house.front.long()
+        let (dx, dz) = ((b.x - a.x) / long, (b.z - a.z) / long)
+        let along = x * dx + z * dz
+        let behind = x * dz - z * dx
+        let away = houses.nearest(along, 0.0, long).hypot(houses.nearest(behind, 0.0, house.deep))
+        room = room.min(away - 0.4)
+    }
+    if tree.at.x.hypot(tree.at.z) < 280.0 {
+        for wall in walls { room = room.min(wall.away(tree.at) - 0.2) }
+    }
+    room
+}
+
+fn species(map: city.City, tree: city.Tree, kerb: bool, pick: u64) -> str {
+    if kerb { return STREET_TREES[pick % STREET_TREES.len()] }
+    if tree.reach < 2.65 { return GARDEN_TREES[pick % GARDEN_TREES.len()] }
+    if map.quays.any({ edge => edge.away(tree.at) < 32.0 }) { return if pick % 3 == 0 { "willow" } else { "poplar" } }
+    PARK_TREES[pick % PARK_TREES.len()]
+}
+
+fn Nursery.tree_kind(mut n: Nursery, name: str) -> Option<u64> needs { stage.Stage } {
+    if n.kind_of(name) is .Some(i) { return .Some(i) }
+    let .Some(plant) = nature.plant(name) else { return .None }
+    .Some(n.raises(name, plant))
+}
+
+fn Garden.grows(mut garden: Garden, map: city.City) needs { stage.Stage } {
+    let n = Nursery { kinds: std.mem.replace(mut garden.kinds, []), stands: std.mem.replace(mut garden.stands, []), dice: carving.Dice.new(43) }
+    let kinds: Vec<u64> = []
+    let groves: Vec<Grove> = []
+    for row in districts(map) {
+        let trees: Vec<Stand> = []
+        let places: Vec<f32> = []
+        let turns: Vec<f32> = []
+        for tree in row.trees {
+            let at = point(tree.at.x, 0.0, tree.at.z)
+            let kerb = at.size() < 180.0 && houses.is_kerbside(map, tree.at)
+            let room = room_for_tree(tree, row.houses, map.walls)
+            if room < 0.65 { continue }
+            let name = species(map, tree, kerb, (n.dice.roll() * 120.0).to_u64())
+            let .Some(kind) = n.tree_kind(name) else { continue }
+            let page = 0u64
+            while page < kinds.len() && kinds[page] != kind { page += 1 }
+            if page == kinds.len() { kinds.push(kind) }
+            let grown = n.kinds[kind]
+            let wanted = if kerb { 0.94 + n.dice.roll() * 0.26 } else { tree.reach * (0.72 + n.dice.roll() * 0.28) / grown.width }
+            let scale = wanted.min(room / grown.width).min(2.45)
+            let half = grown.tall * scale * 0.5
+            let turn = n.dice.roll() * PI * 2.0
+            let seed = n.dice.roll()
+            trees.push(Stand { kind, at, turn, scale, seed, cover: .None })
+            places.append_copy([at.x.to_f32(), half.to_f32(), at.z.to_f32(), (grown.radius() * scale).to_f32()])
+            turns.append_copy([turn.to_f32(), (page.to_u32() * VIEWS).to_f32(), half.to_f32(), seed.to_f32()])
+            if kerb { n.plants("tree_pit", at, 0.0, 1.1) }
+        }
+        if trees.is_empty() { continue }
+        let mesh = stage.Stage.mesh()
+        stage.Stage.corners(mesh, [0, 1, 2, 2, 1, 3])
+        stage.Stage.copies(mesh, stage.STANDS, places, 4)
+        stage.Stage.copies(mesh, stage.SELF, turns, 4)
+        groves.push(Grove { middle: row.middle, trees, mesh })
+    }
+    for thing in map.things {
+        if thing.what == .Shrub {
+            n.plants(if n.dice.roll() < 0.5 { "hedge" } else { "bush_a" }, point(thing.at.x, 0.0, thing.at.z), thing.turn, 0.82)
+        }
+    }
+    garden.woods = .Some(Woods { groves, canopy: Canopy.new(n.kinds, kinds, garden.leaves) })
+    garden.kinds = n.kinds
+    garden.stands = n.stands
+}
+
+fn Grove.draws(grove: Grove) needs { stage.Stage } {
+    stage.Stage.draws(grove.mesh, 0, 6, grove.trees.len().to_u32(), .Solid)
+}
+
+fn Woods.casts(woods: Woods, sun: Point) needs { stage.Stage } {
+    stage.Stage.uses(woods.canopy.shade)
+    numbers("uView", far_shade_lens(sun), 16)
+    numbers("uEye", sun.floats(), 3)
+    stage.Stage.sees("uColors", woods.canopy.colors, 6)
+    for grove in woods.groves {
+        if grove.middle.size() < FAR_SHADE_DEEP + GROVE_RADIUS { grove.draws() }
+    }
+}
+
+fn Woods.draws(woods: Woods, art: Art, scene: Scene, shot: Shot, mut standing: Vec<(f64, Stand)>) needs { stage.Stage } {
+    stage.Stage.uses(woods.canopy.leaves)
+    scene.street.lights(art, scene, shot)
+    stage.Stage.sees("uColors", woods.canopy.colors, 6)
+    stage.Stage.sees("uNormals", woods.canopy.normals, 2)
+    let eye = shot.lens.eye
+    for grove in woods.groves {
+        let away = grove.middle.minus(eye).size()
+        if away > FAR + GROVE_RADIUS || !shot.lens.catches(grove.middle, GROVE_RADIUS) { continue }
+        grove.draws()
+        if away > LAST_TREE + GROVE_RADIUS { continue }
+        for tree in grove.trees {
+            let distance = tree.at.minus(eye).size()
+            if distance < LAST_TREE && shot.lens.catches(tree.at, scene.garden.kinds[tree.kind].tall * tree.scale * 1.2) {
+                standing.push((distance, Stand { fade: std.f64.smoothstep(FULL_TREE, LAST_TREE, distance), ..tree }))
+            }
+        }
+    }
+}
