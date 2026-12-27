@@ -87,7 +87,7 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
             c.studies { mut studio, mut room, paper => let _ = studio.presses(mut room.easel, x, y, paper.rem) }
         }
         .Up { button } => c.releases(button),
-        .Wheel { by } => if c.studio is .Some(_) { c.studies { mut studio, mut _room, paper => studio.rolls(by, paper) } } else { c.camera.zooms(by) }
+        .Wheel { by } => if c.studio is .Some(_) { c.studies { mut studio, mut _room, paper => studio.rolls(by, paper) } } else { c.zoom_view(by) }
         .Key { name } => c.presses(name),
         .Unkey { name } => c.keys.retain { key => key != name },
         .Type { text } => {
@@ -119,9 +119,10 @@ fn Client.presses(mut c: Client, name: str) needs { stage.Stage } {
         if name == "Enter" { c.enters() }
         return
     }
+    if !c.keys.contains(name) { c.view_key(name) }
     c.keys.push(name.clone())
     if name == "KeyQ" && c.inside.is_some() { stage.Stage.says("out") }
-    if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None } else if c.inside.is_none() { c.lets_go() } }
+    if name == "Escape" { if c.screen.menu.is_some() { c.screen.menu = .None } else if c.inside.is_none() { if c.camera.focus.is_some() { c.leaves_home() } else { c.lets_go() } } }
 }
 
 fn without_last(text: str) -> str {
@@ -191,12 +192,13 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     if c.is_here && c.picked.is_none() && c.inside.is_none() && !c.is_free { c.picks_somebody() }
     c.folk.moves(c.table.lobby.town, played)
     c.minds_the_body()
-    if c.is_following && c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) { c.camera.follows(spot, c.table.lobby.town.souls[who.n].at != c.table.lobby.town.yard) }
+    c.tracks(dt)
     c.camera.staged = if c.gaze.is_some() { c.gaze } else { c.portrait() }
     if c.inside is .Some(who) { c.walks(who, now) } else if c.is_known { c.roams(dt) } else { c.camera.turn_goal += dt * 0.05 }
     c.camera.eases(dt)
     c.scene.street.approaches(c.camera.lens())
-    c.scene.street.makes_way(c.camera, dt)
+    c.camera.settles(c.table.lobby.town)
+    c.scene.street.makes_way(c.camera, c.table.lobby.town, dt)
     let is_sheltered = c.inside is .Some(who) && c.table.lobby.town.sites[c.table.lobby.town.souls[who.n].at.n].sheltered
     c.camera.shelter = mix(c.camera.shelter, if is_sheltered { 1.0 } else { 0.0 }, follow(dt, 2.5))
     if c.inside is .Some(who) && c.folk.find(who) is .Some(i) {
@@ -206,6 +208,7 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     c.screen.reads(c.table.lobby.town, now)
     c.paper.clears()
     if c.gaze.is_some() {} else if c.is_known { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now, is_ready: c.room.is_some() }) } else { c.paper.welcomes(c.name, now) }
+    c.view_buttons()
     if c.folk.bodies.is_empty() { draws_hail(mut c.paper, "People are getting dressed") }
     stage.Stage.table_rows(c.art.table, bodies.ROW_TEXELS.to_u32(), c.folk.rows)
     stage.Stage.begins("portraits")
@@ -315,7 +318,7 @@ fn Client.pull(c: Client, forth: str, back: str) -> f64 {
 }
 
 fn Client.roams(mut c: Client, dt: f64) {
-    let speed = c.camera.reach * PAN * dt
+    let speed = (c.camera.reach * c.camera.tilt.sin().max(0.25)).max(1.0) * PAN * dt
     let (across, along) = (c.pull("KeyD", "KeyA") + c.pull("ArrowRight", "ArrowLeft"), c.pull("KeyW", "KeyS") + c.pull("ArrowUp", "ArrowDown"))
     if across != 0.0 || along != 0.0 { c.is_following = false }
     c.camera.slides(across * speed, along * speed)
@@ -326,11 +329,13 @@ fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { stage.Stage } {
     let forth = c.pull("KeyW", "KeyS") + c.pull("ArrowUp", "ArrowDown")
     let aside = c.pull("KeyA", "KeyD") + c.pull("ArrowLeft", "ArrowRight")
     let at = metres(c.table.lobby.town.stands_at(who, c.table.lobby.town.now))
+    if at.y != base_of(floor_of(at.y)) { c.strides = .None; return }
     let speed = c.table.lobby.town.pace(who).to_f64() * c.table.lobby.council.speed.pace().to_f64() / 1000.0
     if forth == 0.0 && aside == 0.0 {
         if c.strides is .Some(way) {
             c.strides = .None
-            stage.Stage.says("order ${who.n} 1 walk ${walk_words(at.plus(heading(way).times(speed * WORD_TAKES)))}")
+            let stop = at.plus(heading(way).times(speed * WORD_TAKES))
+            stage.Stage.says("order ${who.n} 1 walk ${walk_words(if c.table.lobby.town.ground.is_open(millimetres(stop)) { stop } else { at })}")
         }
         return
     }
@@ -346,13 +351,17 @@ fn Client.walks(mut c: Client, who: town.Who, now: f64) needs { stage.Stage } {
 
 fn Client.reaches(c: Client, at: Point, way: f64) -> Point {
     let step = heading(way).times(STRIDE)
-    let far = at.plus(step.times(2.0))
-    let is_out = false
-    for i in 2..AHEAD {
+    let far = at
+    let is_out = c.table.lobby.town.ground.is_open(millimetres(at))
+    for i in 1..AHEAD {
         let next = at.plus(step.times(i.to_f64()))
+        if next.x > 31.9 || next.z < -31.8 { break }
         let is_open = c.table.lobby.town.ground.is_open(millimetres(next))
-        if is_out && !is_open { break }
-        if is_open { is_out = true }
+        if !is_open {
+            if is_out { return stairs_ahead(c.table.lobby.town, next, heading(way)) ?? far }
+            continue
+        }
+        is_out = true
         far = next
     }
     far
@@ -375,7 +384,7 @@ fn Client.points(mut c: Client, x: f64, y: f64) needs { stage.Stage } {
     if c.moved < CLICK || c.inside.is_some() || c.camera.staged.is_some() { return }
     if held_button == 0 {
         c.is_following = false
-        c.camera.drags(dx, dy)
+        c.camera.drags(x, y, dx, dy)
     } else { c.camera.spins(dx, dy) }
 }
 
@@ -393,6 +402,7 @@ fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
         return
     }
     if !c.is_here || c.studio.is_some() { return }
+    if which == 0 && c.inside.is_none() && c.opens_view() { return }
     if c.screen.menu.is_some() {
         c.screen.menu = .None
         if c.inside.is_some() { stage.Stage.holds(.Held) }
@@ -479,6 +489,7 @@ fn Client.offers(mut c: Client, who: town.Who, target: Option<town.Who>, title: 
 fn Client.when(c: Client) -> str { if c.keys.contains("ShiftLeft") { "0" } else { "1" } }
 
 fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
+    if words.starts_with("view ") { c.view_key(words[5..words.len()]); return }
     if words == "enter" { c.enters() }
     if words.starts_with("studio ") {
         c.minds_the_studio(words.split(" "))

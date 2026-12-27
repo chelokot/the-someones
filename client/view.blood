@@ -1,0 +1,235 @@
+namespace client
+
+@derive(Copy, Eq) enum Walls { Up, Cut, Down }
+@derive(Copy, Eq) struct Focus { house: u64, level: u64, site: town.Spot }
+
+fn focus_of(w: town.World, site: town.Spot) -> Option<Focus> {
+    let place = w.sites[site.n].place ?? return .None
+    .Some(Focus { house: place.house, level: place.level, site })
+}
+
+fn building_at(w: town.World, at: Point) -> Option<u64> {
+    let p = millimetres(at)
+    for i in 0..w.houses.len() {
+        let house = w.houses[i]
+        if p.x > house.low.x && p.x < house.high.x && p.z > house.low.z && p.z < house.high.z { return .Some(i) }
+    }
+    .None
+}
+
+fn focus_at(w: town.World, at: Point) -> Option<Focus> {
+    let house = building_at(w, at) ?? return .None
+    let level = std.num.min(floor_of(at.y), w.houses[house].storeys.len() - 1)
+    .Some(Focus { house, level, site: w.site_at(millimetres(at)) })
+}
+
+fn Client.home(c: Client) -> Option<Focus> {
+    let l = c.table.lobby
+    if c.picked is .Some(who) && l.controls(c.me, who) { return focus_of(l.town, l.town.souls[who.n].home) }
+    for who in mine_of(l, c.me) { return focus_of(l.town, l.town.souls[who.n].home) }
+    .None
+}
+
+fn Client.allowed(c: Client, focus: Focus) -> bool {
+    let l = c.table.lobby
+    if focus.site == l.town.yard { return true }
+    for who in mine_of(l, c.me) {
+        if l.town.souls[who.n].home == focus.site || l.town.site_at(l.town.stands_at(who, l.town.now)) == focus.site { return true }
+    }
+    false
+}
+
+fn Focus.middle(focus: Focus, w: town.World) -> Point {
+    let room = w.houses[focus.house].storeys[focus.level].stairs()
+    if w.sites[focus.site.n].place is .Some(place) {
+        let area: i64 = 0
+        for part in w.rooms_of(place) { if part.area() > area { area = part.area(); room = part } }
+    }
+    metres(town.Pos { x: (room.x0 + room.x1) / 2, z: (room.z0 + room.z1) / 2, y: floors.base_of(focus.level) + 600 })
+}
+
+fn Client.connects(mut c: Client, focus: Focus) {
+    c.is_following = false
+    c.camera.focus = .Some(focus)
+    c.camera.goal = focus.middle(c.table.lobby.town)
+    c.camera.lift = 0.0
+    c.camera.tilt_goal = 0.92
+    c.camera.reach_goal = if focus.site == c.table.lobby.town.yard { 12.0 } else { 16.0 }
+}
+
+fn Client.leaves_home(mut c: Client) {
+    c.camera.focus = .None
+    c.is_following = false
+    c.camera.lift = 0.0
+    c.camera.goal = point(0.0, 0.0, 0.0)
+    c.camera.reach_goal = 58.0
+    c.camera.tilt_goal = 0.78
+}
+
+fn Block.entry(block: Block, ray: Ray) -> Option<f64> {
+    let (near, far) = (0.0f64, FAR)
+    let (low, high, from, way) = (block.low.reals(), block.high.reals(), ray.from.reals(), ray.way.reals())
+    for i in 0..3 {
+        if way[i].abs() < 0.000001 {
+            if from[i] < low[i] || from[i] > high[i] { return .None }
+            continue
+        }
+        let (a, b) = ((low[i] - from[i]) / way[i], (high[i] - from[i]) / way[i])
+        near = near.max(a.min(b))
+        far = far.min(a.max(b))
+    }
+    if near < far { .Some(near) } else { .None }
+}
+
+fn Street.first_house(street: Street, ray: Ray) -> Option<(u64, f64)> {
+    let first: Option<(u64, f64)> = .None
+    let best = FAR
+    for i in 0..street.court.len() {
+        let house = street.court[i]
+        if house.shell.lifted > 0.5 { continue }
+        if house.shell.entry(ray) is .Some(d) && d < best { best = d; first = .Some((i, d)) }
+    }
+    first
+}
+
+fn Client.opens_view(mut c: Client) -> bool {
+    let (x, y) = c.paper.mouse
+    let ray = c.camera.pointer(x, y)
+    if c.camera.focus is .Some(f) && !c.camera.has_roofs() && ray.meets_floor(base_of(f.level)) is .Some(at) {
+        let p = millimetres(at)
+        let stairs = c.table.lobby.town.houses[f.house].storeys[f.level].stairs()
+        if stairs.holds(p.x, p.z) {
+            let levels = c.table.lobby.town.houses[f.house].storeys
+            let up = f.level == 0 || levels[f.level].steps is .Some(above) && levels[f.level - 1].steps is .Some(below) && p.gap(millimetres(tread(above[0]))) < p.gap(millimetres(tread(below[3])))
+            c.view_key(if up { "PageUp" } else { "PageDown" })
+            return true
+        }
+    }
+    let last = c.camera.clicked
+    c.camera.clicked = .Some((x, y, c.drawn))
+    let Some((a, b, when)) = last else { return false }
+    if c.drawn - when > 480.0 || (x - a).hypot(y - b) > CLICK { return false }
+    let Some((house, _)) = c.scene.street.first_house(ray) else { return false }
+    c.camera.clicked = .None
+    c.screen.menu = .None
+    for who in mine_of(c.table.lobby, c.me) {
+        if focus_of(c.table.lobby.town, c.table.lobby.town.souls[who.n].home) is .Some(home) && home.house == house { c.connects(home); return true }
+    }
+    c.connects(Focus { house, level: 0, site: c.table.lobby.town.yard })
+    true
+}
+
+fn Client.view_key(mut c: Client, key: str) {
+    if c.inside.is_some() || c.studio.is_some() || c.screen.menu.is_some() { return }
+    if key == "KeyV" || key == "Home" {
+        c.camera.walls = match c.camera.walls { .Up => .Cut, .Cut => .Down, .Down => .Up }
+    }
+    if key == "KeyH" {
+        if c.camera.focus.is_some() && !c.is_following { c.leaves_home() } else if c.home() is .Some(home) { c.connects(home) }
+    }
+    let focus = c.camera.focus ?? return
+    let top = floors.BLOCK[focus.house].house.floors
+    if key == "KeyT" { c.connects(Focus { site: c.table.lobby.town.yard, ..focus }); return }
+    if key != "PageUp" && key != "PageDown" { return }
+    if key == "PageUp" && focus.level == top || key == "PageDown" && focus.level == 0 { return }
+    let level = if key == "PageUp" { focus.level + 1 } else { focus.level - 1 }
+    if c.home() is .Some(home) && home.house == focus.house && home.level == level { c.connects(home) }
+    else { c.connects(Focus { house: focus.house, level, site: c.table.lobby.town.yard }) }
+}
+
+fn Client.tracks(mut c: Client, dt: f64) {
+    let w = c.table.lobby.town
+    if c.is_following && c.picked is .Some(who) && c.folk.spot(who) is .Some(spot) {
+        let focus = focus_at(w, spot)
+        c.camera.focus = if focus is .Some(f) && c.allowed(f) { focus } else { .None }
+        if focus.is_some() && c.camera.focus.is_none() {
+            c.camera.goal = point(0.0, 0.0, 0.0)
+            c.camera.reach_goal = c.camera.reach_goal.max(38.0)
+        } else { c.camera.follows(spot, c.camera.focus.is_some()) }
+    } else if c.camera.focus is .Some(focus) {
+        if !c.allowed(focus) { c.leaves_home(); return }
+        let h = w.houses[focus.house]
+        let (low, high, y, p) = (metres(h.low), metres(h.high), base_of(focus.level), c.camera.goal)
+        c.camera.goal = point(held(p.x, low.x, high.x), held(p.y, y + 0.2, y + 2.4), held(p.z, low.z, high.z))
+    } else { c.camera.lift = mix(c.camera.lift, 0.0, follow(dt, EASE)) }
+}
+
+fn Client.zoom_view(mut c: Client, by: f64) {
+    if c.inside.is_some() || c.camera.staged.is_some() { return }
+    let (x, y) = c.paper.mouse
+    let ray = c.camera.pointer(x, y)
+    let target = c.camera.aim
+    if !c.is_following {
+        if ray.way.y < -0.12 && ray.from.y > target.y { target = ray.meets_floor(target.y) ?? target }
+        else { target = ray.from.plus(ray.way.times(c.camera.reach / ray.way.dot(c.camera.lens().ahead))) }
+        let depth = target.minus(ray.from).size()
+        if by < 0.0 && c.scene.street.first_house(ray) is .Some((_, d)) && d > 0.0 && d < depth {
+            target = ray.from.plus(ray.way.times(d))
+            depth = d
+        }
+        if by < 0.0 && c.someone_on(ray) is .Some(who) && c.folk.find(who) is .Some(i) {
+            let body = c.folk.bodies[i]
+            let (_, along) = ray.misses_by(body.at, body.tall)
+            if along < depth { target = ray.from.plus(ray.way.times(along)) }
+        }
+    }
+    c.camera.zooms(by, target)
+    if c.camera.reach_goal > 32.0 { c.camera.focus = .None; c.is_following = false }
+}
+
+fn Client.view_buttons(mut c: Client) {
+    if !c.is_here || c.inside.is_some() || c.gaze.is_some() || c.screen.menu.is_some() { return }
+    let (x, y, r) = (c.paper.width - 4.65 * c.paper.rem, c.paper.height / 2.0, c.paper.rem)
+    let focus = c.camera.focus
+    let home = c.home()
+    let walls = match c.camera.walls { .Up => "Walls up", .Cut => "Cutaway", .Down => "Walls down" }
+    c.paper.view_button(walls, "KeyV", "Cycle walls   V", x, y + 1.3 * r, true)
+    let connected = focus.is_some() && !c.is_following
+    c.paper.view_button(if connected { "Yard" } else { "Home" }, "KeyH", if connected { "Leave   Esc" } else if home.is_some() { "Go home   H" } else { "Give an order to claim a family" }, x, y - 1.3 * r, connected || home.is_some())
+    if focus is .Some(f) {
+        let level = if f.level == 0 { "Ground" } else { "Floor ${f.level}" }
+        c.paper.view_button("Up", "PageUp", "Page Up", x, y - 8.5 * r, f.level < floors.BLOCK[f.house].house.floors)
+        c.paper.view_button(level, "KeyT", "Find stairs   T", x, y - 6.1 * r, true)
+        c.paper.view_button("Down", "PageDown", "Page Down", x, y - 3.7 * r, f.level > 0)
+    }
+}
+
+fn Paper.view_button(mut paper: Paper, label: str, key: str, hint: str, x: f64, y: f64, enabled: bool) {
+    let r = paper.rem
+    let over = paper.is_over(x, y, r * 3.6, r * 1.1)
+    paper.cuts(Shape { x, y, half_x: r * 3.6, half_y: r * 1.1, round: r * 0.48, color: if over && enabled { MARIGOLD } else { WHITE }, seed: y / r })
+    paper.writes_amid(label, x, y + r * 0.35, r, if enabled { PLUM } else { INK_FAINT })
+    paper.listens(x, y, r * 3.6, r * 1.1, if enabled { "view $key" } else { "" })
+    if over { paper.notes(hint, x - 4.2 * r - paper.note_width(hint) / 2.0, y, WHITE) }
+}
+
+fn tread(step: floors.Turn) -> Point { metres(town.Pos { x: step.x, y: step.y, z: step.z }) }
+
+fn landing(steps: [floors.Turn; 4], end: u64) -> Point {
+    let out = tread(steps[end]).minus(tread(steps[if end == 0 { 1 } else { 2 }]))
+    tread(steps[end]).plus(point(out.x, 0.0, out.z).unit().times(0.26))
+}
+
+fn stairs_ahead(w: town.World, at: Point, way: Point) -> Option<Point> {
+    let p = millimetres(at)
+    for house in w.houses {
+        if p.x <= house.low.x || p.x >= house.high.x || p.z <= house.low.z || p.z >= house.high.z { continue }
+        for s in house.storeys {
+            let Some(steps) = s.steps else { continue }
+            for end in [0u64, 3] {
+                if steps[end].y != p.y { continue }
+                let edge = tread(steps[end])
+                let forward = edge.minus(landing(steps, end)).unit()
+                let gap = edge.minus(at)
+                if forward.dot(way) > 0.55 && gap.dot(forward).abs() < 0.45 && gap.cross(forward).size() < 0.54 { return .Some(landing(steps, 3 - end)) }
+            }
+        }
+    }
+    .None
+}
+
+/// Whether the eye itself stands on the floor it looks at, inside a house. Then nothing around it opens.
+fn Camera.settles(mut camera: Camera, w: town.World) {
+    let eye = camera.lens().eye
+    camera.enclosed = eye.y > 0.0 && floor_of(eye.y) == floor_of(camera.aim.y) && building_at(w, eye).is_some()
+}
