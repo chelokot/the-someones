@@ -3,17 +3,28 @@ namespace town
 @derive(Copy, Eq, Show)
 pub enum Posture { Sit, Stand, Work }
 
+@derive(Copy, Eq, Show)
+pub enum Grip { Free, Right, Both }
+
+@derive(Copy, Eq, Show)
+pub enum Task { Pastime, Rest, Wash, Tidy, Snack, Store, Cook, Buy(Kind), Switch, Secure }
+
+pub struct Contact { pub at: Pos, pub stands: Vec<Stand>, pub use_: Use }
+
 pub struct Opportunity {
     pub model: str, pub spot: Option<Spot>, pub kind: Kind
     pub name: str, pub present: str, pub past: str, pub order: str, pub byword: str
     pub feeds: [i64; 6], pub cleans: [i64; 6]
     pub least_min: i64, pub most_min: i64, pub seats: u64, pub company: i64
     pub skill: Option<u64>, pub posture: Posture, pub radiates: i64, pub soils: i64, pub shows_signs: bool
+    pub task: Task = .Pastime, pub grip: Grip = .Free, pub held: str = "", pub everyday: bool = false
 }
 
 pub struct Places {
     pub opportunities: Vec<Opportunity>, pub opp_sites: Vec<Vec<Spot>>
     pub guests: Vec<Guest>, pub notices: Vec<Notice>, pub circles: Vec<Circle>, pub signs_open: bool
+    pub contacts: Vec<Vec<(u64, Contact)>> = [], pub originals: Vec<u64> = [], pub pursuits: Vec<u64> = []
+    pub off: Vec<Pos> = [], pub locked: Vec<Spot> = []
 }
 
 pub fn Places.new() -> Places { Places { opportunities: [], opp_sites: [], guests: [], notices: [], circles: [], signs_open: false } }
@@ -29,25 +40,65 @@ pub fn World.recent(w: World, hours: u64, pred: (Deed) -> bool) -> Option<Fact> 
     .None
 }
 
+priv fn World.reach_prop(mut w: World, spot: Spot, prop: Prop, use_: Use) -> Vec<Stand> {
+    let site = w.sites[spot.n]
+    for (_, c) in w.places.contacts[spot.n] {
+        if c.at == prop.at && c.use_ == use_ { return c.stands.clone() }
+    }
+    if use_ != .Floor {
+        let reach: i64 = match prop.model { "table" => 1150, "desk" | "sofa" | "bench" => 530, "double_bed" => 400, "ramen_counter" | "shop_counter" => 3150, _ => 100 }
+        return [s for s in site.stands if s.use_ == use_ && s.at.gap(prop.at) <= reach]
+    }
+    let anchor = if site.sheltered { site.door } else { Pos { x: 0, z: 3000 } }
+    for side in [0i64, 1, 3, 2] {
+        let turn = (prop.turn + side) % 4
+        let out = if side % 2 == 0 { prop.half.z } else { prop.half.x }
+        let target = prop.at.plus(Pos { x: 0, z: out + 430 }.turned(turn))
+        let pos = w.ground.nearest_open(target)
+        if target.gap(pos) > 400 || w.is_in_a_wall(pos) || w.site_at(pos) != spot { continue }
+        if w.ground.route(anchor, pos).is_none() { continue }
+        return [Stand { use_: .Floor, at: pos, from: pos, turn: (turn + 2) % 4 }]
+    }
+    []
+}
+
 priv fn World.wire_opp(mut w: World, i: u64, spot: Spot) {
-    let (only, model, posture) = (w.places.opportunities[i].spot, w.places.opportunities[i].model.clone(), w.places.opportunities[i].posture)
-    if (only.is_some() && only != .Some(spot)) || !w.site_has_prop(spot, model) { return }
-    w.places.opp_sites[i].push(spot)
-    if posture == .Sit { return }
-    for p in 0..w.sites[spot.n].props.len() {
-        let prop = w.sites[spot.n].props[p]
-        if prop.model != model || w.sites[spot.n].stands.any({ s => s.use_ == .Floor && s.at.gap(prop.at) <= 1250 }) { continue }
-        let ahead = Pos { x: 0, z: prop.half.z + 550 }.turned(prop.turn)
-        let pos = w.ground.nearest_open(prop.at.plus(ahead))
-        let anchor = if w.sites[spot.n].sheltered { w.sites[spot.n].door } else { Pos { x: 0, z: 3000 } }
-        if pos.gap(prop.at) <= 1600 && !w.is_in_a_wall(pos) && w.site_at(pos) == spot && w.ground.route(anchor, pos).is_some() {
-            w.sites[spot.n].stands.push(Stand { use_: .Floor, at: pos, from: pos, turn: (prop.turn + 2) % 4 })
+    let o = w.places.opportunities[i]
+    if o.spot.is_some() && o.spot != .Some(spot) { return }
+    let use_: Use = if o.task == .Rest { .Bed } else if o.posture == .Sit { .Seat } else if o.model == "ramen_counter" || o.model == "shop_counter" { .Counter } else { .Floor }
+    let props = [p.clone() for p in w.sites[spot.n].props if p.model == o.model]
+    if o.model == "window" && w.sites[spot.n].place is .Some(place) {
+        let floor = w.houses[place.house].storeys[place.level]
+        for pane in floor.windows {
+            let r = floor.rooms[pane.room]
+            if r.flat != place.flat || r.use_.is_shared() { continue }
+            let turn: i64 = if pane.x <= r.x0 { 1 } else if pane.x >= r.x1 { 3 } else if pane.z <= r.z0 { 0 } else { 2 }
+            props.push(Prop { model: "window", at: Pos { x: pane.x, z: pane.z, y: floors.base_of(place.level) }, turn, half: Pos { x: 550, z: 350 } })
         }
+    }
+    if o.model == "door" && w.sites[spot.n].dwelling {
+        let (at, out) = (w.sites[spot.n].door, w.sites[spot.n].porch)
+        let turn: i64 = if out.x > at.x { 3 } else if out.x < at.x { 1 } else if out.z > at.z { 2 } else { 0 }
+        props.push(Prop { model: "door", at, turn, half: Pos { x: 450, z: 90 } })
+    }
+    for p in 0..props.len() {
+        let stands = w.reach_prop(spot, props[p], use_)
+        let opp = if p == 0 { i } else {
+            let copy = w.places.opportunities[i].clone()
+            w.places.opportunities.push(move copy)
+            w.places.opp_sites.push([])
+            w.places.opportunities.len() - 1
+        }
+        w.places.opp_sites[opp].push(spot)
+        if w.places.opportunities[opp].shows_signs { for stand in stands { w.sites[spot.n].stands.push(stand) } }
+        w.places.contacts[spot.n].push((opp, Contact { at: props[p].at, stands, use_ }))
     }
 }
 
 pub fn World.offer(mut w: World, move opp: Opportunity) -> u64 {
     let i = w.places.opportunities.len()
+    if !opp.everyday { w.places.pursuits.push(i) }
+    w.places.originals.push(i)
     w.places.opportunities.push(move opp); w.places.opp_sites.push([])
     for s in 0..w.sites.len() { w.wire_opp(i, Spot { n: s }) }
     i
@@ -60,11 +111,12 @@ pub fn World.places_on_build(mut w: World, spot: Spot) {
         w.norm(.At { spot }, .Quarrelled, 180); w.norm(.At { spot }, .Wrecked, 650)
         if w.souls[owner.n].nature.temper < 600 { w.norm(.At { spot }, .Accused, 150) }
     }
-    for i in 0..w.places.opportunities.len() { w.wire_opp(i, spot) }
+    w.places.contacts.push([])
+    for i in w.places.originals.clone() { w.wire_opp(i, spot) }
 }
 
 pub fn World.site_has_prop(w: World, spot: Spot, model: str) -> bool { w.sites[spot.n].props.any({ p => p.model == model }) }
-pub fn World.site_opportunities(w: World, spot: Spot) -> Vec<u64> { [i for i in 0..w.places.opportunities.len() if w.places.opp_sites[i].contains(spot)] }
+pub fn World.at_object(w: World, spot: Spot, at: Pos) -> Vec<u64> { [i for (i, c) in w.places.contacts[spot.n] if c.at == at] }
 pub fn World.tracks_dirty(w: World) -> bool { w.has(.Property) && w.spreads.any({ s => s.which == .Dirty }) }
 pub fn World.soils_place(mut w: World, spot: Spot, by: i64, because: Option<Fact>) { if w.tracks_dirty() && w.sites[spot.n].sheltered && by > 0 { w.taint(spot, .Dirty, by, because) } }
 pub fn World.partner_at(w: World, who: Who, spot: Spot, opp: u64) -> Option<Who> { w.seat_state(who, spot, opp).1 }
@@ -93,22 +145,29 @@ priv fn World.seat_state(w: World, who: Who, spot: Spot, opp: u64) -> (u64, Opti
     (count, best)
 }
 
-pub fn World.prop_stand_for(w: World, who: Who, spot: Spot, opp: u64) -> Option<(Spot, u64)> {
-    if opp >= w.places.opportunities.len() { return .None }
-    let want = if w.places.opportunities[opp].posture == .Sit { Use.Seat } else { Use.Floor }
-    let limit: i64 = if want == .Seat { 1500 } else { 1300 }
-    let (best, least): (Option<(Spot, u64)>, i64) = (.None, std.i64.MAX)
-    for prop in w.sites[spot.n].props {
-        if prop.model != w.places.opportunities[opp].model { continue }
-        for s in 0..w.sites[spot.n].stands.len() {
-            let gap = w.sites[spot.n].stands[s].at.gap(prop.at)
-            if w.sites[spot.n].stands[s].use_ != want || gap > limit || gap >= least { continue }
+pub fn World.reaches_object(w: World, who: Who, spot: Spot, opp: u64) -> Option<Stand> {
+    for (i, c) in w.places.contacts[spot.n] {
+        if i != opp { continue }
+        for s in c.stands {
+            let at = s.at
             let taken = false
-            for i in 1..w.souls.len() { if i != who.n && w.souls[i].alive && w.souls[i].members.is_empty() && w.souls[i].doing.stand == .Some((spot, s)) { taken = true; break } }
-            if !taken { least = gap; best = .Some((spot, s)) }
+            for n in 1..w.souls.len() {
+                if n != who.n && w.souls[n].alive && w.souls[n].doing.stand is .Some((here, k)) && here == spot && w.sites[spot.n].stands[k].at == at { taken = true; break }
+            }
+            if !taken { return .Some(s) }
         }
+        break
     }
-    best
+    .None
+}
+
+pub fn World.prop_stand_for(w: World, who: Who, spot: Spot, opp: u64) -> Option<(Spot, u64)> {
+    let stand = w.reaches_object(who, spot, opp) ?? return .None
+    for n in 0..w.sites[spot.n].stands.len() {
+        let s = w.sites[spot.n].stands[n]
+        if s.at == stand.at && s.turn == stand.turn && s.use_ == stand.use_ { return .Some((spot, n)) }
+    }
+    .None
 }
 
 pub fn World.tracks_mud(mut w: World, who: Who, spot: Spot) {
@@ -136,8 +195,83 @@ priv fn World.opp_relief(w: World, who: Who, opp: u64) -> i64 {
 
 pub fn World.can_use(w: World, who: Who, spot: Spot, opp: u64) -> bool {
     opp < w.places.opportunities.len() && spot.n < w.sites.len() && w.places.opp_sites[opp].contains(spot)
-        && (!w.sites[spot.n].sells || w.open(spot)) && (!w.sites[spot.n].dwelling || w.may_enter(who, spot) || w.host_at(spot).is_some())
-        && w.prop_stand_for(who, spot, opp).is_some()
+        && w.unavailable(who, spot, opp).is_empty()
+}
+
+pub fn World.stock_item(w: World, who: Who, spot: Spot, task: Task) -> Option<Item> {
+    for i in 0..w.things.len() {
+        let t = w.things[i]
+        let item = Item { n: i }
+        if t.says.is_some() || t.place == .Gone { continue }
+        if task is .Buy(k) && t.kind == k && w.lies_at(item, spot) { return .Some(item) }
+        if w.sorts[t.kind.n].feeds[Need.Food.slot()] <= 0 || w.sorts[t.kind.n].form != .Plain { continue }
+        if task == .Snack && w.lies_at(item, spot) && w.can_take(who, spot, t) { return .Some(item) }
+        if task == .Store && t.owner == who && t.place == (Whereabouts.Held { who }) { return .Some(item) }
+    }
+    .None
+}
+
+pub fn World.supper(w: World, who: Who, spot: Spot) -> Option<u64> {
+    if !w.has(.Transformation) || !w.has_tool(spot, "stove") { return .None }
+    for i in 0..w.souls[who.n].crafts.len() {
+        let recipe = w.souls[who.n].crafts[i].recipe
+        if w.recipes[recipe].tool == "stove" && w.recipes[recipe].outcome is .Goods { .. } && w.has_inputs(who, spot, recipe) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn World.shut_to(w: World, who: Who, spot: Spot) -> bool { w.places.locked.contains(spot) && !w.may_enter(who, spot) }
+
+pub fn World.unavailable(w: World, who: Who, spot: Spot, opp: u64) -> str {
+    let site = w.sites[spot.n]
+    let task = w.places.opportunities[opp].task
+    if site.sells && !w.open(spot) { return "opens at ${site.opens}:00" }
+    if w.shut_to(who, spot) { return "locked" }
+    if site.dwelling && !w.may_enter(who, spot) && w.host_at(spot).is_none() { return "nobody home" }
+    if task == .Secure && w.souls[who.n].home != spot { return "residents only" }
+    if task == .Store && spot != w.souls[who.n].home { return "at home only" }
+    if task == .Cook && w.supper(who, spot).is_none() { return "no recipe with this stock" }
+    if task == .Snack && w.stock_item(who, spot, task).is_none() { return "no food" }
+    if task == .Store && w.stock_item(who, spot, task).is_none() { return "no food in hand" }
+    if task is .Buy(k) {
+        if w.stock_item(who, spot, task).is_none() { return "sold out" }
+        if w.souls[who.n].purse < w.sorts[k.n].price { return "short of coins" }
+        if w.server(spot).is_none() { return "no one serving" }
+    }
+    if w.reaches_object(who, spot, opp).is_none() { return "no free space" }
+    ""
+}
+
+pub fn World.contact(w: World, spot: Spot, opp: u64) -> Option<Pos> {
+    for (i, c) in w.places.contacts[spot.n] { if i == opp { return .Some(c.at) } }
+    .None
+}
+
+pub fn World.finish_use(mut w: World, who: Who, spot: Spot, opp: u64, with: Option<Who>) -> Option<Act> {
+    let task = w.places.opportunities[opp].task
+    let next: Option<Act> = .None
+    if task is .Snack | .Store | .Buy(_) | .Cook {
+        if !w.can_use(who, spot, opp) { return .None }
+        if task == .Cook {
+            let craft = w.supper(who, spot) ?? return .None
+            next = .Some(.Make { spot, craft, for_who: .None })
+        } else {
+            let item = w.stock_item(who, spot, task) ?? return .None
+            if task is .Buy(_) { return w.perform(who, .Buy { item }) }
+            if task == .Store { w.things[item.n].place = .Lying { spot } } else {
+                w.things[item.n].place = .Held { who }
+                next = .Some(.Eat { item })
+            }
+        }
+    }
+    if task == .Switch && w.contact(spot, opp) is .Some(at) {
+        if w.places.off.contains(at) { w.places.off.retain { p => p != at } } else { w.places.off.push(at) }
+    }
+    if task == .Secure {
+        if w.places.locked.contains(spot) { w.places.locked.retain { s => s != spot } } else { w.places.locked.push(spot) }
+    }
+    w.uses_prop(who, spot, opp, with)
+    next
 }
 
 pub fn World.can_clean(w: World, who: Who, spot: Spot) -> bool {
@@ -184,7 +318,16 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
     let (home, nature, social) = (w.souls[who.n].home, w.souls[who.n].nature, w.lack(who, .Company) + w.lack(who, .Delight))
     if best.worth < cap + 60 {
         let recent_any = w.recent(3, { d => d.verb == .Enjoyed && (d.who == .Some(who) || d.to == .Some(who)) }).is_some()
-        for opp in 0..w.places.opportunities.len() {
+        let here = w.souls[who.n].at
+        let available = w.places.contacts[here.n]
+        if !recent_any && best.worth < 110 && !available.is_empty() {
+            let (opp, _) = available[(w.now / HOUR + who.n * 17) % available.len()]
+            let o = w.places.opportunities[opp]
+            if o.everyday && o.task is .Pastime | .Wash | .Tidy | .Rest && w.can_use(who, here, opp) {
+                best.weigh(.Use { spot: here, opp, with: .None }, w.opp_relief(who, opp) * 2)
+            }
+        }
+        for opp in w.places.pursuits {
             let (kind, company, seats, skill_r, shows) = (w.places.opportunities[opp].kind, w.places.opportunities[opp].company, w.places.opportunities[opp].seats, w.places.opportunities[opp].skill, w.places.opportunities[opp].shows_signs)
             let relief = w.opp_relief(who, opp)
             if !shows && relief < 12 && !(seats >= 2 && social > 180) { continue }
@@ -192,7 +335,7 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
             for s in 0..w.places.opp_sites[opp].len() {
                 let spot = w.places.opp_sites[opp][s]
                 let site = w.sites[spot.n]
-                if site.sells && !w.open(spot) || site.dwelling && spot != home && !w.can_visit_home(who, spot) { continue }
+                if site.sells && !w.open(spot) || site.dwelling && spot != home && (!w.can_visit_home(who, spot) || w.shut_to(who, spot)) { continue }
                 let unread = if shows { w.unread_notices(who, spot) } else { 0 }
                 if shows && unread == 0 { continue }
                 let (users, partner) = w.seat_state(who, spot, opp)
@@ -206,7 +349,7 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
                     worth -= if w.now - w.deeds[prev.n].at <= 8 * HOUR { 180 } else { 50 }
                 }
                 worth = std.num.min(worth + w.wish_bonus(who, .Use { spot, opp, with: partner }) / 2, cap)
-                if worth > 35 && worth + 60 > best.worth && w.prop_stand_for(who, spot, opp).is_some() { best.weigh(.Use { spot, opp, with: partner }, worth + w.dice.range_i64(0, 60)) }
+                if worth > 35 && worth + 60 > best.worth && w.reaches_object(who, spot, opp).is_some() { best.weigh(.Use { spot, opp, with: partner }, worth + w.dice.range_i64(0, 60)) }
             }
         }
     }
@@ -214,7 +357,7 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
     let dirty_on = w.tracks_dirty() && w.is_adult(who)
     for i in 0..w.sites.len() {
         let (spot, owner) = (Spot { n: i }, w.sites[i].owner)
-        if best.worth < 250 && w.has(.Place) && w.sites[i].dwelling && spot != home && w.souls[who.n].at != spot && w.can_visit_home(who, spot) {
+        if best.worth < 250 && w.has(.Place) && w.sites[i].dwelling && spot != home && w.souls[who.n].at != spot && w.can_visit_home(who, spot) && !w.shut_to(who, spot) {
             if w.host_at(spot) is .Some(keeper) {
                 let (invited, warmth) = (w.notice_read(who, .Invite { home: spot }).is_some(), w.bond(who, keeper).warmth)
                 if (invited || lonely >= 25 && (warmth >= 50 || w.may(who, spot, .Enter))) && w.recent(48, { d => d.verb == .Welcomed && d.who == .Some(keeper) && d.to == .Some(who) && d.spot == spot }).is_none() {
@@ -246,6 +389,7 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
 }
 
 pub fn World.place_errand(mut w: World, who: Who, spot: Spot, opp: u64) -> (Spot, Use, u64) {
+    if w.prop_stand_for(who, spot, opp).is_none() && w.reaches_object(who, spot, opp) is .Some(stand) { w.sites[spot.n].stands.push(stand) }
     let o = w.places.opportunities[opp]
     (spot, if o.posture == .Sit { Use.Seat } else { Use.Floor }, w.dice.range_i64(o.least_min * MINUTE.to_i64(), o.most_min * MINUTE.to_i64()).to_u64())
 }
@@ -271,6 +415,10 @@ pub fn World.uses_prop(mut w: World, who: Who, spot: Spot, opp: u64, with: Optio
     because(mut causes, w.circle_fact(who, spot, kind), .Group)
     let dup = match partner { .Some(f) => w.recent(2, { d => d.verb == .Enjoyed && d.spot == spot && d.kind == .Some(kind) && (d.who == .Some(who) && d.to == .Some(f) || d.who == .Some(f) && d.to == .Some(who)) }).is_some(), .None => false }
     let deed = w.record(.Some(who), .Enjoyed, if dup { .None } else { partner }, .Some(kind), spot, move causes)
+    if w.places.opportunities[opp].task == .Tidy && w.tracks_dirty() {
+        w.taint(spot, .Dirty, -w.places.opportunities[opp].least_min * 15, .Some(deed))
+        w.strain(who, .Rest, 12, .Some(deed))
+    }
     if soils > 0 { w.soils_place(spot, soils, .Some(deed)) }
     if shows { w.reads_signs(who, spot, FULL) }
     w.leaves_behind(who, spot, deed)
