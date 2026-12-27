@@ -162,6 +162,25 @@ fn Client.offers_yard(c: Client, home: Option<Focus>) -> bool {
 
 fn Client.view_key(mut c: Client, key: str) {
     if c.inside.is_some() || !c.is_playing() || c.screen.menu.is_some() { return }
+    if key == "KeyZ" || key == "KeyX" {
+        c.zoom_at(if key == "KeyZ" { -300.0 } else { 300.0 }, c.camera.goal.clone())
+        return
+    }
+    if key == "Comma" || key == "Period" {
+        c.camera.spins(0.0, if key == "Comma" { -52.0 } else { 52.0 })
+        return
+    }
+    if key == "left" || key == "right" {
+        c.steadies()
+        c.camera.turn_goal += if key == "left" { PI / 8.0 } else { -PI / 8.0 }
+        return
+    }
+    if key.starts_with("pan") {
+        c.is_following = false
+        let step = (c.camera.reach * 0.18).max(0.4)
+        c.camera.slides(if key == "panA" { -step } else if key == "panD" { step } else { 0.0 }, if key == "panW" { step } else if key == "panS" { -step } else { 0.0 })
+        return
+    }
     if key == "KeyV" || key == "Home" {
         c.camera.walls = match c.camera.walls { .Up => .Cut, .Cut => .Down, .Down => .Up }
     }
@@ -225,6 +244,10 @@ fn Client.zoom_view(mut c: Client, by: f64) {
             if along < target.minus(ray.from).size() { target = ray.from.plus(ray.way.times(along)) }
         }
     }
+    c.zoom_at(by, target)
+}
+
+fn Client.zoom_at(mut c: Client, by: f64, target: Point) {
     c.camera.zooms(by, target)
     if c.camera.reach_goal > OPENS_WITHIN { c.camera.focus = .None }
 }
@@ -233,30 +256,81 @@ fn floor_label(level: u64) -> str { if level == 0 { "Ground" } else { "Floor $le
 
 fn Client.view_buttons(mut c: Client) {
     if !c.is_here || !c.is_playing() || c.inside.is_some() || c.gaze.is_some() || c.screen.menu.is_some() || c.paper.book.tab != CLOSED { return }
-    let (x, y, r) = (c.paper.width - 4.65 * c.paper.rem, c.paper.height / 2.0, c.paper.rem)
+    let before = c.paper.rem
+    let r = panel_size(c.paper.width, c.paper.height, c.paper.book.scale).min(c.paper.height / 39.0)
+    c.paper.rem = r
+    let (x, y) = (c.paper.width - 5.45 * r, c.paper.height / 2.0 - r * 2.0)
     let focus = c.camera.focus
     let home = c.home()
     let walls = match c.camera.walls { .Up => "Walls up", .Cut => "Cutaway", .Down => "Walls down" }
-    c.paper.view_button(walls, "KeyV", "Cycle walls   V", x, y + 1.3 * r, true)
-    if c.picked is .Some(who) { c.paper.view_button(if c.is_following { "Following" } else { "Follow" }, "KeyG", "${if c.is_following { "Stop following" } else { "Follow" }} ${name_of(c.table.lobby.town, who)}   G", x, y + 3.9 * r, true, c.is_following) }
+    let top = if focus.is_some() { -9.0 } else { -4.1 }
+    let bottom = 10.1
+    let mid = y + (top + bottom) * r / 2.0
+    c.paper.cuts(Shape { x, y: mid, half_x: r * 4.48, half_y: (bottom - top) * r / 2.0, round: r * 0.62, seed: 35.0 })
+    c.paper.listens(x, mid, r * 4.48, (bottom - top) * r / 2.0, "")
+    c.paper.view_button(walls, "KeyV", "Cycle walls   [V]", x, y, true)
+    if c.picked is .Some(who) { c.paper.view_button(if c.is_following { "Following" } else { "Follow" }, "KeyG", "${if c.is_following { "Stop following" } else { "Follow" }} ${name_of(c.table.lobby.town, who)}   [G]", x, y + 2.4 * r, true, c.is_following) }
     let yard = c.offers_yard(home)
-    c.paper.view_button(if yard { "Yard" } else { "Home" }, "KeyH", if yard { "See the yard   H" } else if home.is_some() { "Go home   H" } else { "Give an order to claim a family" }, x, y - 1.3 * r, yard || home.is_some())
+    c.paper.view_button(if yard { "Yard" } else { "Home" }, "KeyH", if yard { "See the yard   [H]" } else if home.is_some() { "Go home   [H]" } else { "Give an order to claim a family" }, x, y - 2.4 * r, yard || home.is_some())
     if focus is .Some(f) {
         let level = floor_label(f.level)
-        c.paper.view_button("Up", "PageUp", "Page Up", x, y - 10.9 * r, f.level < floors.BLOCK[f.house].house.floors)
-        c.paper.notes(level, x, y - 8.5 * r, MARIGOLD)
-        c.paper.view_button("Down", "PageDown", "Page Down", x, y - 6.1 * r, f.level > 0)
-        c.paper.view_button("Stairs", "KeyT", "Find stairs   T", x, y - 3.7 * r, true)
+        let at = y - r * 7.35
+        c.paper.mark(x, at, 2.04, 0.92, 0.0, MARIGOLD)
+        c.paper.writes_amid(level, x, at + r * 0.33, r, PLUM)
+        c.paper.view_step("PageDown", "Floor down   [Page Down]", x - r * 3.14, at, PI / 2.0, f.level > 0)
+        c.paper.view_step("PageUp", "Floor up   [Page Up]", x + r * 3.14, at, -PI / 2.0, f.level < floors.BLOCK[f.house].house.floors)
+        c.paper.view_button("Stairs", "KeyT", "Find stairs   [T]", x, y - 4.8 * r, true)
     }
+    c.paper.mark(x, y + r * 3.85, 3.9, 0.05, 0.0, SOFT)
+    for (i, key, hint, angle) in [
+        (0.0f64, "panA", "Move left   [A]", PI), (1.0, "panW", "Move forward   [W]", -PI / 2.0),
+        (2.0, "panS", "Move back   [S]", PI / 2.0), (3.0, "panD", "Move right   [D]", 0.0),
+        (4.0, "left", "Turn left   [Q]", PI), (5.0, "Comma", "Lower camera   [,]", PI / 2.0),
+        (6.0, "Period", "Raise camera   [.]", -PI / 2.0), (7.0, "right", "Turn right   [E]", 0.0),
+    ] {
+        let row = if i < 4.0 { 0.0 } else { 1.0 }
+        c.paper.view_step(key, hint, x + (i - 4.0 * row - 1.5) * 2.1 * r, y + (5.0 + 2.0 * row) * r, angle, true)
+    }
+    for (side, key, hint) in [(-1.0f64, "KeyX", "Zoom out   [X]"), (1.0, "KeyZ", "Zoom in   [Z]")] {
+        let at = x + side * r * 2.1
+        c.paper.view_hit(key, hint, at, y + r * 9.0, 2.04, true, false)
+        c.paper.mark(at, y + r * 9.0, 0.5, 0.09, 0.0, PLUM)
+        if side > 0.0 { c.paper.mark(at, y + r * 9.0, 0.09, 0.5, 0.0, PLUM) }
+    }
+    c.paper.rem = before
 }
 
 fn Paper.view_button(mut paper: Paper, label: str, key: str, hint: str, x: f64, y: f64, enabled: bool, is_on: bool = false) {
     let r = paper.rem
-    let over = paper.is_over(x, y, r * 3.6, r * 1.1)
-    paper.cuts(Shape { x, y, half_x: r * 3.6, half_y: r * 1.1, round: r * 0.48, color: if is_on || over && enabled { MARIGOLD } else { WHITE }, seed: y / r })
-    paper.writes_amid(label, x, y + r * 0.35, r, if enabled { PLUM } else { INK_FAINT })
-    paper.listens(x, y, r * 3.6, r * 1.1, if enabled { "view $key" } else { "" })
-    if over { paper.notes(hint, x - 4.2 * r - paper.note_width(hint) / 2.0, y, WHITE) }
+    paper.view_hit(key, hint, x, y, 4.12, enabled, is_on)
+    let icon = x - 3.0 * r
+    if key == "KeyH" { paper.symbol(if label == "Home" { 6 } else { MAP_TAB }, icon, y, r) }
+    else if key == "KeyG" { paper.symbol(2, icon, y, r) }
+    else {
+        for i in 0..3u64 {
+            let h = if key == "KeyT" || label == "Cutaway" { 0.22 * (i + 1).to_f64() } else if label == "Walls up" { 0.66 } else { 0.15 }
+            paper.mark(icon + (i.to_f64() - 1.0) * r * 0.5, y + r * (0.65 - h), 0.21, h, 0.0, if key == "KeyT" { PLUM } else { 0x448483 })
+        }
+    }
+    paper.line(label, x - r * 1.83, y, r * 5.9, r * 1.06, if enabled { PLUM } else { INK_FAINT })
+}
+
+fn Paper.view_step(mut paper: Paper, key: str, hint: str, x: f64, y: f64, angle: f64, enabled: bool) {
+    let r = paper.rem
+    paper.view_hit(key, hint, x, y, 1.04, enabled, false)
+    let tone = if !enabled { SOFT } else if key == "Comma" || key == "Period" { 0x448483 } else { PLUM }
+    paper.puts(Shape { x, y, half_x: r * 0.4, half_y: r * 0.5, kind: ARROW, turn: angle, color: tone })
+    if key == "left" || key == "right" {
+        paper.puts(Shape { x, y, half_x: r * 0.74, half_y: r * 0.74, round: r * 0.08, kind: LOOP, seed: angle, span: 2.2, color: tone })
+    }
+}
+
+fn Paper.view_hit(mut paper: Paper, key: str, hint: str, x: f64, y: f64, half: f64, enabled: bool, active: bool) {
+    let r = paper.rem
+    let over = paper.is_over(x, y, r * half, r)
+    if active || enabled && over { paper.mark(x, y, half, 1.0, 0.0, MARIGOLD) }
+    paper.listens(x, y, r * half, r, if enabled { "view $key" } else { "" })
+    if over { paper.notes(hint, paper.width - 10.4 * r - paper.note_width(hint) / 2.0, y, WHITE) }
 }
 
 fn tread(step: floors.Turn) -> Point { metres(town.Pos { x: step.x, y: step.y, z: step.z }) }
