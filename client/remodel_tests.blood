@@ -1,0 +1,136 @@
+namespace client
+
+test "furnish hotkey never collides with any page, view, or system key" {
+    let taken: Vec<str> = [
+        "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "KeyG", "KeyH", "KeyT", "KeyV", "KeyZ", "KeyX",
+        "KeyP", "Space", "Tab", "Escape", "Enter", "Backspace", "BracketLeft", "BracketRight", "Minus", "Equal",
+        "Comma", "Period", "PageUp", "PageDown", "Home", "Digit0", "Digit1", "Digit2", "Digit3",
+    ]
+    for page in PAGES { taken.push("Key${page.1}") }
+    assert !taken.contains(REMODEL_KEY)
+}
+
+test "furnish panel stays cleanly within reach across all screen sizes and categories" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.paper.mouse = (0.0, 0.0)
+            guest.game.hears(.Key { name: REMODEL_KEY })
+            guest.waits(1)
+            assert guest.game.remodel.is_open
+            for (width, height) in SCREENS {
+                guest.game.hears(.Size { width, height, sharpness: 1.0 })
+                for scale in [8u64, 14] {
+                    guest.game.paper.book.scale = scale
+                    for g in 0..town.ROOM_GROUPS.len() {
+                        guest.touches("remodel group $g")
+                        guest.waits(1)
+                        assert guest.game.paper.hits.any({ hit => hit.action == "remodel close" })
+                        for hit in guest.game.paper.hits {
+                            assert hit.x >= hit.half_x - 0.01 && hit.x + hit.half_x <= width + 0.01
+                            assert hit.y >= hit.half_y - 0.01 && hit.y + hit.half_y <= height + 0.01
+                        }
+                    }
+                    guest.touches("remodel pick plant")
+                    guest.waits(1)
+                    for hit in guest.game.paper.hits {
+                        assert hit.x >= hit.half_x - 0.01 && hit.x + hit.half_x <= width + 0.01
+                        assert hit.y >= hit.half_y - 0.01 && hit.y + hit.half_y <= height + 0.01
+                    }
+                    guest.touches("remodel cancel")
+                    guest.game.remodel.selected = .Some(0)
+                    guest.waits(1)
+                    for hit in guest.game.paper.hits {
+                        assert hit.x >= hit.half_x - 0.01 && hit.x + hit.half_x <= width + 0.01
+                        assert hit.y >= hit.half_y - 0.01 && hit.y + hit.half_y <= height + 0.01
+                    }
+                    guest.game.remodel.selected = .None
+                }
+            }
+            guest.game.hears(.Key { name: "Escape" })
+            assert !guest.game.remodel.is_open
+        }
+    }
+}
+
+test "furnish mode previews, rotates, places, refreshes scene shapes, and sells furniture" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.camera.walls = .Up
+            guest.game.hears(.Key { name: REMODEL_KEY })
+            guest.waits(1)
+            assert guest.game.remodel.is_open
+            assert guest.game.camera.walls == .Cut
+            let spot = guest.game.remodel.spot
+            let who = guest.game.remodel.who
+            let w = guest.game.table.lobby.town
+            let Some(place) = w.sites[spot.n].place else { assert false; return }
+            let y = floors.base_of(place.level)
+            let free: Option<town.Pos> = .None
+            for room in w.rooms_of(place) {
+                let x = room.x0 + 250
+                while x < room.x1 - 250 && free.is_none() {
+                    let z = room.z0 + 250
+                    while z < room.z1 - 250 && free.is_none() {
+                        let candidate = town.Pos { x: snap_mm(x), z: snap_mm(z), y }
+                        if w.remodel_fault(who, spot, .Buy { model: "plant", at: candidate, turn: 1 }).is_none() { free = .Some(candidate) }
+                        z += 250
+                    }
+                    x += 250
+                }
+            }
+            let Some(pos) = free else { assert false; return }
+            let before_props = w.sites[spot.n].props.len()
+            let before_coins = w.household_coins(spot)
+            let before_shapes = guest.game.scene.shapes.things[spot.n].len()
+
+            guest.touches("remodel group 4")
+            guest.touches("remodel pick plant")
+            assert guest.game.remodel.buying == .Some("plant")
+            guest.game.hears(.Key { name: "KeyR" })
+            assert guest.game.remodel.turn == 1
+            assert guest.game.paper.book.tab == CLOSED
+
+            guest.game.scene.preview.shows_ghost("plant", pos, 1, true, spot.n)
+            assert guest.game.scene.preview.shown && guest.game.scene.preview.corners > 0
+            guest.game.remodel.hover = .Some(pos)
+            guest.game.remodel_click(0)
+            let sent = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            assert !sent.is_empty()
+            let buy_cmd = sent[sent.len() - 1].clone()
+            assert buy_cmd == "remodel ${who.n} ${spot.n} buy plant ${pos.x} ${pos.z} ${pos.y} 1"
+
+            let clock = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock 0 $buy_cmd" })
+            guest.game.hears(.Clock { at_ms: (clock + 500).to_f64() })
+            guest.waits(10)
+            assert guest.game.table.lobby.town.sites[spot.n].props.len() == before_props + 1
+            assert guest.game.table.lobby.town.household_coins(spot) == before_coins - 12
+            assert guest.game.scene.shapes.things[spot.n].len() == before_shapes + 1
+
+            guest.game.remodel.buying = .None
+            guest.game.remodel.selected = .Some(before_props)
+            guest.waits(1)
+            guest.touches("remodel sell")
+            let sent2 = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            let sell_cmd = sent2[sent2.len() - 1].clone()
+            assert sell_cmd == "remodel ${who.n} ${spot.n} sell $before_props"
+            let clock2 = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock2 0 $sell_cmd" })
+            guest.game.hears(.Clock { at_ms: (clock2 + 500).to_f64() })
+            guest.waits(10)
+            assert guest.game.table.lobby.town.sites[spot.n].props.len() == before_props
+            assert guest.game.table.lobby.town.household_coins(spot) == before_coins - 12 + town.sell_price("plant")
+            assert guest.game.scene.shapes.things[spot.n].len() == before_shapes
+
+            guest.game.hears(.Key { name: "Escape" })
+            assert !guest.game.remodel.is_open
+            assert guest.game.camera.walls == .Up
+        }
+    }
+}

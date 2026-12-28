@@ -1,0 +1,628 @@
+namespace client
+
+const REMODEL_KEY: str = "F2"
+const REMODEL_GRID: i64 = 125
+const REMODEL_GREEN: u32 = 0x2a7f62
+const REMODEL_PILL: u32 = 0xf4ece0
+
+struct Preview {
+    mesh_id: u32 = 0
+    corners: u32 = 0
+    key: str = ""
+    at: Point = Point { x: 0.0, y: 0.0, z: 0.0 }
+    shown: bool = false
+}
+
+struct Remodel {
+    is_open: bool = false
+    spot: town.Spot = town.Spot { n: 0 }
+    who: town.Who = town.EVERYONE
+    walls_before: Walls = .Cut
+    group: u64 = 0
+    page: u64 = 0
+    buying: Option<str> = .None
+    selected: Option<u64> = .None
+    is_moving: bool = false
+    turn: i64 = 0
+    hover: Option<town.Pos> = .None
+    fault: Option<str> = .None
+    seen: u64 = 0
+}
+
+fn snap_mm(v: i64) -> i64 {
+    if v >= 0 { (v + REMODEL_GRID / 2) / REMODEL_GRID * REMODEL_GRID } else { -((-v + REMODEL_GRID / 2) / REMODEL_GRID * REMODEL_GRID) }
+}
+
+fn Heap.lands_into(heap: Heap, id: u32) -> Mesh needs { stage.Stage } {
+    if heap.corners.is_empty() { return Mesh { id, corners: 0 } }
+    stage.Stage.shorts(id, stage.POSITION, heap.position, 4)
+    stage.Stage.signs(id, stage.NORMAL, heap.normal, 4)
+    stage.Stage.bytes(id, stage.TONE, heap.tone, 4, true)
+    stage.Stage.shorts(id, stage.BED, heap.bed, 4)
+    stage.Stage.corners(id, heap.corners)
+    Mesh { id, corners: heap.corners.len().to_u32() }
+}
+
+fn Heap.furnishes_site(mut heap: Heap, clusters: Vec<Cluster>, w: town.World, id: u32, site_n: u64) -> Furnished needs { stage.Stage } {
+    let ready: Vec<Cluster> = []
+    heap.numbers_pictures(clusters, w.sites.len())
+    let seams = seams_of(heap.tone)
+    let fine = heap.corners.len().to_u32()
+    for cluster in clusters {
+        let known = cluster
+        for level in 0..LEVELS.len() {
+            let from = known.levels[level]
+            let rough = roughened(heap.position, heap.normal, seams, heap.corners[from.from.to_u64()..(from.from + from.count).to_u64()], LEVELS[level])
+            known.levels[level + 1] = Span { from: heap.corners.len().to_u32(), count: rough.len().to_u32() }
+            heap.corners.append_copy(rough)
+        }
+        ready.push(known)
+    }
+    Furnished { mesh: heap.lands_into(id), clusters: ready, fine, details: [], site: .Some(site_n) }
+}
+
+fn Scene.adds_dwellings(mut scene: Scene, w: town.World, walls: Vec<Vec<houses.Wall>>) needs { stage.Stage } {
+    for n in 0..w.sites.len() {
+        if !w.sites[n].dwelling { continue }
+        let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
+        shed.fills(mut near, w, n, mut owners, mut scene.lamps.all)
+        if w.sites[n].place is .Some(place) {
+            shed.dresses(mut near, w, [wall.clone() for wall in walls[place.house] if wall.site == n])
+        }
+        let id = stage.Stage.mesh()
+        let furnished = near.furnishes_site(shed.clusters, w, id, n)
+        scene.shapes.gathers(near, furnished.clusters, owners)
+        scene.near.push(move furnished)
+    }
+    scene.lamps.chosen_at = .None
+}
+
+fn Scene.refreshes_site(mut scene: Scene, w: town.World, spot: town.Spot) needs { stage.Stage } {
+    let n = spot.n
+    if n >= w.sites.len() || n >= scene.shapes.things.len() { return }
+    let slot: Option<u64> = .None
+    for i in 0..scene.near.len() {
+        if scene.near[i].site == .Some(n) { slot = .Some(i); break }
+    }
+    let id = match slot { .Some(i) => scene.near[i].mesh.id, .None => stage.Stage.mesh() }
+    let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
+    let fresh_lamps: Vec<Lamp> = []
+    shed.fills(mut near, w, n, mut owners, mut fresh_lamps)
+    if w.sites[n].place is .Some(place) {
+        let rooms = w.rooms_of(place)
+        scene.lamps.all.retain { lamp =>
+            !(lamp.floor == place.level && rooms.any({ r =>
+                let p = millimetres(lamp.at)
+                p.x >= r.x0 - 120 && p.x <= r.x1 + 120 && p.z >= r.z0 - 120 && p.z <= r.z1 + 120
+            }))
+        }
+        let raised = houses.raised(w, place.house)
+        shed.dresses(mut near, w, [wall.clone() for wall in raised.walls if wall.site == n])
+        let site_fixtures = [f for f in raised.fixtures if f.level == place.level && rooms.any({ r =>
+            let px = (f.at.0 * 1000.0).round().to_i64()
+            let pz = (f.at.2 * 1000.0).round().to_i64()
+            px >= r.x0 - 120 && px <= r.x1 + 120 && pz >= r.z0 - 120 && pz <= r.z1 + 120
+        })]
+        hangs_lamps(mut fresh_lamps, site_fixtures)
+    }
+    for lamp in fresh_lamps { scene.lamps.all.push(lamp) }
+    scene.lamps.chosen_at = .None
+    let furnished = near.furnishes_site(shed.clusters, w, id, n)
+    scene.shapes.things[n] = []
+    scene.shapes.gathers(near, furnished.clusters, owners)
+    if slot is .Some(i) { scene.near[i] = move furnished } else { scene.near.push(move furnished) }
+}
+
+fn Preview.draws(preview: Preview) needs { stage.Stage } {
+    if !preview.shown || preview.corners == 0 { return }
+    places(preview.at, UNIT)
+    numbers("uRough", [0.0], 1)
+    stage.Stage.draws(preview.mesh_id, 0, preview.corners, 1, .Solid)
+}
+
+fn Heap.outline_pad(mut heap: Heap, half_x: f64, half_z: f64, turn: i64, color: u32, with_arrow: bool) {
+    let (hx, hz) = if turn % 2 == 0 { (half_x, half_z) } else { (half_z, half_x) }
+    let y = 0.028
+    let b = 0.045
+    let paint = Paint { color, code: GLOW }
+    heap.quad([point(-hx, y, hz), point(hx, y, hz), point(hx, y, hz - b), point(-hx, y, hz - b)], paint)
+    heap.quad([point(-hx, y, -hz + b), point(hx, y, -hz + b), point(hx, y, -hz), point(-hx, y, -hz)], paint)
+    heap.quad([point(-hx, y, hz - b), point(-hx + b, y, hz - b), point(-hx + b, y, -hz + b), point(-hx, y, -hz + b)], paint)
+    heap.quad([point(hx - b, y, hz - b), point(hx, y, hz - b), point(hx, y, -hz + b), point(hx - b, y, -hz + b)], paint)
+    if with_arrow {
+        let dir = turned(point(0.0, 0.0, 1.0), turn.to_f64() * PI / 2.0)
+        let side = turned(point(1.0, 0.0, 0.0), turn.to_f64() * PI / 2.0)
+        let out = if turn % 2 == 0 { hz } else { hx }
+        let base = dir.times(out + 0.06).plus(point(0.0, y + 0.004, 0.0))
+        let tip = dir.times(out + 0.24).plus(point(0.0, y + 0.004, 0.0))
+        heap.quad([base.minus(side.times(0.11)), base.plus(side.times(0.11)), tip.plus(side.times(0.02)), tip.minus(side.times(0.02))], paint)
+    }
+}
+
+fn tint_heap(mut heap: Heap, target: u32, share: f64) {
+    let (tr, tg, tb) = (((target >> 16) & 255).to_f64(), ((target >> 8) & 255).to_f64(), (target & 255).to_f64())
+    for i in 0..heap.tone.len() / 4 {
+        let n = i * 4
+        heap.tone[n] = mix(heap.tone[n].to_f64(), tr, share).round().to_u8()
+        heap.tone[n + 1] = mix(heap.tone[n + 1].to_f64(), tg, share).round().to_u8()
+        heap.tone[n + 2] = mix(heap.tone[n + 2].to_f64(), tb, share).round().to_u8()
+    }
+}
+
+fn Preview.shows_ghost(mut preview: Preview, model: str, at: town.Pos, turn: i64, is_valid: bool, taste: u64) needs { stage.Stage } {
+    let key = "g $model $turn ${if is_valid { "1" } else { "0" }} $taste"
+    preview.at = metres(at)
+    preview.shown = true
+    if preview.key == key { return }
+    let .Some(item) = town.catalog_item(model) else { preview.shown = false; return }
+    let heap = Heap.new(UNIT)
+    let shed = Shed.new()
+    shed.taste = taste
+    shed.furnishes(mut heap, town.Prop { model: item.model.clone(), at: town.Pos { x: 0, z: 0, y: 0 }, turn, half: item.half })
+    tint_heap(mut heap, if is_valid { MINT } else { CORAL }, if is_valid { 0.34 } else { 0.56 })
+    heap.outline_pad(item.check_half.x.to_f64() / 1000.0 + 0.03, item.check_half.z.to_f64() / 1000.0 + 0.03, turn, if is_valid { MINT } else { CORAL }, true)
+    if preview.mesh_id == 0 { preview.mesh_id = stage.Stage.mesh() }
+    let mesh = heap.lands_into(preview.mesh_id)
+    preview.corners = mesh.corners
+    preview.key = key
+}
+
+fn Preview.shows_selected(mut preview: Preview, prop: town.Prop) needs { stage.Stage } {
+    let key = "s ${prop.model} ${prop.turn}"
+    preview.at = metres(prop.at)
+    preview.shown = true
+    if preview.key == key { return }
+    let half = match town.catalog_item(prop.model) { .Some(item) => item.check_half, .None => prop.half }
+    let heap = Heap.new(UNIT)
+    heap.outline_pad(half.x.to_f64() / 1000.0 + 0.05, half.z.to_f64() / 1000.0 + 0.05, prop.turn, MARIGOLD, true)
+    if preview.mesh_id == 0 { preview.mesh_id = stage.Stage.mesh() }
+    let mesh = heap.lands_into(preview.mesh_id)
+    preview.corners = mesh.corners
+    preview.key = key
+}
+
+fn Client.syncs_remodels(mut c: Client) needs { stage.Stage } {
+    let total = c.table.lobby.town.remodels.len()
+    if c.remodel.seen >= total { return }
+    let done: Vec<town.Spot> = []
+    for i in c.remodel.seen..total {
+        let spot = c.table.lobby.town.remodels[i]
+        if !done.contains(spot) { done.push(spot) }
+    }
+    c.remodel.seen = total
+    for spot in done {
+        c.scene.refreshes_site(c.table.lobby.town, spot)
+        if c.remodel.is_open && c.remodel.spot == spot {
+            if c.remodel.selected is .Some(idx) && idx >= c.table.lobby.town.sites[spot.n].props.len() {
+                c.remodel.selected = .None
+                c.remodel.is_moving = false
+            }
+        }
+    }
+    c.art.shaded = .None
+    c.art.is_above_known = false
+}
+
+fn Client.furnish_target(c: Client) -> Option<(town.Who, Focus)> {
+    let l = c.table.lobby
+    let w = l.town
+    let who = match c.picked {
+        .Some(p) => p,
+        .None => {
+            let ours = c.ours()
+            if ours.is_empty() { return .None }
+            ours[0]
+        }
+    }
+    if !w.is_person(who) { return .None }
+    let can_lead = l.controls(c.me, who) || !l.grants.any({ g => g.0 == c.me }) && l.may_claim(c.me, w.family(who))
+    if !can_lead { return .None }
+    let home = focus_of(w, w.souls[who.n].home)?
+    if !w.sites[home.site.n].dwelling { return .None }
+    .Some((who, home))
+}
+
+fn Client.opens_remodel(mut c: Client) {
+    if !c.is_here || !c.is_playing() || c.inside.is_some() { return }
+    let .Some((who, home)) = c.furnish_target() else { return }
+    c.paper.book.tab = CLOSED
+    c.screen.menu = .None
+    c.remodel.is_open = true
+    c.remodel.spot = home.site
+    c.remodel.who = who
+    c.remodel.walls_before = c.camera.walls
+    c.remodel.buying = .None
+    c.remodel.selected = .None
+    c.remodel.is_moving = false
+    c.remodel.turn = 0
+    c.remodel.hover = .None
+    c.remodel.fault = .None
+    c.camera.walls = .Cut
+    c.connects(home)
+    c.camera.reach_goal = 13.5
+    c.camera.tilt_goal = 0.96
+}
+
+fn Client.closes_remodel(mut c: Client) {
+    if !c.remodel.is_open { return }
+    c.remodel.is_open = false
+    c.remodel.buying = .None
+    c.remodel.selected = .None
+    c.remodel.is_moving = false
+    c.remodel.hover = .None
+    c.remodel.fault = .None
+    c.scene.preview.shown = false
+    c.camera.walls = c.remodel.walls_before
+}
+
+fn Client.remodel_key(mut c: Client, name: str) -> bool needs { stage.Stage } {
+    if !c.is_here || !c.is_playing() || c.inside.is_some() || c.screen.menu.is_some() { return false }
+    if name == REMODEL_KEY {
+        if c.remodel.is_open { c.closes_remodel() } else { c.opens_remodel() }
+        return true
+    }
+    if !c.remodel.is_open { return false }
+    if name == "Escape" {
+        if c.remodel.is_moving { c.remodel.is_moving = false }
+        else if c.remodel.buying.is_some() { c.remodel.buying = .None }
+        else if c.remodel.selected.is_some() { c.remodel.selected = .None }
+        else { c.closes_remodel() }
+        return true
+    }
+    if name == "KeyR" {
+        c.remodel_rotates()
+        return true
+    }
+    if name == "KeyV" || name == "Home" {
+        c.camera.walls = match c.camera.walls { .Up => .Cut, .Cut => .Down, .Down => .Up }
+        return true
+    }
+    if name == "Space" {
+        stage.Stage.says(if c.table.lobby.council.speed == .Paused { "speed 1" } else { "speed 0" })
+        return true
+    }
+    false
+}
+
+fn Client.remodel_rotates(mut c: Client) needs { stage.Stage } {
+    if c.remodel.buying.is_some() || c.remodel.is_moving {
+        c.remodel.turn = (c.remodel.turn + 1) % 4
+        return
+    }
+    let .Some(idx) = c.remodel.selected else { return }
+    let w = c.table.lobby.town
+    if idx >= w.sites[c.remodel.spot.n].props.len() { return }
+    let prop = w.sites[c.remodel.spot.n].props[idx]
+    for step in 1..4i64 {
+        let next = (prop.turn + step) % 4
+        let act = town.Remodel.Move { prop: idx, at: prop.at, turn: next }
+        if w.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+            stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+            c.remodel.turn = next
+            return
+        }
+    }
+}
+
+fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
+    if words.len() < 2 { return }
+    match words[1] {
+        "open" => c.opens_remodel(),
+        "close" => c.closes_remodel(),
+        "walls" => { c.camera.walls = match c.camera.walls { .Up => .Cut, .Cut => .Down, .Down => .Up } },
+        "group" => {
+            if words.len() < 3 { return }
+            let g = std.num.parse_u64(words[2]) catch { _ => return }
+            if g < town.ROOM_GROUPS.len() {
+                c.remodel.group = g
+                c.remodel.page = 0
+            }
+        }
+        "page" => {
+            if words.len() < 3 { return }
+            let dir = std.num.parse_u64(words[2]) catch { _ => return }
+            let total = town.catalog_in(town.ROOM_GROUPS[c.remodel.group]).len()
+            if total == 0 { return }
+            if dir == 0 { if c.remodel.page > 0 { c.remodel.page -= 1 } } else { c.remodel.page += 1 }
+        }
+        "pick" => {
+            if words.len() < 3 { return }
+            let model = words[2].clone()
+            if c.remodel.buying == .Some(model.clone()) {
+                c.remodel.buying = .None
+            } else {
+                c.remodel.buying = .Some(model)
+                c.remodel.selected = .None
+                c.remodel.is_moving = false
+            }
+        }
+        "rotate" => c.remodel_rotates(),
+        "cancel" => {
+            c.remodel.buying = .None
+            c.remodel.is_moving = false
+            c.remodel.selected = .None
+        }
+        "move" => {
+            let .Some(idx) = c.remodel.selected else { return }
+            let w = c.table.lobby.town
+            if idx < w.sites[c.remodel.spot.n].props.len() {
+                c.remodel.is_moving = true
+                c.remodel.buying = .None
+                c.remodel.turn = w.sites[c.remodel.spot.n].props[idx].turn
+            }
+        }
+        "sell" => {
+            let .Some(idx) = c.remodel.selected else { return }
+            let act = town.Remodel.Sell { prop: idx }
+            if c.table.lobby.town.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+                stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+                c.remodel.selected = .None
+                c.remodel.is_moving = false
+            }
+        }
+        _ => {}
+    }
+}
+
+fn Client.remodel_click(mut c: Client, button: u32) needs { stage.Stage } {
+    if !c.remodel.is_open { return }
+    if button == 2 {
+        if c.remodel.buying.is_some() || c.remodel.is_moving { c.remodel.turn = (c.remodel.turn + 1) % 4 }
+        else { c.remodel.selected = .None }
+        return
+    }
+    if button != 0 { return }
+    let w = c.table.lobby.town
+    if c.remodel.buying is .Some(model) {
+        let .Some(pos) = c.remodel.hover else { return }
+        let act = town.Remodel.Buy { model: model.clone(), at: pos, turn: c.remodel.turn }
+        if w.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+            stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+        }
+        return
+    }
+    if c.remodel.is_moving && c.remodel.selected is .Some(idx) {
+        let .Some(pos) = c.remodel.hover else { return }
+        let act = town.Remodel.Move { prop: idx, at: pos, turn: c.remodel.turn }
+        if w.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+            stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+            c.remodel.is_moving = false
+        }
+        return
+    }
+    if c.aimed() is .Some(hit) && hit.subject is .Object(hit_spot, idx) && hit_spot == c.remodel.spot {
+        c.remodel.selected = .Some(idx)
+        c.remodel.is_moving = false
+        c.remodel.turn = w.sites[hit_spot.n].props[idx].turn
+    } else {
+        c.remodel.selected = .None
+    }
+}
+
+fn Client.remodel_button(mut c: Client, x: f64, y: f64, r: f64) {
+    if c.furnish_target().is_none() { return }
+    c.paper.mark(x, y + r * 10.2, 3.9, 0.05, 0.0, SOFT)
+    let by = y + r * 11.4
+    let over = c.paper.is_over(x, by, r * 4.12, r)
+    if over { c.paper.mark(x, by, 4.12, 1.0, 0.0, MARIGOLD) }
+    c.paper.listens(x, by, r * 4.12, r, "remodel open")
+    let icon = x - 3.0 * r
+    c.paper.mark(icon, by + r * 0.22, 0.56, 0.14, 0.0, PLUM)
+    c.paper.mark(icon - r * 0.42, by - r * 0.22, 0.14, 0.52, 0.0, PLUM)
+    c.paper.mark(icon - r * 0.42, by + r * 0.48, 0.12, 0.26, 0.0, PLUM)
+    c.paper.mark(icon + r * 0.42, by + r * 0.48, 0.12, 0.26, 0.0, PLUM)
+    c.paper.line("Furnish", x - r * 1.83, by, r * 5.9, r * 1.06, PLUM)
+    if over { c.paper.notes("Furnish home   [$REMODEL_KEY]", c.paper.width - 10.4 * r - c.paper.note_width("Furnish home   [$REMODEL_KEY]") / 2.0, by, WHITE) }
+}
+
+fn Client.updates_remodel_preview(mut c: Client) needs { stage.Stage } {
+    c.scene.preview.shown = false
+    c.remodel.hover = .None
+    c.remodel.fault = .None
+    if c.highlight.take() is .Some(program) {
+        stage.Stage.uses(program)
+        numbers("uExtent", [0.0, 0.0, 0.0], 3)
+    }
+    let w = c.table.lobby.town
+    let spot = c.remodel.spot
+    if !w.owns_flat(c.remodel.who, spot) {
+        c.closes_remodel()
+        return
+    }
+    let .Some(place) = w.sites[spot.n].place else { return }
+    let focus = Focus { house: place.house, level: place.level, site: spot }
+    if c.camera.focus != .Some(focus) { c.camera.focus = .Some(focus) }
+    let over_ui = c.paper.touched().is_some()
+    let active_model: Option<str> = if c.remodel.buying is .Some(m) { .Some(m.clone()) }
+        else if c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() { .Some(w.sites[spot.n].props[idx].model.clone()) }
+        else { .None }
+    if active_model is .Some(model) {
+        if over_ui { return }
+        let ray = c.camera.pointer(c.paper.mouse.0, c.paper.mouse.1)
+        let .Some(hit) = ray.meets_floor(base_of(place.level)) else { return }
+        let at = town.Pos { x: snap_mm((hit.x * 1000.0).round().to_i64()), z: snap_mm((hit.z * 1000.0).round().to_i64()), y: floors.base_of(place.level) }
+        c.remodel.hover = .Some(at)
+        let act = if c.remodel.is_moving && c.remodel.selected is .Some(idx) {
+            town.Remodel.Move { prop: idx, at, turn: c.remodel.turn }
+        } else {
+            town.Remodel.Buy { model: model.clone(), at, turn: c.remodel.turn }
+        }
+        let fault = w.remodel_fault(c.remodel.who, spot, act)
+        c.remodel.fault = fault.clone()
+        c.scene.preview.shows_ghost(model, at, c.remodel.turn, fault.is_none(), spot.n)
+        return
+    }
+    if c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
+        let prop = w.sites[spot.n].props[idx]
+        c.scene.preview.shows_selected(prop)
+        for thing in c.scene.shapes.things[spot.n] {
+            if thing.prop == idx {
+                stage.Stage.uses(c.art.things)
+                numbers("uTouch", thing.bounds.middle.floats(), 3)
+                numbers("uExtent", thing.bounds.half.plus(point(0.015, 0.015, 0.015)).floats(), 3)
+                c.highlight = .Some(c.art.things)
+                break
+            }
+        }
+    }
+}
+
+fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
+    let w = c.table.lobby.town
+    let spot = c.remodel.spot
+    if !w.owns_flat(c.remodel.who, spot) {
+        c.closes_remodel()
+        return
+    }
+    let before = c.paper.rem
+    let r = c.paper.reading_size().min(c.paper.height / 28.0).min(c.paper.width / 24.0)
+    c.paper.rem = r
+    let portrait = c.paper.width < r * 36.0
+    if !portrait && c.paper.height >= r * 26.0 { draws_time(mut c.paper, c.table, c.me) }
+    let wide = if portrait { c.paper.width - r * 1.2 } else { (r * 22.0).min(c.paper.width * 0.42) }
+    let tall = if portrait { (c.paper.height * 0.52).min(c.paper.height - r * 1.6) } else { c.paper.height - r * 2.0 }
+    let left = if portrait { (c.paper.width - wide) / 2.0 } else { c.paper.width - wide - r * 0.9 }
+    let top = if portrait { c.paper.height - tall - r * 0.6 } else { r * 1.0 }
+    let mid = left + wide / 2.0
+    let pad = r * 1.0
+    let inner = wide - pad * 2.0
+
+    c.paper.cuts(Shape { x: mid, y: top + tall / 2.0, half_x: wide / 2.0, half_y: tall / 2.0, round: r * 0.55, color: WHITE, seed: 41.0 })
+    c.paper.listens(mid, top + tall / 2.0, wide / 2.0, tall / 2.0, "")
+
+    let coins = w.household_coins(spot)
+    let close_x = left + wide - r * 1.5
+    let close_y = top + r * 1.55
+    for side in [-1.0f64, 1.0] { c.paper.mark(close_x, close_y, 0.48, 0.08, side * 0.785, PLUM) }
+    c.paper.listens(close_x, close_y, r * 1.15, r * 1.15, "remodel close")
+
+    c.paper.line("Furnish", left + pad, top + r * 1.25, inner * 0.45, r * 1.35, PLUM)
+    let coin_text = "$coins coins"
+    let coin_w = c.paper.font.width(coin_text) * r * 1.05
+    let coin_x = close_x - r * 1.6 - coin_w
+    c.paper.puts(Shape { x: coin_x - r * 0.65, y: top + r * 1.25, half_x: r * 0.38, half_y: r * 0.38, round: r * 0.38, color: MARIGOLD })
+    c.paper.line(coin_text, coin_x, top + r * 1.25, coin_w + r * 0.4, r * 1.05, PLUM)
+    c.paper.line(capital(w.sites[spot.n].name), left + pad, top + r * 2.55, inner - r * 1.6, r * 0.92, INK_FAINT)
+    c.paper.mark(mid, top + r * 3.35, inner / r / 2.0, 0.05, 0.0, SOFT)
+
+    let labels: [str; 5] = ["Seating", "Sleeping", "Study", "Kitchen", "Decor"]
+    let row1_w = (inner - r * 0.8) / 3.0
+    let row2_w = (inner - r * 0.4) / 2.0
+    for i in 0..5u64 {
+        let is_row2 = i >= 3
+        let col = if is_row2 { i - 3 } else { i }
+        let cw = if is_row2 { row2_w } else { row1_w }
+        let cx = left + pad + cw / 2.0 + col.to_f64() * (cw + r * 0.4)
+        let cy = top + r * if is_row2 { 6.35 } else { 4.45 }
+        let active = c.remodel.group == i
+        let over = c.paper.is_over(cx, cy, cw / 2.0, r * 0.82)
+        c.paper.puts(Shape { x: cx, y: cy, half_x: cw / 2.0, half_y: r * 0.8, round: r * 0.32, color: if active { MARIGOLD } else if over { SOFT } else { REMODEL_PILL } })
+        c.paper.writes_amid(labels[i], cx, cy + r * 0.3, r * 0.94, PLUM)
+        c.paper.listens(cx, cy, cw / 2.0, r * 0.82, "remodel group $i")
+    }
+
+    let items = town.catalog_in(town.ROOM_GROUPS[c.remodel.group])
+    let list_top = top + r * 7.65
+    let footer_h = r * 6.9
+    let list_bottom = top + tall - footer_h
+    let row_h = r * 2.25
+    let per_page = std.num.max(1u64, ((list_bottom - list_top) / row_h).floor().to_u64())
+    let pages = std.num.max(1u64, (items.len() + per_page - 1) / per_page)
+    if pages > 1 {
+        per_page = std.num.max(1u64, ((list_bottom - list_top - r * 2.1) / row_h).floor().to_u64())
+        pages = std.num.max(1u64, (items.len() + per_page - 1) / per_page)
+    }
+    c.remodel.page = std.num.min(c.remodel.page, pages - 1)
+    let start = c.remodel.page * per_page
+    let end = std.num.min(start + per_page, items.len())
+    for i in start..end {
+        let item = items[i]
+        let ry = list_top + row_h * ((i - start).to_f64() + 0.5)
+        let picked = c.remodel.buying == .Some(item.model.clone())
+        let over = c.paper.is_over(mid, ry, inner / 2.0, row_h * 0.46)
+        let can_buy = coins >= item.price
+        if picked || over {
+            c.paper.puts(Shape { x: mid, y: ry, half_x: inner / 2.0, half_y: row_h * 0.45, round: r * 0.34, color: if picked { MARIGOLD } else { SOFT } })
+        }
+        c.paper.line(capital(item.name), left + pad + r * 0.45, ry, inner - r * 5.2, r * 1.04, if can_buy || picked { PLUM } else { INK_FAINT })
+        let price_str = "${item.price}"
+        let pw = c.paper.font.width(price_str) * r * 1.0
+        let px = left + wide - pad - r * 0.45 - pw
+        c.paper.puts(Shape { x: px - r * 0.55, y: ry, half_x: r * 0.3, half_y: r * 0.3, round: r * 0.3, color: if can_buy { MARIGOLD } else { CORAL } })
+        c.paper.line(price_str, px, ry, pw + r * 0.3, r * 1.0, if can_buy { PLUM } else { CORAL })
+        c.paper.listens(mid, ry, inner / 2.0, row_h * 0.46, "remodel pick ${item.model}")
+    }
+    if pages > 1 {
+        let py = list_bottom - r * 1.05
+        c.paper.writes_amid("${c.remodel.page + 1} / $pages", mid, py + r * 0.3, r * 0.92, INK_FAINT)
+        let _ = c.paper.remodel_pill("prev", left + pad, py, r * 4.2, "remodel page 0", SOFT)
+        let _ = c.paper.remodel_pill("next", left + wide - pad - r * 4.2, py, r * 4.2, "remodel page 1", SOFT)
+    }
+
+    let foot_top = top + tall - footer_h
+    c.paper.mark(mid, foot_top + r * 0.25, inner / r / 2.0, 0.05, 0.0, SOFT)
+    let btn_y = top + tall - r * 1.65
+    if c.remodel.buying is .Some(model) {
+        let item_name = match town.catalog_item(model) { .Some(it) => "${capital(it.name)}  ·  ${it.price} coins", .None => capital(model) }
+        c.paper.line(item_name, left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
+        let status = match c.remodel.fault { .Some(why) => why, .None => "Click floor to place   ·   Right-click turns" }
+        c.paper.line(status, left + pad, foot_top + r * 2.85, inner, r * 0.9, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
+        let bw = (inner - r * 0.8) / 3.0
+        c.paper.remodel_pill("Rotate [R]", left + pad, btn_y, bw, "remodel rotate", SOFT)
+        c.paper.remodel_pill("Cancel", left + pad + bw + r * 0.4, btn_y, bw, "remodel cancel", SOFT)
+        c.paper.remodel_pill("Done", left + pad + (bw + r * 0.4) * 2.0, btn_y, bw, "remodel close", MARIGOLD)
+    } else if c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
+        let model = w.sites[spot.n].props[idx].model
+        let label = match town.catalog_item(model) { .Some(it) => capital(it.name), .None => capital(model) }
+        c.paper.line("Moving $label", left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
+        let status = match c.remodel.fault { .Some(why) => why, .None => "Click floor to set down   ·   Right-click turns" }
+        c.paper.line(status, left + pad, foot_top + r * 2.85, inner, r * 0.9, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
+        let bw = (inner - r * 0.4) / 2.0
+        c.paper.remodel_pill("Rotate [R]", left + pad, btn_y, bw, "remodel rotate", SOFT)
+        c.paper.remodel_pill("Cancel", left + pad + bw + r * 0.4, btn_y, bw, "remodel cancel", SOFT)
+    } else if c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
+        let model = w.sites[spot.n].props[idx].model
+        let label = match town.catalog_item(model) { .Some(it) => capital(it.name), .None => capital(model) }
+        let refund = town.sell_price(model)
+        c.paper.line("$label   (selected)", left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
+        c.paper.line("Move, turn in place, or sell for +$refund coins", left + pad, foot_top + r * 2.85, inner, r * 0.9, INK_FAINT)
+        let bw = (inner - r * 0.8) / 3.0
+        c.paper.remodel_pill("Move", left + pad, btn_y, bw, "remodel move", MARIGOLD)
+        c.paper.remodel_pill("Rotate", left + pad + bw + r * 0.4, btn_y, bw, "remodel rotate", SOFT)
+        c.paper.remodel_pill("Sell +$refund", left + pad + (bw + r * 0.4) * 2.0, btn_y, bw, "remodel sell", CORAL)
+    } else {
+        c.paper.line("Pick a piece above, or click one in the flat", left + pad, foot_top + r * 1.55, inner, r * 0.92, INK_FAINT)
+        let walls_text = match c.camera.walls { .Up => "Walls up", .Cut => "Cutaway", .Down => "Walls down" }
+        let bw = (inner - r * 0.4) / 2.0
+        c.paper.remodel_pill(walls_text, left + pad, btn_y, bw, "remodel walls", SOFT)
+        c.paper.remodel_pill("Done [Esc]", left + pad + bw + r * 0.4, btn_y, bw, "remodel close", MARIGOLD)
+    }
+
+    c.updates_remodel_preview()
+    if c.remodel.hover.is_some() && c.paper.touched().is_none() {
+        let label = match c.remodel.fault {
+            .Some(why) => why,
+            .None => match c.remodel.buying {
+                .Some(model) => match town.catalog_item(model) { .Some(it) => "Place · ${it.price} coins", .None => "Place" },
+                .None => "Set down",
+            },
+        }
+        let tone = if c.remodel.fault.is_some() { CORAL } else { MARIGOLD }
+        let tw = c.paper.tag_width(label)
+        let tx = held(c.paper.mouse.0 + r * 0.9, r * 0.6, c.paper.width - tw - r * 0.6)
+        let ty = held(c.paper.mouse.1 - r * 1.9, r * 1.4, c.paper.height - r * 1.4)
+        let _ = c.paper.tag(label, tx, ty, "", tone)
+    }
+    c.paper.rem = before
+}
+
+fn Paper.remodel_pill(mut paper: Paper, label: str, x: f64, y: f64, wide: f64, action: str, color: u32) {
+    let r = paper.rem
+    let cx = x + wide / 2.0
+    let over = paper.is_over(cx, y, wide / 2.0, r * 1.0)
+    paper.cuts(Shape { x: cx, y, half_x: wide / 2.0, half_y: r * 0.96, round: r * 0.3, color: if over { PLUM } else { color }, seed: label.len().to_f64() * 1.7 })
+    let text_color = if over || color == CORAL { WHITE } else { PLUM }
+    let size = (r * 0.96).min((wide - r * 0.6) / paper.font.width(label).max(1.0))
+    paper.writes_amid(label, cx, y + size * 0.33, size, text_color)
+    paper.listens(cx, y, wide / 2.0, r * 1.0, action)
+}

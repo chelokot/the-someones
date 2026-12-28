@@ -65,6 +65,7 @@ pub struct Client {
     room: Option<Workroom>
     studio: Option<Studio>
     nets: Map<str, seeing.Net>
+    remodel: Remodel = Remodel {}
 }
 
 pub fn Client.open(letters: [u8], name: str) -> Client needs { stage.Stage } {
@@ -102,7 +103,7 @@ pub fn Client.hears(mut c: Client, event: stage.Event) needs { stage.Stage } {
         }
         .Up { button } => c.releases(button),
         .Wheel { by } => if c.studio is .Some(_) { c.studies { mut studio, mut _room, paper => studio.rolls(by, paper) } } else { c.zoom_view(by) }
-        .Key { name } => if !c.panel_key(name) { c.presses(name) },
+        .Key { name } => if !c.remodel_key(name) && !c.panel_key(name) { c.presses(name) },
         .Unkey { name } => {
             c.keys.retain { key => key != name }
             if name == "KeyE" && c.use_since.take() is .Some(start) && c.drawn - start < TAP_USE && c.is_playing() && c.screen.menu.is_none() && c.inside.is_none() && c.paper.touched().is_none() {
@@ -238,6 +239,7 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
         c.art.shaded = .None
         c.art.is_above_known = false
     }
+    c.syncs_remodels()
     if c.is_here && c.is_playing() && c.picked.is_none() && c.inside.is_none() && !c.is_free { c.picks_somebody() }
     c.folk.moves(c.table.lobby.town, played)
     c.minds_the_body()
@@ -258,10 +260,12 @@ fn Client.draws(mut c: Client, now: f64) needs { stage.Stage } {
     }
     c.screen.reads(c.table.lobby.town, now)
     c.paper.clears()
-    if c.gaze.is_some() {} else if c.search.is_some() { c.draws_search() } else if c.is_at_door { c.draws_door() } else { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now, is_ready: c.room.is_some() }) }
+    if c.gaze.is_some() {} else if c.search.is_some() { c.draws_search() } else if c.is_at_door { c.draws_door() } else if c.remodel.is_open { c.draws_remodel(now) } else { c.screen.draws(mut c.paper, c.table, c.folk, c.camera, Watcher { me: c.me, picked: c.picked, inside: c.inside, now, is_ready: c.room.is_some() }) }
     if !c.is_playing() && c.is_known && !c.screen.hail.is_empty() { draws_hail(mut c.paper, c.screen.hail) }
-    c.points_out()
-    c.view_buttons()
+    if !c.remodel.is_open {
+        c.points_out()
+        c.view_buttons()
+    }
     if c.folk.bodies.is_empty() { draws_hail(mut c.paper, "People are getting dressed") }
     c.street_people(played)
     stage.Stage.table_rows(c.art.table, bodies.ROW_TEXELS.to_u32(), c.folk.rows)
@@ -458,6 +462,7 @@ fn Client.releases(mut c: Client, which: u32) needs { stage.Stage } {
         return
     }
     if !c.is_here || !c.is_playing() { return }
+    if c.remodel.is_open { c.remodel_click(which); return }
     if which == 0 && c.inside.is_none() && c.opens_view() { return }
     if c.screen.menu.is_some() {
         c.screen.menu = .None
@@ -514,6 +519,7 @@ fn Client.when(c: Client) -> str { if c.keys.contains("ShiftLeft") { "0" } else 
 
 fn Client.chooses(mut c: Client, words: str) needs { stage.Stage } {
     if words.starts_with("view ") { c.view_key(words[5..words.len()]); return }
+    if words.starts_with("remodel ") { c.remodel_action(words.split(" ")); return }
     if words.starts_with("door ") { c.minds_the_door(words[5..words.len()].clone()); return }
     if words.starts_with("search ") { c.minds_the_search(words.split(" ")); return }
     if words.starts_with("studio ") {
