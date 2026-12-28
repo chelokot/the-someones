@@ -23,7 +23,7 @@ fn Client.other_choices(mut c: Client) {
 }
 
 @derive(Copy)
-enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Passage(floors.Door), Window(town.Spot), Stairs(town.Pos) }
+enum Subject { Ground, Wall, Person(town.Who), Object(town.Spot, u64), Door(town.Spot), Passage(floors.Door), Window(town.Spot), Stairs(town.Pos), Shore(town.Spot, Waterside) }
 
 @derive(Copy)
 struct DoorPanel { bounds: Bounds, side: i16, hinge: town.Pos }
@@ -207,7 +207,10 @@ fn Client.trace(c: Client, ray: Ray) -> Option<Touch> {
     let t = Touch { subject: .Wall, at: millimetres(ray.from), distance: limit, bounds: Bounds { middle: ray.from, half: ray.way } }
     let w = c.table.lobby.town
     let low = c.camera.lowers()
-    if ray.meets_floor(0.0) is .Some(p) && p.minus(ray.from).size() < limit { t.subject = .Ground; t.at = millimetres(p); t.distance = p.minus(ray.from).size() }
+    if ray.meets_floor(0.0) is .Some(p) && p.minus(ray.from).size() < limit {
+        if w.places.quay is .Some(s) && c.shore.pick(ray, p, limit, s, w.sites[s.n].door) is .Some(hit) { t = hit }
+        else { t.subject = .Ground; t.at = millimetres(p); t.distance = p.minus(ray.from).size() }
+    }
     for body in c.folk.bodies {
         if c.inside == .Some(body.who) || !c.scene.street.is_in_sight(body.at) { continue }
         let at = millimetres(body.at)
@@ -238,6 +241,7 @@ fn Client.trace(c: Client, ray: Ray) -> Option<Touch> {
 
 fn Touch.title(t: Touch, w: town.World) -> str {
     match t.subject {
+        .Shore(_, kind) => match kind { .River => "the river", .Bank => "the riverbank", .Steps => "the river steps" },
         .Ground => if w.site_at(t.at) == w.yard { "here" } else { w.sites[w.site_at(t.at).n].name.clone() },
         .Wall => "",
         .Person(who) => name_of(w, who),
@@ -263,7 +267,7 @@ fn Touch.title(t: Touch, w: town.World) -> str {
 fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
     let choices: Vec<Choice> = []
     let location = match t.subject {
-        .Object(s, _) | .Window(s) | .Door(s) => s,
+        .Object(s, _) | .Window(s) | .Door(s) | .Shore(s, _) => s,
         .Passage(d) => {
             let from = w.stands_at(who, w.now)
             let here = if d.is_across { from.z - d.z } else { from.x - d.x }
@@ -309,7 +313,7 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
             _ => o.order.clone(),
         }
         let choice = Choice { words, action: if hint.is_empty() { "order ${command_words(cmd)}" } else { "" }, hint, tone: LAGOON }
-        if !choices.is_empty() && o.shows_signs {
+        if !choices.is_empty() && (o.shows_signs || t.subject is .Shore(_, .Steps) && o.posture == .Sit) {
             let previous = std.mem.replace(mut choices[0], move choice)
             choices.push(move previous)
         } else { choices.push(move choice) }
@@ -368,8 +372,8 @@ fn Client.points_out(mut c: Client) needs { stage.Stage } {
     for choice in choices {
         if choice.action.is_empty() { continue }
         hint = "E   ${choice.words}"
-        if t.subject is .Object(_, _) | .Person(_) | .Door(_) | .Passage(_) {
-            let program = match t.subject { .Person(_) => c.art.folk, .Door(_) | .Passage(_) => c.scene.street.homes[houses.TRIM_PART], _ => c.art.things }
+        if t.subject is .Object(_, _) | .Person(_) | .Door(_) | .Passage(_) | .Shore(_, _) {
+            let program = match t.subject { .Shore(_, _) => c.art.settles, .Person(_) => c.art.folk, .Door(_) | .Passage(_) => c.scene.street.homes[houses.TRIM_PART], _ => c.art.things }
             stage.Stage.uses(program)
             numbers("uTouch", t.bounds.middle.floats(), 3)
             numbers("uExtent", t.bounds.half.plus(point(0.012, 0.012, 0.012)).floats(), 3)
