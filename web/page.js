@@ -138,6 +138,9 @@ const page = {
     gl.bindVertexArray(things[mesh].array)
     gl.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4, times)
   },
+  page_coverage(enabled) {
+    gl[enabled ? "enable" : "disable"](gl.SAMPLE_ALPHA_TO_COVERAGE)
+  },
   page_strips(corners, times) {
     gl.disable(gl.BLEND)
     gl.depthMask(true)
