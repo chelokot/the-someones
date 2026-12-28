@@ -20,7 +20,7 @@ const MENS_CUTS: [str; 14] = ["Side part", "Crew cut", "Quiff", "Messy", "Curly"
 const CHILDRENS_CUTS: [str; 4] = ["Fringe", "Messy", "Curly", "Layered"]
 
 /// All that makes one person look like themselves. Sliders only: how the head bends, where the eyes look, what they wear on it, the tones of the skin.
-@derive(Eq) pub struct Features { pub ways: Vec<f32>, pub gaze: (f32, f32), pub look: Vec<f32>, pub tone: Vec<f32> }
+@derive(Eq) pub struct Features { pub ways: Vec<f32>, pub gaze: (f32, f32), pub look: Vec<f32>, pub tone: Vec<f32>, pub cut: u64 = 0 }
 
 /// Who a face is thought up for.
 @derive(Copy) pub struct Birth { pub seed: u64, pub is_woman: bool, pub years: u64, pub melanin: f32 }
@@ -99,14 +99,14 @@ pub fn Features.child(easel: Easel, mother: Features, father: Features, birth: B
         let place = easel.style.place(key)
         look[place] = if key == "melanin" { (mother.look[place] + father.look[place]) / 2.0 } else if dice.unit_f32() < 0.5 { mother.look[place] } else { father.look[place] }
     }
-    Features { ways, gaze: (0.0, 0.0), look, tone }
+    Features { ways, gaze: (0.0, 0.0), look, tone, cut: own.cut }
 }
 
 fn mix_of(a: f32, b: f32, share: f32) -> f32 { a + (b - a) * share }
 
 /// The same person at another age: a round small face at first, lines and grey hair at last.
 pub fn Features.aged(face: Features, easel: Easel, years: f32) -> Features {
-    let older = Features { ways: face.ways.clone(), gaze: face.gaze, look: face.look.clone(), tone: face.tone.clone() }
+    let older = face.clone()
     let (young, old) = (((GROWN_UP - years) / 13.0).clamp(0.0, 1.0), ((years - ELDER) / 30.0).clamp(0.0, 1.0))
     if young > 0.0 { easel.mould.pulls(CHILDISH, young, mut older.ways) }
     if old > 0.0 { easel.mould.pulls(AGED, old, mut older.ways) }
@@ -133,6 +133,7 @@ pub fn Features.encode(face: Features) -> str {
     for turn in [face.gaze.0, face.gaze.1] { writes(mut code, turn, 1.0) }
     for value in face.look { writes(mut code, value * 2.0 - 1.0, 1.0) }
     for tone in face.tone { writes(mut code, tone, FURTHEST_WAY) }
+    if face.cut != 0 { code.push("_"); code.push(LETTERS[face.cut..face.cut + 1]) }
     code
 }
 
@@ -141,18 +142,24 @@ pub fn Easel.code_size(easel: Easel) -> u64 { (WAYS + 2 + easel.style.knobs.len(
 
 pub fn Features.decode(easel: Easel, code: str) -> Features fails { Rubbish } {
     let knobs = easel.style.knobs.len()
-    if code.len() != easel.code_size() { fail Rubbish {} }
+    let end = easel.code_size()
+    let cut = if code.len() == end { 0u64 } else {
+        if code.len() != end + 2 || code[end..end + 1] != "_" { fail Rubbish {} }
+        let n = LETTERS.find(code[end + 1..end + 2]) catch { _ => fail Rubbish {} }
+        if n == 0 || n > easel.style.cuts.len() { fail Rubbish {} }
+        n
+    }
     let bytes = std.bytes.of_str(code)
     let digits = Vec.filled<u64>(128, 0)
     for i in 0..LETTERS.len() { digits[LETTERS.byte(i)] = i + 1 }
     let values: Vec<f32> = []
-    for i in 0..code.len() / 2 {
+    for i in 0..end / 2 {
         let (high, low) = (bytes[i * 2], bytes[i * 2 + 1])
         if high > 127 || low > 127 || digits[high] == 0 || digits[low] == 0 { fail Rubbish {} }
         values.push(((digits[high] - 1) * 64 + digits[low] - 1).to_f32() / FINEST * 2.0 - 1.0)
     }
     Features {
         ways: [value * FURTHEST_WAY for value in values.slice(0, WAYS)], gaze: (values[WAYS], values[WAYS + 1]),
-        look: [value * 0.5 + 0.5 for value in values.slice(WAYS + 2, WAYS + 2 + knobs)], tone: [value * FURTHEST_WAY for value in values.slice(WAYS + 2 + knobs, values.len())],
+        look: [value * 0.5 + 0.5 for value in values.slice(WAYS + 2, WAYS + 2 + knobs)], tone: [value * FURTHEST_WAY for value in values.slice(WAYS + 2 + knobs, values.len())], cut,
     }
 }
