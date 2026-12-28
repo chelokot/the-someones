@@ -5,6 +5,7 @@ pub const SCULPT: u64 = 596
 const LEAN: u64 = 1040
 const ANCHORS: u64 = 2940
 const SHAPES: u64 = NAMED + FINE + ACTS
+const TEETH: u64 = 526
 
 pub fn fitted(values: Vec<f32>) -> Features fails { Rubbish } {
     if values.len() != FULL { fail Rubbish {} }
@@ -20,6 +21,7 @@ pub fn Mould.sculpted(mould: Mould, face: Features, values: Vec<f32>, anchors: V
     let points = mould.rest.clone()
     let offset = FULL - values.len()
     if offset == 0 {
+        mould.bites(values.view_of()[TEETH..TEETH + 6], mut points)
         let aside = Vec.filled<f32>(points.len(), 0.0)
         for i in 0..NAMED { mould.bends(i, values[SHAPES + i], mut aside) }
         for i in 0..mould.count {
@@ -64,4 +66,58 @@ pub fn Mould.sculpted(mould: Mould, face: Features, values: Vec<f32>, anchors: V
         }
     }
     mould.bent_from(move points, face.ways, face.gaze)
+}
+
+fn Mould.teeth(mould: Mould) -> Vec<Vec<u32>> {
+    let parents = [i for i in 0..mould.count]
+    for triangle in 0..mould.coats[0].corners.to_u64() / 3 {
+        let a = mould.corners[triangle * 3].to_u64()
+        if mould.shares[a * 13] != 2 { continue }
+        let root = a
+        while parents[root] != root { root = parents[root] }
+        for k in 1..3 {
+            let other = mould.corners[triangle * 3 + k].to_u64()
+            while parents[other] != other { other = parents[other] }
+            parents[other] = root
+        }
+    }
+    let ids = Vec.filled<u64>(mould.count, 0)
+    let teeth: Vec<Vec<u32>> = []
+    for i in 0..mould.count {
+        if mould.shares[i * 13] != 2 { continue }
+        let root = i
+        while parents[root] != root { root = parents[root] }
+        if ids[root] == 0 {
+            teeth.push([])
+            ids[root] = teeth.len()
+        }
+        teeth[ids[root] - 1].push(i.to_u32())
+    }
+    teeth
+}
+
+fn Mould.bites(mould: Mould, values: [f32], mut points: [f32]) {
+    for tooth in mould.teeth() {
+        let (x, y, z) = middle_of(mould.rest, tooth)
+        let (bottom, top) = (y, y)
+        for i in tooth {
+            let high = mould.rest[i.to_u64() * 3 + 1]
+            bottom = bottom.min(high)
+            top = top.max(high)
+        }
+        let (root, tip, level) = if y > 0.2315 { (top, bottom, 0.2305f32) } else { (bottom, top, 0.2325f32) }
+        let even = if z > 0.105 { values[2] * (level - tip).clamp(-0.003, 0.003) } else { 0.0 }
+        for i in tooth {
+            let j = i.to_u64() * 3
+            let along = mould.rest[j + 1] - root
+            points[j] += (mould.rest[j] - x) * 0.12 * values[0]
+            points[j + 1] += along * (0.12 * values[1] + even / (tip - root)) + 0.0015 * values[3]
+            points[j + 2] += (mould.rest[j + 2] - z) * 0.12 * values[0] + 0.0015 * values[4]
+        }
+    }
+    for i in 0..mould.count {
+        if mould.shares[i * 13] == 3 && mould.rest[i * 3 + 2] > 0.06 {
+            points[i * 3 + 1] += values[5] * if mould.rest[i * 3 + 1] > 0.2315 { 0.0022 } else { -0.0022 }
+        }
+    }
 }
