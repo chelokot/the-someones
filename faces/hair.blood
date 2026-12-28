@@ -155,11 +155,43 @@ vec3 widened(vec3 p, vec3 t, float edge, float width, float alive) {
 
 const LOCK: str = "uniform sampler2D cPlace, cZones, cMore, cRest, cLocks, tPlace, tPaths, tExtra; uniform float uSteps; uniform vec4 uHat[2];
 uniform vec3 uLocks[24]; uniform vec4 uCurls[24], uTips[24];
+uniform vec3 uBalls[2]; uniform float uFrames;
+vec3 lensCentre(float side) {
+  return uBalls[side > 0. ? 0 : 1] + vec3(side * (g_apart - .5) * .012, (g_up - .5) * .020 - .002, .018 + .016 * g_out);
+}
+vec3 rimAt(float side, float turn) {
+  vec3 p = lensCentre(side);
+  vec2 v = vec2(cos(turn), sin(turn));
+  vec2 bent = sign(v) * pow(abs(v) + .0001, vec2(2. / (2. + 6. * g_square)));
+  p.x += bent.x * (.019 + .012 * g_wide);
+  p.y += bent.y * (.010 + .018 * g_high) * (1. + .25 * (g_drop - .5) * side * v.x) + (g_cat - .5) * .010 * side * bent.x;
+  p.z -= 5. * (g_bow + .1) * p.x * p.x;
+  return p;
+}
+vec3 frameAt(int piece, float a) {
+  float side = piece < 2 ? 1. : -1.;
+  if (piece == 4) return mix(rimAt(1., PI * 26. / 32.), rimAt(-1., PI * 6. / 32.), a) + vec3(0., .016, .010) * a * (1. - a);
+  if (piece % 2 == 0) return rimAt(side, a * 2. * PI);
+  vec3 p = lensCentre(side);
+  float h = .010 + .018 * g_high, x = p.x + side * (.019 + .012 * g_wide);
+  vec3 hinge = vec3(x, p.y + .5 * h, p.z - 5. * (g_bow + .1) * x * x);
+  return mix(hinge, vec3(side * .078, p.y + .2 * h, p.z - .103 - .016 * g_out), a) + vec3(side * .012 * a * (1. - a), 0., 0.);
+}
 ivec2 seat(int id) { return ivec2(id % ROW, id / ROW); }
 vec4 knot(ivec2 root, int k) { return texelFetch(tPaths, ivec2(root.x * KNOTS + clamp(k, 0, KNOTS - 1), root.y), 0); }
 vec3 told(ivec2 root, int k) { return texelFetch(tExtra, ivec2(root.x * KNOTS + k, root.y), 0).xyz; }
 void main() {
   float edge = float(gl_VertexID % 2) * 2. - 1., along = float(gl_VertexID / 2) / uSteps;
+  if (uFrames > .5) {
+    int piece = gl_InstanceID;
+    float step_ = piece == 0 || piece == 2 ? 1. / 64. : 1. / 8.;
+    float at = min(float(gl_VertexID / 2) * step_, 1.);
+    vec3 p = frameAt(piece, at);
+    vWay = normalize(frameAt(piece, min(at + step_, 1.)) - frameAt(piece, max(at - step_, 0.)));
+    vData = vec4(.5); vAlong = 0.; vAcross = edge; vKind = 5.; vDye = vec2(0.); vMore = vec2(0.); vBulge = vec3(0.);
+    gl_Position = uProject * uView * vec4(widened(p, vWay, edge, .0003 + .0022 * g_thick, g_on), 1.);
+    return;
+  }
   ivec2 root = seat(gl_InstanceID);
   vec4 place = texelFetch(cPlace, root, 0), zones = texelFetch(cZones, root, 0), more = texelFetch(cMore, root, 0), rest = texelFetch(cRest, root, 0), near = texelFetch(cLocks, root, 0);
   float chance = place.w, luck = more.z, lock_ = more.w;
@@ -263,6 +295,14 @@ void main() { vec2 way = (uView * vec4(vWay, 0.)).xy; way = normalize(way + 1e-6
 #else
 void main() {
   float seed = vData.x * 61.7, wide = vWide * 2000., row = vAcross * wide * .5 / mix(.35, 1.4, rb_fine);
+  if (vKind > 4.5) {
+    vec3 v = normalize(uEye - vSpot), normal = normalize(cross(vAside, vWay));
+    vec3 round_ = normalize(normal * sign(dot(normal, v)) + vAside * vAcross * .9), paint = vec3(.012) * exp(3.6 * g_light + vec3(1., 0., -1.2) * 2. * g_warm);
+    vec3 sum = paint * (skyAt(round_) + sunTone() * clamp(dot(round_, uSun), 0., 1.) * .6 + lampTone() * clamp(dot(round_, lampWay()), 0., 1.)) + skyAt(reflect(-v, round_)) * (.03 + .25 * g_metal);
+    float alpha = S(0., .35, 1. - vAcross * vAcross) * vAlive;
+    if (SOLID < 1. && alpha < grain()) discard;
+    color = vec4(sum, SOLID < 1. ? SOLID : alpha); parts = vec4(0.); return;
+  }
   float slide = (vnoise(vec3(vAlong * 5., seed, 3.)) - .5) * 2.2;
   float coarse = vnoise(vec3(row * .75 + slide, vAlong * 1.7, seed)), fine = vnoise(vec3(row * 2.6 + slide * 1.4, vAlong * 2.2, seed + 7.));
   float seen = 1. - S(.5, 2.6, vFoot * 2000. / mix(.35, 1.4, rb_fine));
