@@ -21,7 +21,7 @@ float shell(vec3 d) {
   return mix(mix(texelFetch(tShell, ivec2(x0, y0), 0).r, texelFetch(tShell, ivec2(x1, y0), 0).r, f.x), mix(texelFetch(tShell, ivec2(x0, y1), 0).r, texelFetch(tShell, ivec2(x1, y1), 0).r, f.x), f.y);
 }
 vec3 tangent(vec3 v, vec3 n) { return v - n * dot(v, n); }
-float splitAt(float x) { return tanh((x - (part_at - .5) * .11) / .007); }
+float splitAt(float x) { return tanh((x - (part_at - .5) * .11) / .010); }
 float tiedAt(vec3 at, float edge, float turn, float luck) {
   float level = dot(normalize(at - centre), normalize(vec3(0., 1., .30)));
   float held = step(mix(1.08, -1.05, tie), level);
@@ -138,10 +138,18 @@ void main() {
 "
 
 const FACED: str = "uniform mat4 uView, uProject; uniform vec3 uEye; uniform float uPixel, uFlat; uniform vec3 uWider;
+const float rb_wide = .5;
 out vec3 vSpot, vWay, vAside, vBulge; out vec4 vData; out vec2 vMore; out float vAlong, vAcross, vKind;
-vec3 widened(vec3 p, vec3 t, float edge, float width, float alive, float least) {
+out float vAlive, vWide, vFoot;
+vec3 widened(vec3 p, vec3 t, float edge, float width, float alive) {
   vec3 sight = uFlat > .5 ? normalize(uEye) : normalize(uEye - p); float pixel = uPixel * (uFlat > .5 ? 1. : distance(uEye, p));
-  vAside = normalize(cross(t, sight)); return vAside * edge * max(width, alive * pixel * least);
+  vAside = normalize(cross(t, sight));
+  vWide = width * (.6 + .8 * vData.x) * (1. - .75 * vAlong * vAlong);
+  float span = max(vWide, pixel * .75);
+  vFoot = pixel * vWide / span;
+  vAlive = alive * vWide / span;
+  vSpot = p + vAside * edge * vWide;
+  return p + vAside * edge * (uFlat > .5 ? span * .6 : span);
 }
 "
 
@@ -154,7 +162,7 @@ void main() {
   ivec2 root = seat(gl_InstanceID);
   vec4 place = texelFetch(cPlace, root, 0), zones = texelFetch(cZones, root, 0), more = texelFetch(cMore, root, 0), rest = texelFetch(cRest, root, 0), near = texelFetch(cLocks, root, 0);
   float chance = place.w, luck = more.z, lock_ = more.w;
-  float cover = scalpCover(zones, more.x, more.y, rest.w, hash1(luck * 91.)), alive = S(chance - .05, chance + .05, cover * 1.1 - .05);
+  float cover = scalpCover(zones, more.x, more.y, rest.w, hash1(luck * 91.)), alive = S(chance - .2, chance + .2, cover * 1.4 - .2);
   if (alive < .004) { gl_Position = vec4(2., 2., 2., 1.); return; }
   ivec2 a = seat(int(lock_ + .5)), b = seat(int(near.x + .5)), c = seat(int(near.y + .5));
   vec3 first = told(a, 0); float curler = first.z;
@@ -185,7 +193,7 @@ void main() {
   p += (sin(t) * e + cos(t) * n * twist + sin(t * .5 + 1.7) * n * flat_ * .35) * amp;
   way = normalize(way + (cos(t) * e - sin(t) * n * twist) * amp * 6.283 / period);
 #ifndef DRAFT
-  float apart = step(1. - strays * .45, hash1(luck * 29.1)) * S(.004, .05, gone), seed = luck * 40.;
+  float apart = S(.94 - strays * .45, 1.06 - strays * .45, hash1(luck * 29.1)) * S(.004, .05, gone), seed = luck * 40.;
   vec3 drift = vec3(vnoise(vec3(gone * 22., seed, 1.)), vnoise(vec3(gone * 22., seed, 9.)), vnoise(vec3(gone * 22., seed, 17.))) - .5;
   vec3 fuzz = vec3(vnoise(vec3(gone * 260., seed, 3.)), vnoise(vec3(gone * 260., seed, 13.)), vnoise(vec3(gone * 260., seed, 23.))) - .5;
   float short_ = S(.0, .05, tall);
@@ -195,71 +203,82 @@ void main() {
   if (r < low) p = centre + w / r * mix(r, low, S(.008, .025, gone) * S(.030, .010, low - r) * S(-.80, -.45, w.y / r));
   if (uHat[1].x > 0. && p.y > uHat[0].w + uHat[1].w * (p.z - .025)) p = uHat[0].xyz + (p - uHat[0].xyz) / max(1., length((p - uHat[0].xyz) / uHat[1].xyz));
   float young = S(.013, .001, hairEdge(more.y, rest.w)) * S(1.7, 1.4, rest.w);
-  float width = mix(.00006, .00019, thick) * uWider.x * alive * mix(1., .55, young) * mix(.5, 1., S(.002, .03, tall)) * mix(1., .30, pow(along, 3.));
-  p += widened(p, way, edge, width, alive, .26);
   vBulge = (e * disc.x + n * disc.y) * gather * S(.004, .03, gone) * S(.02, .07, tall);
-  vSpot = p; vWay = way; vAlong = along; vAcross = edge; vKind = 0.;
+  vWay = way; vAlong = along; vAcross = edge; vKind = 0.;
   float bare = S(.35, .65, w.z / r) * S(.352, .335, p.y);
   vData = vec4(chance, r - shell(w / r) + max(bare, young) * .03, hash1(lock_ * .377), tall); vMore = vec2(gather * S(1., .35, out_), rest.y);
-  gl_Position = uProject * uView * vec4(p, 1.);
+  gl_Position = uProject * uView * vec4(widened(p, way, edge, (.0004 + .0032 * rb_wide) * uWider.x, alive), 1.);
 }
 "
 
-const STRAND: str = "uniform sampler2D tPaths, tHeld; uniform highp sampler2D tPulled; uniform float uFirst, uStride; uniform vec2 uShut;
+const STRAND: str = "uniform sampler2D tPaths, tHeld; uniform highp sampler2D tPulled; uniform float uFirst, uSteps; uniform vec2 uShut;
 vec3 pulledAt(float corner) { int n = int(mod(corner, 16384.) + .5); return texelFetch(tPulled, ivec2(n % SPOTS_WIDE, n / SPOTS_WIDE), 0).xyz; }
 vec3 pulled(ivec2 root) { vec4 held = texelFetch(tHeld, root, 0); vec2 share = floor(held.xy / 16384.) / 1023.; return pulledAt(held.x) * share.x + pulledAt(held.y) * share.y + pulledAt(held.z) * (1. - share.x - share.y); }
 vec4 knot(ivec2 root, int k) { return texelFetch(tPaths, ivec2(root.x * KNOTS + k, root.y), 0); }
 void main() {
-  int id = gl_InstanceID + int(uFirst + .5), k = min(gl_VertexID / 2 * int(uStride + .5), KNOTS - 1); float edge = float(gl_VertexID % 2) * 2. - 1.;
+  float along = float(gl_VertexID / 2) / uSteps, at = along * float(KNOTS - 1), edge = float(gl_VertexID % 2) * 2. - 1.;
+  int id = gl_InstanceID + int(uFirst + .5), k = min(int(at), KNOTS - 2);
   ivec2 root = ivec2(id % ROW, id / ROW);
   vec4 place = texelFetch(tPlace, root, 0), way = texelFetch(tNormal, root, 0), zones = texelFetch(tZones, root, 0), more = texelFetch(tMore, root, 0), rest = texelFetch(tRest, root, 0);
-  vec4 here = knot(root, k); vec3 p = here.xyz, t = normalize(knot(root, min(k + 1, KNOTS - 1)).xyz - knot(root, max(k - 1, 0)).xyz + vec3(1e-7));
-  float along = float(k) / float(KNOTS - 1), kind = way.w, cover, width, full = 1.;
+  vec4 a = knot(root, k), b = knot(root, k + 1), here = mix(a, b, at - float(k));
+  vec3 p = here.xyz, t = mix(normalize(b.xyz - knot(root, max(k - 1, 0)).xyz + vec3(1e-7)), normalize(knot(root, min(k + 2, KNOTS - 1)).xyz - a.xyz + vec3(1e-7)), at - float(k));
+  float kind = way.w, cover, width, full = 1.;
   if (kind > 2.5 && kind < 3.5) { float turn = (place.x < 0. ? uShut.y : uShut.x), up = cos(turn), down = sin(turn); mat3 falls = mat3(1., 0., 0., 0., up, down, 0., -down, up); p = place.xyz + falls * (p - place.xyz); t = falls * t; }
   p += pulled(root);
-  if (kind < 1.5) { cover = beardCover(zones, more.x); full = S(.25, .8, cover); width = .00011 * mix(1., .25, along * along) * mix(.6, 1.35, full * full) * uWider.y; }
-  else if (kind < 2.5) { cover = browCover(more.y, rest.w); width = .000088 * pow(1. - along * .95, .7) * uWider.z; }
-  else { cover = kind < 3.5 ? 1. : S(.35, .9, lashes); width = (kind < 3.5 ? .000075 : .00005) * pow(1. - along * .95, .8) * (.6 + lashes); }
-  float alive = S(place.w - .05, place.w + .05, cover * 1.1 - .05);
-  p += widened(p, t, edge, width * alive, alive, kind < 1.5 ? .11 : .14);
-  vBulge = vec3(0.); vSpot = p; vWay = t; vAlong = along; vAcross = edge; vKind = kind;
+  if (kind < 1.5) { cover = beardCover(zones, more.x); full = S(.25, .8, cover); width = (.0003 + .001 * rb_wide) * uWider.y; }
+  else if (kind < 2.5) { cover = browCover(more.y, rest.w); width = (.00007 + .00016 * rb_wide) * uWider.z; }
+  else { cover = kind < 3.5 ? 1. : S(.35, .9, lashes); width = kind < 3.5 ? .00009 : .00006; }
+  float alive = S(place.w - .2, place.w + .2, cover * 1.4 - .2);
+  vBulge = vec3(0.); vWay = t; vAlong = along; vAcross = edge; vKind = kind;
   vData = vec4(more.w, here.w, hash1(more.z * .377), full); vMore = vec2(0.);
-  gl_Position = alive < .004 ? vec4(2., 2., 2., 1.) : uProject * uView * vec4(p, 1.);
+  gl_Position = alive < .004 ? vec4(2., 2., 2., 1.) : uProject * uView * vec4(widened(p, t, edge, width, alive), 1.);
 }
 "
 
-const HAIR: str = "in vec3 vSpot, vWay, vAside, vBulge; in vec4 vData; in vec2 vMore; in float vAlong, vAcross, vKind;
+const HAIR: str = "in vec3 vSpot, vWay, vAside, vBulge; in vec4 vData; in vec2 vMore; in float vAlong, vAcross, vKind, vAlive, vWide, vFoot;
 layout(location = 0) out vec4 color; layout(location = 1) out vec4 parts;
 float lobe(vec3 t, vec3 h, float e) { float d = dot(t, h); return pow(max(1. - d * d, 0.), e * .5); }
 #ifdef DRAFT
 uniform mat4 uView;
 void main() { vec2 way = (uView * vec4(vWay, 0.)).xy; way = normalize(way + 1e-6); color = vec4(1., (way.x * way.x - way.y * way.y) * .5 + .5, way.x * way.y + .5, 1.); parts = vec4(0.); }
 #else
+const float rb_fine = .5, rb_ragged = .5, rb_tip = .5, rb_solid = .8, rb_fray = .4, rb_ball = .4, rb_round = .5, rb_cleft = .6, rb_sharp = .4, rb_vary = .6;
+#define TUNE(x) exp2((x - .5) * 4.)
 void main() {
-  vec3 v = normalize(uEye - vSpot), t = normalize(vWay), n = normalize(cross(vAside, t)); n = dot(n, v) < 0. ? -n : n; n = normalize(n + vAside * vAcross * .8);
-  float chance = vData.x, open, dark = hair_dark, red = hair_red, gleam = .35 + 1.3 * gloss + 8. * pow(max(gloss - .5, 0.), 2.), grey = hair_grey;
-  if (vKind < .5) {
-    float deep = max(max(lift_top, lift_front), lift_sides), gone = vAlong * vData.w;
-    open = mix(mix(.70, .20, S(.002, .03, vData.w)), 1., S(.0, min(.010 + .020 * deep, vData.w * .6), vData.y)) * mix(1., .30, vMore.x * S(.05, .3, vAlong));
-    open = max(open, .62 * S(.05, .13, gone));
-    open *= mix(1., mix(.22, 1.12, S(-.85, .65, dot(vBulge, normalize(vSpot - vec3(0., .315, .02))))), hair_depth);
-    dark += root_dark * .55 * S(.05, .0, gone) - tip_light * .50 * S(.05, .25, gone) * (.4 + .6 * vAlong) - (streaks * .42 * S(.45, 1., vData.z) - streaks * .10);
-    grey *= mix(1.45, .75, S(.31, .37, vMore.y));
-  } else if (vKind < 1.5) { open = mix(mix(1., .40, vData.w), 1., S(.0, .006, vData.y)); dark = clamp(dark - .15 * (1. - vData.w) + (beard_dark - .5) * .8, 0., 1.); red = clamp(red + .06 + (beard_red - .5) * 1.2, 0., 1.); gleam = .5; }
-  else if (vKind < 2.5) { open = .85; dark = clamp(dark + (brow_dark - .5) * .8 + .14, 0., 1.); red = clamp(red + .15 + (brow_red - .5) * .8, 0., 1.); gleam = .22; }
-  else { open = 1.; dark = .95; red = .1; gleam = .15; }
-  vec3 tone = hairDye(clamp(dark + (chance - .5) * .07 + (vData.z - .5) * .05, 0.02, 1.), red, vKind > 2.5 ? 0. : grey * (vKind > 1.5 ? .7 : 1.), hash1(chance * 77.));
-  tone *= (vKind < .5 ? 1.75 : vKind < 1.5 ? 1.7 : .8);
+  float seed = vData.x * 61.7, wide = vWide * 2000., row = vAcross * wide * .5 / mix(.35, 1.4, rb_fine);
+  float slide = (vnoise(vec3(vAlong * 5., seed, 3.)) - .5) * 2.2;
+  float coarse = vnoise(vec3(row * .75 + slide, vAlong * 1.7, seed)), fine = vnoise(vec3(row * 2.6 + slide * 1.4, vAlong * 2.2, seed + 7.));
+  float seen = 1. - S(.5, 2.6, vFoot * 2000. / mix(.35, 1.4, rb_fine));
+  float strand = S(.12, .88, mix(coarse, .5 * coarse + .5 * fine, seen));
+  float edge = 1. - vAcross * vAcross, body = edge * 1.5 - (1. - strand) * mix(.5, 3.2, rb_ragged);
+  float tip = S(1. + .02, mix(.95, .35, rb_tip), vAlong + (.5 - strand) * mix(.1, .9, rb_tip));
+  float alpha = S(-.15, .75, body) * S(0., .22, edge) * tip * vAlive * mix(.55, 1., rb_solid) * S(-.02, .05, vAlong + .02);
+  if (vKind > 2.5) alpha = S(0., .5, edge) * vAlive * (1. - .6 * vAlong);
+  if (alpha < fract(grain() + seed)) discard;
+  vec3 v = normalize(uEye - vSpot), t = normalize(vWay + vAside * (coarse - .5) * .5 * rb_fray), n = normalize(cross(vAside, t)); n = dot(n, v) < 0. ? -n : n;
+  vec3 out_ = normalize(vSpot - vec3(0., .3, .02)); n = normalize(n + out_ * 1.2 * rb_ball + vAside * vAcross * 1.4 * rb_round + vAside * (fine - .5) * 1.2 * seen);
+  float chance = clamp(strand * 1.3 - .15, 0., 1.), dark = hair_dark, red = hair_red, gleam = .35 + 1.3 * gloss + 8. * pow(max(gloss - .5, 0.), 2.), grey = hair_grey;
+  float deep = max(max(lift_top, lift_front), lift_sides), gone = vAlong * vData.w;
+  float open = mix(mix(.70, .20, S(.002, .03, vData.w)), 1., S(.0, min(.010 + .020 * deep, vData.w * .6), vData.y));
+  open = max(open, .62 * S(.05, .13, gone)); open *= mix(1., mix(.25, 1.25, strand), rb_cleft) * mix(1., .55 + .45 * S(0., .8, edge), rb_cleft);
+  dark += root_dark * .55 * S(.05, .0, gone) - tip_light * .50 * S(.05, .25, gone) * (.4 + .6 * vAlong) - (streaks * .42 * S(.45, 1., vData.z) - streaks * .10);
+  float brow = step(1.5, vKind), beard = step(.5, vKind) * (1. - brow), hair = 1. - brow - beard;
+  if (hair < .5) { open = mix(mix(mix(1., .40, vData.w), 1., S(.0, .006, vData.y)), .85, brow) * mix(1., mix(.5, 1.15, strand), rb_cleft); gleam = mix(.5, .22, brow);
+    dark = clamp(hair_dark + mix((beard_dark - .5) * .8 - .15 * (1. - vData.w), (brow_dark - .5) * .8 + .14, brow), 0., 1.);
+    red = clamp(hair_red + mix(.06 + (beard_red - .5) * 1.2, .15 + (brow_red - .5) * .8, brow), 0., 1.); grey = hair_grey * mix(1., .7, brow); }
+  grey *= mix(1.45, .75, S(.31, .37, vMore.y));
+  vec3 tone = mix(1., mix(.55, 1.4, strand), rb_vary) * hairDye(clamp(dark + (chance - .5) * .10 + (vData.z - .5) * .10, 0.02, 1.), red, grey, clamp(fine * 1.4 - .2, 0., 1.)) * mix(1.75, .8, brow);
   float spin = grain();
   vec3 sum = (tone * open * .55 + .018 * min(gleam + .3, 1.) * open) * mix(open, 1., .35) * skyAt(normalize(n + vec3(0., .5, 0.)));
   for (int i = 0; i < 3; i++) {
     vec3 l = i == 0 ? uSun : i == 1 ? rimWay() : lampWay(), power = i == 0 ? sunTone() : i == 1 ? sunTone() * rim : lampTone();
-    float lit = i == 0 ? shadeAt(vSpot + n * .001, .006, 110., spin) : S(-.25, .5, dot(normalize(vSpot - vec3(0., .3, .02)), l)), tl = dot(t, l), wrap = sqrt(max(1. - tl * tl, 0.));
+    float lit = i == 0 ? shadeAt(vSpot + n * .001, .010, 90., spin) : S(-.25, .5, dot(out_, l)), tl = dot(t, l), wrap = sqrt(max(1. - tl * tl, 0.));
     vec3 h = normalize(l + v); float face = clamp(dot(n, l) * .7 + .4, 0., 1.);
-    float first = lobe(normalize(t + n * (.09 + .10 * (chance - .5))), h, 210.) * face, second = lobe(normalize(t - n * (.13 + .12 * (chance - .5))), h, 34.) * face;
-    float back = pow(clamp(dot(-v, l), 0., 1.), 5.) * wrap; lit *= mix(1., clamp(1. + 1.25 * dot(vBulge, l), .12, 1.7), hair_depth);
-    sum += (tone * wrap * mix(1., face, .6) * .30 + gleam * (vec3(.050) * first * (.5 + chance) + tone * .42 * second * (.6 + .8 * hash1(chance * 31.))) + tone * back * .9) * power * pow(vec3(lit), vec3(.8, 1., 1.15)) * mix(open, 1., .2);
+    float first = lobe(normalize(t + n * (.09 + .14 * (chance - .5))), h, 210. * TUNE(rb_sharp)) * face, second = lobe(normalize(t - n * (.13 + .16 * (chance - .5))), h, 34. * TUNE(rb_sharp)) * face;
+    float back = pow(clamp(dot(-v, l), 0., 1.), 5.) * wrap;
+    sum += (tone * wrap * mix(1., face, .6) * .30 + gleam * (vec3(.050) * first * (.5 + chance) + tone * .42 * second * (.6 + .8 * fine)) + tone * back * .9) * power * pow(vec3(lit), vec3(.8, 1., 1.15)) * mix(open, 1., .2);
   }
+  if (vKind > 2.5) sum = vec3(.012, .009, .008);
   color = vec4(sum, SOLID);
   parts = vKind < .5 ? vec4(1., 0., 0., 1.) : vKind < 1.5 ? vec4(0., 1., 0., 1.) : vKind < 2.5 ? vec4(0., 0., 1., 1.) : vec4(0., 0., 0., 1.);
 }
