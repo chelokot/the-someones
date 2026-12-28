@@ -1,0 +1,43 @@
+namespace client
+
+/// The eye keeps so far from the houses it turns away from, or else as close as it must.
+const CLEAR_OF_WALLS: [f64; 2] = [2.5, 0.4]
+const WAYS: u64 = 12
+
+fn seen_from(front: city.Edge, p: Point) -> [f64; 3] {
+    let (a, long) = (front.a, front.long())
+    let (across, along) = ((front.b.x - a.x) / long, (front.b.z - a.z) / long)
+    [(p.x - a.x) * across + (p.z - a.z) * along, p.y, (p.x - a.x) * along - (p.z - a.z) * across]
+}
+
+/// Whether a house of the city stands between two points, with so much room around it.
+fn hides(house: city.House, eye: Point, to: Point, room: f64) -> bool {
+    let high = [house.front.long() + room, house.floors.to_f64() * 3.0 + 3.0, house.deep + room]
+    houses.crosses([-room, 0.0, -room], high, seen_from(house.front, eye), seen_from(house.front, to))
+}
+
+fn is_clear(around: [city.House], spot: Point, back: Point, room: f64) -> bool { !around.any({ house => hides(house, spot.plus(back), spot, room) }) }
+
+/// Of all ways to look at a spot from around it, the nearest to this one with no house before it.
+fn clear_turn(around: [city.House], spot: Point, turn: f64, tilt: f64, reach: f64) -> f64 {
+    let up = point(0.0, tilt.sin() * reach, 0.0)
+    if is_clear(around, spot, heading(turn).times(tilt.cos() * reach).plus(up), 0.0) { return turn }
+    for room in CLEAR_OF_WALLS {
+        for step in 1..WAYS + 1 {
+            for side in [-1.0f64, 1.0] {
+                let way = turn + side * step.to_f64() * PI / WAYS.to_f64()
+                if is_clear(around, spot, heading(way).times(tilt.cos() * reach).plus(up), room) { return way }
+            }
+        }
+    }
+    turn
+}
+
+/// In a street the camera turns along it rather than look through a house at whoever it follows.
+fn Client.keeps_sight(mut c: Client, spot: Point) {
+    let Some(outskirts) = c.scene.street.city else { return }
+    if !outskirts.blocks.any({ block => block.holds(spot) }) { return }
+    let middle = spot.plus(point(0.0, FOLLOWED_AT, 0.0))
+    let near = [house for house in outskirts.houses if house.front.middle().away(city.Spot { x: spot.x, z: spot.z }) < c.camera.reach_goal + 30.0]
+    c.camera.turn_goal = clear_turn(near, middle, c.camera.turn_goal, c.camera.tilt_goal, c.camera.reach_goal)
+}
