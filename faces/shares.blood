@@ -22,6 +22,7 @@ fn Shares.read(file: [u8], knobs: u64) -> Shares fails { Rubbish } {
 }
 
 fn Shares.mixed(table: Shares, face: Features) -> Vec<f32> {
+    if table.columns.is_empty() { return [] }
     let values = table.usual.clone()
     for column in table.columns {
         let by = if column.0 < WAYS { face.ways[column.0] } else { face.look[column.0 - WAYS] }
@@ -33,13 +34,27 @@ fn Shares.mixed(table: Shares, face: Features) -> Vec<f32> {
 
 pub fn Easel.learns(mut easel: Easel, file: [u8], study: bool = false) needs { stage.Stage } fails { Rubbish } {
     easel.shares = Shares.read(file, easel.style.knobs.len())?
-    if study || easel.has_shares() {
+    if study || !easel.shares.usual.is_empty() {
         easel.prepares_skin(easel.shares.anchors.clone())
         easel.prepares_locks(easel.shares.anchors.clone())
+        if !study && easel.skins.is_empty() { easel.prepares_usual() }
     }
 }
 
-pub fn Easel.has_shares(easel: Easel) -> bool { !easel.shares.usual.is_empty() }
+fn Easel.prepares_usual(mut easel: Easel) needs { stage.Stage } {
+    if easel.shares.usual.is_empty() || easel.has_shares() { return }
+    let points = easel.mould.pushed(Features.usual(easel), easel.shares.usual, easel.shares.anchors)
+    easel.usual_skin = stage.Stage.album(SKIN_SIZE / 2, 2, .Pages)
+    easel.paints_skin(easel.mould.casts(points.clone()), easel.shares.usual, SKIN_SIZE / 2, easel.usual_skin)
+    easel.usual_points = move points
+}
+
+fn Easel.base(easel: Easel, face: Features) -> Cast {
+    let points = if easel.usual_points.is_empty() { easel.mould.rest.clone() } else { easel.usual_points.clone() }
+    easel.mould.casts(easel.mould.bent_from(move points, face.ways, face.gaze))
+}
+
+pub fn Easel.has_shares(easel: Easel) -> bool { !easel.shares.columns.is_empty() }
 
 pub fn Easel.mixed(easel: Easel, face: Features) -> Vec<f32> { easel.shares.mixed(face) }
 
@@ -49,7 +64,15 @@ pub fn Easel.sculpted(easel: Easel, face: Features, values: Vec<f32>) -> Vec<f32
 
 pub fn Easel.models(easel: Easel, face: Features, planting: u64) -> Sitter needs { stage.Stage } {
     let values = easel.mixed(face)
-    if values.is_empty() { return easel.sits(easel.mould.casts(easel.mould.bent(face.ways, face.gaze)), face.look, face.tone, planting) }
+    if values.is_empty() {
+        let sitter = easel.sits(easel.base(face), face.look, face.tone, planting)
+        if easel.usual_skin != 0 {
+            sitter.surface = easel.usual_skin
+            sitter.fresh = fresh_values(easel.shares.usual)
+            sitter.combs(easel.shares.usual)
+        }
+        return sitter
+    }
     let made = sliders_of(values)
     let sitter = easel.sits(easel.mould.casts(easel.mould.pushed(made, values, easel.shares.anchors)), made.look, made.tone, planting)
     easel.details(mut sitter, values)
@@ -59,7 +82,7 @@ pub fn Easel.models(easel: Easel, face: Features, planting: u64) -> Sitter needs
 pub fn Easel.changes(easel: Easel, mut sitter: Sitter, face: Features, tint: bool) needs { stage.Stage } {
     let values = easel.mixed(face)
     if values.is_empty() {
-        easel.reshapes(mut sitter, easel.mould.casts(easel.mould.bent(face.ways, face.gaze)))
+        easel.reshapes(mut sitter, easel.base(face))
         sitter.look = face.look.clone()
         if tint { easel.tints(sitter, face.tone) }
         return
