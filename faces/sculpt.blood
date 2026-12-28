@@ -1,0 +1,67 @@
+namespace faces
+
+pub const FULL: u64 = 7985
+pub const SCULPT: u64 = 596
+const LEAN: u64 = 1040
+const ANCHORS: u64 = 2940
+const SHAPES: u64 = NAMED + FINE + ACTS
+
+pub fn fitted(values: Vec<f32>) -> Features fails { Rubbish } {
+    if values.len() != FULL { fail Rubbish {} }
+    let ways = values.slice(0, SHAPES)
+    ways.append_copy(Vec.filled<f32>(PULLS, 0.0))
+    let look = values.slice(194, 315)
+    look.append_copy(values.slice(347, 415))
+    Features { ways, look, tone: values.slice(415, 471), gaze: (values[594], values[595]) }
+}
+
+pub fn Mould.sculpted(mould: Mould, face: Features, values: Vec<f32>, anchors: Vec<f32>) -> Vec<f32> fails { Rubbish } {
+    if anchors.len() != ANCHORS || values.len() != FULL && values.len() != FULL - SCULPT { fail Rubbish {} }
+    let points = mould.rest.clone()
+    let offset = FULL - values.len()
+    if offset == 0 {
+        let aside = Vec.filled<f32>(points.len(), 0.0)
+        for i in 0..NAMED { mould.bends(i, values[SHAPES + i], mut aside) }
+        for i in 0..mould.count {
+            let weight = (mould.rest[3 * i] / 0.012).tanh()
+            for k in 3 * i..3 * i + 3 { points[k] += aside[k] * weight }
+        }
+    }
+    let rest = mould.rest.clone()
+    for group in [LEFT_EYE, RIGHT_EYE] {
+        let eye = mould.members(group)
+        let (x, y, z) = middle_of(rest, eye)
+        for index in eye {
+            let i = index.to_u64() * 3
+            rest[i] = x
+            rest[i + 1] = y
+            rest[i + 2] = z
+        }
+    }
+    for i in 0..148u64 {
+        let (radius, reach) = if i < 14 { (0.020f32, 0.004f32) } else if i < 58 { (0.010f32, 0.0025f32) } else { (0.0052f32, 0.0012f32) }
+        let (x, y, z) = spot(anchors, i * 2)
+        let (nx, ny, nz) = spot(anchors, i * 2 + 1)
+        let fall = -0.5 / (radius * radius)
+        let scale = 1.0 / (1.0 + (4.0 * x * x * fall).exp())
+        let (forward, up, across) = spot(values.view_of()[SCULPT - offset..], i)
+        let (out, rise, side) = if i >= 14 && i < 58 { spot(values.view_of()[LEAN - offset..], i - 14) } else { (0.0f32, 0.0f32, 0.0f32) }
+        for sign in [1.0f32, -1.0] {
+            let depth = forward * scale + sign * out
+            let dx = (nx * depth + across * scale + sign * side) * sign
+            let dy = ny * depth + up * scale + sign * rise
+            let dz = nz * depth
+            if dx == 0.0 && dy == 0.0 && dz == 0.0 { continue }
+            for j in 0..mould.count {
+                let (a, b, c) = minus(spot(rest, j), (x * sign, y, z))
+                let power = (a * a + b * b + c * c) * fall
+                if power < -18.0 { continue }
+                let by = reach * power.exp()
+                points[j * 3] += by * dx
+                points[j * 3 + 1] += by * dy
+                points[j * 3 + 2] += by * dz
+            }
+        }
+    }
+    mould.bent_from(move points, face.ways, face.gaze)
+}

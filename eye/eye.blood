@@ -31,7 +31,7 @@ fn wakes_the_card() -> bool needs { Egl } {
     Egl.makes_current(display, 0, 0, context) != 0
 }
 
-struct Wish { seed: u64 = 5, clock: u64 = 60000, width: u32 = 1600, height: u32 = 900, frame: f64 = 50.0, laps: u64 = 24, share: f64 = 1.0, out: str = "look.png", letters: str = "web/letters.ttf", face: str = "", photo: str = "", stance: str = "", turn: f64 = 0.35, gaze: Vec<f64> = [], miens: Vec<str> = [], tries: Vec<str> = [], is_calm: bool = false, looks: str = "", roles: Vec<Role> = [], seat: Seat = Seat {}, frames: u64 = 0, every: f64 = 200.0, events: Vec<str> = [] }
+struct Wish { seed: u64 = 5, clock: u64 = 60000, width: u32 = 1600, height: u32 = 900, frame: f64 = 50.0, laps: u64 = 24, share: f64 = 1.0, out: str = "look.png", letters: str = "web/letters.ttf", local: str = "", face: str = "", photo: str = "", stance: str = "", turn: f64 = 0.35, gaze: Vec<f64> = [], miens: Vec<str> = [], tries: Vec<str> = [], is_calm: bool = false, looks: str = "", roles: Vec<Role> = [], seat: Seat = Seat {}, frames: u64 = 0, every: f64 = 200.0, events: Vec<str> = [] }
 
 fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
     let w = Wish {}
@@ -48,6 +48,7 @@ fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
             "laps" => w.laps = std.num.parse_u64(parts[1])?,
             "out" => w.out = parts[1].clone(),
             "face" => w.face = parts[1].clone(),
+            "local" => w.local = parts[1].clone(),
             "photo" => w.photo = parts[1].clone(),
             "stance" => w.stance = parts[1].clone(),
             "turn" => w.turn = std.num.parse_f64(parts[1])?,
@@ -148,13 +149,20 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
     std.sys.Stdio.eprintln("skins ${(std.sys.Clock.now() - started) / 1000000}")
     let planting = easel.plants(faces.RIBBONS)
     let (face, stance): (faces.Features, Option<likeness.Stance>) = (faces.Features.usual(easel), .None)
-    if !w.photo.is_empty() {
+    let local: Vec<f32> = []
+    if !w.local.is_empty() {
+        let bytes = std.sys.Fs.read(w.local)?
+        if bytes.len() % 4 != 0 { fail faces.Rubbish {} }
+        local = floats_of(bytes)
+        if local.is_empty() { fail faces.Rubbish {} }
+    }
+    if local.len() == faces.FULL { face = faces.fitted(local)? } else if !w.photo.is_empty() {
         let (made, own) = resembles(w, mut easel)?
         face = move made
         stance = own
     } else if easel.style.haircut(w.face) is .Some(cut) { easel.style.wears(cut, mut face.look) } else if (try std.num.parse_u64(w.face)).ok() is .Some(seed) {
         face = faces.Features.born(easel, faces.Birth { seed: seed / 1000, is_woman: seed % 2 == 0, years: seed % 100, melanin: 0.25 }).aged(easel, (seed % 100).to_f32())
-    } else {
+    } else if !w.face.is_empty() {
         let all = floats_of(std.sys.Fs.read(w.face)?)
         let tones = faces.WAYS + face.look.len()
         face = faces.Features { ways: all.slice(0, faces.WAYS), look: all.slice(faces.WAYS, tones), tone: all.slice(tones, all.len() - 2), gaze: (all[all.len() - 2], all[all.len() - 1]) }
@@ -164,7 +172,10 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
         stance = .Some(likeness.Stance { turn: [all[0], all[1], all[2]], place: [all[3], all[4], all[5]], square: [all[6], all[7], all[8]], middle: [all[9], all[10], all[11]] })
     }
     if w.is_calm { face = face.calm(easel) }
-    let sitter = easel.sits(easel.mould.casts(easel.mould.bent(face.ways, face.gaze)), face.look, face.tone, planting)
+    let points = if local.is_empty() { easel.mould.bent(face.ways, face.gaze) } else {
+        easel.mould.sculpted(face, local, floats_of(std.sys.Fs.read("web/sculpt.bin")?))?
+    }
+    let sitter = easel.sits(easel.mould.casts(move points), face.look, face.tone, planting)
     let study = stage.Stage.study(w.width, w.height, 4)
     let (turn, high, far, tall) = (w.turn.to_f32(), 0.03f32, 1.25f32, 0.165f32 / 1.25)
     let at = faces.spot_at(0.0, 0.285, 0.02)
@@ -213,7 +224,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, image.
         let settled = started
         let post = glass.letterbox()
         defer std.sync.Shared.release_mutex(move post)
-        if !w.face.is_empty() || !w.photo.is_empty() {
+        if !w.face.is_empty() || !w.photo.is_empty() || !w.local.is_empty() {
             provide { glass.Letterbox(post), glass.Glass(shelves) } { paints_face(w)? }
             return 0
         }
