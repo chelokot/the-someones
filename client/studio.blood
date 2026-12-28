@@ -47,6 +47,7 @@ struct Studio {
     who: town.Who
     /// The family that is being made, when this is not about somebody who lives in the yard already.
     family: Option<Household>
+    is_editing: bool = false
     years: u64
     is_womanly: bool
     someone: Someone
@@ -383,6 +384,8 @@ fn Studio.does(mut studio: Studio, mut easel: faces.Easel, words: Vec<str>, now:
         if is_done { return }
     }
     match words[1] {
+        "edit" => { studio.is_editing = !studio.is_editing }
+        "scroll" => { studio.scroll = (studio.scroll + if n == 0 { -8.0 } else { 8.0 }).max(0.0) }
         "keep" => studio.puts_photo_away(mut easel, true, now),
         "unlike" => studio.puts_photo_away(mut easel, false, now),
         "tab" => {
@@ -421,6 +424,14 @@ fn Studio.draws(mut studio: Studio, mut paper: Paper, easel: faces.Easel, name: 
         studio.draws_comparison(mut paper)
         return
     }
+    if studio.folds(paper) {
+        if studio.is_editing { studio.draws_sheet(mut paper) }
+        else if studio.family is .Some(house) {
+            studio.draws_cards(mut paper, easel)
+            house.draws_folded(mut paper)
+        }
+        return
+    }
     studio.draws_sheet(mut paper)
     studio.draws_cards(mut paper, easel)
     let rem = paper.rem
@@ -429,7 +440,7 @@ fn Studio.draws(mut studio: Studio, mut paper: Paper, easel: faces.Easel, name: 
         if !studio.is_portrait() { return }
         for i in 0..std.num.min(studio.stood.len(), house.drafts.len()) {
             let stood = studio.stood[i]
-            paper.notes(house.drafts[i].one.name, stood.x, stood.top - rem * 2.0, if i == house.at { MARIGOLD } else { WHITE })
+            if stood.top > rem * 6.3 { paper.notes(house.drafts[i].one.name, stood.x, stood.top - rem * 2.0, if i == house.at { MARIGOLD } else { WHITE }) }
             paper.listens(stood.x, (stood.top + stood.foot) / 2.0, stood.half, (stood.foot - stood.top) / 2.0, "studio seat $i")
         }
         return
@@ -445,13 +456,13 @@ fn Studio.draws(mut studio: Studio, mut paper: Paper, easel: faces.Easel, name: 
 fn Studio.draws_cards(studio: Studio, mut paper: Paper, easel: faces.Easel) {
     let rem = paper.rem
     let count = studio.card_count(easel)
-    let wide = paper.width - (STUDIO_SHEET + 3.0) * rem
+    let wide = paper.width - (if studio.folds(paper) { 3.2 } else { STUDIO_SHEET + 3.0 }) * rem
     if studio.is_dressing() || studio.is_portrait() {
         let (words, action) = if studio.is_portrait() { ("somebody else", "studio anew") } else if studio.tab == CLOTHES_TAB { ("something else to wear", "studio others") } else { ("another body", "studio others") }
         let _ = paper.slips(words, rem * 1.6 + wide / 2.0 - paper.slip_width(words) / 2.0, paper.height - rem * 3.0, action, WHITE)
     }
     if count == 0 { return }
-    let step = CARD_WIDE * rem
+    let step = if studio.folds(paper) { (wide / 6.0).min(rem * 3.8) } else { CARD_WIDE * rem }
     let across = std.num.max((wide / step).to_u64(), 1)
     let rows = (count + across - 1) / across
     let is_named = studio.tab == HAIR_TAB || studio.tab == BEARD_TAB
@@ -481,9 +492,13 @@ fn Studio.draws_cards(studio: Studio, mut paper: Paper, easel: faces.Easel) {
 fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
     let rem = paper.rem
     let (wide, left) = (STUDIO_SHEET * rem, paper.width - STUDIO_SHEET * rem)
+    let folded = studio.folds(paper)
+    let high = if folded { rem * 9.0 } else { 0.0 }
+    let low = paper.height - if folded { rem * 3.8 } else { 0.0 }
     let shown = [i for i in 0..PERSON_TAB]
     if studio.family.is_some() { shown = [(i + PERSON_TAB) % TABS.len() for i in 0..TABS.len()] }
-    for place in 0..shown.len() {
+    let side_tabs = if folded { 0u64 } else { shown.len() }
+    for place in 0..side_tabs {
         let i = shown[place]
         let is_open = i == studio.tab
         let size = rem * 1.15
@@ -495,13 +510,13 @@ fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
         paper.listens(left - half, y, half, rem * 1.3, "studio tab $i")
     }
     paper.cuts(Shape { x: left + wide / 2.0 + rem, y: paper.height / 2.0, half_x: wide / 2.0 + rem * 0.8, half_y: paper.height / 2.0 + rem, round: rem * 0.4, color: WHITE, seed: 31.0 })
-    let y = rem * (2.6 - studio.scroll)
+    let y = high + rem * (2.6 - studio.scroll)
     let from = left + rem * 1.4
     for g in 0..studio.groups[studio.tab].len() {
         let (title, is_open) = (studio.groups[studio.tab][g].title.clone(), studio.groups[studio.tab][g].is_open)
         let picks = if studio.tab == CLOTHES_TAB { studio.someone.picks(g) } else if studio.tab == PERSON_TAB && studio.family is .Some(house) { house.picks(g) } else { [] }
         let count = if studio.tab == CLOTHES_TAB { studio.someone.dyes_shown(g) } else { studio.groups[studio.tab][g].rows.len() }
-        if y > 0.0 && y < paper.height + rem {
+        if y > high + rem * 1.4 && y < low - rem * 0.6 {
             let is_over = paper.is_over(left + wide / 2.0, y - rem * 0.4, wide / 2.0, rem * 0.95)
             paper.inks(title, from + rem * 1.2, y, rem * 1.35, if is_over { CORAL } else { PLUM }, 0.05)
             paper.puts(Shape { x: from + rem * 0.35, y: y - rem * 0.45, half_x: rem * 0.42, half_y: rem * 0.42, kind: ARROW, turn: if is_open { PI / 2.0 } else { 0.0 }, color: CORAL })
@@ -509,14 +524,30 @@ fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
         }
         y += rem * 1.75
         if !is_open { continue }
-        if !picks.is_empty() { y = draws_picks(mut paper, picks, from, y, left + wide - rem) }
+        if !picks.is_empty() { y = draws_picks(mut paper, picks, from, y, left + wide - rem, high, low) }
         for r in 0..count {
-            if y > 0.0 && y < paper.height + rem { studio.draws_slider(mut paper, (studio.tab, g, r), from, y, wide * 0.89, rem) }
-            y += rem * 1.62
+            if y > high + rem * 1.1 && y < low - rem * 0.5 { studio.draws_slider(mut paper, (studio.tab, g, r), from, y, wide * 0.89, rem) }
+            y += rem * if folded { 2.4 } else { 1.62 }
         }
         y += rem * 0.7
     }
-    studio.scroll = std.f64.min(studio.scroll, ((y - rem * 3.0) / rem + studio.scroll - paper.height / rem + 5.0).max(0.0))
+    let last = ((y - low) / rem + studio.scroll + 2.0).max(0.0)
+    studio.scroll = studio.scroll.min(last)
+    if folded {
+        for place in 0..shown.len() {
+            let i = shown[place]
+            let x = left + rem * (3.125 + 6.25 * (place % 4).to_f64())
+            let at = rem * (1.5 + 3.0 * (place / 4).to_f64())
+            paper.mark(x, at, 3.125, 1.5, 0.0, if studio.tab == i { MARIGOLD } else { PLUM_LIGHT })
+            paper.writes_amid(TABS[i], x, at + rem * 0.35, rem * 1.07, if studio.tab == i { PLUM } else { WHITE })
+            paper.listens(x, at, rem * 3.125, rem * 1.5, "studio tab $i")
+        }
+        let at = low + rem * 1.9
+        paper.mark(left + wide / 2.0, at, STUDIO_SHEET / 2.0, 1.9, 0.0, WHITE)
+        let _ = paper.slips("see family", from, at, "studio edit", MARIGOLD)
+        if studio.scroll > 0.0 { let _ = paper.slips("up", from + rem * 12.0, at, "studio scroll 0", SOFT) }
+        if studio.scroll < last { let _ = paper.slips("down", from + rem * 17.0, at, "studio scroll 1", SOFT) }
+    }
 }
 
 /// Where a value lies on its slider, from -1 on the left to 1 on the right.

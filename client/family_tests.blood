@@ -1,5 +1,53 @@
 namespace client
 
+fn Guest.sees_controls(mut guest: Guest, actions: Vec<str>) needs { stage.Stage } {
+    for (width, height) in SCREENS {
+        guest.game.hears(.Size { width, height, sharpness: 1.0 })
+        for scale in [8u64, 14] {
+            guest.game.paper.book.scale = scale
+            guest.game.paper.mouse = (0.0, 0.0)
+            guest.waits(2)
+            for action in actions {
+                let found = false
+                for hit in guest.game.paper.hits {
+                    if hit.action != action { continue }
+                    assert hit.x >= hit.half_x && hit.x + hit.half_x <= width + 0.01
+                    assert hit.y >= hit.half_y && hit.y + hit.half_y <= height + 0.01
+                    guest.game.paper.mouse = (hit.x, hit.y)
+                    if guest.game.paper.touched() == .Some(action.clone()) { found = true }
+                }
+                assert found
+            }
+        }
+    }
+}
+
+test "the menu, family and homes keep their controls when the screen turns" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = arrives()?
+            guest.game.steps_back()
+            guest.waits(40)
+            guest.sees_controls(["door family", "door open", "tab $SETTINGS"])
+            guest.touches("door family")
+            guest.sees_controls(["studio door", "studio home", "studio kin 0", "studio kin 3", "studio name", "studio photo"])
+            guest.game.hears(.Size { width: 390.0, height: 844.0, sharpness: 1.0 })
+            guest.waits(2)
+            guest.touches("studio edit")
+            guest.touches("studio sex 1")
+            guest.touches("studio edit")
+            guest.touches("studio kin 0")
+            guest.touches("studio home")
+            guest.waits(80)
+            guest.touches("search look 1")
+            guest.sees_controls(["search back", "search go", "search look 1"])
+            assert guest.game.search is .Some(search) && search.at == 1
+        }
+    }
+}
+
 fn Client.draft(c: Client, n: u64) -> (str, u64, str) {
     if c.studio is .Some(studio) && studio.family is .Some(house) { return (house.drafts[n].one.name.clone(), house.drafts[n].one.years, house.drafts[n].someone.encode()) }
     ("", 0, "")
