@@ -1,0 +1,198 @@
+namespace houses
+
+const COUNTRYSIDE: u8 = 97
+const CITY_WEST: f64 = -2242.0
+const CITY_EAST: f64 = 1358.0
+const CITY_NORTH: f64 = -1270.0
+const CITY_SOUTH: f64 = 1330.0
+const COUNTRY_UNIT: f64 = 8600.0
+const SEA_X: f64 = 699.5
+const SEA_Z: f64 = 865.4
+
+fn is_frame_edge(edge: city.Edge) -> bool {
+    (edge.a.x - CITY_WEST).abs() < 2.5 && (edge.b.x - CITY_WEST).abs() < 2.5 ||
+    (edge.a.x - CITY_EAST).abs() < 2.5 && (edge.b.x - CITY_EAST).abs() < 2.5 ||
+    (edge.a.z - CITY_NORTH).abs() < 2.5 && (edge.b.z - CITY_NORTH).abs() < 2.5 ||
+    (edge.a.z - CITY_SOUTH).abs() < 2.5 && (edge.b.z - CITY_SOUTH).abs() < 2.5
+}
+
+fn outside_city(x: f64, z: f64) -> f64 {
+    let dx = (CITY_WEST - x).max(x - CITY_EAST).max(0.0)
+    let dz = (CITY_NORTH - z).max(z - CITY_SOUTH).max(0.0)
+    dx.hypot(dz)
+}
+
+fn river_north_x(z: f64) -> f64 {
+    let t = (CITY_NORTH - z).max(0.0)
+    -1086.7 + (t * 0.0011).sin() * 220.0 - t * 0.12 + (t * 0.0029).sin() * 55.0
+}
+
+fn sea_coast_z(x: f64) -> f64 {
+    let t = (x - CITY_EAST).max(0.0)
+    SEA_Z - t * 0.14 + (t * 0.0014).sin() * 130.0 - (t * 0.0037).sin() * 40.0
+}
+
+fn sea_coast_x(z: f64) -> f64 {
+    let t = (z - CITY_SOUTH).max(0.0)
+    SEA_X - t * 0.22 + (t * 0.0015).sin() * 120.0 + (t * 0.0041).sin() * 35.0
+}
+
+fn is_sea(x: f64, z: f64) -> bool {
+    if x >= CITY_EAST && z >= sea_coast_z(x) { return true }
+    if z >= CITY_SOUTH && x >= sea_coast_x(z) { return true }
+    false
+}
+
+fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+fn country_height(x: f64, z: f64) -> f64 {
+    if is_sea(x, z) { return WATER_Y - 2.4 }
+    let river_gap = if z <= CITY_NORTH + 2.0 { (x - river_north_x(z)).abs() } else { 9999.0 }
+    if river_gap < 28.0 && z <= CITY_NORTH + 1.0 { return WATER_Y - 2.2 }
+    let out = outside_city(x, z)
+    if out <= 2.0 { return 0.0 }
+    let fade = std.f64.smoothstep(35.0, 1100.0, out)
+    let valley = std.f64.smoothstep(28.0, 260.0, river_gap)
+    let coast_gap = if x > 200.0 && z > 200.0 {
+        let g1 = if x >= CITY_EAST { (sea_coast_z(x) - z).max(0.0) } else { (CITY_EAST - x).hypot((SEA_Z - z).max(0.0)) }
+        let g2 = if z >= CITY_SOUTH { (sea_coast_x(z) - x).max(0.0) } else { (CITY_SOUTH - z).hypot((SEA_X - x).max(0.0)) }
+        g1.min(g2)
+    } else { 9999.0 }
+    let shore = std.f64.smoothstep(25.0, 380.0, coast_gap)
+    let west = std.f64.smoothstep(-900.0, -3600.0, x)
+    let north = std.f64.smoothstep(-500.0, -3200.0, z)
+    let base = 18.0 + 72.0 * west + 56.0 * north
+    let waves = 0.55 + 0.25 * (x * 0.0011 + z * 0.0007).sin() + 0.2 * (x * 0.0006 - z * 0.0013 + 1.4).cos() + 0.14 * (x * 0.0023 + z * 0.0019).sin()
+    let lift = base * waves.max(0.12) * fade * valley * shore
+    if river_gap < 48.0 && z <= CITY_NORTH + 1.0 { return mix(WATER_Y - 2.2, lift, std.f64.smoothstep(24.0, 48.0, river_gap)) }
+    if coast_gap < 55.0 { return mix(WATER_Y - 2.0, lift, std.f64.smoothstep(0.0, 55.0, coast_gap)) }
+    lift
+}
+
+fn Mason.country_patch(mut m: Mason, xs: [f64], zs: [f64]) {
+    let coat = Coat { color: LAWN, code: COUNTRYSIDE }
+    for iz in 0..zs.len() - 1 {
+        let (z0, z1) = (zs[iz], zs[iz + 1])
+        for ix in 0..xs.len() - 1 {
+            let (x0, x1) = (xs[ix], xs[ix + 1])
+            let (mx, mz) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+            if mx > CITY_WEST + 1.0 && mx < CITY_EAST - 1.0 && mz > CITY_NORTH + 1.0 && mz < CITY_SOUTH - 1.0 { continue }
+            if is_sea(x0, z0) && is_sea(x1, z0) && is_sea(x1, z1) && is_sea(x0, z1) { continue }
+            let p00 = point(x0, country_height(x0, z0), z0)
+            let p10 = point(x1, country_height(x1, z0), z0)
+            let p11 = point(x1, country_height(x1, z1), z1)
+            let p01 = point(x0, country_height(x0, z1), z1)
+            m.spreads([p01, p11, p10, p00], [(0.0, 0.0); 4], ENDLESS, coat, ALWAYS)
+        }
+    }
+}
+
+fn Mason.country_ribbon(mut m: Mason, x0: f64, z0: f64, dx: f64, dz: f64, curve: f64, half: f64, coat: Coat) {
+    let steps = 28u64
+    let step = 175.0
+    let (px, pz) = (-dz, dx)
+    let prev_x = x0
+    let prev_z = z0
+    let prev_y = country_height(x0, z0) + 0.65
+    for i in 1..=steps {
+        let dist = i.to_f64() * step
+        let bend = (dist * 0.00085).sin() * curve + dist * dist * curve * 0.00000018
+        let nx = x0 + dx * dist + px * bend
+        let nz = z0 + dz * dist + pz * bend
+        if is_sea(nx, nz) { break }
+        let ny = country_height(nx, nz) + 0.65
+        let (tx, tz) = (nx - prev_x, nz - prev_z)
+        let len = tx.hypot(tz).max(1.0)
+        let (rx, rz) = (-tz / len * half, tx / len * half)
+        m.spreads([
+            point(prev_x - rx, prev_y, prev_z - rz),
+            point(prev_x + rx, prev_y, prev_z + rz),
+            point(nx + rx, ny, nz + rz),
+            point(nx - rx, ny, nz - rz),
+        ], [(0.0, 0.0); 4], ENDLESS, coat, ALWAYS)
+        prev_x = nx
+        prev_z = nz
+        prev_y = ny
+    }
+}
+
+fn Mason.north_river(mut m: Mason) {
+    let water = Coat { color: 0, code: WATER }
+    let steps = 36u64
+    for i in 0..steps {
+        let z0 = CITY_NORTH - i.to_f64() * 140.0
+        let z1 = CITY_NORTH - (i + 1).to_f64() * 140.0
+        let (x0, x1) = (river_north_x(z0), river_north_x(z1))
+        let w = 27.0 + i.to_f64() * 0.35
+        m.spreads([point(x0 - w, WATER_Y, z0 + 2.0), point(x0 + w, WATER_Y, z0 + 2.0), point(x1 + w, WATER_Y, z1), point(x1 - w, WATER_Y, z1)], [(0.0, 0.0); 4], ENDLESS, water, ALWAYS)
+    }
+}
+
+fn span_stops(from: f64, to: f64, steps: u64) -> Vec<f64> {
+    [from + (to - from) * i.to_f64() / steps.to_f64() for i in 0..=steps]
+}
+
+fn outward_stops(edge: f64, dir: f64) -> Vec<f64> {
+    let dists = [0.0f64, 55.0, 140.0, 270.0, 460.0, 740.0, 1120.0, 1650.0, 2350.0, 3250.0, 4350.0, 5600.0]
+    let out: Vec<f64> = []
+    if dir < 0.0 {
+        for k in 0..dists.len() { out.push(edge - dists[dists.len() - 1 - k]) }
+    } else {
+        for d in dists { out.push(edge + d) }
+    }
+    out
+}
+
+fn countryside(c: city.City) -> Vec<Row> {
+    let _ = c
+    let road = Coat { color: 0x6c6e72, code: ASPHALT }
+    let rail = Coat { color: BALLAST, code: GRAVEL }
+    let water = Coat { color: 0, code: WATER }
+    let rows: Vec<Row> = []
+
+    let west_x = outward_stops(CITY_WEST, -1.0)
+    let full_z = [-6870.0f64, -5200.0, -3700.0, -2400.0, -1550.0, CITY_NORTH, -800.0, -250.0, 300.0, 850.0, CITY_SOUTH, 1950.0, 2900.0, 4200.0, 5600.0, 6930.0]
+    let mw = Mason.new(COUNTRY_UNIT)
+    mw.country_patch(west_x, full_z)
+    for (z, curve, half) in [(-829.0f64, 140.0f64, 8.0f64), (-206.0, -110.0, 7.5), (351.0, 130.0, 8.0), (996.0, -120.0, 8.5)] {
+        mw.country_ribbon(CITY_WEST + 2.0, z, -1.0, 0.0, curve, half, road)
+    }
+    mw.mesh.settles()
+    rows.push(Row { mesh: mw.mesh, low: (-7850.0, -10.0, -6900.0), high: (CITY_WEST + 10.0, 220.0, 6950.0), addresses: [] })
+
+    let east_x = outward_stops(CITY_EAST, 1.0)
+    let east_z = [-6870.0f64, -5200.0, -3700.0, -2400.0, -1550.0, CITY_NORTH, -800.0, -350.0, 100.0, 450.0, 650.0, 770.0, SEA_Z, 980.0, 1150.0, CITY_SOUTH, 1950.0, 3200.0, 4800.0, 6930.0]
+    let me = Mason.new(COUNTRY_UNIT)
+    me.country_patch(east_x, east_z)
+    me.spreads([point(CITY_EAST - 4.0, WATER_Y, 6930.0), point(6960.0, WATER_Y, 6930.0), point(6960.0, WATER_Y, -1400.0), point(CITY_EAST - 4.0, WATER_Y, -1400.0)], [(0.0, 0.0); 4], ENDLESS, water, ALWAYS)
+    for (z, curve, half) in [(-598.0f64, -120.0f64, 7.5f64), (171.0, 110.0, 8.0), (387.0, -90.0, 8.0)] {
+        me.country_ribbon(CITY_EAST - 2.0, z, 1.0, 0.0, curve, half, road)
+    }
+    me.country_ribbon(CITY_EAST - 2.0, -478.0, 0.985, -0.17, -140.0, 6.0, rail)
+    me.mesh.settles()
+    rows.push(Row { mesh: me.mesh, low: (CITY_EAST - 10.0, -10.0, -6900.0), high: (6980.0, 220.0, 6950.0), addresses: [] })
+
+    let north_x = [CITY_WEST, -1900.0, -1620.0, -1420.0, -1280.0, -1180.0, -1120.0, -1087.0, -1052.0, -990.0, -880.0, -720.0, -420.0, -60.0, 320.0, 720.0, 1060.0, CITY_EAST]
+    let north_z = outward_stops(CITY_NORTH, -1.0)
+    let mn = Mason.new(COUNTRY_UNIT)
+    mn.country_patch(north_x, north_z)
+    mn.north_river()
+    for (x, curve, half) in [(-1803.0f64, -140.0f64, 7.5f64), (-509.0, 120.0, 8.0), (35.0, -90.0, 9.0), (378.0, 160.0, 8.5)] {
+        mn.country_ribbon(x, CITY_NORTH + 2.0, 0.0, -1.0, curve, half, road)
+    }
+    mn.mesh.settles()
+    rows.push(Row { mesh: mn.mesh, low: (CITY_WEST - 10.0, -10.0, -6900.0), high: (CITY_EAST + 10.0, 220.0, CITY_NORTH + 10.0), addresses: [] })
+
+    let south_x = [CITY_WEST, -1800.0, -1350.0, -900.0, -450.0, -50.0, 220.0, 420.0, 560.0, SEA_X, 820.0, 1020.0, CITY_EAST]
+    let south_z = outward_stops(CITY_SOUTH, 1.0)
+    let ms = Mason.new(COUNTRY_UNIT)
+    ms.country_patch(south_x, south_z)
+    ms.spreads([point(-1400.0, WATER_Y, 6930.0), point(CITY_EAST + 10.0, WATER_Y, 6930.0), point(CITY_EAST + 10.0, WATER_Y, CITY_SOUTH - 4.0), point(-1400.0, WATER_Y, CITY_SOUTH - 4.0)], [(0.0, 0.0); 4], ENDLESS, water, ALWAYS)
+    for (x, curve, half) in [(-974.0f64, -120.0f64, 7.5f64), (-760.0, 90.0, 8.5), (415.0, -180.0, 8.5)] {
+        ms.country_ribbon(x, CITY_SOUTH - 2.0, 0.0, 1.0, curve, half, road)
+    }
+    ms.mesh.settles()
+    rows.push(Row { mesh: ms.mesh, low: (CITY_WEST - 10.0, -10.0, CITY_SOUTH - 10.0), high: (CITY_EAST + 10.0, 220.0, 6950.0), addresses: [] })
+
+    rows
+}
