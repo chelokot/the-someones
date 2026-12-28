@@ -1,0 +1,72 @@
+namespace faces
+
+/// Little-endian floats. After the anchors, an optional usual face, then a column per main slider: its index among ways followed by look, then its shares in all rows.
+struct Shares { anchors: Vec<f32> = [], usual: Vec<f32> = [], columns: Vec<(u64, Vec<f32>)> = [] }
+
+fn Shares.read(file: [u8], knobs: u64) -> Shares fails { Rubbish } {
+    if file.len() % 4 != 0 || file.len() < ANCHORS * 4 { fail Rubbish {} }
+    let data = [std.f32.from_bits(std.bytes.load_u32_le(file, i * 4)) for i in 0..file.len() / 4]
+    if !data.all({ v => v.to_f64().is_finite() }) { fail Rubbish {} }
+    let table = Shares { anchors: data.slice(0, ANCHORS) }
+    if data.len() == ANCHORS { return table }
+    let start = ANCHORS + FULL
+    if data.len() < start || (data.len() - start) % (FULL + 1) != 0 { fail Rubbish {} }
+    table.usual = data.slice(ANCHORS, start)
+    for i in 0..(data.len() - start) / (FULL + 1) {
+        let at = start + i * (FULL + 1)
+        let source = data[at]
+        if source < 0.0 || source >= (WAYS + knobs).to_f32() || source.round() != source { fail Rubbish {} }
+        table.columns.push((source.to_u64(), data.slice(at + 1, at + 1 + FULL)))
+    }
+    table
+}
+
+fn Shares.mixed(table: Shares, face: Features) -> Vec<f32> {
+    let values = table.usual.clone()
+    for column in table.columns {
+        let by = if column.0 < WAYS { face.ways[column.0] } else { face.look[column.0 - WAYS] }
+        if by == 0.0 { continue }
+        for i in 0..FULL { values[i] += by * column.1[i] }
+    }
+    values
+}
+
+pub fn Easel.learns(mut easel: Easel, file: [u8], study: bool = false) needs { stage.Stage } fails { Rubbish } {
+    easel.shares = Shares.read(file, easel.style.knobs.len())?
+    if study || easel.has_shares() {
+        easel.prepares_skin(easel.shares.anchors.clone())
+        easel.prepares_locks(easel.shares.anchors.clone())
+    }
+}
+
+pub fn Easel.has_shares(easel: Easel) -> bool { !easel.shares.usual.is_empty() }
+
+pub fn Easel.mixed(easel: Easel, face: Features) -> Vec<f32> { easel.shares.mixed(face) }
+
+pub fn Easel.sculpted(easel: Easel, face: Features, values: Vec<f32>) -> Vec<f32> fails { Rubbish } {
+    easel.mould.sculpted(face, values, easel.shares.anchors)?
+}
+
+pub fn Easel.models(easel: Easel, face: Features, planting: u64) -> Sitter needs { stage.Stage } {
+    let values = easel.mixed(face)
+    if values.is_empty() { return easel.sits(easel.mould.casts(easel.mould.bent(face.ways, face.gaze)), face.look, face.tone, planting) }
+    let made = sliders_of(values)
+    let sitter = easel.sits(easel.mould.casts(easel.mould.pushed(made, values, easel.shares.anchors)), made.look, made.tone, planting)
+    easel.details(mut sitter, values)
+    sitter
+}
+
+pub fn Easel.changes(easel: Easel, mut sitter: Sitter, face: Features, tint: bool) needs { stage.Stage } {
+    let values = easel.mixed(face)
+    if values.is_empty() {
+        easel.reshapes(mut sitter, easel.mould.casts(easel.mould.bent(face.ways, face.gaze)))
+        sitter.look = face.look.clone()
+        if tint { easel.tints(sitter, face.tone) }
+        return
+    }
+    let made = sliders_of(values)
+    easel.reshapes(mut sitter, easel.mould.casts(easel.mould.pushed(made, values, easel.shares.anchors)))
+    sitter.look = move made.look
+    easel.tints(sitter, made.tone)
+    easel.details(mut sitter, values)
+}
