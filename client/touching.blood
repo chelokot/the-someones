@@ -246,7 +246,7 @@ fn Touch.title(t: Touch, w: town.World) -> str {
         .Wall => "",
         .Person(who) => name_of(w, who),
         .Window(_) => "the window",
-        .Door(_) => "the front door",
+        .Door(s) => if w.sites[s.n].sells { "the entrance to ${w.sites[s.n].name}" } else { "the front door" },
         .Passage(d) => if d.role == .Inner { "the room door" } else { "the entrance" },
         .Stairs(_) => "the stairs",
         .Object(spot, i) => {
@@ -258,6 +258,7 @@ fn Touch.title(t: Touch, w: town.World) -> str {
             match model {
                 "tub" => "the bath", "ramen_stove" => "the noodle stove", "ramen_sink" => "the kitchen sink",
                 "bins" => "the bins", "vegetable_bed" => "the vegetable patch",
+                "shop_counter" => "the pharmacy counter",
                 _ => "the ${model.replace("_", " ")}",
             }
         },
@@ -279,6 +280,11 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
         },
         .Ground => {
             let site = w.site_at(t.at)
+            if site == w.yard && (t.at.x.abs() > town.COURT.x || t.at.z.abs() > town.COURT.z || t.at.y != 0) {
+                let to = w.ground.nearest_open(t.at)
+                if w.ground.is_open(to) && to.gap(t.at) < 500 && w.can(who, .Walk(to)) { choices.push(choice_of(w, who, .Walk(to))) }
+                return choices
+            }
             for cmd in [town.Command.Walk(t.at), .Clean(site), .Mend(site), .Play(site), .Steal(site)] {
                 if w.can(who, cmd) { choices.push(choice_of(w, who, cmd)) }
             }
@@ -289,6 +295,8 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
         .Wall => return [],
     }
     if t.subject is .Door(_) {
+        let site = w.sites[location.n]
+        if site.sells && !w.open(location) { return [Choice { words: "go inside", action: "", hint: "opens at ${site.opens}:00", tone: LAGOON }] }
         let label = if w.may_enter(who, location) { "go inside" } else { "knock and visit" }
         if w.can(who, .Go(location)) { choices.push(Choice { words: label, ..choice_of(w, who, .Go(location)) }) }
     }
@@ -301,6 +309,7 @@ fn Touch.options(t: Touch, w: town.World, who: town.Who) -> Vec<Choice> {
     for opp in w.at_object(location, t.at) {
         let o = w.places.opportunities[opp]
         if o.detail != t.detail { continue }
+        if w.sites[location.n].sells && o.task == .Tidy && !w.may(who, location, .Take) { continue }
         if t.subject is .Object(_, p) && o.model != w.sites[location.n].props[p].model { continue }
         let hint = w.unavailable(who, location, opp)
         let cmd = town.Command.Use { spot: location, opp }
