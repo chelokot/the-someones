@@ -1,0 +1,93 @@
+namespace faces
+
+const PAINT: u64 = 1172
+const STROKE: u64 = 1766
+const SCAN: u64 = STROKE + 330 * 3 * 6
+const MOTIF: u64 = SCAN + 18 * 3
+const HOLLOW: u64 = MOTIF + 14 * 3
+const STRENGTH: u64 = HOLLOW + 3 * 3
+
+const CHART: str = "layout(location = 0) in vec4 aHome;
+layout(location = 1) in vec4 aKind;
+out vec3 p;
+void main() {
+  p = aHome.xyz;
+  gl_Position = vec4(atan(p.x, p.z - .015) / 1.75, (p.y - .29) / .13, 0., 1.);
+  if (aKind.x > 0. || p.z < -.012) gl_Position.z = 2.;
+}
+"
+
+const PAINTED: str = "in vec3 p; out vec4 color;
+uniform vec3 uZones[58], uStrength[58], uMotif[14], uScan[18];
+uniform vec4 uPaint[58];
+uniform float uPage;
+uniform highp sampler2DArray tSkins;
+float mark(vec3 p, float radius, float rare) {
+  vec3 c = cells(p);
+  return S(radius, .4 * radius, c.x) * S(rare, rare + .05, c.z);
+}
+float vein(vec3 p) { return clamp(1. - abs(fbm(p + 3.1) * 2. - 1.) * 5., 0., 1.); }
+vec3 patterns(vec3 strength) {
+  vec3 bark = cells(p * 520.);
+  float marks[14] = float[14](S(.45, .05, cells(p * 820.).x), 1. - S(0., .35, bark.y - bark.x),
+    mark(p * 420., .35, .6), mark(p * 170., .4, .7), mark(p * 45., .16, .6),
+    2. * vnoise(p * 160.) - 1., 2. * vnoise(p * 75. + 5.) - 1., 2. * vnoise(p * 32. + 9.) - 1.,
+    vein(p * 150.), vein(p * 60.), vein(p * 420.), 2. * vnoise(p * vec3(1100., 160., 1100.)) - 1.,
+    2. * vnoise(p * vec3(160., 1100., 160.)) - 1., 2. * vnoise(p * 1400.) - 1.);
+  vec3 sum = vec3(0.);
+  for (int i = 0; i < 14; i++) sum += marks[i] * uMotif[i] * (i < 2 || i >= 10 ? strength.y : strength.z);
+  return sum;
+}
+void main() {
+  if (!gl_FrontFacing) discard;
+  vec3 q = vec3(abs(p.x), p.yz), strength = vec3(0.);
+  vec4 zone = vec4(0.);
+  for (int i = 0; i < 58; i++) {
+    vec3 d = q - uZones[i];
+    float share = exp(-dot(d, d) * (i < 14 ? 1250. : 5000.));
+    zone += share * uPaint[i];
+    strength += share * uStrength[i];
+  }
+  if (uPage < .5) { color = (128. + zone * 32.) / 255.; return; }
+  strength = exp(clamp(strength, -3., 2.));
+  vec3 motif = patterns(strength), dye = vec3(0.);
+  float rise = -.25 * motif.z;
+  for (int i = 0; i < 18; i++) {
+    vec3 at = vec3(gl_FragCoord.xy / 1024., float(i));
+    vec3 a = log(textureLod(tSkins, at, 0.).rgb + .02), b = log(textureLod(tSkins, at, 4.).rgb + .02), c = log(textureLod(tSkins, at, 7.).rgb + .02);
+    vec3 fine = 2. * (a - b) * strength.x;
+    dye += uScan[i].x * fine + uScan[i].y * 2. * (b - c);
+    rise += uScan[i].z * dot(fine, vec3(.4));
+  }
+  float dark = .45 * motif.x, red = .45 * motif.y;
+  dye += dark * vec3(-.8, -1., -1.1) + red * vec3(.20, -.45, -.30);
+  color = (128. + vec4(dye, rise) * 48.) / 255.;
+}
+"
+
+pub fn Easel.details(mut easel: Easel, mut sitter: Sitter, values: Vec<f32>, anchors: Vec<f32>) needs { stage.Stage } {
+    let offset = FULL - values.len()
+    if easel.paint == 0 {
+        easel.paint = easel.program(.Fine, CHART, PAINTED, false)
+        easel.ink = stage.Stage.program(SQUARE, "#version 300 es\nprecision highp float; out vec4 color; void main() { color = vec4(128. / 255.); }")
+    }
+    if sitter.surface == 0 { sitter.surface = stage.Stage.album(SKIN_SIZE, 2, .Pages) }
+    let zones: Vec<f32> = []
+    for i in 0..58u64 { zones.append_copy(anchors.slice(i * 6, i * 6 + 3)) }
+    stage.Stage.uses(easel.paint)
+    numbers("uZones", zones, 3)
+    numbers("uPaint", values.slice(PAINT - offset, PAINT + 232 - offset), 4)
+    numbers("uStrength", values.slice(STRENGTH - offset, values.len()), 3)
+    numbers("uMotif", values.slice(MOTIF - offset, HOLLOW - offset), 3)
+    numbers("uScan", values.slice(SCAN - offset, MOTIF - offset), 3)
+    stage.Stage.sees("tSkins", easel.album, 0)
+    for page in 0..2u32 {
+        stage.Stage.turns_to(sitter.surface, page)
+        stage.Stage.uses(easel.ink)
+        stage.Stage.strips(3, 1)
+        stage.Stage.uses(easel.paint)
+        numbers("uPage", [page.to_f32()], 1)
+        easel.draws_head(0)
+    }
+    stage.Stage.shrinks(sitter.surface)
+}

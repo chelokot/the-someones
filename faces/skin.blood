@@ -34,6 +34,7 @@ float blob(vec3 p, vec3 c, vec3 s) { vec3 d = (p - c) / s; return exp(-dot(d, d)
 float ggx(float nh, float a) { float a2 = a * a, d = nh * nh * (a2 - 1.) + 1.; return a2 / (PI * d * d); }
 vec3 flesh(float m, float h) { m = m * m * 1.9 + m * .35; return vec3(.84, .68, .555) * exp(-m * vec3(1.32, 1.74, 2.08)) * exp(-h * vec3(.12, .56, .50)) * mix(vec3(1.03, .97, 1.06), vec3(1., 1., .74), warm); }
 uniform highp sampler2DArray tSkins; uniform highp sampler2D tTone; uniform vec3 uBend, uDye; uniform float uPlain;
+uniform highp sampler2DArray tSurface; uniform float uPainted;
 vec3 worn(vec2 at, float age_, float kind, float soft) {
   vec3 sum = vec3(0.);
   float older = floor(min(age_, 1.999)), share = age_ - older;
@@ -129,11 +130,18 @@ void main() {
   dye += (clamp(dots, 0., 1.) * .30 + spots * .22) * (1. - lipsAt);
   vec3 tone = flesh(clamp(dye, 0., 1.4), clamp(blood_, 0., 2.));
   vec2 chart = vec2(atan(vRest.x, vRest.z - .015) / 3.5 + .5, (vRest.y - .16) / .26);
+  vec4 zone = vec4(0.), reliefMap = vec4(0.);
+  if (uPainted > .5) {
+    float fade = S(.5, .47, max(abs(chart.x - .5), abs(chart.y - .5)));
+    zone = (texture(tSurface, vec3(chart, 0.)) * 255. - 128.) * (fade / 32.);
+    reliefMap = (texture(tSurface, vec3(chart, 1.)) * 255. - 128.) * (fade / 48.);
+  }
   vec3 real = skinned(chart, 0.) / max(skinned(chart, 5.), .02); float grey = dot(real, vec3(.3, .6, .1)), ridge = grey - 1.;
   tone *= pow(max(mix(real, vec3(grey), lipsAt * .8), .02), vec3(detail * 1.4));
   tone *= 1. + (.34 * fine * near + .16 * speckle * S(.0022, .0008, length(fwidth(vRest)))) * (.4 + 1.2 * pores) + .10 * mottle;
   float crease = fbm(vec3(q.x * 1.5 + .8 * sin(q.y * .5), q.y * .22, 2.)) - .5;
   tone *= exp(uDye + toneAt(vec2(abs(atan(vRest.x, vRest.z - .015)) / 1.09375, chart.y))) * (1. + .28 * crease * lipsAt);
+  tone *= exp(-zone.x * vec3(.8, 1., 1.1) + zone.y * vec3(.22, -.45, -.30) + zone.z * vec3(.12, .02, -.55));
   float under = scalpCover(vScalp, vScalpMore.x, vScalpMore.y, vScalpMore.z, .5), fuzz = beardCover(vBeard, vBeardMore.x), arch = browCover(vBeardMore.y, vBeardMore.z);
   vec3 dyeHair = hairDye(hair_dark, hair_red, hair_grey, .5);
   float tuft = mix(.85, 1., vnoise(vRest * 1500.));
@@ -145,6 +153,8 @@ void main() {
   vec2 line = wrinkles(q, ax) * (1. - lipsAt);
   relief += ridge * detail * .0007 * S(.0016, .0005, length(fwidth(vRest)));
   relief += line.x * .0010;
+  tone *= exp(reliefMap.rgb * (1. - .6 * lipsAt));
+  relief += reliefMap.a * .001;
   n = bumped(n, vSpot, relief);
   float cut = clamp(line.y, 0., 1.);
   ao *= 1. - .62 * cut; tone *= mix(vec3(1.), vec3(.70, .52, .46), cut);
@@ -155,6 +165,7 @@ void main() {
   float root = S(.0017, .0002, abs(lid.x + .0003)) * S(.0135, .0105, across) * mix(.55, 1., S(-.004, .006, (vSpot.x - uBalls[own].x) * side)), under_ = S(.0011, .0002, abs(lid.y + .0004)) * S(.0125, .009, across) * .35;
   tone *= 1. - clamp((root * (.42 + .75 * lashes) + under_ * (.2 + lashes)) * close, 0., .93);
   float brow_ = blob(a, vec3(14., 38., 10.), vec3(44., 26., 60.)), greasy = shine * (.5 + .8 * nose + .35 * red) + shine_brow * brow_, polish = mix(.35, 2.6, shine * shine) + 3.2 * shine_brow * shine_brow * brow_;
+  greasy += zone.w * .6;
   float rough = mix(.62, .42, clamp(greasy, 0., 1.)) + .08 * mottle + .10 * age + .10 * near * (.5 - pore) * pores; rough = mix(rough, .34, lipsAt * .7);
   float cover = clamp(under * S(.18, .42, dot(vScalp, vec4(long_front, long_top, long_sides, long_back))), 0., 1.);
   ao *= mix(1., .30, cover); tone *= mix(vec3(1.), vec3(.55, .60, .66), cover);
