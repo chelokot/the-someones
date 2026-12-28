@@ -17,6 +17,8 @@ const CARDS_DOWN: u64 = 5
 const SETTLES_AFTER: f64 = 220.0
 const POSES_FOR: f64 = 1600.0
 const RELAXES_FOR: f64 = 1100.0
+/// How many colours lie side by side on a slider that dyes something.
+const TONES: u64 = 16
 const GROWN_UP: f64 = 30.0
 const GLANCES: f64 = 0.35
 const LIVELY_SHARE: f64 = 1.0
@@ -32,7 +34,8 @@ const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
 
 @derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64), Stance(u64) }
 
-struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32 }
+/// A slider. One that dyes the hair knows the three knobs that make the colour together: how dark, how red and how grey.
+struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32, hair: Vec<u64> = [] }
 
 struct Group { title: str, rows: Vec<Row>, is_open: bool }
 
@@ -545,18 +548,37 @@ fn Studio.draws_sheet(mut studio: Studio, mut paper: Paper) {
 /// Where a value lies on its slider, from -1 on the left to 1 on the right.
 fn Row.place(row: Row, value: f32) -> f64 { held(((value - row.low) / (row.high - row.low)).to_f64(), 0.0, 1.0) * 2.0 - 1.0 }
 
+/// The colours that a slider would give from its left end to its right one, or nothing when it dyes neither hair nor clothes.
+fn Studio.tones(studio: Studio, row: Row) -> Vec<u32> {
+    let slots: Vec<Slot> = if row.slot is .Dye(i) { [.Dye(i / 3 * 3 + k) for k in 0..3] } else { [.Knob(i) for i in row.hair] }
+    let tones: Vec<u32> = []
+    if slots.is_empty() { return tones }
+    for step in 0..TONES {
+        let dye = [if slot == row.slot { step.to_f64() / (TONES - 1).to_f64() } else { studio.value(slot).to_f64() } for slot in slots]
+        tones.push(if row.hair.is_empty() { dyed(dye[0], dye[1], dye[2]) } else { hair_tone(dye[0], dye[1], dye[2]) })
+    }
+    tones
+}
+
 fn Studio.draws_slider(mut studio: Studio, mut paper: Paper, place: (u64, u64, u64), from: f64, y: f64, wide: f64, rem: f64) {
-    let (title, share, rest) = {
+    let (title, share, rest, tones) = {
         let row = studio.groups[place.0][place.1].rows[place.2]
-        (if row.slot == .Own(0) { "${row.title}   ${studio.years}" } else { row.title.clone() }, row.place(studio.value(row.slot)), row.place(row.rest))
+        (if row.slot == .Own(0) { "${row.title}   ${studio.years}" } else { row.title.clone() }, row.place(studio.value(row.slot)), row.place(row.rest), studio.tones(row))
     }
     let (half, x) = (wide * 0.215, from + wide * 0.785)
     let is_held = studio.held is .Some(track) && track.place == place
     let is_over = is_held || paper.is_over(x, y - rem * 0.3, half + rem * 0.7, rem * 0.75)
     paper.writes(title, from, y, rem * 0.98, if is_over { PLUM } else { INK_FAINT })
-    paper.puts(Shape { x, y: y - rem * 0.32, half_x: half + rem * 0.2, half_y: rem * 0.15, round: rem * 0.15, color: 0xe2d6c4 })
-    let (low, high) = (rest.min(share), rest.max(share))
-    paper.puts(Shape { x: x + (low + high) / 2.0 * half, y: y - rem * 0.32, half_x: (high - low) / 2.0 * half + rem * 0.1, half_y: rem * 0.15, round: rem * 0.15, color: LAGOON })
+    if tones.is_empty() {
+        paper.puts(Shape { x, y: y - rem * 0.32, half_x: half + rem * 0.2, half_y: rem * 0.15, round: rem * 0.15, color: 0xe2d6c4 })
+        let (low, high) = (rest.min(share), rest.max(share))
+        paper.puts(Shape { x: x + (low + high) / 2.0 * half, y: y - rem * 0.32, half_x: (high - low) / 2.0 * half + rem * 0.1, half_y: rem * 0.15, round: rem * 0.15, color: LAGOON })
+    }
+    for k in 0..tones.len() {
+        let left = x - half - rem * 0.2 + (half * 2.0 + rem * 0.4) * k.to_f64() / tones.len().to_f64()
+        let right = x + half + rem * 0.2
+        paper.puts(Shape { x: (left + right) / 2.0, y: y - rem * 0.32, half_x: (right - left) / 2.0, half_y: rem * 0.28, round: if k == 0 { rem * 0.28 } else { rem * 0.08 }, color: tones[k] })
+    }
     let size = rem * if is_over { 0.62 } else { 0.5 }
     paper.cuts(Shape { x: x + share * half, y: y - rem * 0.32, half_x: size, half_y: size, round: size, color: if is_over { CORAL } else { MARIGOLD }, seed: place.2.to_f64() })
     studio.tracks.push(Track { place, x, y: y - rem * 0.32, half, high: rem * 0.75 })
