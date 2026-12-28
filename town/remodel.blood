@@ -173,20 +173,64 @@ priv fn World.spot_fault(w: World, spot: Spot, item: CatalogItem, at: Pos, turn:
         }
     }
     if item.model != "rug" {
-        let nook = Nook.new(s, room)
-        for i in 0..props.len() {
-            if skip == .Some(i) { continue }
-            let other = props[i]
-            if other.half.x == 0 || other.half.z == 0 || !room.holds(other.at.x, other.at.z) { continue }
-            nook.bodies.push(around(other.at, upright(other.half, other.turn)))
+        let doors: Vec<Pos> = []
+        for door in s.doors {
+            for side in s.sides(door) {
+                if side is .Some(own) && own.x0 == room.x0 && own.z0 == room.z0 && own.x1 == room.x1 {
+                    doors.push(Pos { x: door.x, z: door.z })
+                }
+            }
         }
-        let cols = (room.x1 - room.x0) / STEP + 1
-        let rows = (room.z1 - room.z0) / STEP + 1
-        if cols >= 5 && rows >= 5 && !nook.goals.is_empty() && !nook.lets_through(body, nook.goals[0]) {
-            return .Some("Blocks the passage")
+        if doors.len() >= 2 {
+            let bodies: Vec<Patch> = []
+            for i in 0..props.len() {
+                if skip == .Some(i) { continue }
+                let other = props[i]
+                if other.half.x == 0 || other.half.z == 0 || !room.holds(other.at.x, other.at.z) { continue }
+                bodies.push(around(other.at, upright(other.half, other.turn)))
+            }
+            if room_connects(room, doors, bodies, .None) && !room_connects(room, doors, bodies, .Some(body)) {
+                return .Some("Blocks the passage")
+            }
         }
     }
     .None
+}
+
+priv fn room_connects(room: floors.Room, doors: Vec<Pos>, bodies: Vec<Patch>, extra: Option<Patch>) -> bool {
+    let (cols, rows) = ((room.x1 - room.x0) / STEP + 1, (room.z1 - room.z0) / STEP + 1)
+    if cols < 5 || rows < 5 { return true }
+    let shut = Vec.filled<bool>((cols * rows).to_u64(), false)
+    let all = bodies.clone()
+    if extra is .Some(b) { all.push(b) }
+    for other in all {
+        let r0 = std.num.max((other.z0 - CLEARANCE - room.z0) / STEP + 1, 0)
+        let r1 = std.num.min((other.z1 + CLEARANCE - room.z0) / STEP, rows - 1)
+        let c0 = std.num.max((other.x0 - CLEARANCE - room.x0) / STEP + 1, 0)
+        let c1 = std.num.min((other.x1 + CLEARANCE - room.x0) / STEP, cols - 1)
+        for row in r0..=r1 {
+            for col in c0..=c1 { shut[(row * cols + col).to_u64()] = true }
+        }
+    }
+    let been = Vec.filled<bool>(shut.len(), false)
+    let start_c = std.num.clamp((doors[0].x - room.x0 + STEP / 2) / STEP, 2, cols - 3)
+    let start_r = std.num.clamp((doors[0].z - room.z0 + STEP / 2) / STEP, 2, rows - 3)
+    let edge: Vec<i64> = [start_r * cols + start_c]
+    while (try edge.pop()) is .Ok(at) {
+        if been[at.to_u64()] || shut[at.to_u64()] { continue }
+        been[at.to_u64()] = true
+        let (x, z) = (at % cols, at / cols)
+        if x > 1 { edge.push(at - 1) }
+        if x < cols - 2 { edge.push(at + 1) }
+        if z > 1 { edge.push(at - cols) }
+        if z < rows - 2 { edge.push(at + cols) }
+    }
+    for door in doors {
+        let dc = std.num.clamp((door.x - room.x0 + STEP / 2) / STEP, 2, cols - 3)
+        let dr = std.num.clamp((door.z - room.z0 + STEP / 2) / STEP, 2, rows - 3)
+        if !been[(dr * cols + dc).to_u64()] { return false }
+    }
+    true
 }
 
 pub fn World.remodels_flat(mut w: World, who: Who, spot: Spot, action: Remodel) -> bool {
