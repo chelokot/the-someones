@@ -10,7 +10,45 @@ pub enum Grip { Free, Right, Both }
 pub enum Detail { Whole, Book, Dishes, Papers, Radio }
 
 @derive(Copy, Eq, Show)
-pub enum Task { Pastime, Rest, Wash, Tidy, Snack, Store, Cook, Buy(Kind), Switch, Secure }
+pub enum Task { Pastime, Rest, Wash, Tidy, Snack, Store, Cook, Buy(Kind), Switch, Secure, Needs(Kind), Spends(Kind) }
+
+/// From the pavement of Tanner Street, across Dockland Road and west along the quay.
+const TANNER: [Pos; 6] = [
+    Pos { x: -33600, z: 30500 }, Pos { x: -33600, z: 40000 }, Pos { x: -30200, z: 117000 },
+    Pos { x: -21200, z: 282000 }, Pos { x: -21200, z: 296700 }, Pos { x: -98100, z: 278900 },
+]
+
+fn street_leg(p: Pos) -> u64 {
+    if p.z <= NORTH + ROWS * CELL { return 0 }
+    let (leg, best) = (1u64, std.i64.MAX)
+    for i in 1..TANNER.len() {
+        let (a, b) = (TANNER[i - 1], TANNER[i])
+        let by = ((b.x - a.x) * (p.x - a.x) + (b.z - a.z) * (p.z - a.z)) / a.gap(b)
+        let gap = p.gap(a.toward(b, std.num.clamp(by, 0, a.gap(b))))
+        if gap < best { leg = i; best = gap }
+    }
+    leg
+}
+
+fn Ground.by_street(mut g: Ground, from: Pos, to: Pos) -> Option<Vec<Pos>> {
+    let (a, b) = (street_leg(from), street_leg(to))
+    if a > b {
+        let path = g.by_street(to, from) ?? return .None
+        return .Some([path[path.len() - 1 - i] for i in 0..path.len()])
+    }
+    let path: Vec<Pos> = if a == 0 { g.route(from, TANNER[0]) ?? return .None } else { [from] }
+    for i in std.num.max(1u64, a)..b { path.push(TANNER[i]) }
+    path.push(to)
+    .Some(path)
+}
+
+pub fn World.opens_quay(mut w: World) -> Spot {
+    let porch = TANNER[TANNER.len() - 1]
+    let site = Site { sheltered: false, dwelling: false, porch, door: Pos { x: -98100, z: 279400 }, ..room("the riverbank", EVERYONE) }
+    let quay = w.build(move site, Lot { at: porch, turn: 0 }, Plan.new())
+    w.places.quay = .Some(quay)
+    quay
+}
 
 pub struct Contact { pub at: Pos, pub stands: Vec<Stand>, pub use_: Use }
 
@@ -25,6 +63,7 @@ pub struct Opportunity {
 }
 
 pub struct Places {
+    pub quay: Option<Spot> = .None
     pub opportunities: Vec<Opportunity>, pub opp_sites: Vec<Vec<Spot>>
     pub guests: Vec<Guest>, pub notices: Vec<Notice>, pub circles: Vec<Circle>, pub signs_open: bool
     pub contacts: Vec<Vec<(u64, Contact)>> = [], pub originals: Vec<u64> = [], pub pursuits: Vec<u64> = []
@@ -242,6 +281,7 @@ pub fn World.unavailable(w: World, who: Who, spot: Spot, opp: u64) -> str {
     if w.shut_to(who, spot) { return "locked" }
     if site.dwelling && !w.may_enter(who, spot) && w.host_at(spot).is_none() { return "nobody home" }
     if task == .Secure && w.souls[who.n].home != spot { return "residents only" }
+    if task is .Needs(k) | .Spends(k) && w.stock_for(who, spot, k) == 0 { return "no ${w.sorts[k.n].name}" }
     if task == .Store && spot != w.souls[who.n].home { return "at home only" }
     if task == .Cook && w.supper(who, spot).is_none() { return "no recipe with this stock" }
     if task == .Snack && w.stock_item(who, spot, task).is_none() { return "no food" }
@@ -264,6 +304,8 @@ pub fn World.finish_use(mut w: World, who: Who, spot: Spot, opp: u64, with: Opti
     w.releases_access(who)
     let task = w.places.opportunities[opp].task
     let next: Option<Act> = .None
+    if task is .Needs(k) && w.stock_for(who, spot, k) == 0 { return .None }
+    if task is .Spends(k) && w.uses_for(who, spot, k, 1).is_none() { return .None }
     if task is .Snack | .Store | .Buy(_) | .Cook {
         if !w.can_use(who, spot, opp) { return .None }
         if task == .Cook {
