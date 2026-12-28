@@ -1,0 +1,107 @@
+namespace town
+
+fn find_open_spot(w: World, who: Who, spot: Spot, model: str, turn: i64) -> Option<Pos> {
+    let place = w.sites[spot.n].place ?? return .None
+    let y = floors.base_of(place.level)
+    for room in w.rooms_of(place) {
+        let x = room.x0 + 250
+        while x < room.x1 - 250 {
+            let z = room.z0 + 250
+            while z < room.z1 - 250 {
+                let at = Pos { x, z, y }
+                if w.remodel_fault(who, spot, .Buy { model: model.clone(), at, turn }).is_none() { return .Some(at) }
+                z += 250
+            }
+            x += 250
+        }
+    }
+    .None
+}
+
+fn coins_match(w: World) -> bool {
+    let held: i64 = 0
+    for soul in w.souls { held += soul.purse }
+    held == w.coins_from_outside
+}
+
+test "buying, moving, rotating and selling furniture updates coins, ground obstacles and opportunities" {
+    let w = World.new(7)
+    let kenji = w.settle("Kenji", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    let ada = w.settle("Ada", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    let home = w.souls[kenji.n].home
+    let ada_home = w.souls[ada.n].home
+    let _ = w.offer(Opportunity {
+        model: "easel", spot: .None, kind: w.sort("painting"),
+        name: "painting", present: "paints", past: "painted", order: "paint", byword: "",
+        feeds: [0, 0, 0, 0, 0, 150], cleans: [0; 6],
+        least_min: 20, most_min: 30, seats: 1, company: 0, skill: .None,
+        posture: .Work, radiates: 0, soils: 0, shows_signs: false,
+    })
+
+    let Some(first) = find_open_spot(w, kenji, home, "easel", 0) else { assert false; return }
+    let coins_before = w.household_coins(home)
+    let props_before = w.sites[home.n].props.len()
+    let Some(easel) = catalog_item("easel") else { assert false; return }
+
+    assert w.remodels_flat(kenji, home, .Buy { model: "easel", at: first, turn: 0 })
+    assert w.sites[home.n].props.len() == props_before + 1
+    assert w.household_coins(home) == coins_before - easel.price
+    assert coins_match(w)
+    assert !w.ground.is_open(first)
+    assert !w.at_object(home, first).is_empty()
+    let opp = w.at_object(home, first)[0]
+    assert w.can_use(kenji, home, opp)
+
+    let idx = props_before
+    let Some(second) = find_open_spot(w, kenji, home, "easel", 1) else { assert false; return }
+    assert second != first
+    let coins_mid = w.household_coins(home)
+    assert w.remodels_flat(kenji, home, .Move { prop: idx, at: second, turn: 1 })
+    assert w.household_coins(home) == coins_mid
+    assert w.sites[home.n].props[idx].at == second && w.sites[home.n].props[idx].turn == 1
+    assert !w.ground.is_open(second)
+    assert !w.at_object(home, second).is_empty()
+    assert w.at_object(home, first).is_empty()
+
+    assert w.remodels_flat(kenji, home, .Sell { prop: idx })
+    assert w.sites[home.n].props.len() == props_before
+    assert w.household_coins(home) == coins_mid + sell_price("easel")
+    assert coins_match(w)
+    assert w.at_object(home, second).is_empty()
+    assert w.remodels_flat(ada, home, .Buy { model: "plant", at: first, turn: 0 }) == false
+    assert w.remodels_flat(kenji, ada_home, .Buy { model: "plant", at: first, turn: 0 }) == false
+}
+
+test "invalid furniture placements are rejected cleanly without changing state" {
+    let w = World.new(7)
+    let kenji = w.settle("Kenji", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    let ada = w.settle("Ada", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    let home = w.souls[kenji.n].home
+    let place = w.sites[home.n].place ?? return
+    let y = floors.base_of(place.level)
+    let rooms = w.rooms_of(place)
+    let existing = w.sites[home.n].props[0]
+    let coins = w.household_coins(home)
+    let count = w.sites[home.n].props.len()
+
+    assert w.remodel_fault(ada, home, .Buy { model: "plant", at: Pos { x: 0, z: 0, y }, turn: 0 }) == .Some("Not your home")
+    assert w.remodel_fault(kenji, w.yard, .Buy { model: "plant", at: Pos { x: 0, z: 0, y: 0 }, turn: 0 }) == .Some("Not your home")
+    assert w.remodel_fault(kenji, home, .Buy { model: "plant", at: Pos { x: 0, z: 0, y }, turn: 0 }) == .Some("Outside the flat")
+    assert w.remodel_fault(kenji, home, .Buy { model: "sofa", at: Pos { x: rooms[0].x0 + 50, z: rooms[0].z0 + 50, y }, turn: 0 }) == .Some("Hits a wall")
+    assert w.remodel_fault(kenji, home, .Buy { model: "plant", at: existing.at, turn: 0 }) == .Some("Overlaps another piece")
+    assert w.remodel_fault(kenji, home, .Buy { model: "plant", at: w.sites[home.n].door, turn: 0 }).is_some()
+
+    let Some(spot) = find_open_spot(w, kenji, home, "double_bed", 0) else {
+        let Some(spot2) = find_open_spot(w, kenji, home, "lamp", 0) else { assert false; return }
+        w.souls[kenji.n].purse = 5
+        assert w.remodel_fault(kenji, home, .Buy { model: "lamp", at: spot2, turn: 0 }) == .Some("Need 18 coins")
+        assert !w.remodels_flat(kenji, home, .Buy { model: "lamp", at: spot2, turn: 0 })
+        assert w.sites[home.n].props.len() == count
+        return
+    }
+    w.souls[kenji.n].purse = 5
+    assert w.remodel_fault(kenji, home, .Buy { model: "double_bed", at: spot, turn: 0 }) == .Some("Need 90 coins")
+    assert !w.remodels_flat(kenji, home, .Buy { model: "double_bed", at: spot, turn: 0 })
+    w.souls[kenji.n].purse = coins
+    assert w.sites[home.n].props.len() == count
+}

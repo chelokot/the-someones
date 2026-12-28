@@ -17,6 +17,9 @@ fn everything_said() -> Vec<Say> {
         .Grant { player: BEN, family: who }, .Withdraw { player: BEN, family: who }, .Claim(who), .Enter(who), .Out, .Look { who, look: "Az09-_" },
     ]
     all.push(.Settle { place: town.Place { house: 11, level: 2, flat: .Some(1) }, family: two_of_us(), looks: ["Az09-_", "b"] })
+    all.push(.Remodel { who, spot, action: .Buy { model: "easel", at: town.Pos { x: -1250, z: 3750, y: 3800 }, turn: 2 } })
+    all.push(.Remodel { who, spot, action: .Move { prop: 4, at: town.Pos { x: 500, z: -2000, y: 0 }, turn: 3 } })
+    all.push(.Remodel { who, spot, action: .Sell { prop: 2 } })
     for command in orders { all.push(.Order { who, command, when: .Now }) }
     all
 }
@@ -29,7 +32,7 @@ test "whatever is written is read back the same" {
 }
 
 test "rubbish is refused, not trusted" {
-    for text in ["", "5", "5 1", "5 1 dance", "x 1 out", "5 1 speed 9", "5 1 order 3 1 go", "5 1 claim -4", "5 1 order 3 1 walk 1", "5 1 look 3", "5 1 look 3 <b>"] {
+    for text in ["", "5", "5 1", "5 1 dance", "x 1 out", "5 1 speed 9", "5 1 order 3 1 go", "5 1 claim -4", "5 1 order 3 1 walk 1", "5 1 look 3", "5 1 look 3 <b>", "5 1 remodel 1 2 buy bogus 0 0 0 0", "5 1 remodel 1 2 buy plant 0 0 0 9", "5 1 remodel 1 2 sell", "5 1 remodel 1 2 move 0 0 0"] {
         assert (try read_line(text)) is .Err(_)
     }
     let t = Table.open(1)
@@ -83,4 +86,46 @@ test "whoever makes a family leads it, looks and all, and guests make none" {
     let (mira, leo) = (town.Who { n: souls }, town.Who { n: souls + 1 })
     assert t.lobby.controls(ANN, mira) && t.lobby.controls(ANN, leo) && t.looks.lookup(leo.n) == .Some("Ll")
     assert (try t.hears(Line { clock_ms: 2000, player: ANN, say })) is .Err(_)
+}
+
+test "remodel commands check ownership, sync over wire, and replay identically" {
+    let t = Table.open(5)
+    for text in ["0 0 come Ann", "0 1 come Ben", "0 0 role 1 0"] { t.hears(read_line(text)?)? }
+    let kenji = t.lobby.town.people()[0]
+    let mika = t.lobby.town.people()[1]
+    let home = t.lobby.town.souls[kenji.n].home
+    let mika_home = t.lobby.town.souls[mika.n].home
+    let place = t.lobby.town.sites[home.n].place ?? return
+    let y = floors.base_of(place.level)
+    let spot_pos: Option<town.Pos> = .None
+    for room in t.lobby.town.rooms_of(place) {
+        let x = room.x0 + 250
+        while x < room.x1 - 250 && spot_pos.is_none() {
+            let z = room.z0 + 250
+            while z < room.z1 - 250 && spot_pos.is_none() {
+                let at = town.Pos { x, z, y }
+                if t.lobby.town.remodel_fault(kenji, home, .Buy { model: "plant", at, turn: 0 }).is_none() { spot_pos = .Some(at) }
+                z += 250
+            }
+            x += 250
+        }
+    }
+    let Some(at) = spot_pos else { assert false; return }
+    let buy = Line { clock_ms: 1000, player: ANN, say: .Remodel { who: kenji, spot: home, action: .Buy { model: "plant", at, turn: 1 } } }
+    assert (try t.hears(Line { clock_ms: 1000, player: BEN, say: buy.say.clone() })) == .Err(lobby.Denied.NoRight)
+    let before_props = t.lobby.town.sites[home.n].props.len()
+    let before_coins = t.lobby.town.household_coins(home)
+    t.hears(buy.clone())?
+    assert t.lobby.town.sites[home.n].props.len() == before_props + 1
+    assert t.lobby.town.household_coins(home) == before_coins - 12
+    assert (try t.hears(Line { clock_ms: 1100, player: ANN, say: .Remodel { who: mika, spot: mika_home, action: .Sell { prop: 0 } } })) == .Err(lobby.Denied.NoRight)
+    let sell = Line { clock_ms: 1200, player: ANN, say: .Remodel { who: kenji, spot: home, action: .Sell { prop: before_props } } }
+    t.hears(sell.clone())?
+    assert t.lobby.town.sites[home.n].props.len() == before_props
+    let past = read_past("5 0 1500\n0 0 come Ann\n${buy.write()}")?
+    assert past.table.lobby.town.sites[home.n].props.len() == before_props + 1
+    assert past.table.lobby.town.sites[home.n].props[before_props].model == "plant"
+    assert past.table.lobby.town.sites[home.n].props[before_props].at == at
+    assert past.table.lobby.town.sites[home.n].props[before_props].turn == 1
+    assert past.table.lobby.town.household_coins(home) == before_coins - 12
 }
