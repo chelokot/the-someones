@@ -5,7 +5,7 @@ const PARTS: u64 = 4
 struct Built { mesh: Mesh, parts: [houses.Part; 4], unit: f64 }
 
 /// The houses around the yard, each with how far it is lifted, and the city around them once its map is here.
-struct Street { homes: Vec<u32>, rows: Vec<u32>, pane: u32, court: Vec<Home>, lamps: u32, city: Option<Outskirts>, opened: Option<Focus> = .None, visible: Vec<floors.Room> = [], shops: Displays = Displays {} }
+struct Street { homes: Vec<u32>, cut_homes: Vec<u32>, rows: Vec<u32>, cut_rows: Vec<u32>, pane: u32, court: Vec<Home>, lamps: u32, city: Option<Outskirts>, opened: Option<Focus> = .None, visible: Vec<floors.Room> = [], shops: Displays = Displays {} }
 
 struct Block { built: Built, low: Point, high: Point, lifted: f64, addresses: Vec<houses.Address> = [], replaced: Vec<u64> = [] }
 
@@ -56,8 +56,10 @@ fn Built.part(built: Built, part: u64, reach: u64, at: Point = Point { x: 0.0, y
 
 fn Home.draws(home: Home, part: u64, lens: Lens) needs { stage.Stage } {
     if home.is_gone() || !home.shell.is_seen(lens) { return }
+    let shut = home.group == SHUT && home.shell.lifted > LIFTED
+    if shut && (part == houses.GLAZED_PART || part == houses.CUT_PART) { return }
     let away = home.shell.away(lens.eye)
-    let reach = houses.reach_at(away)
+    let reach = if shut { 0 } else { houses.reach_at(away) }
     home.shell.built.part(part, reach)
     if home.shell.lifted > 0.0 || away < PEEKS_WITHIN { home.rooms.part(part, reach) }
 }
@@ -100,9 +102,13 @@ fn Street.new(move made: Vec<houses.Raised>) -> Street needs { stage.Stage } {
         })
     }
     let more = "house.glow += houseStreetlight(vSpot, vNormal, house.color, uNight);"
+    let names = ["houseTrim", "houseHome", "houseGlazed", "houseCut"]
+    let row_names = ["houseTrim", "houseFabric", "houseGlazed", "houseCut"]
     Street {
-        homes: [stage.Stage.program(vertex, house_fragment(name, if name == "houseTrim" { touch_light(light()) } else { light() }, more)) for name in ["houseTrim", "houseHome", "houseGlazed", "houseCut"]],
-        rows: [stage.Stage.program(vertex, house_fragment(name, "#define FAR_AWAY\n${light()}", more)) for name in ["houseTrim", "houseFabric", "houseGlazed", "houseCut"]],
+        homes: [stage.Stage.program(vertex, house_fragment(names[p], if p == 0 { touch_light(light()) } else { light() }, more, p == 3)) for p in 0..PARTS],
+        cut_homes: [stage.Stage.program(vertex, house_fragment(names[p], if p == 0 { touch_light(light()) } else { light() }, more, true)) for p in 0..PARTS - 1],
+        rows: [stage.Stage.program(vertex, house_fragment(row_names[p], "#define FAR_AWAY\n${light()}", more, p == 3)) for p in 0..PARTS],
+        cut_rows: [stage.Stage.program(vertex, house_fragment(row_names[p], "#define FAR_AWAY\n${light()}", more, true)) for p in 0..PARTS - 1],
         pane: stage.Stage.program(vertex, pane_fragment()), court, lamps: stage.Stage.table(), city: .None,
     }
 }
@@ -221,6 +227,7 @@ fn Street.casts(street: Street, has_blocks: bool) needs { stage.Stage } {
 fn Street.casts_around(street: Street) needs { stage.Stage } {
     let .Some(around) = street.city else { return }
     for block in around.blocks {
+        if block.high.y <= LOWEST_LIFTED { continue }
         let away = block.low.toward(block.high, 0.5).size()
         if away < CASTS_WITHIN { for part in 0..PARTS - 1 { block.built.part(part, if away < REVEALED_WITHIN { REVEALED } else { 0 }) } }
     }
@@ -228,6 +235,7 @@ fn Street.casts_around(street: Street) needs { stage.Stage } {
 
 fn Street.lights(street: Street, art: Art, scene: Scene, shot: Shot) needs { stage.Stage } {
     art.lights(scene, shot)
+    numbers("uRough", [if shot.distance > 42.0 { 1.0 } else { 0.0 }], 1)
     stage.Stage.sees("uStreetLamps", street.lamps, 10)
     stage.Stage.sees("uFarShade", art.far_shade, 12)
     numbers("uFarView", far_shade_lens(shot.sky.sun), 16)
@@ -238,25 +246,41 @@ fn Street.draws(street: Street, art: Art, scene: Scene, shot: Shot) needs { stag
     let near = [(street.court[i].shell.away(eye), i) for i in 0..street.court.len()]
     near.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => nearer(a.0, b.0) }
     stage.Stage.begins("homes")
-    for part in 0..PARTS {
-        stage.Stage.uses(street.homes[part])
-        street.lights(art, scene, shot)
-        for (_, i) in near { street.court[i].draws(part, shot.lens) }
+    for part in [houses.FABRIC_PART, houses.TRIM_PART, houses.GLAZED_PART, houses.CUT_PART] {
+        let has_whole = part == PARTS - 1 || near.any({ pair => street.court[pair.1].shell.lifted == 0.0 })
+        if has_whole {
+            stage.Stage.uses(street.homes[part])
+            street.lights(art, scene, shot)
+            for (_, i) in near { if part == PARTS - 1 || street.court[i].shell.lifted == 0.0 { street.court[i].draws(part, shot.lens) } }
+        }
+        if part < PARTS - 1 && near.any({ pair => street.court[pair.1].shell.lifted > 0.0 }) {
+            stage.Stage.uses(street.cut_homes[part])
+            street.lights(art, scene, shot)
+            for (_, i) in near { if street.court[i].shell.lifted > 0.0 { street.court[i].draws(part, shot.lens) } }
+        }
     }
     let .Some(around) = street.city else { return }
     stage.Stage.begins("street")
     let seen = [(around.blocks[i].away(eye), i) for i in 0..around.blocks.len() if around.blocks[i].is_seen(shot.lens)]
     seen.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => nearer(a.0, b.0) }
-    for part in 0..PARTS {
-        stage.Stage.uses(street.rows[part])
-        street.lights(art, scene, shot)
-        numbers("uCut", gone(0.0), 4)
-        around.plots.draws(part, eye)
-        for detail in around.detailed { if detail.shown { detail.built.part(part, houses.reach_at(detail.away), detail.at) } }
-        for (_, i) in seen { around.blocks[i].draws(part, shot.lens) }
-        numbers("uCut", gone(0.0), 4)
-        around.near.part(part, 1)
-        around.far.part(part, 1)
+    for part in [houses.FABRIC_PART, houses.TRIM_PART, houses.GLAZED_PART, houses.CUT_PART] {
+        let has_solid = around.near.parts[part].shown[1] > 0 || around.far.parts[part].shown[1] > 0 || (eye.y <= 150.0 && around.plots.built.parts[part].shown[houses.reach_at(eye.y)] > 0) || around.detailed.any({ d => d.shown && d.built.parts[part].shown[houses.reach_at(d.away)] > 0 }) || seen.any({ pair => (part == PARTS - 1 || around.blocks[pair.1].lifted == 0.0) && around.blocks[pair.1].built.parts[part].shown[2] > 0 })
+        if has_solid {
+            stage.Stage.uses(street.rows[part])
+            street.lights(art, scene, shot)
+            numbers("uCut", gone(0.0), 4)
+            around.plots.draws(part, eye)
+            for detail in around.detailed { if detail.shown { detail.built.part(part, houses.reach_at(detail.away), detail.at) } }
+            for (_, i) in seen { if part == PARTS - 1 || around.blocks[i].lifted == 0.0 { around.blocks[i].draws(part, shot.lens) } }
+            numbers("uCut", gone(0.0), 4)
+            around.near.part(part, 1)
+            around.far.part(part, 1)
+        }
+        if part < PARTS - 1 && seen.any({ pair => around.blocks[pair.1].lifted > 0.0 && around.blocks[pair.1].lifted <= LIFTED && around.blocks[pair.1].built.parts[part].shown[2] > 0 }) {
+            stage.Stage.uses(street.cut_rows[part])
+            street.lights(art, scene, shot)
+            for (_, i) in seen { if around.blocks[i].lifted > 0.0 { around.blocks[i].draws(part, shot.lens) } }
+        }
     }
     around.roads.draws(art, scene, shot)
     around.docks.draws(shot)
@@ -287,15 +311,15 @@ in float vHigh;
 uniform float uHour;
 "
 
-fn house_fragment(paints: str, light: str, more: str) -> str {
+fn house_fragment(paints: str, light: str, more: str, can_cut: bool) -> str {
     "$VERSION
 $light
 $HOUSE_SPOT
 struct Surface { vec3 color; float roughness; vec3 glow; };
 ${houses.surface_glsl()}
-$GOES
+${if can_cut { GOES } else { "" }}
 void main() {
-  if (isGone()) discard;
+  ${if can_cut { "if (isGone()) discard;" } else { "" }}
   ${if paints == "houseFabric" { RIVER_MARK } else { "" }}
   Surface house = $paints(HouseSpot(vTone, int(vCode + 0.5), vSpot, vec4(vBed, vHigh), vReach, vNormal, uEye, uSkyTone, uNight, uHour));
   ${houses.road_finish(paints)}
