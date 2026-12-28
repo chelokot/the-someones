@@ -96,16 +96,45 @@ fn Mould.teeth(mould: Mould) -> Vec<Vec<u32>> {
     teeth
 }
 
+fn Mould.ends(mould: Mould, tooth: Vec<u32>, y: f32) -> (f32, f32, f32) {
+    let (bottom, top) = (y, y)
+    for i in tooth {
+        let high = mould.rest[i.to_u64() * 3 + 1]
+        bottom = bottom.min(high)
+        top = top.max(high)
+    }
+    if y > 0.2315 { (top, bottom, 0.2305f32) } else { (bottom, top, 0.2325f32) }
+}
+
+fn Mould.enamel(mould: Mould) -> Vec<f32> {
+    let chart = Vec.filled<f32>(mould.rest.len(), 0.0)
+    for tooth in mould.teeth() {
+        let (x, y, z) = middle_of(mould.rest, tooth)
+        let (root, tip, _) = mould.ends(tooth, y)
+        let (along, across) = (0.0f32, 0.0f32)
+        for i in tooth {
+            let (a, _, b) = minus(spot(mould.rest, i.to_u64()), (x, y, z))
+            along += a * a - b * b
+            across += 2.0 * a * b
+        }
+        let (sin, cos) = (across.atan2(along) * 0.5).sin_cos()
+        let wide = 0.0f32
+        for i in tooth {
+            let j = i.to_u64() * 3
+            chart[j] = ((mould.rest[j] - x) * cos + (mould.rest[j + 2] - z) * sin).abs()
+            wide = wide.max(chart[j])
+            chart[j + 1] = (mould.rest[j + 1] - root) / (tip - root)
+            chart[j + 2] = ((0.122 - z) / 0.05).clamp(0.0, 1.0)
+        }
+        for i in tooth { chart[i.to_u64() * 3] /= wide }
+    }
+    chart
+}
+
 fn Mould.bites(mould: Mould, values: [f32], mut points: [f32]) {
     for tooth in mould.teeth() {
         let (x, y, z) = middle_of(mould.rest, tooth)
-        let (bottom, top) = (y, y)
-        for i in tooth {
-            let high = mould.rest[i.to_u64() * 3 + 1]
-            bottom = bottom.min(high)
-            top = top.max(high)
-        }
-        let (root, tip, level) = if y > 0.2315 { (top, bottom, 0.2305f32) } else { (bottom, top, 0.2325f32) }
+        let (root, tip, level) = mould.ends(tooth, y)
         let even = if z > 0.105 { values[2] * (level - tip).clamp(-0.003, 0.003) } else { 0.0 }
         for i in tooth {
             let j = i.to_u64() * 3
