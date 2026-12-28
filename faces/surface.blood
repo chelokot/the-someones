@@ -7,17 +7,118 @@ const MOTIF: u64 = SCAN + 18 * 3
 const HOLLOW: u64 = MOTIF + 14 * 3
 const STRENGTH: u64 = HOLLOW + 3 * 3
 
+fn Mould.hollows(mould: Mould, points: Vec<f32>, normals: Vec<f32>) -> Vec<f32> {
+    let triangles = mould.corners.view_of()[0..mould.coats[0].corners.to_u64()]
+    let weights = Vec.filled<f32>(mould.count, 0.0)
+    for i in triangles { weights[i] += 2.0 }
+    for i in 0..mould.count { weights[i] = 1.0 / weights[i] }
+    let smooth = points.clone()
+    let next = Vec.filled<f32>(points.len(), 0.0)
+    let result = Vec.filled<f32>(points.len(), 0.0)
+    let rounds: [u64; 3] = [2, 6, 24]
+    for band in 0..3 {
+        for _ in 0..rounds[band] {
+            for i in 0..triangles.len() / 3 {
+                let (a, b, c) = (triangles[3 * i].to_u64() * 3, triangles[3 * i + 1].to_u64() * 3, triangles[3 * i + 2].to_u64() * 3)
+                for k in 0..3 {
+                    next[a + k] += smooth[b + k] + smooth[c + k]
+                    next[b + k] += smooth[c + k] + smooth[a + k]
+                    next[c + k] += smooth[a + k] + smooth[b + k]
+                }
+            }
+            for i in 0..points.len() {
+                smooth[i] = next[i] * weights[i / 3]
+                next[i] = 0.0
+            }
+        }
+        for i in 0..mould.count {
+            for k in i * 3..i * 3 + 3 { result[i * 3 + band] += (points[k] - smooth[k]) * normals[k] }
+        }
+    }
+    result
+}
+
+fn Mould.spread(mould: Mould) -> Vec<f32> {
+    let hollows = mould.hollows(mould.rest, normals_of(mould.rest, mould.corners.view_of()[0..mould.coats[0].corners.to_u64()]))
+    let scales: Vec<f32> = []
+    for band in 0..3 {
+        let (sum, squares, count) = (0.0f32, 0.0f32, 0.0f32)
+        for i in 0..mould.count {
+            if mould.shares[i * 13] != 0 || mould.rest[i * 3 + 2] <= 0.05 { continue }
+            let value = hollows[i * 3 + band]
+            sum += value
+            squares += value * value
+            count += 1.0
+        }
+        scales.push(((squares - sum * sum / count) / (count - 1.0)).sqrt())
+    }
+    scales
+}
+
+fn Mould.nearest(mould: Mould, anchors: Vec<f32>) -> Vec<f32> {
+    let ids = Vec.filled<f32>(mould.count * 12, 0.0)
+    for i in 0..mould.count {
+        if mould.shares[i * 13] != 0 { continue }
+        let at = spot(mould.rest, i)
+        let distances: [f32; 10] = [1.0; 10]
+        for j in 0..330u64 {
+            let (x, y, z) = minus(at, spot(anchors, (148 + j) * 2))
+            let d = x * x + y * y + z * z
+            if d >= distances[9] { continue }
+            let k: u64 = 9
+            while k > 0 && distances[k - 1] > d {
+                distances[k] = distances[k - 1]
+                ids[i * 12 + k] = ids[i * 12 + k - 1]
+                k -= 1
+            }
+            ids[i * 12 + k] = j.to_f32()
+            distances[k] = d
+        }
+    }
+    ids
+}
+
 const CHART: str = "layout(location = 0) in vec4 aHome;
 layout(location = 1) in vec4 aKind;
+layout(location = 6) in vec3 aHollow;
+uniform sampler2D tNearest;
+flat out vec4 closest[3];
+out vec3 hollows;
 out vec3 p;
 void main() {
   p = aHome.xyz;
+  hollows = aHollow;
+  for (int i = 0; i < 3; i++) {
+    int id = gl_VertexID * 3 + i;
+    closest[i] = texelFetch(tNearest, ivec2(id % ROW, id / ROW), 0);
+  }
   gl_Position = vec4(atan(p.x, p.z - .015) / 1.75, (p.y - .29) / .13, 0., 1.);
   if (aKind.x > 0. || p.z < -.012) gl_Position.z = 2.;
 }
 "
 
 const PAINTED: str = "in vec3 p; out vec4 color;
+flat in vec4 closest[3];
+in vec3 hollows;
+uniform highp sampler2D tFolds;
+uniform vec3 uHollow[3];
+vec4 lineAt(int n) { return texelFetch(tFolds, ivec2(n % ROW, n / ROW), 0); }
+vec2 lines() {
+  vec3 sum = vec3(0.);
+  for (int i = 0; i < 10; i++) {
+    int start = int(closest[i / 4][i % 4]) * 8;
+    vec3 d = p - lineAt(start).xyz, n = lineAt(start + 1).xyz;
+    vec3 level = normalize(cross(vec3(0., 1., 0.), n));
+    vec2 at = vec2(dot(d, level), dot(d, cross(n, level)));
+    for (int k = 0; k < 3; k++) {
+      vec4 a = lineAt(start + 2 + k * 2), b = lineAt(start + 3 + k * 2);
+      float u = dot(at, a.zw), v = dot(at, vec2(-a.w, a.z)) - a.y - b.z * u * u;
+      vec2 q = vec2(u, v) * b.xy;
+      sum[k] += a.x * exp(-.5 * dot(q, q));
+    }
+  }
+  return vec2(dot(sum, vec3(.35)), -dot(sum, vec3(.45, .6, 1.1)));
+}
 uniform vec3 uZones[58], uStrength[58], uMotif[14], uScan[18];
 uniform vec4 uPaint[58];
 uniform float uPage;
@@ -59,7 +160,10 @@ void main() {
     dye += uScan[i].x * fine + uScan[i].y * 2. * (b - c);
     rise += uScan[i].z * dot(fine, vec3(.4));
   }
-  float dark = .45 * motif.x, red = .45 * motif.y;
+  vec2 folds = lines();
+  vec3 bent = -mat3(uHollow[0], uHollow[1], uHollow[2]) * hollows;
+  float dark = folds.x + .45 * motif.x + .14 * bent.x, red = .45 * motif.y + .14 * bent.y;
+  rise += folds.y;
   dye += dark * vec3(-.8, -1., -1.1) + red * vec3(.20, -.45, -.30);
   color = (128. + vec4(dye, rise) * 48.) / 255.;
 }
@@ -69,9 +173,30 @@ pub fn Easel.details(mut easel: Easel, mut sitter: Sitter, values: Vec<f32>, anc
     let offset = FULL - values.len()
     if easel.paint == 0 {
         easel.paint = easel.program(.Fine, CHART, PAINTED, false)
+        easel.usual_hollows = easel.mould.spread()
+        easel.folds = stage.Stage.table()
+        easel.nearest = lands(easel.mould.nearest(anchors))
         easel.ink = stage.Stage.program(SQUARE, "#version 300 es\nprecision highp float; out vec4 color; void main() { color = vec4(128. / 255.); }")
     }
     if sitter.surface == 0 { sitter.surface = stage.Stage.album(SKIN_SIZE, 2, .Pages) }
+    let hollows = easel.mould.hollows(sitter.cast.points, sitter.cast.normals)
+    for i in 0..hollows.len() { hollows[i] = (hollows[i] / easel.usual_hollows[i % 3]).clamp(-4.0, 4.0) }
+    stage.Stage.floats(easel.head, 6, hollows, 3)
+    let lines: Vec<f32> = []
+    let sizes = [(0.0055f32, 0.0008f32), (0.011, 0.0011), (0.010, 0.0028)]
+    for i in 0..330u64 {
+        for j in 0..2 {
+            let start = (148 + i) * 6 + j * 3
+            lines.append_copy(anchors.slice(start, start + 3))
+            lines.push(0.0)
+        }
+        for band in 0..3 {
+            let at = STROKE - offset + (band * 330 + i) * 6
+            let (sin, cos) = (values[at + 2] * 0.8).sin_cos()
+            lines.append_copy([values[at], values[at + 1] * 0.003, cos, sin, (-0.4 * values[at + 3]).exp() / sizes[band].0, (-0.4 * values[at + 4]).exp() / sizes[band].1, values[at + 5] * 40.0, 0.0])
+        }
+    }
+    refills(easel.folds, lines)
     let zones: Vec<f32> = []
     for i in 0..58u64 { zones.append_copy(anchors.slice(i * 6, i * 6 + 3)) }
     stage.Stage.uses(easel.paint)
@@ -80,6 +205,9 @@ pub fn Easel.details(mut easel: Easel, mut sitter: Sitter, values: Vec<f32>, anc
     numbers("uStrength", values.slice(STRENGTH - offset, values.len()), 3)
     numbers("uMotif", values.slice(MOTIF - offset, HOLLOW - offset), 3)
     numbers("uScan", values.slice(SCAN - offset, MOTIF - offset), 3)
+    numbers("uHollow", values.slice(HOLLOW - offset, STRENGTH - offset), 3)
+    stage.Stage.sees("tFolds", easel.folds, 2)
+    stage.Stage.sees("tNearest", easel.nearest, 1)
     stage.Stage.sees("tSkins", easel.album, 0)
     for page in 0..2u32 {
         stage.Stage.turns_to(sitter.surface, page)
