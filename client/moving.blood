@@ -11,7 +11,7 @@ const TAKEN_WHILE: str = "Somebody else was faster. Choose another one."
 struct Offer { place: town.Place, plan: town.Plan, rooms: Vec<floors.Room>, doors: Vec<floors.Door>, windows: Vec<(floors.Window, bool)>, title: str, detail: str }
 
 /// A family on its way to a home: all homes still to be looked at, the ones it can have, and the one it is looking at.
-struct Search { family: Vec<town.Newcomer>, looks: Vec<str>, left: Vec<town.Place>, offers: Vec<Offer>, at: u64, page: u64, sent_at: Option<f64>, note: str, walls: Walls }
+struct Search { family: Vec<town.Newcomer>, looks: Vec<str>, left: Vec<town.Place>, offers: Vec<Offer>, at: u64, sent_at: Option<f64>, note: str, walls: Walls }
 
 fn street_of(house: u64) -> str { match floors.BLOCK[house].turn { 0 => "Ash Lane", 1 => "The back houses", 2 => "Salt Road", _ => "Tanner Street" } }
 
@@ -48,7 +48,7 @@ fn Client.goes_searching(mut c: Client) {
     if studio.family.take() is .Some(house) {
         let homes = c.table.lobby.town.unlet_homes()
         homes.reverse()
-        c.search = .Some(Search { family: house.newcomers(), looks: [draft.someone.encode() for draft in house.drafts], left: homes, offers: [], at: 0, page: 0, sent_at: .None, note: "", walls: c.camera.walls })
+        c.search = .Some(Search { family: house.newcomers(), looks: [draft.someone.encode() for draft in house.drafts], left: homes, offers: [], at: 0, sent_at: .None, note: "", walls: c.camera.walls })
         c.camera.walls = .Cut
         room.household = .Some(house)
     }
@@ -96,7 +96,6 @@ fn Client.minds_the_search(mut c: Client, words: Vec<str>) needs { stage.Stage }
     }
     let .Some(search) = c.search.take() else { return }
     match words[1] {
-        "page" => { search.page = n }
         "look" => {
             search.at = n
             search.note = ""
@@ -146,7 +145,10 @@ fn Client.draws_search(mut c: Client) {
     } else if !gone.is_empty() && gone[0] < search.at { search.at -= 1 }
     let is_first = is_lost || was_empty && !search.offers.is_empty()
     if search.at < search.offers.len() { search.offers[search.at].points_out(mut c.paper, c.camera, c.table.lobby.town, c.drawn) }
+    let before = c.paper.rem
+    c.paper.rem = panel_size(c.paper.width, c.paper.height, c.paper.book.scale)
     search.draws(mut c.paper)
+    c.paper.rem = before
     c.search = .Some(search)
     if is_first { c.shows_offer() }
 }
@@ -166,29 +168,42 @@ fn Search.draws(search: Search, mut paper: Paper) {
     let rem = paper.rem
     let wide = STUDIO_SHEET * rem
     let left = paper.width - wide
+    let short = paper.height < rem * 35.0 && left > rem * 12.0
+    let per_page = if short { 3u64 } else { std.num.min(HOMES_A_PAGE, ((paper.height / rem - 24.0) / 3.3).max(1.0).to_u64()) }
+    let pages = std.num.max(1u64, (search.offers.len() + per_page - 1) / per_page)
+    let page = search.at / per_page
     let (from, middle) = (left + rem * 1.4, left + wide / 2.0)
     paper.cuts(Shape { x: middle + rem, y: paper.height / 2.0, half_x: wide / 2.0 + rem * 0.8, half_y: paper.height / 2.0 + rem, round: rem * 0.4, color: WHITE, seed: 31.0 })
     paper.listens(middle, paper.height / 2.0, wide / 2.0, paper.height / 2.0, "")
-    paper.line("A home for ${listed([one.name.clone() for one in search.family])}", from, rem * 2.6, wide - rem * 2.8, rem * 1.35, PLUM)
-    paper.writes("${town.savings_of(search.family)} coins saved, what is left comes along", from, rem * 4.7, rem * 0.95, INK_FAINT)
-    let first = search.page * HOMES_A_PAGE
-    for i in first..std.num.min(first + HOMES_A_PAGE, search.offers.len()) {
+    let family = if search.family.len() == 1 { search.family[0].name.clone() } else { "the family of ${search.family[0].name}" }
+    paper.line("A home for $family", from, rem * 2.6, wide - rem * 2.8, rem * 1.35, PLUM)
+    paper.line("${town.savings_of(search.family)} coins saved, keep the change", from, rem * 4.4, wide - rem * 2.8, rem, INK_FAINT)
+    let first = page * per_page
+    for i in first..std.num.min(first + per_page, search.offers.len()) {
         let y = rem * (7.4 + 3.3 * (i - first).to_f64())
         let is_over = paper.is_over(middle, y, wide / 2.0, rem * 1.6)
         if is_over || i == search.at { paper.puts(Shape { x: middle, y, half_x: wide / 2.0 - rem * 0.6, half_y: rem * 1.55, round: rem * 0.4, color: if i == search.at { MARIGOLD } else { SOFT } }) }
-        paper.writes(search.offers[i].title, from, y - rem * 0.15, rem * 1.15, PLUM)
-        paper.writes(search.offers[i].detail, from, y + rem * 1.0, rem * 0.92, if i == search.at { PLUM } else { INK_FAINT })
+        paper.line(search.offers[i].title, from, y - rem * 0.56, wide - rem * 2.6, rem * 1.15, PLUM)
+        paper.line(search.offers[i].detail, from, y + rem * 0.73, wide - rem * 2.6, rem, if i == search.at { PLUM } else { INK_FAINT })
         paper.listens(middle, y, wide / 2.0, rem * 1.6, "search look $i")
     }
-    let below = rem * (8.2 + 3.3 * HOMES_A_PAGE.to_f64())
-    let pages = (search.offers.len() + HOMES_A_PAGE - 1) / HOMES_A_PAGE
+    let below = rem * (8.2 + 3.3 * per_page.to_f64())
     if pages > 1 {
-        paper.writes("${search.page + 1} of $pages", from, below, rem * 0.95, INK_FAINT)
-        for (words, page, x) in [("earlier", (search.page + pages - 1) % pages, 7.0f64), ("more homes", (search.page + 1) % pages, 13.0)] { let _ = paper.slips(words, from + rem * x, below - rem * 0.3, "search page $page", SOFT) }
+        paper.writes("${page + 1} of $pages", from, below, rem, INK_FAINT)
+        for (words, next, x) in [("earlier", (page + pages - 1) % pages, 7.0f64), ("more homes", (page + 1) % pages, 13.0)] { let _ = paper.slips(words, from + rem * x, below - rem * 0.3, "search look ${next * per_page}", SOFT) }
     }
-    if search.at < search.offers.len() { search.offers[search.at].draws_plan(mut paper, middle, below + rem * 1.6, wide - rem * 3.0, paper.height - below - rem * 7.6) }
+    if search.at < search.offers.len() {
+        if short {
+            let size = (left - rem * 2.0).min(paper.height - rem * 2.0) * 0.6
+            let mid = rem + size / 2.0
+            paper.cuts(Shape { x: mid, y: mid, half_x: size / 2.0, half_y: size / 2.0, round: rem * 0.5 })
+            search.offers[search.at].draws_plan(mut paper, mid, rem * 2.0, size - rem * 2.0, size - rem * 2.0)
+        } else {
+            search.offers[search.at].draws_plan(mut paper, middle, below + rem * 1.6, wide - rem * 3.0, paper.height - below - rem * 7.6)
+        }
+    }
     let foot = paper.height - rem * 2.6
-    if !search.note.is_empty() { paper.writes(search.note, from, foot - rem * 2.2, rem * 0.95, CORAL) }
+    if !search.note.is_empty() { paper.line(search.note, from, foot - rem * 2.2, wide - rem * 2.8, rem, CORAL) }
     let _ = paper.slips("back to the family", from, foot, "search back", SOFT)
     let can_go = search.at < search.offers.len() && search.sent_at.is_none()
     let _ = paper.slips("move in", left + wide - rem * 1.4 - paper.slip_width("move in"), foot, if can_go { "search go" } else { "" }, if can_go { MARIGOLD } else { SOFT })
