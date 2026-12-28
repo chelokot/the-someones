@@ -1,12 +1,12 @@
 namespace faces
 
 const ROOTED: str = "uniform sampler2D tCombs;
-void here(vec3 m, out vec3 way, out vec2 more) {
+vec4 combAt(vec3 m, int page) {
   vec2 at = vec2(atan(m.x, m.z) / (2. * PI) + .5, acos(clamp(m.y, -1., 1.)) / PI) * vec2(COMB_TURNS, COMB_RISES) - .5;
   ivec2 i = ivec2(floor(at)); vec2 f = at - vec2(i);
   int x0 = (i.x + COMB_TURNS) % COMB_TURNS, x1 = (i.x + 1) % COMB_TURNS, y0 = clamp(i.y, 0, COMB_RISES - 1), y1 = clamp(i.y + 1, 0, COMB_RISES - 1);
-  way = mix(mix(texelFetch(tCombs, ivec2(x0, y0), 0), texelFetch(tCombs, ivec2(x1, y0), 0), f.x), mix(texelFetch(tCombs, ivec2(x0, y1), 0), texelFetch(tCombs, ivec2(x1, y1), 0), f.x), f.y).xyz;
-  more = mix(mix(texelFetch(tCombs, ivec2(x0, y0 + COMB_RISES), 0), texelFetch(tCombs, ivec2(x1, y0 + COMB_RISES), 0), f.x), mix(texelFetch(tCombs, ivec2(x0, y1 + COMB_RISES), 0), texelFetch(tCombs, ivec2(x1, y1 + COMB_RISES), 0), f.x), f.y).xy;
+  y0 += page * COMB_RISES; y1 += page * COMB_RISES;
+  return mix(mix(texelFetch(tCombs, ivec2(x0, y0), 0), texelFetch(tCombs, ivec2(x1, y0), 0), f.x), mix(texelFetch(tCombs, ivec2(x0, y1), 0), texelFetch(tCombs, ivec2(x1, y1), 0), f.x), f.y);
 }
 "
 
@@ -37,7 +37,7 @@ vec3 combed(vec3 p, vec3 m, float parts) {
   float back_ = sides_back * 1.5 + tuck * 5. * S(-.024, .004, p.z) * S(.235, .255, p.y) * S(.05, .3, abs(m.x));
   vec3 down = vec3(side * .1 + parts * 1.1 * part_strong * S(.25, .8, m.z), -1., -.12 - back_ * S(-.45, .1, m.y));
   down.z += (ahead * 2.6 - .5) * S(-.30, -.62, m.y) * S(.02, .06, abs(p.x)) * S(-.075, -.03, p.z);
-  vec3 mine; vec2 spare; here(m, mine, spare);
+  vec3 mine = combAt(m, 0).xyz;
   return mix(down, over, top) + mine * 3.;
 }
 struct Bend { vec3 p, aux; };
@@ -48,7 +48,7 @@ Bend path(ivec2 root, int k) {
   if (kind < .5) {
     float edge = hairEdge(more.y, at.w), s = dot(zones, vec4(long_front, long_top, long_sides, long_back)) + more.x * long_nape;
     tied = tiedAt(at.xyz, edge, at.w, hash1(more.w * 57.)); s = mix(s, max(s, long_back), tied);
-    vec3 combs; vec2 own; here(normalize(p - centre), combs, own); s = clamp(s + own.x * .25, .02, 1.);
+    vec2 own = combAt(normalize(p - centre), 1).xy; s = clamp(s + own.x * .25, .02, 1.);
     float wisp = tie * (1. - tied) * S(1.4, 1.2, at.w); s = mix(s, min(s, .74 + .12 * chance), wisp);
     tall = metre(s) * (1. - layers * .55 * chance * (1. - tied * .6)) * mix(1., .22 + .78 * S(.000, .007, edge), S(.0, .4, line_soft) * S(1.5, 1.2, at.w) * (1. - tied * .7));
     tall = mix(tall, min(tall, .010 + .010 * chance), S(.1, .55, tuck) * S(-.022, -.008, at.z) * S(.296, .284, at.y));
@@ -154,7 +154,6 @@ vec3 widened(vec3 p, vec3 t, float edge, float width, float alive) {
 "
 
 const LOCK: str = "uniform sampler2D cPlace, cZones, cMore, cRest, cLocks, tPlace, tPaths, tExtra; uniform float uSteps; uniform vec4 uHat[2];
-uniform vec3 uLocks[24]; uniform vec4 uCurls[24], uTips[24];
 uniform vec3 uBalls[2]; uniform float uFrames;
 vec3 lensCentre(float side) {
   return uBalls[side > 0. ? 0 : 1] + vec3(side * (g_apart - .5) * .012, (g_up - .5) * .020 - .002, .018 + .016 * g_out);
@@ -217,13 +216,8 @@ void main() {
   vec4 shape = vec4(wave, curl, clump, frizz); vec2 ends = vec2(strays, thick);
   if (uDressed > .5) {
     vec3 rootWay = normalize(rest.xyz - centre);
-    for (int i = 0; i < 24; i++) {
-      float influence = exp((dot(uLocks[i], rootWay) - 1.) * 9.);
-      shape += uCurls[i] * influence;
-      ends += uTips[i].xy * influence;
-    }
-    shape = clamp(shape, 0., 1.);
-    ends = clamp(ends, 0., 1.);
+    shape = clamp(shape + combAt(rootWay, 2), 0., 1.);
+    ends = clamp(ends + combAt(rootWay, 3).xy, 0., 1.);
   }
   float gather = max(S(0., .9, shape.z) * .985 * S(.0, .010 + .05 * (1. - shape.z), gone) * S(.004, .02, tall) * mix(.5, 1., S(.02, .07, tall)), tied * S(.02, .06, gone));
   float girth = mix(.0055, .0016, shape.z) * mix(1., .45, S(.5, 1., along) * shape.z) * mix(1., .8, tied);
@@ -254,7 +248,7 @@ void main() {
   vDye = vec2(0.);
   if (uDressed > .5) {
     vec3 direction = normalize(vSpot - centre);
-    for (int i = 0; i < 24; i++) vDye += uTips[i].zw * exp((dot(uLocks[i], direction) - 1.) * 9.);
+    vDye = combAt(direction, 3).zw;
   }
 }
 "

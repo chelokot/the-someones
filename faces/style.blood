@@ -43,13 +43,17 @@ fn presets(places: Map<str, u64>, rows: str) -> Vec<Preset> {
 }
 
 /// What each comb slider does to every direction of the head: where the hair leans, how much longer and how much higher it gets.
+fn comb_way(cell: u64) -> (f32, f32, f32) {
+    let turn = ((cell % COMB_TURNS).to_f32() + 0.5) / COMB_TURNS.to_f32() * std.f32.TAU - std.f32.PI
+    let rise = ((cell / COMB_TURNS).to_f32() + 0.5) / COMB_RISES.to_f32() * std.f32.PI
+    (turn.sin() * rise.sin(), rise.cos(), turn.cos() * rise.sin())
+}
+
 fn comb_field(combs: Vec<Comb>, soft: f32 = COMB_SOFT, calm: f32 = COMB_CALM) -> Vec<f32> {
     let cells = COMB_TURNS * COMB_RISES
     let field = Vec.filled<f32>(combs.len() * 4 * cells * 2 * 4, 0.0)
     for cell in 0..cells {
-        let turn = ((cell % COMB_TURNS).to_f32() + 0.5) / COMB_TURNS.to_f32() * std.f32.TAU - std.f32.PI
-        let rise = ((cell / COMB_TURNS).to_f32() + 0.5) / COMB_RISES.to_f32() * std.f32.PI
-        let way = (turn.sin() * rise.sin(), rise.cos(), turn.cos() * rise.sin())
+        let way = comb_way(cell)
         let pulls = [((-size_of(minus(way, comb.at)) * size_of(minus(way, comb.at))) / soft).exp() for comb in combs]
         let sum = calm
         for pull in pulls { sum += pull }
@@ -112,14 +116,27 @@ pub fn Features.wears(mut face: Features, style: Style, preset: Preset) {
 }
 
 /// How the hair is combed around the head, as the texels of a table.
-fn Style.combed(style: Style, look: [f32], locks: [f32]) -> Vec<f32> {
-    let long = COMB_TURNS * COMB_RISES * 8
-    let sum = Vec.filled<f32>(long, 0.0)
-    for i in style.named..style.knobs.len() + locks.len() {
-        let pull = if i < style.knobs.len() { look[i] * 2.0 - 1.0 } else { locks[i - style.knobs.len()] }
+fn Easel.combed(easel: Easel, sitter: Sitter) -> Vec<f32> {
+    let style: view Style = easel.style
+    let cells = COMB_TURNS * COMB_RISES
+    let long = cells * 8
+    let sum = Vec.filled<f32>(if sitter.dress.is_empty() { long } else { 2 * long }, 0.0)
+    for i in style.named..style.knobs.len() + sitter.dress.len() {
+        let pull = if i < style.knobs.len() { sitter.look[i] * 2.0 - 1.0 } else { sitter.dress[i - style.knobs.len()] }
         if pull == 0.0 { continue }
         let row = (i - style.named) * long
         for k in 0..long { sum[k] += pull * style.field[row + k] }
+    }
+    if !sitter.dress.is_empty() {
+        for cell in 0..cells {
+            for i in 0..24u64 {
+                let weight = easel.weights[cell * 24 + i]
+                for j in 0..4u64 {
+                    sum[long + cell * 4 + j] += weight * sitter.curls[i * 4 + j]
+                    sum[long + (cells + cell) * 4 + j] += weight * sitter.tips[i * 4 + j]
+                }
+            }
+        }
     }
     sum
 }
