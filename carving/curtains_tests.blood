@@ -1,0 +1,96 @@
+namespace carving
+
+test "curtain specs encode and decode losslessly across all kinds, rods, patterns, palettes and edges" {
+    for ki in 0..CURTAIN_KINDS {
+        for ro in 0..ROD_STYLES {
+            let pt = ((ki * 3 + ro * 5) % FABRIC_PATTERNS).to_u8()
+            let pa = ((ki * 7 + ro * 3) % FABRIC_PALETTES).to_u8()
+            let ed = ((ki + ro) % FABRIC_EDGES).to_u8()
+            let spec = CurtainSpec {
+                kind: ALL_CURTAIN_KINDS[ki],
+                rod: ALL_RODS[ro],
+                pattern: pt,
+                palette: pa,
+                edge: ed,
+            }
+            let code = spec.encode()
+            assert code >= 1 && code <= MAX_CURTAIN_STYLE
+            let back = CurtainSpec.decode(code)
+            assert back == spec
+        }
+    }
+}
+
+test "every curtain kind and rod style carves a sound mesh with valid unwrapped fabric UVs" {
+    for ki in 0..CURTAIN_KINDS {
+        for ro in 0..ROD_STYLES {
+            let spec = CurtainSpec {
+                kind: ALL_CURTAIN_KINDS[ki],
+                rod: ALL_RODS[ro],
+                pattern: ((ki * 3 + ro) % FABRIC_PATTERNS).to_u8(),
+                palette: ((ki * 4 + ro * 3) % FABRIC_PALETTES).to_u8(),
+                edge: (ro % FABRIC_EDGES).to_u8(),
+            }
+            let m = dressed_curtains(1.16, 1.80, -0.16, spec, COOK, 200 + ki * 17 + ro)
+            assert m.is_sound()
+            assert m.uv.len() == m.position.len()
+            let fabric_verts: u64 = 0
+            let expect_code = FABRIC_BASE + spec.pattern
+            let found_pattern = false
+            for i in 0..m.position.len() / 4 {
+                let n = i * 4
+                let code = m.tone[n + 3]
+                if code >= FABRIC_BASE && code <= FABRIC_END {
+                    fabric_verts += 1
+                    assert m.uv[n + 3] != 0
+                    if code == expect_code { found_pattern = true }
+                }
+            }
+            assert fabric_verts > 150
+            assert found_pattern
+        }
+    }
+}
+
+test "windows over kitchen worktops choose Roman blinds or cafe half-curtains that clear the counter" {
+    for seed in 0..16u64 {
+        let spec = CurtainSpec.for_room(seed, taste(seed), "ceramic_tile", "checkerboard", "kitchen", true)
+        assert spec.kind is .RomanBlind | .CafeHalf
+        let low = 0.36
+        let m = dressed_curtains(1.10, 1.60, low, spec, taste(seed), 500 + seed)
+        assert m.is_sound()
+        assert m.low.1 >= low - 0.02
+    }
+}
+
+test "room harmony adapts deterministically to wall styles, floor styles and room uses" {
+    let walls: [str; 10] = [
+        "warm_plaster", "soft_cream", "terracotta", "ochre_linen", "sage_wainscot",
+        "classic_stripe", "botanical_floral", "navy_paneling", "exposed_brick", "ceramic_tile",
+    ]
+    let uses: [str; 6] = ["living", "bedroom", "kitchen", "nursery", "bath", "studio"]
+    let seen: Vec<u64> = []
+    for i in 0..walls.len() {
+        let u = uses[i % uses.len()]
+        let a = CurtainSpec.for_room(31 + i, taste(i), walls[i], "herringbone_oak", u, false)
+        let b = CurtainSpec.for_room(31 + i, taste(i), walls[i], "herringbone_oak", u, false)
+        assert a == b
+        let code = a.encode()
+        if !seen.contains(code) { seen.push(code) }
+    }
+    assert seen.len() >= 8
+}
+
+test "backwards-compatible carving.curtains produces sound meshes with fabric UVs" {
+    for i in 0..5u64 {
+        let m = curtains(1.16, 1.80, -0.16, taste(i), 3 + i)
+        assert m.is_sound()
+        assert m.uv.len() == m.position.len()
+        assert m.high.1 > 1.85
+    }
+}
+
+test "rod style and curtain kind names are non-empty" {
+    for i in 0..ROD_STYLES { assert !rod_style_name(i).is_empty() }
+    for i in 0..CURTAIN_KINDS { assert !curtain_kind_name(i).is_empty() }
+}
