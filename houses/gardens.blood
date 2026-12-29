@@ -222,14 +222,19 @@ fn Mason.allotment_bed(mut m: Mason, world: city.Spot, index: u64, clear_of_tree
     if clear_of_trees && (index + owner) % 11 == 2 { m.water_butt(w * 0.5 + 0.42, -0.25, owner % 2 == 0) }
 }
 
-fn Mason.allotment_park(mut m: Mason, at: city.Spot, trees: [city.Tree]) {
+fn in_quad(dx: f64, dz: f64, sx: f64, sz: f64) -> bool {
+    (sx == 0.0 || (dx < 0.0) == (sx < 0.0)) && (sz == 0.0 || (dz < 0.0) == (sz < 0.0))
+}
+
+fn Mason.allotment_park(mut m: Mason, at: city.Spot, trees: [city.Tree], sx: f64, sz: f64) {
     let (cx, cz) = (920.0f64, -575.0f64)
     if (at.x - cx).hypot(at.z - cz) > 260.0 { return }
     for row in 0..8u64 {
         for col in 0..16u64 {
             let wx = 786.0 + col.to_f64() * 17.0
             let wz = -640.0 + row.to_f64() * 16.5 + (col.to_f64() * 0.8)
-            if (wx - at.x).hypot(wz - at.z) > 130.0 { continue }
+            let (dx, dz) = (wx - at.x, wz - at.z)
+            if !in_quad(dx, dz, sx, sz) || dx.hypot(dz) > 130.0 { continue }
             let id = mix_seed(row * 131 + col * 59 + 5003)
             let dice = carving.Dice.new(id)
             m.place = place(wx - at.x, 0.0, wz - at.z, -0.1, 0.0)
@@ -268,15 +273,16 @@ fn Mason.woodpile(mut m: Mason) {
     }
 }
 
-pub fn plots(things: Vec<city.Thing>, trees: [city.Tree], at: city.Spot) -> Mesh {
+pub fn plots_in(things: Vec<city.Thing>, trees: [city.Tree], at: city.Spot, sx: f64, sz: f64) -> Mesh {
     let m = Mason.new(160.0)
     for i in 0..things.len() {
         let t = things[i]
-        if t.at.away(at) > 135.0 { continue }
-        m.place = place(t.at.x - at.x, 0.0, t.at.z - at.z, t.turn, 0.0)
+        let (dx, dz) = (t.at.x - at.x, t.at.z - at.z)
+        if !in_quad(dx, dz, sx, sz) || dx.hypot(dz) > 135.0 { continue }
+        m.place = place(dx, 0.0, dz, t.turn, 0.0)
         m.dice = carving.Dice.new(mix_seed(i + 1))
         if t.what == .Bed {
-            if t.at.away(at) > 95.0 { continue }
+            if dx.hypot(dz) > 95.0 { continue }
             let clear = !trees.any({ tr => tr.at.away(t.at) < 3.6 })
             m.allotment_bed(t.at, i, clear)
         } else if t.what == .Washing { m.washing(0.0, 0.0, 0.0) } else {
@@ -284,7 +290,9 @@ pub fn plots(things: Vec<city.Thing>, trees: [city.Tree], at: city.Spot) -> Mesh
             m.garden_shed(mut dice)
         }
     }
-    m.allotment_park(at, trees)
+    m.allotment_park(at, trees, sx, sz)
     m.mesh.settles()
     m.mesh
 }
+
+pub fn plots(things: Vec<city.Thing>, trees: [city.Tree], at: city.Spot) -> Mesh { plots_in(things, trees, at, 0.0, 0.0) }
