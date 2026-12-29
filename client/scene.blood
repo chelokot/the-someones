@@ -94,8 +94,24 @@ fn Lamps.follow(mut lamps: Lamps, aim: Point) needs { stage.Stage } {
     stage.Stage.table_rows(lamps.near, LAMP_CELLS.to_u32(), lamps.by_cell())
 }
 
+fn wall_spot_for(prop: town.Prop, walls: [houses.Wall], fallback: Spot) -> Spot {
+    if !town.is_wall_model(prop.model) { return fallback }
+    let at = metres(prop.at)
+    let want = prop.turn.to_f64() * PI / 2.0
+    let (best, best_d): (Option<Spot>, f64) = (.None, 0.35)
+    for wall in walls {
+        if around(wall.turn, want).abs() > 0.15 { continue }
+        let local = turned(at.minus(point(wall.at.0, wall.at.1, wall.at.2)), -wall.turn)
+        if local.x.abs() <= wall.half + 0.25 && local.z.abs() < best_d {
+            best_d = local.z.abs()
+            best = .Some(hangs_at(wall))
+        }
+    }
+    best ?? fallback
+}
+
 /// Everything that stands in one place of the town, and its lamps.
-fn Shed.fills(mut shed: Shed, mut near: Heap, w: town.World, n: u64, mut owners: Vec<(u64, u64)>, mut lamps: Vec<Lamp>) {
+fn Shed.fills(mut shed: Shed, mut near: Heap, w: town.World, n: u64, walls: [houses.Wall], mut owners: Vec<(u64, u64)>, mut lamps: Vec<Lamp>) {
     let site = w.sites[n]
     shed.taste = n
     let own: Spot = if site.place is .Some(place) { Spot { house: place.house + 1, floor: place.level, side: houses.site_mark(n) } } else { Spot {} }
@@ -104,7 +120,7 @@ fn Shed.fills(mut shed: Shed, mut near: Heap, w: town.World, n: u64, mut owners:
         let from = near.corners.len()
         shed.fits_unit(mut near, prop, site.props)
         if near.corners.len() > from {
-            shed.clusters.push(movable(near.cluster(from, own), prop))
+            shed.clusters.push(movable(near.cluster(from, wall_spot_for(prop, walls, own)), prop))
             owners.push((n, i))
         }
         let .Some((high, power)) = lamp_height(prop.model) else { continue }
@@ -133,13 +149,15 @@ fn hangs_lamps(mut lamps: Vec<Lamp>, fixtures: Vec<houses.Fixture>) {
 fn Scene.lets(mut scene: Scene, w: town.World) needs { stage.Stage } {
     let n = scene.shapes.things.len()
     let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
-    shed.fills(mut near, w, n, mut owners, mut scene.lamps.all)
+    let site_walls: Vec<houses.Wall> = []
     if w.sites[n].place is .Some(place) {
         let raised = houses.raised(w, place.house)
         hangs_lamps(mut scene.lamps.all, raised.fixtures)
-        shed.dresses(mut near, w, [wall.clone() for wall in raised.walls if wall.site == n])
+        site_walls = [wall.clone() for wall in raised.walls if wall.site == n]
         scene.street.court[place.house].rebuilds(raised)
     }
+    shed.fills(mut near, w, n, site_walls, mut owners, mut scene.lamps.all)
+    if !site_walls.is_empty() { shed.dresses(mut near, w, site_walls) }
     scene.lamps.chosen_at = .None
     let furnished = near.furnishes(shed.clusters, w)
     furnished.site = .Some(n)
@@ -153,7 +171,7 @@ fn Scene.build(w: town.World) -> Scene needs { stage.Stage } {
     let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
     let lamps: Vec<Lamp> = []
     let court = houses.court(w)
-    for n in 0..w.sites.len() { if !w.sites[n].dwelling { shed.fills(mut near, w, n, mut owners, mut lamps) } }
+    for n in 0..w.sites.len() { if !w.sites[n].dwelling { shed.fills(mut near, w, n, [], mut owners, mut lamps) } }
     for house in court {
         hangs_lamps(mut lamps, house.fixtures)
         shed.dresses(mut near, w, [wall.clone() for wall in house.walls if !w.sites[wall.site].dwelling])
