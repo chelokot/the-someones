@@ -94,3 +94,20 @@ In-world media and social networks where rumours, trends, scandals, and local ne
 
 A deeply authored setting with its own history, geography, culture, and real constructed language for voices and texts — backed by shelves of real readable books about Aldermouth's history, language, and world inside the city library.
 
+## 15. Measurable targets against references
+
+Concrete bars where *The Someones* must beat *The Sims 4* (with all 115+ DLCs), *The Sims 3*, and *inZOI* outright:
+
+| Area | Reference baseline | *The Someones* target |
+| --- | --- | --- |
+| **Careers** | *Sims 4*: ~45–50 careers, mostly rabbit holes | Every *Sims 4* career and more — **0 rabbit holes**; you can walk into any workplace and watch the real job and supply chain run |
+| **Skills & crafts** | *Sims 4*: ~69 skills | Every *Sims 4* skill and more, each visible in craft quality (bad seams, burnt soup, flat notes) and teachable |
+| **Cooking & taste** | *Sims 4*: ~250–300 recipes from thin air | More recipes, cooked strictly from what is actually in the fridge/pantry; favourites, variable execution, acquired taste, placebo effects, and family recipe variations |
+| **Open city scale** | *Sims 4*: ~15–20 active/lot, ~80–200 culling cap, loading screens across 250+ lots; *Sims 3*: degrades past ~200 sims | Thousands of live residents and flats in real time (already 58,000 floor plans in 11,000 houses), **0 loading screens**, **0 culling** |
+| **Households & multiplayer** | *Sims 3/4*: hard cap of 8 sims, offline solo | No artificial 8-person household cap; **dozens of players** in one deterministic real-time city |
+| **Personality & causality** | *Sims 4*: ~80 traits, 3-slot cap | Massive trait/archetype system with no 3-slot cap, plus **100% explainability** (every deed carries its causal "why" chain) |
+| **Release, performance & size** | *Sims 4*: 115+ paid DLCs, tens of GB; *inZOI*: heavy UE5 | **One single game, 0 paid DLCs**, continuous updates; native builds for **Linux, Windows, and macOS**; **120 FPS** target on discrete GPUs and **60 FPS** on weak/integrated hardware; fraction of the disk footprint via procedural generation |
+| **Photo-to-face** | No life sim nails slider-only photo likeness | Recognizable recreation of any real person from 1 photo in a few seconds locally through **pure sliders**, zero photo pixels on the model (target >0.70 likeness on unseen strangers) |
+| **Library & lore** | *Sims*: 2-line flavour blurbs | **Hundreds of genuinely readable books** on Aldermouth's history, geography, laws, recipes, and constructed language — plus books and newspapers born from live events |
+
+
