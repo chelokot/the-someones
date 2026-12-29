@@ -55,6 +55,22 @@ fn Shed.puts_up(mut shed: Shed, mut heap: Heap, model: str, wall: houses.Wall, x
     shed.clusters.push(heap.cluster(from, hangs_at(wall)))
 }
 
+fn use_name(use_: floors.Use) -> str {
+    match use_ {
+        .Kitchen => "kitchen",
+        .Cook => "cook",
+        .Living => "living",
+        .Library => "library",
+        .Bedroom => "bedroom",
+        .Studio => "studio",
+        .Study => "study",
+        .Nursery => "nursery",
+        .Bath => "bath",
+        .Hall => "hall",
+        _ => "room",
+    }
+}
+
 /// Four walls make a room.
 fn Shed.dresses(mut shed: Shed, mut heap: Heap, w: town.World, walls: Vec<houses.Wall>) {
     let from: u64 = 0
@@ -64,14 +80,29 @@ fn Shed.dresses(mut shed: Shed, mut heap: Heap, w: town.World, walls: Vec<houses
         let room = [wall.clone() for wall in walls[from..until]]
         let site = w.sites[walls[from].site]
         let use_ = walls[from].use_
+        let room_use = use_name(use_)
         shed.taste = walls[from].site
+        let taste = carving.taste(shed.taste)
+        let room_seed = shed.taste * 37 + from * 13 + 3
         for wall in mut room {
             if !site.dwelling { continue }
             let kitchen: Vec<f64> = if use_ is .Kitchen | .Living | .Studio { shed.hangs_kitchen(mut heap, mut wall, site.props) } else { [] }
             for window in wall.windows {
                 let begun = heap.corners.len()
-                let low = if kitchen.any({ x => (x - window.x).abs() < UNIT_HALF + window.w / 2.0 }) { OVER_WORKTOP - window.sill } else { UNDER_SILL }
-                heap.stands(carving.curtains(window.w, window.h, low, carving.taste(shed.taste), shed.taste + 3), on_wall(wall, window.x, window.sill), wall.turn, 1.0)
+                let over_worktop = kitchen.any({ x => (x - window.x).abs() < UNIT_HALF + window.w / 2.0 })
+                let low = if over_worktop { OVER_WORKTOP - window.sill } else { UNDER_SILL }
+                let inward = on_wall(wall, window.x, 0.0).plus(turned(point(0.0, 0.0, 0.45), wall.turn))
+                let (ws, fs) = shed.room_styles(millimetres(inward))
+                let spec = carving.CurtainSpec.for_room(room_seed, taste, ws, fs, room_use, over_worktop)
+                let code = spec.encode()
+                let key = ("curtain_${(window.w * 100.0).round().to_i64()}_${(window.h * 100.0).round().to_i64()}_${(low * 100.0).round().to_i64()}", shed.taste, code)
+                if !shed.known.contains(key) {
+                    let model = carving.dressed_curtains(window.w, window.h, low, spec, taste, room_seed)
+                    shed.known.insert(key.clone(), move model)
+                }
+                if shed.known.get_view(key) is .Some(model) {
+                    heap.stands(model, on_wall(wall, window.x, window.sill), wall.turn, 1.0)
+                }
                 shed.clusters.push(heap.cluster(begun, hangs_at(wall)))
             }
         }
