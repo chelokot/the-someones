@@ -1,20 +1,46 @@
 namespace client
 
-struct Plots { things: Vec<city.Thing>, at: city.Spot, built: Built }
+const QUADS: [(f64, f64); 4] = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+
+struct Plots { things: Vec<city.Thing>, trees: Vec<city.Tree>, at: city.Spot, built: Vec<Built> }
 
 fn Plots.new(map: city.City) -> Plots needs { stage.Stage } {
     let things = [t for t in map.things if t.what is .Shed | .Washing | .Bed]
+    let trees = map.trees.clone()
     let at = city.Spot { x: 0.0, z: 0.0 }
-    Plots { things, at, built: lands_house(houses.plots(things, at)) }
+    Plots { things, trees, at, built: [lands_house(houses.plots_in(things, trees, at, sx, sz)) for (sx, sz) in QUADS] }
 }
 
 fn Plots.approaches(mut plots: Plots, eye: Point) needs { stage.Stage } {
     let at = city.Spot { x: eye.x, z: eye.z }
     if eye.y > 150.0 || plots.at.away(at) < 40.0 { return }
     plots.at = at
-    plots.built = fills_house(plots.built.mesh.id, houses.plots(plots.things, at))
+    for i in 0..4u64 {
+        let (sx, sz) = QUADS[i]
+        plots.built[i] = fills_house(plots.built[i].mesh.id, houses.plots_in(plots.things, plots.trees, at, sx, sz))
+    }
 }
 
-fn Plots.draws(plots: Plots, part: u64, eye: Point) needs { stage.Stage } {
-    if eye.y <= 150.0 { plots.built.part(part, houses.reach_at(eye.y), point(plots.at.x, 0.0, plots.at.z)) }
+fn Plots.has_part(plots: Plots, part: u64, eye: Point) -> bool {
+    eye.y <= 150.0 && plots.built.any({ b => b.parts[part].shown[2] > 0 })
+}
+
+fn Plots.draws(plots: Plots, part: u64, lens: Lens) needs { stage.Stage } {
+    if lens.eye.y > 150.0 { return }
+    let base = point(plots.at.x, 0.0, plots.at.z)
+    for i in 0..4u64 {
+        let (sx, sz) = QUADS[i]
+        let middle = point(plots.at.x + sx * 68.0, 1.5, plots.at.z + sz * 68.0)
+        if !lens.catches(middle, 98.0) { continue }
+        let away = houses.nearest(lens.eye.x, plots.at.x + sx.min(0.0) * 136.0, plots.at.x + sx.max(0.0) * 136.0)
+            .hypot(houses.nearest(lens.eye.z, plots.at.z + sz.min(0.0) * 136.0, plots.at.z + sz.max(0.0) * 136.0))
+            .hypot(lens.eye.y)
+        plots.built[i].part(part, houses.reach_at(away), base)
+    }
+}
+
+fn adds_extra_trees(mut map: city.City) {
+    for (_, at, _, scale) in houses.extra_trees(map) {
+        map.trees.push(city.Tree { at, reach: (scale * 3.1).min(2.62) })
+    }
 }

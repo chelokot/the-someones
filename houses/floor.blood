@@ -22,9 +22,9 @@ fn Mason.surface(mut m: Mason, flat: city.Surface, y: f64, coat: Coat) {
 fn Mason.lays_floor(mut m: Mason, floor: city.Floor, ramps: [Ramp]) {
     m.surface(floor.road, ROAD_Y, Coat { color: ASPHALT_GREY, code: MACADAM })
     if ramps.is_empty() { m.surface(floor.walks, 0.0, Coat { color: PAVING_STONE, code: PAVERS }) } else { m.walks(floor.walks, ramps) }
-    m.surface(floor.squares, 0.0, Coat { color: 0xad9884, code: SETTS })
+    m.surface(floor.squares, 0.0, Coat { color: 0x74706a, code: SETTS })
     m.surface(floor.lawns, 0.0, Coat { color: LAWN, code: MEADOW })
-    m.surface(floor.gravel, 0.0, Coat { color: 0xb9ae9a, code: GRAVEL })
+    m.surface(floor.gravel, 0.0, Coat { color: 0x7a7162, code: GRAVEL })
     m.square_edges(floor.squares)
 }
 
@@ -117,11 +117,44 @@ fn near_ground(c: city.City) -> Mesh {
     m.mesh
 }
 
+fn Groups.spreads_surface(mut g: Groups, flat: city.Surface, y: f64, coat: Coat) {
+    for i in 0..flat.index.len() / 3 {
+        let spots = [flat.corners[flat.index[i * 3 + k].to_u64()] for k in 0..3u64]
+        let (cx, cz) = ((spots[0].x + spots[1].x + spots[2].x) / 3.0, (spots[0].z + spots[1].z + spots[2].z) / 3.0)
+        let cell = ((cx / g.step).floor().to_i64(), (cz / g.step).floor().to_i64())
+        let own: Option<u64> = .None
+        for k in 0..g.all.len() { if g.all[k].cell == cell { own = .Some(k) } }
+        if own.is_none() {
+            own = .Some(g.all.len())
+            g.all.push(Group { cell, m: Mason.new(g.unit), low: (9999.0, y, 9999.0), high: (-9999.0, y + 0.5, -9999.0) })
+        }
+        let idx = own ?? 0
+        for s in spots {
+            g.all[idx].low = (g.all[idx].low.0.min(s.x), g.all[idx].low.1.min(y), g.all[idx].low.2.min(s.z))
+            g.all[idx].high = (g.all[idx].high.0.max(s.x), g.all[idx].high.1.max(y + 0.5), g.all[idx].high.2.max(s.z))
+        }
+        let (a, b, c) = (point(spots[0].x, y, spots[0].z), point(spots[1].x, y, spots[1].z), point(spots[2].x, y, spots[2].z))
+        g.all[idx].m.place = place(0.0, 0.0, 0.0, 0.0, 0.0)
+        g.all[idx].m.spreads([a, b, c, c], [(0.0, 0.0); 4], ENDLESS, coat, ALWAYS)
+    }
+}
+
+fn far_tiles(c: city.City) -> Vec<Row> {
+    let tiles = Groups { all: [], step: 500.0, unit: CITY_UNIT }
+    tiles.spreads_surface(c.far.road, ROAD_Y, Coat { color: ASPHALT_GREY, code: MACADAM })
+    tiles.spreads_surface(c.far.walks, 0.0, Coat { color: PAVING_STONE, code: PAVERS })
+    tiles.spreads_surface(c.far.squares, 0.0, Coat { color: 0x74706a, code: SETTS })
+    tiles.spreads_surface(c.far.lawns, 0.0, Coat { color: LAWN, code: MEADOW })
+    tiles.spreads_surface(c.far.gravel, 0.0, Coat { color: 0x7a7162, code: GRAVEL })
+    tiles.spreads_surface(c.water, WATER_Y, RIVER)
+    tiles.rows()
+}
+
 /// Everything flat that is too far away to walk on, the water and what crosses it.
 fn far_ground(c: city.City) -> Mesh {
     let m = Mason.new(CITY_UNIT)
-    m.lays_floor(c.far, [])
-    m.river(c)
+    m.square_edges(c.far.squares)
+    m.quays_of(c)
     for line in c.lines {
         match line.way {
             .Viaduct => m.raises_viaduct(line),

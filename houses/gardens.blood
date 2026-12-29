@@ -3,13 +3,29 @@ namespace houses
 const WALL_HIGH: f64 = 1.9
 const PIER_STEP: f64 = 3.6
 const LOG: u32 = 0x9c7b56
-const TIMBERS: [u32; 4] = [0x7a5c40, 0x5f6f5a, 0x8c7a66, 0x4f6472]
+const TIMBERS: [u32; 6] = [0x7c5b40, 0x5b6b54, 0x8c7352, 0x7d473c, 0x4f3f32, 0x78736a]
+const SHED_PAINTS: [u32; 6] = [0x556b52, 0x7f4238, 0x6b533b, 0x475e6e, 0x8a6d48, 0x756e64]
 const OAK: u32 = 0xb98f63
+const SHED_ROOFS: [u32; 3] = [0x44494d, 0x5c4c42, 0x3b4d47]
+const SOIL_TONES: [u32; 3] = [0x473626, 0x3d2e20, 0x533f2d]
+const PETALS: [u32; 5] = [0xe4b838, 0xc84e42, 0x8e6ab0, 0xe48440, 0xd86b86]
+
+fn plot_hash(x: f64, z: f64) -> u64 {
+    let gx = (x / 7.5).floor().to_i64()
+    let gz = (z / 7.5).floor().to_i64()
+    ((gx * 73856093 ^ gz * 19349663) & 0x7fffffff).to_u64()
+}
+
+fn mix_seed(n: u64) -> u64 { ((n * 2654435761) ^ (n >> 13)) % 999983 + 17 }
+
+pub fn bed_uses_prop(x: f64, z: f64, index: u64) -> bool {
+    (plot_hash(x, z) + index * 3) % 7 == 0
+}
 
 /// A wall between two gardens, or a fence of boards where nobody had bricks.
 fn Mason.garden_wall(mut m: Mason, long: f64, mut dice: carving.Dice) {
     if dice.roll() < 0.3 {
-        let color = TIMBERS[pick(mut dice, 4)]
+        let color = TIMBERS[pick(mut dice, 6)]
         m.box(long / 2.0, 0.08, 0.0, long, WALL_HIGH - 0.35, 0.04, color, PLANKS)
         let posts = (long / 2.2).ceil()
         for i in 0..=posts.to_u64() {
@@ -28,14 +44,225 @@ fn Mason.garden_wall(mut m: Mason, long: f64, mut dice: carving.Dice) {
     if dice.roll() < 0.35 { m.climbs(long * 0.1, long * 0.7, 0.0, WALL_HIGH, dice.roll()) }
 }
 
+fn Mason.water_butt(mut m: Mason, x: f64, z: f64, is_oak: bool) {
+    m.box(x, 0.0, z, 0.56, 0.18, 0.56, 0x7c5a4a, BRICK)
+    let body = if is_oak { 0x6f4f34 } else { 0x2f4d3b }
+    let band = if is_oak { IRON } else { 0x22382b }
+    m.tube(x, 0.18, z, 0.42, 0.24, 0.28, 10, body, false, if is_oak { PLANKS } else { PLAIN })
+    m.tube(x, 0.6, z, 0.42, 0.28, 0.25, 10, body, true, if is_oak { PLANKS } else { PLAIN })
+    for y in [0.32f64, 0.86] { m.tube(x, y, z, 0.045, 0.275, 0.275, 10, band, false) }
+    m.box(x, 0.3, z + 0.27, 0.05, 0.05, 0.1, BRASS)
+}
+
 fn Mason.garden_shed(mut m: Mason, mut dice: carving.Dice) {
-    let (color, half, deep) = (TIMBERS[pick(mut dice, 4)], 1.2f64, 0.9f64)
-    m.walls(-half, half, -deep, deep, 0.0, 1.95, .Some(Coat { color, code: PLANKS }), Coat { color, code: PLANKS }, .Some(Coat { color, code: PLANKS }))
-    for side in SIDES { m.quad(point(side * half, 1.95, -deep), point(side * half, 1.95, deep), point(side * half, 2.4, 0.0), point(side * half, 2.4, 0.0), Coat { color, code: PLANKS }) }
-    let roof = Coat { color: 0x4c4f52, code: SLATE }
-    for side in SIDES { m.quad(point(-side * (half + 0.12), 1.9, side * (deep + 0.14)), point(side * (half + 0.12), 1.9, side * (deep + 0.14)), point(side * (half + 0.12), 2.43, 0.0), point(-side * (half + 0.12), 2.43, 0.0), roof) }
-    m.relief(-0.35, 0.03, 0.8, 1.8, 0.04, carving.blend(color, 0x2c2620, 0.35), deep)
-    m.glazes(Opening { x: 0.65, y: 0.95, w: 0.6, h: 0.6 }, deep + 0.02, dice.roll(), SINGLE, WHITE)
+    let color = SHED_PAINTS[pick(mut dice, 6)]
+    let half = 0.92 + dice.roll() * 0.38
+    let deep = 0.72 + dice.roll() * 0.26
+    let eaves = 1.76 + dice.roll() * 0.24
+    let roof = Coat { color: SHED_ROOFS[pick(mut dice, 3)], code: SLATE }
+    let lean_to = dice.roll() < 0.45
+    if lean_to {
+        let back = eaves - 0.32
+        m.walls(-half, half, -deep, deep, 0.0, back, .Some(Coat { color, code: PLANKS }), Coat { color, code: PLANKS }, .Some(Coat { color, code: PLANKS }))
+        m.sheet(-half, half, back, eaves, deep, Coat { color, code: PLANKS })
+        for side in SIDES { m.quad(point(side * half, back, -deep), point(side * half, back, deep), point(side * half, eaves, deep), point(side * half, back, -deep), Coat { color, code: PLANKS }) }
+        m.quad(point(-(half + 0.14), back - 0.04, -(deep + 0.16)), point(half + 0.14, back - 0.04, -(deep + 0.16)), point(half + 0.14, eaves + 0.06, deep + 0.18), point(-(half + 0.14), eaves + 0.06, deep + 0.18), roof)
+    } else {
+        let peak = eaves + 0.46
+        m.walls(-half, half, -deep, deep, 0.0, eaves, .Some(Coat { color, code: PLANKS }), Coat { color, code: PLANKS }, .Some(Coat { color, code: PLANKS }))
+        for side in SIDES { m.quad(point(side * half, eaves, -deep), point(side * half, eaves, deep), point(side * half, peak, 0.0), point(side * half, peak, 0.0), Coat { color, code: PLANKS }) }
+        for side in SIDES { m.quad(point(-side * (half + 0.12), eaves - 0.05, side * (deep + 0.14)), point(side * (half + 0.12), eaves - 0.05, side * (deep + 0.14)), point(side * (half + 0.12), peak + 0.03, 0.0), point(-side * (half + 0.12), peak + 0.03, 0.0), roof) }
+    }
+    m.relief(-half * 0.28, 0.03, 0.76, 1.68, 0.04, carving.blend(color, 0x2c2620, 0.35), deep)
+    m.glazes(Opening { x: half * 0.45, y: 0.88, w: 0.54, h: 0.56 }, deep + 0.02, dice.roll(), SINGLE, WHITE)
+    let butt_side: f64 = if dice.roll() < 0.5 { 1.0 } else { -1.0 }
+    m.water_butt(butt_side * (half + 0.34), -deep * 0.45, dice.roll() < 0.5)
+    m.tube(butt_side * (half + 0.1), 1.02, -deep * 0.45, eaves - 1.04, 0.032, 0.032, 6, IRON, false)
+}
+
+fn Mason.crop_foliage(mut m: Mason, x: f64, y: f64, z: f64, wide: f64, tall: f64, color: u32, turn: f64) {
+    for a in [turn, turn + PI * 0.5] {
+        m.within(x, y, z, a) { mut m =>
+            m.sheet(-wide, wide, 0.0, tall, 0.0, Coat { color, code: IVY })
+            m.sheet(wide, -wide, 0.0, tall, 0.0, Coat { color, code: IVY + 1 })
+        }
+    }
+}
+
+fn Mason.allotment_frame(mut m: Mason, w: f64, d: f64, high: f64, border: u32, soil: u32, is_brick: bool) {
+    let code = if is_brick { BRICK } else { PLANKS }
+    for s in SIDES {
+        m.box(0.0, 0.0, s * d / 2.0, w + 0.08, high, 0.07, border, code)
+        m.box(s * w / 2.0, 0.0, 0.0, 0.07, high, d, border, code)
+    }
+    m.box(0.0, 0.0, 0.0, w - 0.04, high * 0.82, d - 0.04, soil, GRAVEL)
+}
+
+fn Mason.allotment_earth(mut m: Mason, w: f64, d: f64, border: u32, mut dice: carving.Dice) {
+    let soil = SOIL_TONES[pick(mut dice, 3)]
+    m.allotment_frame(w, d, 0.24, border, soil, dice.roll() < 0.32)
+    for row in 0..3u64 {
+        let z = (row.to_f64() - 1.0) * (d * 0.28)
+        m.box(0.0, 0.2, z, w - 0.24, 0.08, 0.16, carving.blend(soil, 0x241910, 0.28), GRAVEL)
+        let cols = (w / 0.42).to_u64()
+        let leaf = if row % 2 == 0 { 0x4b7438 } else { 0x668e40 }
+        for c in 0..cols {
+            let x = -w * 0.41 + (c.to_f64() + 0.4) * (w * 0.82 / cols.to_f64())
+            let oz = z + (dice.roll() - 0.5) * 0.05
+            let r = 0.11 + dice.roll() * 0.04
+            m.tube(x, 0.24, oz, 0.1 + dice.roll() * 0.05, r * 0.7, r, 6, leaf, true, LEAVES)
+            m.tube(x, 0.34, oz, 0.07, r * 0.85, r * 0.35, 6, carving.blend(leaf, 0x98b560, 0.32), true, LEAVES)
+        }
+    }
+}
+
+fn Mason.allotment_trellis(mut m: Mason, w: f64, d: f64, border: u32, mut dice: carving.Dice) {
+    let soil = SOIL_TONES[pick(mut dice, 3)]
+    m.allotment_frame(w, d, 0.26, border, soil, false)
+    let pairs = 4u64
+    for i in 0..pairs {
+        let x = -w * 0.36 + i.to_f64() * (w * 0.72 / (pairs - 1).to_f64())
+        for s in SIDES {
+            m.leaning(x, 0.2, s * d * 0.28, 0.0, -s * 0.18) { mut m => m.tube(0.0, 0.0, 0.0, 1.55, 0.024, 0.014, 5, 0x9c8256, false) }
+        }
+        m.crop_foliage(x, 0.22, 0.0, 0.34, 1.18 + dice.roll() * 0.22, if i % 2 == 0 { 0x3b6330 } else { 0x4e7936 }, dice.roll() * PI)
+        if dice.roll() < 0.75 {
+            for k in 0..2u64 {
+                m.tube(x + (k.to_f64() - 0.5) * 0.16, 0.55 + dice.roll() * 0.45, (dice.roll() - 0.5) * 0.2, 0.08, 0.045, 0.035, 6, if k == 0 { 0xc84130 } else { 0xd98a2c })
+            }
+        }
+    }
+    m.box(0.0, 1.52, 0.0, w * 0.8, 0.038, 0.038, 0x8f744c)
+}
+
+fn Mason.allotment_coldframe(mut m: Mason, w: f64, d: f64, border: u32, mut dice: carving.Dice) {
+    let soil = SOIL_TONES[pick(mut dice, 3)]
+    let (cw, cd) = (w * 0.56, d * 0.88)
+    let cx = -w * 0.18
+    m.box(cx, 0.0, 0.0, cw, 0.34, cd, border, PLANKS)
+    m.box(cx, 0.34, -cd * 0.45, cw, 0.26, 0.06, border, PLANKS)
+    for s in SIDES { m.quad(point(cx + s * cw / 2.0, 0.34, -cd / 2.0), point(cx + s * cw / 2.0, 0.34, cd / 2.0), point(cx + s * cw / 2.0, 0.38, cd / 2.0), point(cx + s * cw / 2.0, 0.6, -cd / 2.0), Coat { color: border, code: PLANKS }) }
+    m.quad(point(cx - cw / 2.0, 0.38, cd / 2.0), point(cx + cw / 2.0, 0.38, cd / 2.0), point(cx + cw / 2.0, 0.61, -cd / 2.0), point(cx - cw / 2.0, 0.61, -cd / 2.0), Coat { color: 0x82a4ae, code: SHOP_PANE })
+    for bar in [-0.34f64, 0.0, 0.34] { m.quad(point(cx + bar * cw - 0.025, 0.39, cd / 2.0), point(cx + bar * cw + 0.025, 0.39, cd / 2.0), point(cx + bar * cw + 0.025, 0.62, -cd / 2.0), point(cx + bar * cw - 0.025, 0.62, -cd / 2.0), Coat { color: WHITE }) }
+    let rx = w * 0.3
+    m.box(rx, 0.0, 0.0, w * 0.34, 0.22, d * 0.86, soil, GRAVEL)
+    for k in 0..3u64 { m.tube(rx + (k.to_f64() - 1.0) * 0.22, 0.22, (dice.roll() - 0.5) * 0.35, 0.12, 0.09, 0.05, 6, 0x5c853a, true, LEAVES) }
+}
+
+fn Mason.allotment_flowers(mut m: Mason, w: f64, d: f64, border: u32, mut dice: carving.Dice) {
+    let soil = SOIL_TONES[pick(mut dice, 3)]
+    m.allotment_frame(w, d, 0.22, border, soil, dice.roll() < 0.5)
+    let palette = [PETALS[pick(mut dice, 5)], PETALS[pick(mut dice, 5)]]
+    for i in 0..7u64 {
+        let x = -w * 0.4 + i.to_f64() * (w * 0.8 / 6.0)
+        let z = (dice.roll() - 0.5) * d * 0.48
+        let tall = 0.42 + dice.roll() * 0.5
+        m.crop_foliage(x, 0.2, z, 0.22, tall, 0x456b32, dice.roll() * PI)
+        m.tube(x, 0.2 + tall * 0.72, z, 0.09, 0.07, 0.11, 6, palette[i % 2])
+    }
+}
+
+fn Mason.allotment_straw(mut m: Mason, w: f64, d: f64, border: u32, mut dice: carving.Dice) {
+    m.allotment_frame(w, d, 0.22, border, 0x9f8752, false)
+    for i in 0..4u64 {
+        let x = -w * 0.34 + i.to_f64() * (w * 0.68 / 3.0)
+        let z = (if i % 2 == 0 { -0.18 } else { 0.18 }) * d
+        m.crop_foliage(x, 0.2, z, 0.34, 0.34, 0x3b632d, dice.roll() * PI)
+        if dice.roll() < 0.8 {
+            let color = if i % 2 == 0 { 0xd27a2d } else { 0xc99636 }
+            m.tube(x + 0.15, 0.2, z - 0.1, 0.1, 0.09, 0.14, 7, color, false)
+            m.tube(x + 0.15, 0.3, z - 0.1, 0.08, 0.14, 0.06, 7, color, true)
+        }
+    }
+}
+
+fn Mason.plot_border(mut m: Mason, w: f64, style: u64, color: u32) {
+    if style == 0 {
+        m.box(0.0, 0.0, -0.78, w + 0.2, 0.52, 0.22, 0x355029, LEAVES)
+        for s in SIDES { m.sheet(-w * 0.54, w * 0.54, 0.0, 0.68, -0.78 + s * 0.14, Coat { color: 0x3f612f, code: IVY }) }
+    } else if style == 1 {
+        for side in SIDES { m.box(side * (w * 0.52), 0.0, -0.74, 0.075, 0.78, 0.075, color) }
+        for y in [0.24f64, 0.56] { m.box(0.0, y, -0.76, w + 0.2, 0.065, 0.036, color, PLANKS) }
+        let pickets = std.num.max((w / 0.24).to_u64(), 2)
+        for i in 0..pickets {
+            let x = -w * 0.48 + i.to_f64() * (w * 0.96 / (pickets - 1).to_f64())
+            m.box(x, 0.06, -0.72, 0.08, 0.68, 0.024, color, PLANKS)
+        }
+    } else {
+        for side in SIDES { m.box(side * (w * 0.52), 0.0, -0.74, 0.08, 0.72, 0.08, OAK) }
+        for y in [0.28f64, 0.58] { m.box(0.0, y, -0.74, w + 0.2, 0.07, 0.04, LOG, PLANKS) }
+    }
+}
+
+fn Mason.allotment_bed(mut m: Mason, world: city.Spot, index: u64, clear_of_trees: bool) {
+    let owner = plot_hash(world.x, world.z)
+    let dice = carving.Dice.new(mix_seed(index * 37 + owner + 19))
+    let border = TIMBERS[owner % 6]
+    let w = 2.25 + dice.roll() * 0.65
+    let d = 0.96 + dice.roll() * 0.34
+    let jx = (dice.roll() - 0.5) * 0.36
+    let jz = (dice.roll() - 0.5) * 0.22
+    let jturn = (dice.roll() - 0.5) * 0.12
+    m.level(-w * 0.62, w * 0.62, 0.02, 0.56, 1.06, Coat { color: if owner % 2 == 0 { 0x6c5d49 } else { 0x7a7162 }, code: GRAVEL })
+    if !bed_uses_prop(world.x, world.z, index) {
+        if clear_of_trees && (index + owner) % 13 == 5 {
+            m.within(jx * 0.5, 0.0, -0.15, jturn * 0.5) { mut m => m.garden_shed(mut dice) }
+        } else {
+            m.within(jx, 0.0, jz, jturn) { mut m =>
+                let kind = (owner + index) % 5
+                if kind == 0 { m.allotment_earth(w, d, border, mut dice) }
+                else if kind == 1 { m.allotment_trellis(w, d, border, mut dice) }
+                else if kind == 2 { m.allotment_coldframe(w, d, border, mut dice) }
+                else if kind == 3 { m.allotment_flowers(w, d, border, mut dice) }
+                else { m.allotment_straw(w, d, border, mut dice) }
+            }
+        }
+    }
+    if (index + owner) % 4 == 0 { m.plot_border(w, owner % 3, border) }
+    if clear_of_trees && (index + owner) % 11 == 2 { m.water_butt(w * 0.5 + 0.42, -0.25, owner % 2 == 0) }
+}
+
+fn in_quad(dx: f64, dz: f64, sx: f64, sz: f64) -> bool {
+    (sx == 0.0 || (dx < 0.0) == (sx < 0.0)) && (sz == 0.0 || (dz < 0.0) == (sz < 0.0))
+}
+
+fn Mason.allotment_park(mut m: Mason, at: city.Spot, trees: [city.Tree], sx: f64, sz: f64) {
+    let (cx, cz) = (920.0f64, -575.0f64)
+    if (at.x - cx).hypot(at.z - cz) > 260.0 { return }
+    for row in 0..8u64 {
+        for col in 0..16u64 {
+            let wx = 786.0 + col.to_f64() * 17.0
+            let wz = -640.0 + row.to_f64() * 16.5 + (col.to_f64() * 0.8)
+            let (dx, dz) = (wx - at.x, wz - at.z)
+            if !in_quad(dx, dz, sx, sz) || dx.hypot(dz) > 130.0 { continue }
+            let id = mix_seed(row * 131 + col * 59 + 5003)
+            let dice = carving.Dice.new(id)
+            m.place = place(wx - at.x, 0.0, wz - at.z, -0.1, 0.0)
+            m.level(-8.2, 8.2, 0.02, -8.2, -7.1, Coat { color: 0x766c5c, code: GRAVEL })
+            m.level(-8.2, -7.2, 0.02, -7.1, 7.6, Coat { color: 0x6c5e4a, code: GRAVEL })
+            let border = TIMBERS[id % 6]
+            let sx = if id % 2 == 0 { -4.4f64 } else { 4.4 }
+            let sz = if (id / 3) % 2 == 0 { -4.2f64 } else { 3.8 }
+            let shed_world = city.Spot { x: wx + sx, z: wz + sz }
+            if !trees.any({ tr => tr.at.away(shed_world) < 3.5 }) {
+                m.within(sx, 0.0, sz, if id % 4 == 0 { PI * 0.5 } else { 0.0 }) { mut m => m.garden_shed(mut dice) }
+            }
+            let beds = 3u64 + id % 2
+            for b in 0..beds {
+                let bx = if sx < 0.0 { 2.2f64 } else { -2.2 }
+                let bz = -3.8 + b.to_f64() * 2.65
+                m.within(bx + (dice.roll() - 0.5) * 0.8, 0.0, bz, (dice.roll() - 0.5) * 0.1) { mut m =>
+                    let kind = (id + b * 3) % 5
+                    if kind == 0 { m.allotment_earth(3.6, 1.3, border, mut dice) }
+                    else if kind == 1 { m.allotment_trellis(3.4, 1.25, border, mut dice) }
+                    else if kind == 2 { m.allotment_coldframe(3.2, 1.2, border, mut dice) }
+                    else if kind == 3 { m.allotment_flowers(3.5, 1.25, border, mut dice) }
+                    else { m.allotment_straw(3.4, 1.3, border, mut dice) }
+                }
+            }
+            m.within(0.0, 0.0, 6.2, 0.0) { mut m => m.plot_border(12.0, id % 3, border) }
+        }
+    }
 }
 
 fn Mason.woodpile(mut m: Mason) {
@@ -46,22 +273,26 @@ fn Mason.woodpile(mut m: Mason) {
     }
 }
 
-pub fn plots(things: Vec<city.Thing>, at: city.Spot) -> Mesh {
+pub fn plots_in(things: Vec<city.Thing>, trees: [city.Tree], at: city.Spot, sx: f64, sz: f64) -> Mesh {
     let m = Mason.new(160.0)
     for i in 0..things.len() {
         let t = things[i]
-        if t.at.away(at) > 150.0 { continue }
-        m.place = place(t.at.x - at.x, 0.0, t.at.z - at.z, t.turn, 0.0)
-        m.dice = carving.Dice.new(i + 1)
+        let (dx, dz) = (t.at.x - at.x, t.at.z - at.z)
+        if !in_quad(dx, dz, sx, sz) || dx.hypot(dz) > 135.0 { continue }
+        m.place = place(dx, 0.0, dz, t.turn, 0.0)
+        m.dice = carving.Dice.new(mix_seed(i + 1))
         if t.what == .Bed {
-            if t.at.away(at) > 105.0 { continue }
-            for side in SIDES { m.box(side * 1.26, 0.0, -0.59, 0.075, 0.73, 0.075, OAK) }
-            for y in [0.26f64, 0.57] { m.box(0.0, y, -0.635, 2.72, 0.075, 0.036, LOG, PLANKS) }
+            if dx.hypot(dz) > 95.0 { continue }
+            let clear = !trees.any({ tr => tr.at.away(t.at) < 3.6 })
+            m.allotment_bed(t.at, i, clear)
         } else if t.what == .Washing { m.washing(0.0, 0.0, 0.0) } else {
-            let dice = carving.Dice.new(i + 73)
+            let dice = carving.Dice.new(mix_seed(i + 73))
             m.garden_shed(mut dice)
         }
     }
+    m.allotment_park(at, trees, sx, sz)
     m.mesh.settles()
     m.mesh
 }
+
+pub fn plots(things: Vec<city.Thing>, trees: [city.Tree], at: city.Spot) -> Mesh { plots_in(things, trees, at, 0.0, 0.0) }
