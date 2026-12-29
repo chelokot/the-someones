@@ -346,3 +346,72 @@ test "furnish mode customizes bed frame, dressing, throw, art and palette live" 
         }
     }
 }
+
+test "furnish mode customizes rug shape, edge, art and palette live" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.hears(.Key { name: REMODEL_KEY })
+            guest.waits(1)
+            let spot = guest.game.remodel.spot
+            let who = guest.game.remodel.who
+
+            guest.touches("remodel group 4")
+            guest.touches("remodel pick rug")
+            guest.waits(1)
+            let style0 = guest.game.remodel.rug_style
+            assert style0 > 0
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style shape 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style edge 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style pattern 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style palette 1" })
+            guest.touches("remodel style shape 1")
+            guest.touches("remodel style edge 1")
+            guest.touches("remodel style pattern 1")
+            guest.touches("remodel style palette 1")
+            let style1 = guest.game.remodel.rug_style
+            assert style1 != style0
+
+            let w = guest.game.table.lobby.town
+            let Some(place) = w.sites[spot.n].place else { assert false; return }
+            let y = floors.base_of(place.level)
+            let free: Option<town.Pos> = .None
+            for room in w.rooms_of(place) {
+                let x = room.x0 + 600
+                while x < room.x1 - 600 && free.is_none() {
+                    let z = room.z0 + 400
+                    while z < room.z1 - 400 && free.is_none() {
+                        let candidate = town.Pos { x: snap_mm(x), z: snap_mm(z), y }
+                        if w.remodel_fault(who, spot, .Buy { model: "rug", at: candidate, turn: 0, style: style1 }).is_none() { free = .Some(candidate) }
+                        z += 250
+                    }
+                    x += 250
+                }
+            }
+            let Some(pos) = free else { assert false; return }
+            let buy_cmd = wire.Say.Remodel { who, spot, action: .Buy { model: "rug", at: pos, turn: 0, style: style1 } }.write()
+            let clock = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock 0 $buy_cmd" })
+            guest.game.hears(.Clock { at_ms: (clock + 400).to_f64() })
+            guest.waits(4)
+            let ridx = guest.game.table.lobby.town.sites[spot.n].props.len() - 1
+            assert guest.game.table.lobby.town.sites[spot.n].props[ridx].model == "rug"
+            assert guest.game.table.lobby.town.sites[spot.n].props[ridx].style == style1
+
+            guest.touches("remodel cancel")
+            guest.game.remodel.selected = .Some(ridx)
+            guest.waits(1)
+            guest.touches("remodel style pattern 1")
+            let sent = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            let cmd = sent[sent.len() - 1].clone()
+            assert cmd.starts_with("remodel ${who.n} ${spot.n} style $ridx ")
+            let clock2 = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock2 0 $cmd" })
+            guest.game.hears(.Clock { at_ms: (clock2 + 400).to_f64() })
+            guest.waits(4)
+            assert guest.game.table.lobby.town.sites[spot.n].props[ridx].style != style1
+        }
+    }
+}

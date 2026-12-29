@@ -26,6 +26,7 @@ struct Remodel {
     buying: Option<str> = .None
     table_style: u64 = 0
     bed_style: u64 = 0
+    rug_style: u64 = 0
     selected: Option<u64> = .None
     is_moving: bool = false
     turn: i64 = 0
@@ -454,6 +455,7 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
                 c.remodel.buying = .None
                 c.remodel.table_style = 0
                 c.remodel.bed_style = 0
+                c.remodel.rug_style = 0
             } else {
                 c.remodel.buying = .Some(model.clone())
                 c.remodel.table_style = if town.is_table_model(model) {
@@ -461,6 +463,9 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
                 } else { 0 }
                 c.remodel.bed_style = if town.is_bed_model(model) {
                     carving.BedSpec.for_room(c.remodel.spot.n * 31 + 11, carving.taste(c.remodel.spot.n), "", "", model == "double_bed").encode()
+                } else { 0 }
+                c.remodel.rug_style = if town.is_rug_model(model) {
+                    carving.RugSpec.for_room(c.remodel.spot.n * 31 + 19, carving.taste(c.remodel.spot.n), "", "", false).encode()
                 } else { 0 }
                 c.remodel.painting = .None
                 c.remodel.selected = .None
@@ -473,6 +478,8 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
             let step: i64 = if words[3] == "0" { -1 } else { 1 }
             if c.active_bed_spec().is_some() {
                 c.remodel_cycles_bed_style(field, step)
+            } else if c.active_rug_spec().is_some() {
+                c.remodel_cycles_rug_style(field, step)
             } else {
                 c.remodel_cycles_table_style(field, step)
             }
@@ -526,7 +533,7 @@ fn Client.remodel_click(mut c: Client, button: u32) needs { stage.Stage } {
     }
     if c.remodel.buying is .Some(model) {
         let .Some(pos) = c.remodel.hover else { return }
-        let style = if town.is_table_model(model) { c.remodel.table_style } else if town.is_bed_model(model) { c.remodel.bed_style } else { 0 }
+        let style = if town.is_table_model(model) { c.remodel.table_style } else if town.is_bed_model(model) { c.remodel.bed_style } else if town.is_rug_model(model) { c.remodel.rug_style } else { 0 }
         let act = town.Remodel.Buy { model: model.clone(), at: pos, turn: c.remodel.turn, style }
         if w.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
             stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
@@ -672,6 +679,7 @@ fn Client.updates_remodel_preview(mut c: Client) needs { stage.Stage } {
         c.remodel.hover = .Some(at)
         let buy_style: u64 = if c.remodel.buying is .Some(m) && town.is_table_model(m) { c.remodel.table_style }
             else if c.remodel.buying is .Some(m) && town.is_bed_model(m) { c.remodel.bed_style }
+            else if c.remodel.buying is .Some(m) && town.is_rug_model(m) { c.remodel.rug_style }
             else if c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() { w.sites[spot.n].props[idx].style }
             else { 0 }
         let act = if c.remodel.is_moving && c.remodel.selected is .Some(idx) {
@@ -875,6 +883,62 @@ fn Client.remodel_cycles_bed_style(mut c: Client, field: str, step: i64) needs {
     }
 }
 
+fn Client.active_rug_spec(c: Client) -> Option<carving.RugSpec> {
+    let w = c.table.lobby.town
+    let spot = c.remodel.spot
+    if c.remodel.buying is .Some(model) && town.is_rug_model(model) {
+        if c.remodel.rug_style > 0 { return .Some(carving.RugSpec.decode(c.remodel.rug_style)) }
+        return .Some(carving.RugSpec.for_room(spot.n * 31 + 19, carving.taste(spot.n), "", "", false))
+    }
+    if !c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
+        let prop = w.sites[spot.n].props[idx]
+        if !town.is_rug_model(prop.model) { return .None }
+        let shed = Shed.new()
+        let site = w.sites[spot.n]
+        shed.taste = spot.n
+        shed.is_dwelling = site.dwelling
+        shed.wall_styles = site.wall_styles.clone()
+        shed.floor_styles = site.floor_styles.clone()
+        shed.rooms = if site.place is .Some(place) { w.rooms_of(place) } else { [] }
+        return .Some(shed.rug_spec(prop))
+    }
+    .None
+}
+
+fn Client.remodel_cycles_rug_style(mut c: Client, field: str, step: i64) needs { stage.Stage } {
+    let .Some(spec) = c.active_rug_spec() else { return }
+    let shapes: [carving.RugShape; 5] = [.Rect, .Round, .Oval, .Runner, .Octagon]
+    let edges: [carving.RugEdge; 4] = [.Fringed, .Overlock, .Braided, .TasseledCorners]
+    let next = match field {
+        "shape" => carving.RugSpec { shape: shapes[wrap_cycle(spec.shape.id(), carving.RUG_SHAPES, step)], ..spec },
+        "edge" => carving.RugSpec { edge: edges[wrap_cycle(spec.edge.id(), carving.RUG_EDGES, step)], ..spec },
+        "pattern" => carving.RugSpec { pattern: wrap_cycle(spec.pattern.to_u64(), carving.RUG_PATTERNS, step).to_u8(), ..spec },
+        "palette" => carving.RugSpec { palette: wrap_cycle(spec.palette.to_u64(), carving.RUG_PALETTES, step).to_u8(), ..spec },
+        _ => return,
+    }
+    let code = next.encode()
+    if c.remodel.buying is .Some(model) && town.is_rug_model(model) {
+        c.remodel.rug_style = code
+        return
+    }
+    if c.remodel.selected is .Some(idx) {
+        let act = town.Remodel.Style { prop: idx, style: code }
+        if c.table.lobby.town.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+            stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+        }
+    }
+}
+
+fn Paper.draws_rug_customizer(mut paper: Paper, spec: carving.RugSpec, x: f64, y0: f64, wide: f64, step: f64) {
+    let r = paper.rem
+    let hh = (step * 0.43).min(r * 0.64)
+    paper.remodel_cycler("Shape", carving.rug_shape_name(spec.shape.id().to_u8()), x, y0, wide, hh, "shape")
+    paper.remodel_cycler("Edge", carving.rug_edge_name(spec.edge.id().to_u8()), x, y0 + step, wide, hh, "edge")
+    paper.remodel_cycler("Art", carving.rug_pattern_name(spec.pattern), x, y0 + step * 2.0, wide, hh, "pattern")
+    let pal = carving.rug_palette(spec.palette)
+    paper.remodel_cycler("Color", pal.name, x, y0 + step * 3.0, wide, hh, "palette", [pal.ground, pal.primary, pal.accent])
+}
+
 fn Paper.draws_bed_customizer(mut paper: Paper, spec: carving.BedSpec, x: f64, y0: f64, wide: f64, step: f64) {
     let r = paper.rem
     let hh = (step * 0.43).min(r * 0.64)
@@ -990,7 +1054,8 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
 
     let table_spec = c.active_table_spec()
     let bed_spec = c.active_bed_spec()
-    let has_table = table_spec.is_some() || bed_spec.is_some()
+    let rug_spec = c.active_rug_spec()
+    let has_table = table_spec.is_some() || bed_spec.is_some() || rug_spec.is_some()
     let footer_h = if has_table { (r * 12.6).min((tall - r * 9.8).max(r * 9.6)) } else { r * 6.9 }
     let list_bottom = top + tall - footer_h
     let row_h = r * 2.85
@@ -1106,6 +1171,7 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
         c.paper.line(status, left + pad, foot_top + r * 2.35, inner, r * 0.88, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
         if table_spec is .Some(tspec) { c.paper.draws_table_customizer(tspec, left + pad, custom_y0, inner, custom_step) }
         if bed_spec is .Some(bspec) { c.paper.draws_bed_customizer(bspec, left + pad, custom_y0, inner, custom_step) }
+        if rug_spec is .Some(rspec) { c.paper.draws_rug_customizer(rspec, left + pad, custom_y0, inner, custom_step) }
         if is_wall {
             let bw = (inner - r * 0.4) / 2.0
             c.paper.remodel_pill("Cancel", left + pad, btn_y, bw, "remodel cancel", SOFT)
@@ -1140,6 +1206,7 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
         c.paper.line(if is_wall { "Move to another wall, or sell for +$refund coins" } else { "Move, turn in place, or sell for +$refund coins" }, left + pad, foot_top + r * 2.35, inner, r * 0.88, INK_FAINT)
         if table_spec is .Some(tspec) { c.paper.draws_table_customizer(tspec, left + pad, custom_y0, inner, custom_step) }
         if bed_spec is .Some(bspec) { c.paper.draws_bed_customizer(bspec, left + pad, custom_y0, inner, custom_step) }
+        if rug_spec is .Some(rspec) { c.paper.draws_rug_customizer(rspec, left + pad, custom_y0, inner, custom_step) }
         if is_wall {
             let bw = (inner - r * 0.4) / 2.0
             c.paper.remodel_pill("Move", left + pad, btn_y, bw, "remodel move", MARIGOLD)

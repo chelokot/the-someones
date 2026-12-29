@@ -115,6 +115,20 @@ fn Shed.puts(mut shed: Shed, mut heap: Heap, piece: Piece, at: Point, turn: f64)
     heap.stands(model, at.plus(turned(point(piece.x, piece.y, piece.z), turn)), turn + piece.turn, piece.scale)
 }
 
+fn Shed.room_small(shed: Shed, at: town.Pos) -> bool {
+    for room in shed.rooms {
+        if room.holds(at.x, at.z) { return room.x1 - room.x0 < 2800 || room.z1 - room.z0 < 2800 }
+    }
+    false
+}
+
+fn Shed.rug_spec(shed: Shed, prop: town.Prop) -> carving.RugSpec {
+    if prop.style > 0 { return carving.RugSpec.decode(prop.style) }
+    let (ws, fs) = shed.room_styles(prop.at)
+    let seed = shed.taste * 31 + (prop.at.x.abs() / 100 + prop.at.z.abs() / 100).to_u64()
+    carving.RugSpec.for_room(seed, carving.taste(shed.taste), ws, fs, shed.room_small(prop.at))
+}
+
 fn Shed.bed_spec(shed: Shed, prop: town.Prop) -> carving.BedSpec {
     let is_double = prop.model == "double_bed"
     if prop.style > 0 { return carving.BedSpec.decode(prop.style, is_double) }
@@ -147,6 +161,18 @@ fn Shed.puts_bed(mut shed: Shed, mut heap: Heap, prop: town.Prop, at: Point, tur
     heap.stands(model, at.plus(turned(point(0.0, 0.0, -1.03), turn)), turn, 1.0)
 }
 
+fn Shed.puts_rug(mut shed: Shed, mut heap: Heap, prop: town.Prop, at: Point, turn: f64) {
+    let spec = shed.rug_spec(prop)
+    let code = spec.encode()
+    let name = (prop.model.clone(), shed.taste, code)
+    if !shed.known.contains(name) {
+        let model = carving.rug_model(spec, carving.taste(shed.taste), 743 + shed.taste * 13 + code % 97)
+        shed.known.insert(name.clone(), move model)
+    }
+    let .Some(model) = shed.known.get_view(name) else { return }
+    heap.stands(model, at, turn, 1.0)
+}
+
 fn turned(p: Point, turn: f64) -> Point { point(p.x * turn.cos() + p.z * turn.sin(), p.y, p.z * turn.cos() - p.x * turn.sin()) }
 
 fn Shed.furnishes(mut shed: Shed, mut heap: Heap, prop: town.Prop) {
@@ -158,6 +184,10 @@ fn Shed.furnishes(mut shed: Shed, mut heap: Heap, prop: town.Prop) {
     }
     if town.is_bed_model(prop.model) {
         shed.puts_bed(mut heap, prop, at, turn)
+        return
+    }
+    if town.is_rug_model(prop.model) {
+        shed.puts_rug(mut heap, prop, at, turn)
         return
     }
     let is_other = prop.model == "counter" && (prop.at.x + prop.at.z) / COUNTER_STEP % 2 == 0
