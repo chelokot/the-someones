@@ -1,42 +1,135 @@
 namespace client
 
+const PASS_START: f64 = 1.45
+const PASS_GAP: f64 = 0.56
+const STAND_GAP: f64 = 0.50
+const WALL_MARGIN: f64 = 0.16
+
 fn path_direction(w: town.World, who: town.Who) -> Point {
     let start = std.num.max(w.now, w.souls[who.n].doing.since + 180) - 180
     metres(w.stands_at(who, w.now + 180)).minus(metres(w.stands_at(who, start)))
 }
 
-fn Body.makes_room(mut body: Body, w: town.World, dt: f64) {
-    let at = body.at
-    let step = path_direction(w, body.who)
-    let aside = point(0.0, 0.0, 0.0)
-    for who in w.people() {
-        if who == body.who { continue }
-        let delta = at.minus(metres(w.stands_at(who, w.now)))
-        if delta.dot(delta) > 1.44 { continue }
-        let passing = w.souls[who.n].doing.stage == .Walking
-        let relative = if passing { step.minus(path_direction(w, who)) } else { step }
-        let across = point(relative.z, 0.0, -relative.x)
-        if across.size() < 0.01 { continue }
-        let normal = across.unit()
-        let gap = delta.dot(normal)
-        let side = if gap + body.sidestep.dot(normal) < -0.035 { -1.0 } else { 1.0 }
-        let clearance = (0.50 - gap * side).max(0.0)
-        let share = if passing { 0.5 } else { 1.0 }
-        let amount = clearance * share * eased_between(1.2, 0.32, delta.size())
-        aside = aside.plus(normal.times(side * amount))
+fn clear_of_walls(w: town.World, p: Point) -> bool {
+    if w.is_in_a_wall(millimetres(p)) { return false }
+    for k in 0..4u64 {
+        let off = heading(k.to_f64() * QUARTER).times(WALL_MARGIN)
+        if w.is_in_a_wall(millimetres(p.plus(off))) { return false }
     }
-    if aside.size() > 0.001 {
-        let way = aside.unit()
-        let ahead = metres(w.stands_at(body.who, w.now + 160))
-        let room = aside.size()
-        while room > 0.0 {
-            let check = way.times(room + 0.125)
-            if !w.is_in_a_wall(millimetres(at.plus(check))) && !w.is_in_a_wall(millimetres(ahead.plus(check))) { break }
-            room -= 0.04
+    true
+}
+
+fn free_room(w: town.World, at: Point, ahead: Point, way: Point, wanted: f64) -> f64 {
+    let room = wanted
+    while room > 0.005 {
+        let shift = way.times(room)
+        if clear_of_walls(w, at.plus(shift)) && clear_of_walls(w, ahead.plus(shift)) { return room }
+        room -= 0.04
+    }
+    0.0
+}
+
+fn Folk.makes_room(mut folk: Folk, w: town.World, stances: [people.Stance], dt: f64) {
+    let n = folk.bodies.len()
+    if n < 2 { return }
+    let bases = [body.at for body in folk.bodies]
+    let steps = [path_direction(w, body.who) for body in folk.bodies]
+    let aheads = [if stances[i] == .Walking { metres(w.stands_at(folk.bodies[i].who, w.now + 160)) } else { bases[i] } for i in 0..n]
+    let movable = [!(stances[i] is .Sitting { .. } | .Lying { .. }) && folk.bodies[i].chair.is_none() for i in 0..n]
+    let goals = [point(0.0, 0.0, 0.0) for _ in 0..n]
+    let shoulder = [0.0f64 for _ in 0..n]
+    for _ in 0..2u64 {
+        for i in 0..n {
+            for j in i + 1..n {
+                if !movable[i] && !movable[j] { continue }
+                let (pi, pj) = (bases[i].plus(goals[i]), bases[j].plus(goals[j]))
+                if (pi.y - pj.y).abs() > 1.05 { continue }
+                let delta = point(pi.x - pj.x, 0.0, pi.z - pj.z)
+                let dist = delta.size()
+                let walk_i = stances[i] == .Walking
+                let walk_j = stances[j] == .Walking
+                let passing = walk_i || walk_j
+                let reach = if passing { PASS_START } else { STAND_GAP }
+                if dist >= reach { continue }
+                if !passing {
+                    let way = if dist > 0.001 { delta.unit() } else { heading((folk.bodies[i].who.n.to_f64()) * 1.7) }
+                    let need = STAND_GAP - dist
+                    let ri = if movable[i] { free_room(w, pi, aheads[i].plus(goals[i]), way, need) } else { 0.0 }
+                    let rj = if movable[j] { free_room(w, pj, aheads[j].plus(goals[j]), way.times(-1.0), need) } else { 0.0 }
+                    let both = ri + rj
+                    if both > 0.001 {
+                        let give = need.min(both)
+                        let si = give * ri / both
+                        let sj = give - si
+                        goals[i] = goals[i].plus(way.times(si))
+                        goals[j] = goals[j].minus(way.times(sj))
+                    }
+                    continue
+                }
+                let relative = steps[i].minus(steps[j])
+                let across = point(relative.z, 0.0, -relative.x)
+                let normal = if across.size() > 0.01 { across.unit() } else if dist > 0.001 { delta.unit() } else { heading(folk.bodies[i].turn + QUARTER) }
+                let gap = delta.dot(normal)
+                let bias = gap + (folk.bodies[i].sidestep.minus(folk.bodies[j].sidestep)).dot(normal) * 0.5
+                let pref = if bias < -0.025 { -1.0 } else { 1.0 }
+                let need = (PASS_GAP - gap * pref).max(0.0) * eased_between(PASS_START, 0.48, dist)
+                let (side, ri, rj) = (pref, 0.0f64, 0.0f64)
+                for try_side in [pref, -pref] {
+                    let want = (PASS_GAP - gap * try_side).max(0.0) * eased_between(PASS_START, 0.48, dist)
+                    let a = if movable[i] { free_room(w, pi, aheads[i].plus(goals[i]), normal.times(try_side), want) } else { 0.0 }
+                    let b = if movable[j] { free_room(w, pj, aheads[j].plus(goals[j]), normal.times(-try_side), want) } else { 0.0 }
+                    if try_side == pref {
+                        side = pref; ri = a; rj = b
+                        if a + b >= want - 0.01 { break }
+                    } else if a + b > ri + rj + 0.08 {
+                        side = try_side; ri = a; rj = b; need = want
+                    }
+                }
+                let both = ri + rj
+                let given = need.min(both)
+                if both > 0.001 && given > 0.0 {
+                    let si = given * ri / both
+                    let sj = given - si
+                    goals[i] = goals[i].plus(normal.times(side * si))
+                    goals[j] = goals[j].minus(normal.times(side * sj))
+                }
+                let (ni, nj) = (bases[i].plus(goals[i]), bases[j].plus(goals[j]))
+                let after = point(ni.x - nj.x, 0.0, ni.z - nj.z)
+                let after_dist = after.size()
+                if after_dist < STAND_GAP {
+                    let short = STAND_GAP - after_dist
+                    let push = if after_dist > 0.001 { after.unit() } else if steps[i].size() > 0.01 { steps[i].unit().times(-1.0) } else { normal }
+                    let bi = if movable[i] { free_room(w, ni, aheads[i].plus(goals[i]), push, short) } else { 0.0 }
+                    let bj = if movable[j] { free_room(w, nj, aheads[j].plus(goals[j]), push.times(-1.0), short) } else { 0.0 }
+                    let sum = bi + bj
+                    if sum > 0.001 {
+                        let give = short.min(sum)
+                        let si = give * bi / sum
+                        let sj = give - si
+                        goals[i] = goals[i].plus(push.times(si))
+                        goals[j] = goals[j].minus(push.times(sj))
+                    } else {
+                        let yielder = if walk_i && !walk_j { i } else if walk_j && !walk_i { j } else { j }
+                        let back = if steps[yielder].size() > 0.01 { steps[yielder].unit().times(-1.0) } else { push.times(if yielder == i { 1.0 } else { -1.0 }) }
+                        let hold = free_room(w, bases[yielder].plus(goals[yielder]), aheads[yielder].plus(goals[yielder]), back, short + 0.12)
+                        goals[yielder] = goals[yielder].plus(back.times(hold))
+                    }
+                }
+                let close = eased_between(0.68, 0.44, dist)
+                if close > 0.0 {
+                    if walk_i { shoulder[i] += side * 0.32 * close }
+                    if walk_j { shoulder[j] -= side * 0.32 * close }
+                }
+            }
         }
-        aside = way.times(room.max(0.0))
     }
-    let change = aside.minus(body.sidestep)
-    body.sidestep = body.sidestep.plus(change.times((dt * 14.0).min(1.0).min(dt * 1.4 / change.size().max(0.001))))
-    body.at = at.plus(body.sidestep)
+    for i in 0..n {
+        let target = if movable[i] { goals[i] } else { point(0.0, 0.0, 0.0) }
+        let change = target.minus(folk.bodies[i].sidestep)
+        let cap = if stances[i] != .Walking && target.size() < 0.001 { 0.06 } else { 0.72 }
+        let rate = (dt * 8.0).min(1.0).min(dt * cap / change.size().max(0.001))
+        folk.bodies[i].sidestep = folk.bodies[i].sidestep.plus(change.times(rate))
+        folk.bodies[i].at = bases[i].plus(folk.bodies[i].sidestep)
+        if shoulder[i].abs() > 0.01 { folk.bodies[i].turn += shoulder[i].max(-0.35).min(0.35) }
+    }
 }

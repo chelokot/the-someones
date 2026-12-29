@@ -402,6 +402,22 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
             }
         }
     }
+    if best.worth < 310 && w.places.quay is .Some(shore) && w.is_adult(who) && hour >= 9 && hour <= 15 && w.lack(who, .Food) < 440 && w.lack(who, .Rest) < 400
+        && w.sites[w.yard.n].traits[Trait.Wet.slot()] < 150 && w.lack(who, .Delight) > 100
+        && !w.promises.any({ v => v.live && (v.from == who || v.to == who) && match v.duty { .Work { from, to, .. } => from <= hour + 8 && to > hour, .Meet { .. } | .Help { .. } | .Bring { .. } => true, _ => false } })
+        && w.recent(96, { d => d.verb == .Enjoyed && d.spot == shore && d.who == .Some(who) }).is_none() {
+        let offers = w.places.contacts[shore.n]
+        if !offers.is_empty() {
+            let start = (w.now / HOUR + who.n * 17) % offers.len()
+            for step in 0..offers.len() {
+                let (opp, _) = offers[(start + step) % offers.len()]
+                if !w.can_use(who, shore, opp) { continue }
+                let worth = std.num.min(185 + w.lack(who, .Delight) / 2 + nature.openness / 6, 295)
+                best.weigh(.Use { spot: shore, opp, with: .None }, worth + ((w.now / HOUR + who.n * 31) % 35).to_i64())
+                break
+            }
+        }
+    }
     let lonely = pressure(w.lack(who, .Company)) + pressure(w.lack(who, .Delight)) / 2
     let dirty_on = w.tracks_dirty() && w.is_adult(who)
     for i in 0..w.sites.len() {
@@ -439,18 +455,21 @@ pub fn World.choose_places(mut w: World, who: Who, mut best: Best) {
 
 fn World.idle_at(mut w: World, who: Who) -> Act {
     let spot = w.souls[who.n].at
-    if w.places.quay is .Some(shore) && spot != shore && w.is_adult(who) && w.hour() >= 8 && w.hour() <= 13
-        && w.lack(who, .Food) < 460 && w.lack(who, .Rest) < 310 && w.sites[w.yard.n].traits[Trait.Wet.slot()] < 150
-        && !w.promises.any({ v => v.live && v.from == who && v.duty is .Work { from, to, .. } && from <= w.hour() + 10 && to > w.hour() })
-        && w.recent(72, { d => d.verb == .Enjoyed && d.spot == shore && d.who == .Some(who) }).is_none() {
+    if w.places.quay is .Some(shore) && spot != shore && w.is_adult(who) && w.hour() >= 9 && w.hour() <= 15
+        && w.lack(who, .Food) < 440 && w.lack(who, .Rest) < 400 && w.sites[w.yard.n].traits[Trait.Wet.slot()] < 150
+        && !w.promises.any({ v => v.live && (v.from == who || v.to == who) && match v.duty { .Work { from, to, .. } => from <= w.hour() + 8 && to > w.hour(), .Meet { .. } | .Help { .. } | .Bring { .. } => true, _ => false } })
+        && w.recent(96, { d => d.verb == .Enjoyed && d.spot == shore && d.who == .Some(who) }).is_none() {
         spot = shore
     }
     let available = w.places.contacts[spot.n]
     if available.is_empty() || w.years(who) < TODDLER { return .Stay }
-    let (opp, _) = available[(w.now / HOUR + who.n * 17) % available.len()]
-    let o = w.places.opportunities[opp]
-    if o.everyday && o.task is .Pastime | .Wash | .Tidy | .Rest | .Needs(_) | .Spends(_) && w.opp_relief(who, opp) > 0 && w.can_use(who, spot, opp) {
-        return .Use { spot, opp, with: .None }
+    let start = (w.now / HOUR + who.n * 17) % available.len()
+    for step in 0..available.len() {
+        let (opp, _) = available[(start + step) % available.len()]
+        let o = w.places.opportunities[opp]
+        if o.everyday && o.task is .Pastime | .Wash | .Tidy | .Rest | .Needs(_) | .Spends(_) && w.opp_relief(who, opp) > 0 && w.can_use(who, spot, opp) {
+            return .Use { spot, opp, with: .None }
+        }
     }
     .Stay
 }

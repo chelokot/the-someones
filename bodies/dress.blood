@@ -21,6 +21,11 @@ const OVER_SKIN: f32 = 0.003
 const USUAL_STATURE: f64 = 1.66
 const UNDER_CLOTH: f32 = 0.62
 const SHARE: f32 = 1.0 / 255.0
+const HOOD_SEAM_FROM: f64 = 0.115
+const HOOD_SEAM_TO: f64 = 0.228
+const HOOD_DIP: f32 = 0.028
+const HOOD_TUCK: f32 = 0.011
+const HOOD_OPEN: f32 = 205.0
 
 pub struct Figure {
     pub position: Vec<i16>
@@ -75,6 +80,20 @@ fn Shape.models(shape: Shape) -> [f32; 4] {
     [((1.0 - man) * (1.0 - heavy)).to_f32(), (man * (1.0 - heavy)).to_f32(), ((1.0 - man) * heavy).to_f32(), (man * heavy).to_f32()]
 }
 
+fn hood_front(sewn: Sewn, i: u64, hood: u64) -> f32 {
+    if i < hood { return 0.0 }
+    people.smooth(HOOD_SEAM_FROM, HOOD_SEAM_TO, (sewn.flat[i * 2].to_f64() * 2.0 / 32767.0).abs()).to_f32()
+}
+
+fn Kit.is_neck(kit: Kit, n: u64) -> bool {
+    let sum: u64 = 0
+    for k in n * 4..n * 4 + 4 {
+        let bone = kit.bones[k].to_u64()
+        if bone == NECK_BONE || bone == HEAD_BONE { sum += kit.weights[k].to_u64() }
+    }
+    sum > 64
+}
+
 fn Kit.hang(kit: Kit, n: u64, layer: Layer, body: [f32], out: [f32], cover: [u8], deep: [u8], models: [f32; 4], size: f32) -> Hung {
     let sewn: view Sewn = kit.clothes[n]
     let hood = if layer.name == "hoodie" { kit.hood } else { sewn.spots }
@@ -100,11 +119,18 @@ fn Kit.hang(kit: Kit, n: u64, layer: Layer, body: [f32], out: [f32], cover: [u8]
         if is_on_skin {
             let way = Spot { x: 0.0, y: 0.0, z: 0.0 }.along(spot(out, a), u).along(spot(out, b), v).along(spot(out, c), w).unit()
             let high = away.dot(way)
-            let least = if is_under { UNDERMOST } else { OVER_SKIN }
-            let most = if is_under { ((cover[a] % HEIGHTS).to_f32() * u + (cover[b] % HEIGHTS).to_f32() * v + (cover[c] % HEIGHTS).to_f32() * w) * MM * size - BETWEEN_LAYERS } else { high }
-            away = away.along(way, high.min(most).max(least) - high)
+            let target = (
+                (if i < hood && cover[a] > 0 { ((cover[a] % HEIGHTS).to_f32() * MM * size - BETWEEN_LAYERS).min(high).max(UNDERMOST) } else { high.max(OVER_SKIN) }) * u
+                + (if i < hood && cover[b] > 0 { ((cover[b] % HEIGHTS).to_f32() * MM * size - BETWEEN_LAYERS).min(high).max(UNDERMOST) } else { high.max(OVER_SKIN) }) * v
+                + (if i < hood && cover[c] > 0 { ((cover[c] % HEIGHTS).to_f32() * MM * size - BETWEEN_LAYERS).min(high).max(UNDERMOST) } else { high.max(OVER_SKIN) }) * w
+            )
+            away = away.along(way, target - high)
         }
         let at = on.along(away, 1.0)
+        let front = hood_front(sewn, i, hood)
+        if front > 0.0 {
+            at = Spot { x: at.x * (1.0 - front), y: at.y - HOOD_DIP * front * size, z: at.z - HOOD_TUCK * front * size }
+        }
         hung.spots.append_copy([at.x, at.y, at.z])
     }
     hung
@@ -218,20 +244,29 @@ pub fn Kit.dress(kit: Kit, shape: Shape, wear: Wear, skull: Skull) -> Dressed {
     let figure = Figure { position: [], normal: [], tone: [], bones: [], weights: [], cloth: [], index: [], fine: 0 }
     let rough: Vec<u32> = []
     let shell = Part {
-        spots: move body, faces: kit.fine.clone(), rough: kit.rough.clone(), is_hidden: [over_ >= HIDES_SKIN for over_ in cover],
+        spots: move body, faces: kit.fine.clone(), rough: kit.rough.clone(), is_hidden: [cover[i] >= HIDES_SKIN && !kit.is_neck(i) for i in 0..kit.skins],
         looks: [Look { color: kit.flush(i), code: 0, open: if cover[i] > 0 { (kit.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { kit.open[i] }, seam: 255, deep: deep[i] } for i in 0..kit.skins],
         twins: [], flat: [], bones: kit.bones.clone(), weights: kit.weights.clone(),
     }
     figure.sew(mut rough, shell, out)
+    let hoodie = kit.sewn("hoodie")
     for one in hung {
         let sewn: view Sewn = kit.clothes[one.sewn]
+        let hood = if one.sewn == hoodie { kit.hood } else { sewn.spots }
         let way = facing(one.spots, sewn.fine, sewn.twins)
+        if one.sewn == hoodie {
+            for i in hood..sewn.spots {
+                let front = hood_front(sewn, i, hood)
+                if front > 0.0 { way[sewn.twins[i].to_u64() * 3] *= 1.0 - front }
+            }
+        }
         let codes = [one.cloth.fabric.slot() + one.accent * ACCENTS_FROM, Fabric.Rubber.slot(), Fabric.Jersey.slot()]
         let part = Part {
             spots: one.spots.clone(), faces: sewn.fine.clone(), rough: sewn.rough.clone(), is_hidden: one.is_hidden.clone(),
             looks: [Look {
                 color: if sewn.tone[i] == 0 { one.cloth.color } else { one.cloth.second }, code: codes[sewn.tone[i].to_u64()].to_u8(),
-                open: if one.is_under[i] { (sewn.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { sewn.open[i] }, seam: sewn.seam[i], deep: one.deep[i],
+                open: if one.is_under[i] { (sewn.open[i].to_f32() * UNDER_CLOTH).to_u8() } else { sewn.open[i].to_f32().max(HOOD_OPEN * hood_front(sewn, i, hood)).to_u8() },
+                seam: if hood_front(sewn, i, hood) > 0.5 { 255 } else { sewn.seam[i] }, deep: one.deep[i],
             } for i in 0..sewn.spots],
             twins: sewn.twins.clone(), flat: sewn.flat.clone(), bones: sewn.bones.clone(), weights: sewn.weights.clone(),
         }

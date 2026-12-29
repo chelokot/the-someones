@@ -95,7 +95,41 @@ test "a day of movement in the yard" {
             assert folk.bodies.len() == 5
             assert peak.grip < 0.05 && peak.slip < 0.05
             assert peak.speed < 12.0 && peak.acceleration < 260.0
-            assert peak.furniture < 0.71 && peak.wall <= 0.1 && peak.overlap < 0.22
+            assert peak.furniture < 0.71 && peak.wall <= 0.1 && peak.overlap == 0.0
+        }
+    }
+}
+
+test "two people meeting head-on step aside and never share a place" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let folk = guest.game.folk
+            let .Some(room) = guest.game.room else { assert false; return }
+            for _ in guest.game.table.lobby.town.people() { folk.gathers(guest.game.table, room) }
+            let w = guest.game.table.lobby.town
+            let (a, b) = (folk.bodies[0].who, folk.bodies[1].who)
+            let from = town.Pos { x: 0, y: 0, z: -2000 }
+            let to = town.Pos { x: 0, y: 0, z: 2000 }
+            w.souls[a.n].at = w.yard; w.souls[a.n].pos = from
+            w.souls[a.n].doing.stage = .Walking; w.souls[a.n].doing.since = w.now; w.souls[a.n].doing.until = w.now + 6000; w.souls[a.n].doing.path = [from, to]
+            w.souls[b.n].at = w.yard; w.souls[b.n].pos = to
+            w.souls[b.n].doing.stage = .Walking; w.souls[b.n].doing.since = w.now; w.souls[b.n].doing.until = w.now + 6000; w.souls[b.n].doing.path = [to, from]
+            let worst = 0.0f64
+            let stepped = 0.0f64
+            for _ in 0..80u64 {
+                w.now += 50
+                folk.moves(w, 0.05)
+                let fa = folk.bodies[0].person.frames()
+                let fb = folk.bodies[1].person.frames()
+                let ha = fa[people.Bone.LeftLeg.slot()].at.toward(fa[people.Bone.RightLeg.slot()].at, 0.5)
+                let hb = fb[people.Bone.LeftLeg.slot()].at.toward(fb[people.Bone.RightLeg.slot()].at, 0.5)
+                worst = worst.max(0.4 - ha.minus(hb).size())
+                stepped = stepped.max(folk.bodies[0].sidestep.size()).max(folk.bodies[1].sidestep.size())
+            }
+            assert stepped > 0.18 && worst == 0.0
         }
     }
 }
