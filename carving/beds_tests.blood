@@ -1,0 +1,95 @@
+namespace carving
+
+test "bed specs encode and decode losslessly across all frames, dressings, throws, patterns, palettes and edges" {
+    for fr in 0..BED_FRAMES {
+        for dr in 0..BED_DRESSINGS {
+            for th in 0..BED_THROWS {
+                let pt = ((fr * 3 + dr * 5 + th * 7) % FABRIC_PATTERNS).to_u8()
+                let pa = ((fr * 7 + dr * 3 + th * 11) % FABRIC_PALETTES).to_u8()
+                let ed = ((fr + dr + th) % FABRIC_EDGES).to_u8()
+                let spec = BedSpec {
+                    frame: ALL_BED_FRAMES[fr],
+                    dressing: ALL_BED_DRESSINGS[dr],
+                    throw_: ALL_BED_THROWS[th],
+                    pattern: pt,
+                    palette: pa,
+                    edge: ed,
+                    is_double: (fr + dr) % 2 == 0,
+                }
+                let code = spec.encode()
+                assert code >= 1 && code <= MAX_BED_STYLE
+                let back = BedSpec.decode(code, spec.is_double)
+                assert back == spec
+            }
+        }
+    }
+}
+
+test "every bed frame, dressing and throw carves a sound mesh with valid fabric UVs and safe sleep height" {
+    for fr in 0..BED_FRAMES {
+        for dr in 0..BED_DRESSINGS {
+            let th = (fr + dr) % BED_THROWS
+            let is_double = (fr + dr) % 2 == 0
+            let spec = BedSpec {
+                frame: ALL_BED_FRAMES[fr],
+                dressing: ALL_BED_DRESSINGS[dr],
+                throw_: ALL_BED_THROWS[th],
+                pattern: ((fr * 3 + dr * 2) % FABRIC_PATTERNS).to_u8(),
+                palette: ((fr * 4 + dr * 3) % FABRIC_PALETTES).to_u8(),
+                edge: ((fr + dr) % FABRIC_EDGES).to_u8(),
+                is_double,
+            }
+            let m = bed_model(spec, taste(fr + dr), 200 + fr * 17 + dr * 5)
+            assert m.is_sound()
+            assert m.low.1 >= -0.02
+            if spec.frame == .Canopy {
+                assert m.high.1 > 1.98 && m.high.1 < 2.25
+            } else {
+                assert m.high.1 > 1.0 && m.high.1 < 1.45
+            }
+            assert m.uv.len() == m.position.len()
+            let fabric_verts: u64 = 0
+            let expect_code = FABRIC_BASE + spec.pattern
+            let found_pattern = false
+            for i in 0..m.position.len() / 4 {
+                let n = i * 4
+                let code = m.tone[n + 3]
+                if code >= FABRIC_BASE && code <= FABRIC_END {
+                    fabric_verts += 1
+                    assert m.uv[n + 3] != 0
+                    if code == expect_code { found_pattern = true }
+                }
+            }
+            assert fabric_verts > 600
+            assert found_pattern
+
+            let check_xs: Vec<f64> = if is_double { [-0.38, 0.38] } else { [0.0] }
+            for x in check_xs {
+                let h = m.surface_under(x, 1.12, 0.67)
+                assert (h - 0.57).abs() <= 0.07
+            }
+        }
+    }
+}
+
+test "bed room harmony produces varied, deterministic specs across wall and floor styles" {
+    let styles: [str; 10] = [
+        "warm_plaster", "soft_cream", "terracotta", "ochre_linen", "sage_wainscot",
+        "classic_stripe", "botanical_floral", "navy_paneling", "exposed_brick", "ceramic_tile",
+    ]
+    let seen: Vec<u64> = []
+    for i in 0..styles.len() {
+        let a = BedSpec.for_room(29 + i, taste(i), styles[i], "herringbone_oak", true)
+        let b = BedSpec.for_room(29 + i, taste(i), styles[i], "herringbone_oak", true)
+        assert a == b
+        let code = a.encode()
+        if !seen.contains(code) { seen.push(code) }
+    }
+    assert seen.len() >= 8
+}
+
+test "bed frame, dressing and throw names are all non-empty" {
+    for i in 0..BED_FRAMES { assert !bed_frame_name(i).is_empty() }
+    for i in 0..BED_DRESSINGS { assert !bed_dressing_name(i).is_empty() }
+    for i in 0..BED_THROWS { assert !bed_throw_name(i).is_empty() }
+}

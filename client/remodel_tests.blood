@@ -295,3 +295,54 @@ test "furnish mode customizes table shape, cloth, art and palette live" {
         }
     }
 }
+
+test "furnish mode customizes bed frame, dressing, throw, art and palette live" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.hears(.Key { name: REMODEL_KEY })
+            guest.waits(1)
+            let spot = guest.game.remodel.spot
+            let who = guest.game.remodel.who
+
+            guest.touches("remodel group 1")
+            guest.touches("remodel pick double_bed")
+            guest.waits(1)
+            let style0 = guest.game.remodel.bed_style
+            assert style0 > 0
+            guest.touches("remodel style frame 1")
+            guest.touches("remodel style dressing 1")
+            guest.touches("remodel style throw 1")
+            guest.touches("remodel style pattern 1")
+            guest.touches("remodel style palette 1")
+            assert guest.game.remodel.bed_style != style0
+
+            guest.touches("remodel cancel")
+            let bed_idx: Option<u64> = .None
+            let props = guest.game.table.lobby.town.sites[spot.n].props
+            for i in 0..props.len() {
+                if town.is_bed_model(props[i].model) { bed_idx = .Some(i); break }
+            }
+            let Some(bidx) = bed_idx else { assert false; return }
+            guest.game.remodel.selected = .Some(bidx)
+            guest.waits(1)
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style frame 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style dressing 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style throw 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style pattern 1" })
+            assert guest.game.paper.hits.any({ h => h.action == "remodel style palette 1" })
+            guest.touches("remodel style frame 1")
+            let sent = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            assert !sent.is_empty()
+            let cmd = sent[sent.len() - 1].clone()
+            assert cmd.starts_with("remodel ${who.n} ${spot.n} style $bidx ")
+            let clock = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock 0 $cmd" })
+            guest.game.hears(.Clock { at_ms: (clock + 400).to_f64() })
+            guest.waits(4)
+            assert guest.game.table.lobby.town.sites[spot.n].props[bidx].style > 0
+        }
+    }
+}
