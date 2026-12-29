@@ -1,0 +1,96 @@
+namespace carving
+
+test "rug specs encode and decode losslessly across all shapes, edges, patterns and palettes" {
+    for sh in 0..RUG_SHAPES {
+        for ed in 0..RUG_EDGES {
+            for pt in 0..RUG_PATTERNS {
+                let pa = ((sh * 7 + ed * 5 + pt * 3) % RUG_PALETTES).to_u8()
+                let spec = RugSpec {
+                    shape: ALL_RUG_SHAPES[sh],
+                    edge: ALL_RUG_EDGES[ed],
+                    pattern: pt.to_u8(),
+                    palette: pa,
+                }
+                let code = spec.encode()
+                assert code >= 1 && code <= MAX_RUG_STYLE
+                let back = RugSpec.decode(code)
+                assert back == spec
+            }
+        }
+    }
+}
+
+test "rug metadata packs losslessly for every shape, edge and palette without zero collision" {
+    for sh in 0..RUG_SHAPES {
+        for ed in 0..RUG_EDGES {
+            for pal in 0..RUG_PALETTES {
+                let meta = rug_meta(pal.to_u8(), ed.to_u8(), sh.to_u8())
+                assert meta >= 80 && meta <= 32767
+                let decoded = (meta.to_f64() / 80.0).round().to_i64() - 1
+                assert decoded / 80 == sh.to_i64()
+                let rem = decoded - (decoded / 80) * 80
+                assert rem / 20 == ed.to_i64()
+                assert rem % 20 == pal.to_i64()
+            }
+        }
+    }
+}
+
+test "every rug shape and edge carves a sound, grounded, low-poly mesh with valid rug UVs" {
+    for sh in 0..RUG_SHAPES {
+        for ed in 0..RUG_EDGES {
+            let pat = ((sh * 3 + ed * 4) % RUG_PATTERNS).to_u8()
+            let pal = ((sh * 5 + ed * 3) % RUG_PALETTES).to_u8()
+            let spec = RugSpec { shape: ALL_RUG_SHAPES[sh], edge: ALL_RUG_EDGES[ed], pattern: pat, palette: pal }
+            let m = rug_model(spec, COOK, 200 + sh * 17 + ed)
+            assert m.is_sound()
+            assert m.low.1 >= 0.015 && m.high.1 <= 0.045
+            assert m.index.len() / 3 < 2600
+            assert m.uv.len() == m.position.len()
+            let rug_verts: u64 = 0
+            let expect_code = RUG_BASE + pat
+            let found_pattern = false
+            for i in 0..m.position.len() / 4 {
+                let n = i * 4
+                let code = m.tone[n + 3]
+                if code >= RUG_BASE && code <= RUG_END {
+                    rug_verts += 1
+                    assert m.uv[n + 3] != 0
+                    if code == expect_code { found_pattern = true }
+                }
+            }
+            assert rug_verts > 200
+            assert found_pattern
+        }
+    }
+}
+
+test "room harmony produces varied, deterministic rug specs across wall styles and room sizes" {
+    let styles: [str; 10] = [
+        "warm_plaster", "soft_cream", "terracotta", "ochre_linen", "sage_wainscot",
+        "classic_stripe", "botanical_floral", "navy_paneling", "exposed_brick", "ceramic_tile",
+    ]
+    let seen: Vec<u64> = []
+    for i in 0..styles.len() {
+        let a = RugSpec.for_room(31 + i, taste(i), styles[i], "herringbone_oak", i % 3 == 0)
+        let b = RugSpec.for_room(31 + i, taste(i), styles[i], "herringbone_oak", i % 3 == 0)
+        assert a == b
+        let code = a.encode()
+        if !seen.contains(code) { seen.push(code) }
+    }
+    assert seen.len() >= 8
+}
+
+test "all 16 rug pattern names, 20 palettes, 5 shapes and 4 edges are valid and shader compiles" {
+    for i in 0..RUG_PATTERNS { assert !rug_pattern_name(i.to_u8()).is_empty() }
+    for i in 0..RUG_PALETTES {
+        assert !rug_palette_name(i.to_u8()).is_empty()
+        let sw = rug_palette_swatch(i.to_u8())
+        assert sw[0] != sw[1]
+    }
+    for i in 0..RUG_SHAPES { assert !rug_shape_name(i.to_u8()).is_empty() }
+    for i in 0..RUG_EDGES { assert !rug_edge_name(i.to_u8()).is_empty() }
+    let glsl = rug_glsl()
+    assert glsl.contains("rugSurface")
+    assert glsl.contains("rugRough")
+}

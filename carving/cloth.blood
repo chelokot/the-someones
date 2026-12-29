@@ -75,75 +75,7 @@ fn Carver.folded(mut a: Carver, size: (f64, f64, f64), at: (f64, f64, f64), colo
     }
 }
 
-@derive(Copy, Eq) enum Weave { Kilim, Medallion, Stripes, Lattice }
-
-const WARP: f64 = 0.026
-const PILE: f64 = 0.032
-
-fn knot(weave: Weave, x: f64, y: f64, half: (f64, f64), dyes: [u32; 4]) -> u32 {
-    let edge = (half.0 - x.abs()).min(half.1 - y.abs())
-    let tooth = ((x + y) / 0.104).floor().rem_euclid(2.0)
-    if edge < 0.05 { return dyes[0] }
-    if edge < 0.19 && weave != .Stripes { return if edge < 0.075 || edge > 0.165 { dyes[3] } else if tooth == 0.0 { dyes[1] } else { dyes[2] } }
-    match weave {
-        .Kilim => {
-            let ring = ((x.abs().rem_euclid(0.62) - 0.31).abs() * 1.2 + (y.abs().rem_euclid(0.52) - 0.26).abs()) / 0.105
-            dyes[[0u64, 2, 1, 3, 0][ring.floor().min(4.0).to_u64()]]
-        },
-        .Medallion => {
-            let ring = (x / half.0).hypot(y / half.1) + 0.05 * ((y.atan2(x) * 8.0).cos())
-            if ring < 0.12 { dyes[2] } else if ring < 0.2 { dyes[3] } else if ring < 0.42 { if ((x * 24.0).sin() * (y * 24.0).sin()) > 0.42 { dyes[2] } else { dyes[1] } } else if ring < 0.47 { dyes[3] } else if ((x * 15.0 + 1.5 * (y * 9.0).sin()).sin() * (y * 15.0).cos()) > 0.62 { dyes[2] } else { dyes[0] }
-        },
-        .Stripes => {
-            let band = (x + half.0) / 0.078
-            let step = band.floor().to_u64()
-            if step % 7 == 3 && tooth == 0.0 { dyes[3] } else { dyes[[0u64, 0, 1, 2, 1, 0, 0][step % 7]] }
-        },
-        .Lattice => {
-            let (p, q) = (((x + y) / 0.36).rem_euclid(1.0) - 0.5, ((x - y) / 0.36).rem_euclid(1.0) - 0.5)
-            if p.abs() < 0.06 || q.abs() < 0.06 { dyes[1] } else if p.abs().max(q.abs()) > 0.42 { dyes[2] } else { dyes[0] }
-        },
-    }
-}
-
-/// A flat picture of `cells` across and up. Neighbours of one colour are one piece.
-fn Carver.mosaic(mut a: Carver, size: (f64, f64), cells: (u64, u64), at: (f64, f64, f64), turn: (f64, f64, f64), look: Look, color_of: (u64, u64) -> u32) {
-    let (wide, tall) = (size.0 / cells.0.to_f64(), size.1 / cells.1.to_f64())
-    a.draft.clear()
-    for row in 0..cells.1 {
-        let (from, low) = (0u64, row.to_f64() * tall - size.1 / 2.0)
-        for column in 1..=cells.0 {
-            let color = color_of(from, row)
-            if column < cells.0 && color_of(column, row) == color { continue }
-            let (left, right, first) = (from.to_f64() * wide - size.0 / 2.0, column.to_f64() * wide - size.0 / 2.0, a.draft.points.len())
-            a.draft.points.append_copy([(left, 0.0, low), (right, 0.0, low), (right, 0.0, low + tall), (left, 0.0, low + tall)])
-            a.draft.quad(first, first + 1, first + 2, first + 3)
-            a.draft.skins.push((color, look.code(mut a.dice, false, 0)))
-            from = column
-        }
-    }
-    a.lay(Frame.new(at, turn, UNSTRETCHED), 0, Finish { look }, CREASE)
-}
-
-fn Carver.woven(mut a: Carver, wide: f64, deep: f64, weave: Weave, dyes: [u32; 4]) {
-    let (columns, rows) = (rounded(wide / WARP).to_u64(), rounded(deep / WARP).to_u64())
-    let (across, along) = (wide / columns.to_f64(), deep / rows.to_f64())
-    a.mosaic((wide, deep), (columns, rows), (0.0, 0.0, PILE), (-UP, 0.0, 0.0), .Of(.Wool)) { column, row => knot(weave, (column.to_f64() + 0.5) * across - wide / 2.0, (row.to_f64() + 0.5) * along - deep / 2.0, (wide / 2.0, deep / 2.0), dyes) }
-    for side in SIDES { a.box((0.012, deep, 0.014), (side * wide / 2.0, 0.0, 0.026), dyes[1], bevel: 0.005) }
-    for side in SIDES {
-        let threads = rounded(deep / 0.022)
-        for i in 0..threads.to_u64() {
-            let (y, bend) = (((i.to_f64() + 0.5) / threads - 0.5) * deep, (a.random() - 0.5) * 0.02)
-            a.tube([(side * (wide / 2.0), y, 0.025), (side * (wide / 2.0 + 0.03), y + bend * 0.4, 0.021), (side * (wide / 2.0 + 0.062), y + bend, 0.018)], 0.0032, CREAM, 4)
-        }
-    }
-}
-
-fn Carver.rug(mut a: Carver) {
-    let t = a.taste
-    let (weave, ground): (Weave, u32) = match t.form { .Rustic => (.Kilim, blend(t.quilt, INK, 0.15)), .Slender => (.Lattice, 0xe6dcc6), .Stately => (.Medallion, blend(t.accent, INK, 0.25)) }
-    a.woven(2.3, 1.6, if t.is_leather { .Stripes } else { weave }, [ground, if t.form == .Slender { t.sofa } else { 0xe3d3b0 }, t.accent, blend(t.dark, INK, 0.4)])
-}
+fn Carver.rug(mut a: Carver) { a.carve_rug(RugSpec.from_taste(a.taste)) }
 
 fn Carver.towel(mut a: Carver, x: f64, y: f64, z: f64, color: u32) {
     for (i, tall) in numbered([0.36f64, 0.3]) {
