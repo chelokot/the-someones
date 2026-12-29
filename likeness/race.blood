@@ -1,7 +1,7 @@
 namespace likeness
 
 /// One look among several that try to become like the photo.
-struct Rival { home: Vec<f32>, look: Vec<f32>, gap: Vec<f32>, cost: f32, tight: f32 }
+struct Rival { home: Vec<f32>, look: Vec<f32>, gap: Vec<f32>, cost: f32, tight: f32, cut: u64 = 0 }
 
 /// How a race goes: the sliders that may move, how hard each is held at home, how far it is nudged, how far it may leap at once and how far it may ever get.
 struct Rules { free: Vec<u64>, firm: Vec<f32>, nudge: f32, reach: f32, tights: Vec<f32>, stiff: f32, lows: Vec<f32>, highs: Vec<f32> }
@@ -9,7 +9,7 @@ struct Rules { free: Vec<u64>, firm: Vec<f32>, nudge: f32, reach: f32, tights: V
 @derive(Copy, Eq) enum Turn { Ranks, Nudges, Leaps }
 
 /// Looks race towards the photo. The race asks for pictures of looks, hears how far each of them is from the photo, and moves on.
-struct Race { rivals: Vec<Rival>, rules: Rules, steps: u64, turn: Turn, tight: f32, waiting: Vec<Vec<f32>>, heard: Vec<Vec<f32>> }
+struct Race { rivals: Vec<Rival>, rules: Rules, steps: u64, turn: Turn, tight: f32, waiting: Vec<Vec<f32>>, waiting_cuts: Vec<u64>, heard: Vec<Vec<f32>> }
 
 fn squared(values: [f32]) -> f32 { dot(values, values) }
 
@@ -39,9 +39,10 @@ fn Rules.holds(rules: Rules, rival: Rival, look: Vec<f32>) -> f32 {
 }
 
 /// All looks start from where they are. They only get ranked if there are no steps to make.
-fn Race.starts(looks: Vec<Vec<f32>>, move rules: Rules, steps: u64, tight: f32) -> Race {
-    let rivals = [Rival { home: look.clone(), look: look.clone(), gap: [], cost: std.f32.INFINITY, tight } for look in looks]
-    Race { rivals, rules, steps, turn: .Ranks, tight, waiting: looks.clone(), heard: [] }
+fn Race.starts(looks: Vec<Vec<f32>>, move rules: Rules, steps: u64, tight: f32, cuts: Vec<u64> = []) -> Race {
+    let rivals = [Rival { home: looks[i].clone(), look: looks[i].clone(), gap: [], cost: std.f32.INFINITY, tight, cut: if i < cuts.len() { cuts[i] } else { 0 } } for i in 0..looks.len()]
+    let waiting_cuts = [rival.cut for rival in rivals]
+    Race { rivals, rules, steps, turn: .Ranks, tight, waiting: looks.clone(), waiting_cuts, heard: [] }
 }
 
 fn Race.is_over(race: Race) -> bool { race.waiting.is_empty() }
@@ -52,12 +53,19 @@ fn Race.asks(race: Race, most: u64) -> Vec<Vec<f32>> {
     [race.waiting[i].clone() for i in from..std.num.min(from + most, race.waiting.len())]
 }
 
+/// The study haircuts paired with the looks asked next.
+fn Race.asks_cuts(race: Race, most: u64) -> Vec<u64> {
+    let from = race.heard.len()
+    [race.waiting_cuts[i] for i in from..std.num.min(from + most, race.waiting_cuts.len())]
+}
+
 /// Takes in how far the looks asked for are from the photo.
 fn Race.hears(mut race: Race, move gaps: Vec<Vec<f32>>) {
     for gap in gaps { race.heard.push(gap.clone()) }
     if race.heard.len() < race.waiting.len() { return }
     let heard = std.mem.replace(mut race.heard, [])
     let asked = std.mem.replace(mut race.waiting, [])
+    let _ = std.mem.replace(mut race.waiting_cuts, [])
     match race.turn {
         .Ranks => {
             for i in 0..race.rivals.len() {
@@ -84,6 +92,7 @@ fn Race.nudges(mut race: Race) {
             let look = rival.look.clone()
             look[slider] += if look[slider] < 0.5 { race.rules.nudge } else { -race.rules.nudge }
             race.waiting.push(move look)
+            race.waiting_cuts.push(rival.cut)
         }
     }
 }
@@ -113,6 +122,7 @@ fn Race.leaps(mut race: Race, heard: Vec<Vec<f32>>) {
             solves(mut left, count, wide, mut change)
             for k in 0..count { look[race.rules.free[k]] = (look[race.rules.free[k]] + change[k].clamp(-race.rules.reach, race.rules.reach)).clamp(race.rules.lows[k], race.rules.highs[k]) }
             race.waiting.push(move look)
+            race.waiting_cuts.push(race.rivals[i].cut)
         }
     }
 }

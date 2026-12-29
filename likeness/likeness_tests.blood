@@ -51,6 +51,81 @@ test "a pixel follows a way as far as the skin under it goes" {
             assert (rows[way] - (moved[0] + 2.0 * moved[4] - moved[8])).abs() < 0.00001
         }
         assert (rows[faces.WAYS + 3] - 1.0).abs() < 0.00001
+        let compact = Vec.filled<f32>(FIRST_PULL + SWINGS + 8, 0.0)
+        bends.follows(points, Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }, middle, [follow], mut compact, 1, false)
+        for way in [0u64, 20, 70, 130] { assert (compact[way] - rows[way]).abs() < 0.00001 }
+        assert (compact[FIRST_PULL + 3] - 1.0).abs() < 0.00001
+    }
+}
+
+test "study haircuts join the race and keep their cut id through rounds" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } { easel.learns(std.sys.Fs.read("web/sculpt.bin")?)? }
+        let (looks, cuts) = cuts_of(easel.style, easel.style.usual(), [])
+        let seen = Vec.filled<bool>(9, false)
+        for cut in cuts {
+            if cut > 0 && cut <= 9 { seen[cut - 1] = true }
+        }
+        assert seen.all({ ok => ok })
+        let style = easel.style
+        let rules = Rules.of(style, [("long_top", 0.001)], 1.0, 0.1, 0.3)
+        let long = style.place("long_top")
+        let (a, b) = (style.usual(), style.usual())
+        wears(style, mut a, [("long_top", 0.2)])
+        wears(style, mut b, [("long_top", 0.75)])
+        let race = Race.starts([a, b], move rules, 2, 0.1, [0, 3])
+        while !race.is_over() {
+            let asked = race.asks(8)
+            let asked_cuts = race.asks_cuts(8)
+            assert asked.len() == asked_cuts.len()
+            race.hears([[look[long] - 0.8] for look in asked])
+        }
+        assert race.rivals[0].cut == 3
+        race.goes_on(1, 1)
+        assert race.rivals[0].cut == 3
+    }
+}
+
+test "active parameter sizing trims trailing blocks and optimizes learned columns directly" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let photo = dark_photo()
+        for i in 0..easel.mould.marks.len() { photo.marks.append_copy([240.0 + (i % 10).to_f32() * 16.0, 140.0 + (i / 10).to_f32() * 16.0]) }
+        for i in 0..PARTS_SIDE * PARTS_SIDE { photo.parts.data[i * PARTS + 3] = 1.0 }
+        let stiff = Vec.filled<f32>(ROOM * ROOM, 0.0)
+        let first = Match.starts(easel, photo, [], stiff, false)
+        assert !first.is_shared && !first.with_pulls
+        assert first.total == padded(first.active, SIXTEEN)
+        assert first.total < 384
+        assert first.free.any({ k => easel.style.knobs[k].key == "age" })
+        assert first.free.any({ k => easel.style.knobs[k].key == "pores" })
+        assert first.free.any({ k => easel.style.knobs[k].key == "rugged" })
+        assert first.free.any({ k => easel.style.knobs[k].key == "freckles" })
+        let refine = Match.starts(easel, photo, [], stiff, true)
+        assert refine.with_pulls && refine.total == padded(refine.active, SIXTEEN)
+        let raw = std.sys.Fs.read("web/sculpt.bin")?
+        let bytes = std.bytes.Writer.new()
+        for src in [1.0f32, 4.0, (faces.WAYS + easel.style.place("age")).to_f32()] {
+            bytes.push_u32_le(src.to_bits())
+            for k in 0..faces.FULL { bytes.push_u32_le(if k == faces.SCULPT { (1.0f32).to_bits() } else { 0 }) }
+        }
+        raw.append_copy(bytes.into_vec())
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } { easel.learns(raw)? }
+        assert easel.has_shares()
+        let shared = Match.starts(easel, photo, [], stiff, false)
+        assert shared.is_shared && shared.columns.len() == 3
+        assert shared.total == padded(shared.active, SIXTEEN)
+        assert shared.total <= 80
+        let guess = Guess { face: faces.Features.usual(easel), pose: Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }, drift: Vec.filled<f32>(shared.total, 0.0) }
+        let step = Vec.filled<f32>(shared.total, 0.0)
+        step[SIXTEEN] = 1.0
+        let moved = shared.moves(guess, step)
+        assert moved.face.ways[1] > 0.3
     }
 }
 
