@@ -407,7 +407,7 @@ fn Carver.carve_base(mut a: Carver, spec: TableSpec, hx: f64, hy: f64, tall: f64
                 (0.026, leg_h * 0.52), (0.038, leg_h * 0.56), (0.025, leg_h * 0.62),
                 (0.026, leg_h * 0.88), (0.052, leg_h - 0.015),
             ], (0.0, 0.0, 0.0), iron, 20, look: .Gloss, smooth: .Some(55.0))
-            a.ring(0.040, 0.008, (0.0, 0.0, leg_h * 0.56), t.metal, 20, 8)
+            a.ring(0.040, 0.008, (0.0, 0.0, leg_h * 0.56), BRASS, 20, 8)
             for k in 0..3u64 {
                 let a_rad = k.to_f64() * TAU / 3.0 + 0.35
                 let (c, s) = (a_rad.cos(), a_rad.sin())
@@ -529,19 +529,26 @@ fn Carver.carve_full_cloth(
                 total_drop * mix(0.042, 0.165, pt.corner) * t.pow(1.35)
             }
             let amp = if is_roundish {
-                total_drop * 0.145 * grow
+                total_drop * 0.175 * grow
             } else {
-                total_drop * mix(0.030, 0.165, pt.corner) * grow
+                total_drop * mix(0.034, 0.185, pt.corner) * grow
             }
             let out_d = bend_r + flare + amp * wave
             let scallop = if edge == 2 { 0.004 * (pt.phi * 52.0).sin() * t * t } else { 0.0 }
-            let hem_wave = -0.011 * wave * t + scallop
+            let hem_wave = -0.012 * wave * t + scallop
             let z = top_z + lift - bend_r - total_drop * t + hem_wave
             let s_drop = bend_arc + total_drop * t
-            let under_lip = (1.0 - t) * (1.0 - t) * 0.09
-            let shade = (0.93 + 0.14 * wave * t - under_lip).max(0.66).min(1.04)
+            let under_lip = (1.0 - t) * (1.0 - t) * 0.11
+            let shade = (0.92 + 0.21 * wave * t - under_lip).max(0.60).min(1.05)
+            let rl = pt.x.hypot(pt.y).max(0.001)
+            let (ex, ey) = if is_roundish { (pt.nx, pt.ny) } else {
+                let bx = mix(pt.nx, pt.x / rl, 0.72)
+                let by = mix(pt.ny, pt.y / rl, 0.72)
+                let bl = bx.hypot(by).max(0.001)
+                (bx / bl, by / bl)
+            }
             row.push((pt.x + pt.nx * out_d, pt.y + pt.ny * out_d, z))
-            uvs.push((pt.x + pt.nx * s_drop, pt.y + pt.ny * s_drop, total_drop * (1.0 - t)))
+            uvs.push((pt.x + ex * s_drop, pt.y + ey * s_drop, total_drop * (1.0 - t)))
             shades.push(shade)
         }
         rows.push(move row)
@@ -658,7 +665,7 @@ fn Carver.carve_double_topper(
         let pt = ring[i]
         let p = rows[last][i]
         let u = uv_rows[last][i]
-        back.push((p.0 - pt.nx * 0.006, p.1 - pt.ny * 0.006, p.2 + 0.016))
+        back.push((p.0 - pt.nx * 0.011, p.1 - pt.ny * 0.011, p.2 + 0.014))
         back_uv.push((u.0, u.1, 0.016))
         back_sh.push(0.62)
     }
@@ -668,6 +675,7 @@ fn Carver.carve_double_topper(
 
 fn Carver.carve_runner(
     mut a: Carver,
+    shape: TableShape,
     hx: f64,
     hy: f64,
     top_z: f64,
@@ -678,67 +686,73 @@ fn Carver.carve_runner(
     seed: f64,
 ) {
     let along_x = hx >= hy
-    let half_run = (if along_x { hx } else { hy }) - 0.015
-    let half_w = (if along_x { hy } else { hx } * 0.42).min(if is_coffee { 0.13 } else { 0.18 })
-    let drop: f64 = if is_coffee { 0.12 } else { 0.19 }
+    let maj = if along_x { hx } else { hy }
+    let min_r = if along_x { hy } else { hx }
+    let half_w = (min_r * 0.42).min(if is_coffee { 0.13 } else { 0.18 })
+    let drop: f64 = if is_coffee { 0.12 } else { 0.21 }
     let bend_r: f64 = 0.019
     let bend_arc = bend_r * UP
     let lift: f64 = 0.0045
     let cols: u64 = 20
+    let end_drop_steps: u64 = 6
 
-    let stations: Vec<(f64, f64, f64, f64)> = []
-    let end_drop_steps = 6u64
+    let edge_at: Vec<f64> = []
+    for c in 0..=cols {
+        let w = (c.to_f64() / cols.to_f64() * 2.0 - 1.0) * half_w
+        let ex = match shape {
+            .Round => (maj * maj - w * w).max(0.04).sqrt() + 0.002,
+            .Oval => maj * (1.0 - (w / min_r).pow(2.0)).max(0.04).sqrt() + 0.002,
+            _ => maj + 0.002,
+        }
+        edge_at.push(ex)
+    }
+
+    let profile: Vec<(f64, f64, f64, f64)> = []
     for i in 0..=end_drop_steps {
         let t = 1.0 - i.to_f64() / end_drop_steps.to_f64()
-        let s = -(half_run + bend_arc + drop * t)
-        let x = -(half_run + bend_r)
-        let z = top_z + lift - bend_r - drop * t
-        stations.push((x, z, s, drop * (1.0 - t)))
+        profile.push((-1.0, bend_r, -(bend_r + drop * t), drop * (1.0 - t)))
     }
     for b in [0.67f64, 0.33, 0.0] {
         let ang = b * UP
-        let x = -(half_run + bend_r * ang.sin())
-        let z = top_z + lift - bend_r * (1.0 - ang.cos())
-        let s = -(half_run + bend_r * ang)
-        stations.push((x, z, s, drop + bend_arc - bend_r * ang))
+        profile.push((-1.0, bend_r * ang.sin(), -bend_r * (1.0 - ang.cos()), drop + bend_arc - bend_r * ang))
     }
     for f in [-0.65f64, -0.32, 0.0, 0.32, 0.65] {
-        let x = half_run * f
-        let d_end = half_run - x.abs() + bend_arc + drop
-        stations.push((x, top_z + lift, x, d_end))
+        profile.push((f, 0.0, 0.0, -1.0))
     }
     for b in [0.0f64, 0.33, 0.67] {
         let ang = b * UP
-        let x = half_run + bend_r * ang.sin()
-        let z = top_z + lift - bend_r * (1.0 - ang.cos())
-        let s = half_run + bend_r * ang
-        stations.push((x, z, s, drop + bend_arc - bend_r * ang))
+        profile.push((1.0, bend_r * ang.sin(), -bend_r * (1.0 - ang.cos()), drop + bend_arc - bend_r * ang))
     }
     for i in 0..=end_drop_steps {
         let t = i.to_f64() / end_drop_steps.to_f64()
-        let s = half_run + bend_arc + drop * t
-        let x = half_run + bend_r
-        let z = top_z + lift - bend_r - drop * t
-        stations.push((x, z, s, drop * (1.0 - t)))
+        profile.push((1.0, bend_r, -(bend_r + drop * t), drop * (1.0 - t)))
     }
 
     let rows: Vec<Vec<(f64, f64, f64)>> = []
     let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
     let shade_rows: Vec<Vec<f64>> = []
-    for (sx, sz, u_coord, end_d) in stations {
+    for (frac, h_out, dz, end_d_raw) in profile {
         let row: Vec<(f64, f64, f64)> = []
         let uvs: Vec<(f64, f64, f64)> = []
         let shades: Vec<f64> = []
-        let hanging = ((top_z + lift - bend_r - sz) / drop).max(0.0).min(1.0)
-        let side_sgn = if sx >= 0.0 { 1.0 } else { -1.0 }
+        let hanging = ((-dz - bend_r) / drop).max(0.0).min(1.0)
+        let side_sgn = if frac >= 0.0 { 1.0 } else { -1.0 }
         for c in 0..=cols {
             let v_frac = c.to_f64() / cols.to_f64() * 2.0 - 1.0
             let w = v_frac * half_w
+            let ex = edge_at[c]
+            let sx = frac * ex + side_sgn * h_out
+            let u_coord = if end_d_raw < 0.0 {
+                frac * ex
+            } else {
+                side_sgn * (ex + bend_arc + drop - end_d_raw)
+            }
+            let end_d = if end_d_raw < 0.0 { ex - (frac * ex).abs() + bend_arc + drop } else { end_d_raw }
             let pleat = (v_frac * 5.2 + seed * 1.9).sin() * 0.011 * hanging.pow(1.3)
             let flare = 0.016 * hanging.pow(1.3)
             let px = sx + side_sgn * (flare + pleat)
             let py = w
-            let pz = sz + 0.001 * (u_coord * 8.0).sin() * (1.0 - hanging)
+            let pz = top_z + lift + dz + 0.001 * (u_coord * 8.0).sin() * (1.0 - hanging)
             let edge_d = end_d.min(half_w - w.abs())
             let shade = (0.96 + 0.10 * (v_frac * 5.2 + seed * 1.9).sin() * hanging - 0.08 * hanging * (1.0 - hanging)).max(0.72).min(1.03)
             if along_x {
@@ -758,11 +772,17 @@ fn Carver.carve_runner(
     let tassel_col = blend(pal.accent, pal.primary, 0.45)
     let fringe_n: u64 = 11
     for side in SIDES {
-        let base_s = side * (half_run + bend_r + 0.016)
         let base_z = top_z + lift - bend_r - drop
         for k in 0..fringe_n {
-            let v = ((k.to_f64() + 0.5) / fringe_n.to_f64() * 2.0 - 1.0) * (half_w * 0.94)
-            let pleat = ((v / half_w) * 5.2 + seed * 1.9).sin() * 0.011
+            let v_frac = (k.to_f64() + 0.5) / fringe_n.to_f64() * 2.0 - 1.0
+            let v = v_frac * (half_w * 0.94)
+            let ex = match shape {
+                .Round => (maj * maj - v * v).max(0.04).sqrt() + 0.002,
+                .Oval => maj * (1.0 - (v / min_r).pow(2.0)).max(0.04).sqrt() + 0.002,
+                _ => maj + 0.002,
+            }
+            let base_s = side * (ex + bend_r + 0.016)
+            let pleat = (v_frac * 5.2 + seed * 1.9).sin() * 0.011
             let p0 = if along_x { (base_s + side * pleat, v, base_z) } else { (-v, base_s + side * pleat, base_z) }
             let p1 = if along_x { (base_s + side * (pleat + 0.004), v, base_z - 0.036) } else { (-v, base_s + side * (pleat + 0.004), base_z - 0.036) }
             a.tube([p0, p1], 0.0028, tassel_col, 4)
@@ -838,27 +858,30 @@ fn Carver.carve_setting(mut a: Carver, spec: TableSpec, hx: f64, hy: f64, surfac
             a.candle((-0.11, 0.11, surface_z))
         }
         .Feast => {
-            a.carve_pitcher_bouquet((-0.07, 0.04, surface_z), glaze, blooms)
-            a.fruit((0.10, -0.04, surface_z))
             if hx >= hy + 0.08 {
+                a.carve_pitcher_bouquet((-0.07, 0.04, surface_z), glaze, blooms)
+                a.fruit((0.10, -0.04, surface_z))
                 a.carve_place_setting((-px, 0.02, surface_z), -UP, glaze, napkin)
                 a.carve_place_setting((px, -0.02, surface_z), UP, glaze, napkin)
+                a.candle((0.06, 0.12, surface_z))
             } else {
-                a.carve_place_setting((-px * 0.78, -py * 0.58, surface_z), 0.45, glaze, napkin)
-                a.carve_place_setting((px * 0.78, py * 0.58, surface_z), PI + 0.45, glaze, napkin)
+                a.carve_pitcher_bouquet((-0.11, 0.13, surface_z), glaze, blooms)
+                a.fruit((0.11, 0.11, surface_z))
+                a.carve_place_setting((-px * 0.86, -0.10, surface_z), -0.32, glaze, napkin)
+                a.carve_place_setting((px * 0.86, -0.10, surface_z), 0.32, glaze, napkin)
+                a.candle((0.0, -0.02, surface_z))
             }
-            a.candle((0.06, 0.12, surface_z))
         }
         .Tea => {
-            a.glazed([(0.052, 0.0), (0.078, 0.032), (0.082, 0.088), (0.056, 0.128), (0.042, 0.138), (0.046, 0.148), (0.0, 0.162)], (0.02, 0.03, surface_z), glaze)
-            a.tube(curved([(0.065, 0.03, surface_z + 0.11), (0.12, 0.03, surface_z + 0.10), (0.12, 0.03, surface_z + 0.045), (0.075, 0.03, surface_z + 0.035)], 4), 0.007, glaze, 8, look: .Gloss)
-            a.tube(curved([(-0.062, 0.03, surface_z + 0.055), (-0.11, 0.03, surface_z + 0.085), (-0.125, 0.03, surface_z + 0.125)], 4), 0.0085, glaze, 8, look: .Gloss)
-            a.saucer((-px * 0.75, -py * 0.35, surface_z), 0.078, CREAM)
-            a.mug((-px * 0.75, -py * 0.35, surface_z + 0.008), glaze)
-            a.saucer((px * 0.75, py * 0.35, surface_z), 0.078, CREAM)
-            a.mug((px * 0.75, py * 0.35, surface_z + 0.008), blend(glaze, CREAM, 0.5))
-            a.box((0.18, 0.13, 0.016), (-0.08, py * 0.55, surface_z + 0.008), t.wood, bevel: 0.004, look: .Of(.Oak))
-            a.plump((0.12, 0.08, 0.058), (-0.08, py * 0.55, surface_z + 0.042), (0.0, 0.0, 0.25), 0xc98a44, .Matte, 0.6)
+            a.glazed([(0.052, 0.0), (0.078, 0.032), (0.082, 0.088), (0.056, 0.128), (0.042, 0.138), (0.046, 0.148), (0.0, 0.162)], (0.05, 0.02, surface_z), glaze)
+            a.tube(curved([(0.095, 0.02, surface_z + 0.11), (0.15, 0.02, surface_z + 0.10), (0.15, 0.02, surface_z + 0.045), (0.105, 0.02, surface_z + 0.035)], 4), 0.007, glaze, 8, look: .Gloss)
+            a.tube(curved([(-0.032, 0.02, surface_z + 0.055), (-0.08, 0.02, surface_z + 0.085), (-0.095, 0.02, surface_z + 0.125)], 4), 0.0085, glaze, 8, look: .Gloss)
+            a.saucer((-px * 0.82, -py * 0.35, surface_z), 0.078, CREAM)
+            a.mug((-px * 0.82, -py * 0.35, surface_z + 0.008), glaze)
+            a.saucer((px * 0.82, py * 0.35, surface_z), 0.078, CREAM)
+            a.mug((px * 0.82, py * 0.35, surface_z + 0.008), blend(glaze, CREAM, 0.5))
+            a.box((0.18, 0.13, 0.016), (-0.15, py * 0.45, surface_z + 0.008), t.wood, bevel: 0.004, look: .Of(.Oak))
+            a.plump((0.12, 0.08, 0.058), (-0.15, py * 0.45, surface_z + 0.042), (0.0, 0.0, 0.25), 0xc98a44, .Matte, 0.6)
         }
         .Cozy => {
             a.carve_pitcher_bouquet((0.02, 0.03, surface_z), glaze, blooms)
@@ -895,7 +918,7 @@ pub fn Carver.carve_table(mut a: Carver, spec: TableSpec) {
             tall + 0.012
         }
         .Runner => {
-            a.carve_runner(hx, hy, tall, spec.is_coffee, spec.pattern, spec.palette, spec.edge, seed)
+            a.carve_runner(spec.shape, hx, hy, tall, spec.is_coffee, spec.pattern, spec.palette, spec.edge, seed)
             tall + 0.005
         }
     }
