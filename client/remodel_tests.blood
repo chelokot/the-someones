@@ -24,7 +24,7 @@ test "furnish panel stays cleanly within reach across all screen sizes and categ
                 guest.game.hears(.Size { width, height, sharpness: 1.0 })
                 for scale in [8u64, 14] {
                     guest.game.paper.book.scale = scale
-                    for g in 0..town.ROOM_GROUPS.len() {
+                    for g in 0..=REMODEL_SURFACE_TAB {
                         guest.touches("remodel group $g")
                         guest.waits(1)
                         assert guest.game.paper.hits.any({ hit => hit.action == "remodel close" })
@@ -33,6 +33,19 @@ test "furnish panel stays cleanly within reach across all screen sizes and categ
                             assert hit.y >= hit.half_y - 0.01 && hit.y + hit.half_y <= height + 0.01
                         }
                     }
+                    guest.touches("remodel surface floor")
+                    guest.waits(1)
+                    for hit in guest.game.paper.hits {
+                        assert hit.x >= hit.half_x - 0.01 && hit.x + hit.half_x <= width + 0.01
+                        assert hit.y >= hit.half_y - 0.01 && hit.y + hit.half_y <= height + 0.01
+                    }
+                    guest.touches("remodel paint herringbone_oak")
+                    guest.waits(1)
+                    for hit in guest.game.paper.hits {
+                        assert hit.x >= hit.half_x - 0.01 && hit.x + hit.half_x <= width + 0.01
+                        assert hit.y >= hit.half_y - 0.01 && hit.y + hit.half_y <= height + 0.01
+                    }
+                    guest.touches("remodel group 4")
                     guest.touches("remodel pick plant")
                     guest.waits(1)
                     for hit in guest.game.paper.hits {
@@ -131,6 +144,100 @@ test "furnish mode previews, rotates, places, refreshes scene shapes, and sells 
             guest.game.hears(.Key { name: "Escape" })
             assert !guest.game.remodel.is_open
             assert guest.game.camera.walls == .Up
+        }
+    }
+}
+
+test "furnish mode restyles room wallpapers and floors and hangs interactive wall art" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            guest.game.hears(.Key { name: REMODEL_KEY })
+            guest.waits(1)
+            let spot = guest.game.remodel.spot
+            let who = guest.game.remodel.who
+            let w = guest.game.table.lobby.town
+            let Some(place) = w.sites[spot.n].place else { assert false; return }
+            let rooms = w.rooms_of(place)
+            assert !rooms.is_empty()
+            let before_coins = w.household_coins(spot)
+
+            guest.touches("remodel group $REMODEL_SURFACE_TAB")
+            guest.touches("remodel surface wall")
+            guest.touches("remodel paint botanical_floral")
+            assert guest.game.remodel.painting == .Some((.Wall, "botanical_floral"))
+            guest.game.scene.preview.shows_room(rooms[0], base_of(place.level), .Wall, true)
+            assert guest.game.scene.preview.shown && guest.game.scene.preview.corners > 0
+            guest.game.remodel.hover_room = .Some(0)
+            guest.game.remodel_click(0)
+            let sent = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            let wall_cmd = sent[sent.len() - 1].clone()
+            assert wall_cmd == "remodel ${who.n} ${spot.n} wall 0 botanical_floral"
+
+            let clock = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock 0 $wall_cmd" })
+            guest.game.hears(.Clock { at_ms: (clock + 400).to_f64() })
+            guest.waits(4)
+            assert guest.game.table.lobby.town.sites[spot.n].wall_style(0) == .Some("botanical_floral")
+            assert guest.game.table.lobby.town.household_coins(spot) == before_coins - 25
+
+            guest.touches("remodel surface floor")
+            guest.touches("remodel paint checkerboard")
+            guest.game.remodel.hover_room = .Some(0)
+            guest.game.remodel_click(0)
+            let sent2 = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            let floor_cmd = sent2[sent2.len() - 1].clone()
+            assert floor_cmd == "remodel ${who.n} ${spot.n} floor 0 checkerboard"
+            let clock2 = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock2 0 $floor_cmd" })
+            guest.game.hears(.Clock { at_ms: (clock2 + 400).to_f64() })
+            guest.waits(4)
+            assert guest.game.table.lobby.town.sites[spot.n].floor_style(0) == .Some("checkerboard")
+
+            let y = floors.base_of(place.level)
+            let wall_spot: Option<(town.Pos, i64)> = .None
+            for r in rooms {
+                for turn in 0..4i64 {
+                    let across = turn % 2 == 0
+                    let (lo, hi) = if across { (r.x0 + 500, r.x1 - 500) } else { (r.z0 + 500, r.z1 - 500) }
+                    let along = lo
+                    while along < hi && wall_spot.is_none() {
+                        let at = match turn {
+                            0 => town.Pos { x: along, z: r.z0 + town.WALL_INSET, y },
+                            1 => town.Pos { x: r.x0 + town.WALL_INSET, z: along, y },
+                            2 => town.Pos { x: along, z: r.z1 - town.WALL_INSET, y },
+                            _ => town.Pos { x: r.x1 - town.WALL_INSET, z: along, y },
+                        }
+                        if guest.game.table.lobby.town.remodel_fault(who, spot, .Buy { model: "wall_art", at, turn }).is_none() {
+                            wall_spot = .Some((at, turn))
+                        }
+                        along += 125
+                    }
+                }
+            }
+            let Some((art_at, art_turn)) = wall_spot else { assert false; return }
+            guest.touches("remodel group 4")
+            guest.touches("remodel pick wall_art")
+            assert guest.game.remodel.buying == .Some("wall_art")
+            guest.game.scene.preview.shows_ghost("wall_art", art_at, art_turn, true, spot.n)
+            assert guest.game.scene.preview.shown && guest.game.scene.preview.corners > 0
+            guest.game.remodel.hover = .Some(art_at)
+            guest.game.remodel.turn = art_turn
+            guest.game.remodel_click(0)
+            let sent3 = std.sync.Shared.with_mutex(said, { mut box => box.clone() })
+            let art_cmd = sent3[sent3.len() - 1].clone()
+            assert art_cmd == "remodel ${who.n} ${spot.n} buy wall_art ${art_at.x} ${art_at.z} ${art_at.y} $art_turn"
+            let clock3 = guest.game.table.lobby.clock_ms + 100
+            guest.game.hears(.Line { text: "$clock3 0 $art_cmd" })
+            guest.game.hears(.Clock { at_ms: (clock3 + 400).to_f64() })
+            guest.waits(4)
+
+            let town_now = guest.game.table.lobby.town
+            let opps = town_now.at_object(spot, art_at)
+            assert !opps.is_empty()
+            assert opps.any({ o => town_now.places.opportunities[o].order == "admire the painting" })
         }
     }
 }

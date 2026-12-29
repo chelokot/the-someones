@@ -4,6 +4,7 @@ const REMODEL_KEY: str = "F2"
 const REMODEL_GRID: i64 = 125
 const REMODEL_GREEN: u32 = 0x2a7f62
 const REMODEL_PILL: u32 = 0xf4ece0
+const REMODEL_SURFACE_TAB: u64 = 5
 
 struct Preview {
     mesh_id: u32 = 0
@@ -20,11 +21,14 @@ struct Remodel {
     walls_before: Walls = .Cut
     group: u64 = 0
     page: u64 = 0
+    surface_kind: town.SurfaceKind = .Wall
+    painting: Option<(town.SurfaceKind, str)> = .None
     buying: Option<str> = .None
     selected: Option<u64> = .None
     is_moving: bool = false
     turn: i64 = 0
     hover: Option<town.Pos> = .None
+    hover_room: Option<u64> = .None
     fault: Option<str> = .None
     seen: u64 = 0
 }
@@ -65,10 +69,9 @@ fn Scene.adds_dwellings(mut scene: Scene, w: town.World, walls: Vec<Vec<houses.W
     for n in 0..w.sites.len() {
         if !w.sites[n].dwelling { continue }
         let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
-        shed.fills(mut near, w, n, mut owners, mut scene.lamps.all)
-        if w.sites[n].place is .Some(place) {
-            shed.dresses(mut near, w, [wall.clone() for wall in walls[place.house] if wall.site == n])
-        }
+        let site_walls: Vec<houses.Wall> = if w.sites[n].place is .Some(place) { [wall.clone() for wall in walls[place.house] if wall.site == n] } else { [] }
+        shed.fills(mut near, w, n, site_walls, mut owners, mut scene.lamps.all)
+        if !site_walls.is_empty() { shed.dresses(mut near, w, site_walls) }
         let id = stage.Stage.mesh()
         let furnished = near.furnishes_site(shed.clusters, w, id, n)
         scene.shapes.gathers(near, furnished.clusters, owners)
@@ -87,7 +90,7 @@ fn Scene.refreshes_site(mut scene: Scene, w: town.World, spot: town.Spot) needs 
     let id = match slot { .Some(i) => scene.near[i].mesh.id, .None => stage.Stage.mesh() }
     let (near, shed, owners) = (Heap.new(BLOCK), Shed.new(), Vec.new<(u64, u64)>())
     let fresh_lamps: Vec<Lamp> = []
-    shed.fills(mut near, w, n, mut owners, mut fresh_lamps)
+    let site_walls: Vec<houses.Wall> = []
     if w.sites[n].place is .Some(place) {
         let rooms = w.rooms_of(place)
         scene.lamps.all.retain { lamp =>
@@ -97,13 +100,18 @@ fn Scene.refreshes_site(mut scene: Scene, w: town.World, spot: town.Spot) needs 
             }))
         }
         let raised = houses.raised(w, place.house)
-        shed.dresses(mut near, w, [wall.clone() for wall in raised.walls if wall.site == n])
+        site_walls = [wall.clone() for wall in raised.walls if wall.site == n]
         let site_fixtures = [f for f in raised.fixtures if f.level == place.level && rooms.any({ r =>
             let px = (f.at.0 * 1000.0).round().to_i64()
             let pz = (f.at.2 * 1000.0).round().to_i64()
             px >= r.x0 - 120 && px <= r.x1 + 120 && pz >= r.z0 - 120 && pz <= r.z1 + 120
         })]
+        scene.street.court[place.house].rebuilds(raised)
+        shed.fills(mut near, w, n, site_walls, mut owners, mut fresh_lamps)
+        shed.dresses(mut near, w, site_walls)
         hangs_lamps(mut fresh_lamps, site_fixtures)
+    } else {
+        shed.fills(mut near, w, n, site_walls, mut owners, mut fresh_lamps)
     }
     for lamp in fresh_lamps { scene.lamps.all.push(lamp) }
     scene.lamps.chosen_at = .None
@@ -149,6 +157,39 @@ fn tint_heap(mut heap: Heap, target: u32, share: f64) {
     }
 }
 
+fn Heap.wall_pad(mut heap: Heap, half_w: f64, half_h: f64, turn: i64, color: u32) {
+    let angle = turn.to_f64() * PI / 2.0
+    let (cy, b, z): (f64, f64, f64) = (1.45, 0.035, 0.045)
+    let paint = Paint { color, code: GLOW }
+    let (w0, w1, h0, h1) = (-half_w, half_w, cy - half_h, cy + half_h)
+    heap.quad([turned(point(w0, h1 - b, z), angle), turned(point(w1, h1 - b, z), angle), turned(point(w1, h1, z), angle), turned(point(w0, h1, z), angle)], paint)
+    heap.quad([turned(point(w0, h0, z), angle), turned(point(w1, h0, z), angle), turned(point(w1, h0 + b, z), angle), turned(point(w0, h0 + b, z), angle)], paint)
+    heap.quad([turned(point(w0, h0 + b, z), angle), turned(point(w0 + b, h0 + b, z), angle), turned(point(w0 + b, h1 - b, z), angle), turned(point(w0, h1 - b, z), angle)], paint)
+    heap.quad([turned(point(w1 - b, h0 + b, z), angle), turned(point(w1, h0 + b, z), angle), turned(point(w1, h1 - b, z), angle), turned(point(w1 - b, h1 - b, z), angle)], paint)
+    heap.quad([turned(point(-0.14, 0.025, 0.02), angle), turned(point(0.14, 0.025, 0.02), angle), turned(point(0.14, 0.025, 0.14), angle), turned(point(-0.14, 0.025, 0.14), angle)], paint)
+}
+
+fn wall_half_height(model: str) -> f64 {
+    match model { "wall_gallery" => 0.42, "wall_mirror" => 0.41, "wall_clock" => 0.21, "wall_shelf" => 0.26, _ => 0.36 }
+}
+
+fn number_ghost_canvas(mut heap: Heap, taste: u64) {
+    let i: u64 = 0
+    let count: u64 = 0
+    while i + 5 < heap.corners.len() {
+        if heap.tone[heap.corners[i].to_u64() * 4 + 3] != carving.CANVAS { i += 3; continue }
+        let edition = ((taste + 2) * 64 + count) * 20219 % 32768
+        let subject = (taste + 2 + count * 3) % 10
+        for corner in heap.corners[i..i + 6] {
+            let n = corner.to_u64() * 4
+            heap.bed[n + 3] = edition.to_i16()
+            heap.tone[n + 2] = heap.tone[n + 2] & 15 | ((subject + 1) * 16).to_u8()
+        }
+        count += 1
+        i += 6
+    }
+}
+
 fn Preview.shows_ghost(mut preview: Preview, model: str, at: town.Pos, turn: i64, is_valid: bool, taste: u64) needs { stage.Stage } {
     let key = "g $model $turn ${if is_valid { "1" } else { "0" }} $taste"
     preview.at = metres(at)
@@ -159,8 +200,14 @@ fn Preview.shows_ghost(mut preview: Preview, model: str, at: town.Pos, turn: i64
     let shed = Shed.new()
     shed.taste = taste
     shed.furnishes(mut heap, town.Prop { model: item.model.clone(), at: town.Pos { x: 0, z: 0, y: 0 }, turn, half: item.half })
-    tint_heap(mut heap, if is_valid { MINT } else { CORAL }, if is_valid { 0.34 } else { 0.56 })
-    heap.outline_pad(item.check_half.x.to_f64() / 1000.0 + 0.03, item.check_half.z.to_f64() / 1000.0 + 0.03, turn, if is_valid { MINT } else { CORAL }, true)
+    if item.is_wall {
+        number_ghost_canvas(mut heap, taste)
+        if !is_valid { tint_heap(mut heap, CORAL, 0.5) } else { tint_heap(mut heap, MINT, 0.14) }
+        heap.wall_pad(item.check_half.x.to_f64() / 1000.0 + 0.04, wall_half_height(model), turn, if is_valid { MINT } else { CORAL })
+    } else {
+        tint_heap(mut heap, if is_valid { MINT } else { CORAL }, if is_valid { 0.34 } else { 0.56 })
+        heap.outline_pad(item.check_half.x.to_f64() / 1000.0 + 0.03, item.check_half.z.to_f64() / 1000.0 + 0.03, turn, if is_valid { MINT } else { CORAL }, true)
+    }
     if preview.mesh_id == 0 { preview.mesh_id = stage.Stage.mesh() }
     let mesh = heap.lands_into(preview.mesh_id)
     preview.corners = mesh.corners
@@ -174,7 +221,41 @@ fn Preview.shows_selected(mut preview: Preview, prop: town.Prop) needs { stage.S
     if preview.key == key { return }
     let half = match town.catalog_item(prop.model) { .Some(item) => item.check_half, .None => prop.half }
     let heap = Heap.new(UNIT)
-    heap.outline_pad(half.x.to_f64() / 1000.0 + 0.05, half.z.to_f64() / 1000.0 + 0.05, prop.turn, MARIGOLD, true)
+    if town.is_wall_model(prop.model) {
+        heap.wall_pad(half.x.to_f64() / 1000.0 + 0.05, wall_half_height(prop.model), prop.turn, MARIGOLD)
+    } else {
+        heap.outline_pad(half.x.to_f64() / 1000.0 + 0.05, half.z.to_f64() / 1000.0 + 0.05, prop.turn, MARIGOLD, true)
+    }
+    if preview.mesh_id == 0 { preview.mesh_id = stage.Stage.mesh() }
+    let mesh = heap.lands_into(preview.mesh_id)
+    preview.corners = mesh.corners
+    preview.key = key
+}
+
+fn Preview.shows_room(mut preview: Preview, room: floors.Room, y: f64, kind: town.SurfaceKind, is_valid: bool) needs { stage.Stage } {
+    let (mx, mz) = ((room.x0 + room.x1).to_f64() / 2000.0, (room.z0 + room.z1).to_f64() / 2000.0)
+    let (hx, hz) = (((room.x1 - room.x0).to_f64() / 2000.0 - 0.05).max(0.2), ((room.z1 - room.z0).to_f64() / 2000.0 - 0.05).max(0.2))
+    let key = "r ${room.x0} ${room.z0} ${room.x1} ${room.z1} ${if kind == .Wall { "w" } else { "f" }} ${if is_valid { "1" } else { "0" }}"
+    preview.at = point(mx, y, mz)
+    preview.shown = true
+    if preview.key == key { return }
+    let heap = Heap.new(UNIT)
+    let color = if is_valid { MINT } else { CORAL }
+    let paint = Paint { color, code: GLOW }
+    let (py, b): (f64, f64) = (0.032, 0.085)
+    heap.quad([point(-hx, py, hz), point(hx, py, hz), point(hx, py, hz - b), point(-hx, py, hz - b)], paint)
+    heap.quad([point(-hx, py, -hz + b), point(hx, py, -hz + b), point(hx, py, -hz), point(-hx, py, -hz)], paint)
+    heap.quad([point(-hx, py, hz - b), point(-hx + b, py, hz - b), point(-hx + b, py, -hz + b), point(-hx, py, -hz + b)], paint)
+    heap.quad([point(hx - b, py, hz - b), point(hx, py, hz - b), point(hx, py, -hz + b), point(hx - b, py, -hz + b)], paint)
+    if kind == .Wall {
+        let p = 0.045
+        for sx in [-1.0f64, 1.0] {
+            for sz in [-1.0f64, 1.0] {
+                let (cx, cz) = (sx * (hx - p), sz * (hz - p))
+                heap.slab(point(cx - p, 0.02, cz - p), point(cx + p, 0.92, cz + p), paint)
+            }
+        }
+    }
     if preview.mesh_id == 0 { preview.mesh_id = stage.Stage.mesh() }
     let mesh = heap.lands_into(preview.mesh_id)
     preview.corners = mesh.corners
@@ -232,10 +313,12 @@ fn Client.opens_remodel(mut c: Client) {
     c.remodel.who = who
     c.remodel.walls_before = c.camera.walls
     c.remodel.buying = .None
+    c.remodel.painting = .None
     c.remodel.selected = .None
     c.remodel.is_moving = false
     c.remodel.turn = 0
     c.remodel.hover = .None
+    c.remodel.hover_room = .None
     c.remodel.fault = .None
     c.camera.walls = .Cut
     c.connects(home)
@@ -247,9 +330,11 @@ fn Client.closes_remodel(mut c: Client) {
     if !c.remodel.is_open { return }
     c.remodel.is_open = false
     c.remodel.buying = .None
+    c.remodel.painting = .None
     c.remodel.selected = .None
     c.remodel.is_moving = false
     c.remodel.hover = .None
+    c.remodel.hover_room = .None
     c.remodel.fault = .None
     c.scene.preview.shown = false
     c.camera.walls = c.remodel.walls_before
@@ -265,6 +350,7 @@ fn Client.remodel_key(mut c: Client, name: str) -> bool needs { stage.Stage } {
     if name == "Escape" {
         if c.remodel.is_moving { c.remodel.is_moving = false }
         else if c.remodel.buying.is_some() { c.remodel.buying = .None }
+        else if c.remodel.painting.is_some() { c.remodel.painting = .None }
         else if c.remodel.selected.is_some() { c.remodel.selected = .None }
         else { c.closes_remodel() }
         return true
@@ -313,15 +399,49 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
         "group" => {
             if words.len() < 3 { return }
             let g = std.num.parse_u64(words[2]) catch { _ => return }
-            if g < town.ROOM_GROUPS.len() {
+            if g <= REMODEL_SURFACE_TAB {
                 c.remodel.group = g
                 c.remodel.page = 0
+                if g == REMODEL_SURFACE_TAB {
+                    c.remodel.buying = .None
+                    c.remodel.selected = .None
+                    c.remodel.is_moving = false
+                } else {
+                    c.remodel.painting = .None
+                }
+            }
+        }
+        "surface" => {
+            if words.len() < 3 { return }
+            c.remodel.group = REMODEL_SURFACE_TAB
+            c.remodel.surface_kind = if words[2] == "floor" { .Floor } else { .Wall }
+            c.remodel.page = 0
+            c.remodel.painting = .None
+            c.remodel.buying = .None
+            c.remodel.selected = .None
+            c.remodel.is_moving = false
+        }
+        "paint" => {
+            if words.len() < 3 { return }
+            let id = words[2].clone()
+            let want = (c.remodel.surface_kind, id.clone())
+            if c.remodel.painting == .Some(want.clone()) {
+                c.remodel.painting = .None
+            } else if town.surface_style(c.remodel.surface_kind, id).is_some() {
+                c.remodel.painting = .Some(want)
+                c.remodel.buying = .None
+                c.remodel.selected = .None
+                c.remodel.is_moving = false
             }
         }
         "page" => {
             if words.len() < 3 { return }
             let dir = std.num.parse_u64(words[2]) catch { _ => return }
-            let total = town.catalog_in(town.ROOM_GROUPS[c.remodel.group]).len()
+            let total = if c.remodel.group == REMODEL_SURFACE_TAB {
+                if c.remodel.surface_kind == .Wall { town.wall_styles().len() } else { town.floor_styles().len() }
+            } else {
+                town.catalog_in(town.ROOM_GROUPS[c.remodel.group]).len()
+            }
             if total == 0 { return }
             if dir == 0 { if c.remodel.page > 0 { c.remodel.page -= 1 } } else { c.remodel.page += 1 }
         }
@@ -332,6 +452,7 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
                 c.remodel.buying = .None
             } else {
                 c.remodel.buying = .Some(model)
+                c.remodel.painting = .None
                 c.remodel.selected = .None
                 c.remodel.is_moving = false
             }
@@ -339,6 +460,7 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
         "rotate" => c.remodel_rotates(),
         "cancel" => {
             c.remodel.buying = .None
+            c.remodel.painting = .None
             c.remodel.is_moving = false
             c.remodel.selected = .None
         }
@@ -367,12 +489,21 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
 fn Client.remodel_click(mut c: Client, button: u32) needs { stage.Stage } {
     if !c.remodel.is_open { return }
     if button == 2 {
-        if c.remodel.buying.is_some() || c.remodel.is_moving { c.remodel.turn = (c.remodel.turn + 1) % 4 }
+        if c.remodel.painting.is_some() { c.remodel.painting = .None }
+        else if c.remodel.buying.is_some() || c.remodel.is_moving { c.remodel.turn = (c.remodel.turn + 1) % 4 }
         else { c.remodel.selected = .None }
         return
     }
     if button != 0 { return }
     let w = c.table.lobby.town
+    if c.remodel.painting is .Some((kind, style)) {
+        let .Some(room) = c.remodel.hover_room else { return }
+        let act = if kind == .Wall { town.Remodel.Wall { room, style: style.clone() } } else { town.Remodel.Floor { room, style: style.clone() } }
+        if w.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+            stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+        }
+        return
+    }
     if c.remodel.buying is .Some(model) {
         let .Some(pos) = c.remodel.hover else { return }
         let act = town.Remodel.Buy { model: model.clone(), at: pos, turn: c.remodel.turn }
@@ -415,9 +546,54 @@ fn Client.remodel_button(mut c: Client, x: f64, y: f64, r: f64) {
     if over { c.paper.notes("Furnish home   [$REMODEL_KEY]", c.paper.width - 10.4 * r - c.paper.note_width("Furnish home   [$REMODEL_KEY]") / 2.0, by, WHITE) }
 }
 
+fn room_label(use_: floors.Use) -> str {
+    match use_ {
+        .Living => "Living room", .Bedroom => "Bedroom", .Kitchen | .Cook => "Kitchen",
+        .Bath => "Bathroom", .Hall => "Hallway", .Study => "Study",
+        .Library => "Library", .Studio => "Studio", .Nursery => "Nursery",
+        _ => "Room",
+    }
+}
+
+fn ray_wall_snap(w: town.World, spot: town.Spot, model: str, ray: Ray, place: town.Place) -> Option<(town.Pos, i64)> {
+    let floor_y = base_of(place.level)
+    let rooms = w.rooms_of(place)
+    let (best_dist, best_hit): (f64, Option<(town.Pos, i64)>) = (FAR, .None)
+    let y_mm = floors.base_of(place.level)
+    for room in rooms {
+        let (x0, x1, z0, z1) = (room.x0.to_f64() / 1000.0, room.x1.to_f64() / 1000.0, room.z0.to_f64() / 1000.0, room.z1.to_f64() / 1000.0)
+        for turn in 0..4i64 {
+            let (t, hx, hz): (f64, f64, f64) = match turn {
+                0 => if ray.way.z < -0.05 { let d = (z0 - ray.from.z) / ray.way.z; (d, ray.from.x + ray.way.x * d, z0) } else { (-1.0, 0.0, 0.0) },
+                1 => if ray.way.x < -0.05 { let d = (x0 - ray.from.x) / ray.way.x; (d, x0, ray.from.z + ray.way.z * d) } else { (-1.0, 0.0, 0.0) },
+                2 => if ray.way.z > 0.05 { let d = (z1 - ray.from.z) / ray.way.z; (d, ray.from.x + ray.way.x * d, z1) } else { (-1.0, 0.0, 0.0) },
+                _ => if ray.way.x > 0.05 { let d = (x1 - ray.from.x) / ray.way.x; (d, x1, ray.from.z + ray.way.z * d) } else { (-1.0, 0.0, 0.0) },
+            }
+            if t <= 0.0 || t >= best_dist { continue }
+            let hy = ray.from.y + ray.way.y * t
+            if hy < floor_y + 0.15 || hy > floor_y + 2.75 { continue }
+            let in_span = if turn % 2 == 0 { hx >= x0 && hx <= x1 } else { hz >= z0 && hz <= z1 }
+            if !in_span { continue }
+            let near = town.Pos {
+                x: (hx * 1000.0).round().to_i64() + if turn == 1 { 50 } else if turn == 3 { -50 } else { 0 },
+                z: (hz * 1000.0).round().to_i64() + if turn == 0 { 50 } else if turn == 2 { -50 } else { 0 },
+                y: y_mm,
+            }
+            if w.snap_to_wall(spot, model, near, .Some(turn)) is .Some(snapped) {
+                best_dist = t
+                best_hit = .Some(snapped)
+            }
+        }
+    }
+    if best_hit.is_some() { return best_hit }
+    let .Some(hit) = ray.meets_floor(floor_y) else { return .None }
+    w.snap_to_wall(spot, model, town.Pos { x: (hit.x * 1000.0).round().to_i64(), z: (hit.z * 1000.0).round().to_i64(), y: y_mm }, .None)
+}
+
 fn Client.updates_remodel_preview(mut c: Client) needs { stage.Stage } {
     c.scene.preview.shown = false
     c.remodel.hover = .None
+    c.remodel.hover_room = .None
     c.remodel.fault = .None
     if c.highlight.take() is .Some(program) {
         stage.Stage.uses(program)
@@ -433,12 +609,43 @@ fn Client.updates_remodel_preview(mut c: Client) needs { stage.Stage } {
     let focus = Focus { house: place.house, level: place.level, site: spot }
     if c.camera.focus != .Some(focus) { c.camera.focus = .Some(focus) }
     let over_ui = c.paper.touched().is_some()
+    if c.remodel.painting is .Some((kind, style)) {
+        if over_ui { return }
+        let ray = c.camera.pointer(c.paper.mouse.0, c.paper.mouse.1)
+        let .Some(hit) = ray.meets_floor(base_of(place.level)) else { return }
+        let (hx, hz) = ((hit.x * 1000.0).round().to_i64(), (hit.z * 1000.0).round().to_i64())
+        let rooms = w.rooms_of(place)
+        for r_idx in 0..rooms.len() {
+            if !rooms[r_idx].holds(hx, hz) { continue }
+            c.remodel.hover_room = .Some(r_idx)
+            let act = if kind == .Wall { town.Remodel.Wall { room: r_idx, style: style.clone() } } else { town.Remodel.Floor { room: r_idx, style: style.clone() } }
+            let fault = w.remodel_fault(c.remodel.who, spot, act)
+            c.remodel.fault = fault.clone()
+            c.scene.preview.shows_room(rooms[r_idx], base_of(place.level), kind, fault.is_none())
+            return
+        }
+        return
+    }
     let active_model: Option<str> = if c.remodel.buying is .Some(m) { .Some(m.clone()) }
         else if c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() { .Some(w.sites[spot.n].props[idx].model.clone()) }
         else { .None }
     if active_model is .Some(model) {
         if over_ui { return }
         let ray = c.camera.pointer(c.paper.mouse.0, c.paper.mouse.1)
+        if town.is_wall_model(model) {
+            let .Some((at, turn)) = ray_wall_snap(w, spot, model, ray, place) else { return }
+            c.remodel.hover = .Some(at)
+            c.remodel.turn = turn
+            let act = if c.remodel.is_moving && c.remodel.selected is .Some(idx) {
+                town.Remodel.Move { prop: idx, at, turn }
+            } else {
+                town.Remodel.Buy { model: model.clone(), at, turn }
+            }
+            let fault = w.remodel_fault(c.remodel.who, spot, act)
+            c.remodel.fault = fault.clone()
+            c.scene.preview.shows_ghost(model, at, turn, fault.is_none(), spot.n)
+            return
+        }
         let .Some(hit) = ray.meets_floor(base_of(place.level)) else { return }
         let at = town.Pos { x: snap_mm((hit.x * 1000.0).round().to_i64()), z: snap_mm((hit.z * 1000.0).round().to_i64()), y: floors.base_of(place.level) }
         c.remodel.hover = .Some(at)
@@ -488,6 +695,11 @@ fn remodel_note(model: str) -> str {
         "basin" => "Wash hands · face · water",
         "toilet" => "Bathroom · comfort",
         "tub" => "Warm bath · wash · rest",
+        "wall_art" => "Wall · framed art · admire",
+        "wall_gallery" => "Wall · 5-piece art · admire",
+        "wall_mirror" => "Wall · check look · speeches",
+        "wall_clock" => "Wall · check time · wind",
+        "wall_shelf" => "Wall · books · keepsakes",
         "plant" => "Tend plants · skill · green",
         "lamp" => "Room light · switch on/off",
         "rug" => "Warm floor · stretch · decor",
@@ -536,94 +748,177 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
     c.paper.line(capital(w.sites[spot.n].name), left + pad, top + r * 2.55, inner - r * 1.6, r * 0.92, INK_FAINT)
     c.paper.mark(mid, top + r * 3.35, inner / r / 2.0, 0.05, 0.0, SOFT)
 
-    let labels: [str; 5] = ["Seating", "Sleeping", "Study", "Kitchen", "Decor"]
-    let row1_w = (inner - r * 0.8) / 3.0
-    let row2_w = (inner - r * 0.4) / 2.0
-    for i in 0..5u64 {
+    let labels: [str; 6] = ["Seating", "Sleeping", "Study", "Kitchen", "Decor", "Walls & Floors"]
+    let tab_w = (inner - r * 0.8) / 3.0
+    for i in 0..6u64 {
         let is_row2 = i >= 3
         let col = if is_row2 { i - 3 } else { i }
-        let cw = if is_row2 { row2_w } else { row1_w }
-        let cx = left + pad + cw / 2.0 + col.to_f64() * (cw + r * 0.4)
+        let cx = left + pad + tab_w / 2.0 + col.to_f64() * (tab_w + r * 0.4)
         let cy = top + r * if is_row2 { 6.35 } else { 4.45 }
         let active = c.remodel.group == i
-        let over = c.paper.is_over(cx, cy, cw / 2.0, r * 0.82)
-        c.paper.puts(Shape { x: cx, y: cy, half_x: cw / 2.0, half_y: r * 0.8, round: r * 0.32, color: if active { MARIGOLD } else if over { SOFT } else { REMODEL_PILL } })
-        c.paper.writes_amid(labels[i], cx, cy + r * 0.3, r * 0.94, PLUM)
-        c.paper.listens(cx, cy, cw / 2.0, r * 0.82, "remodel group $i")
+        let over = c.paper.is_over(cx, cy, tab_w / 2.0, r * 0.82)
+        c.paper.puts(Shape { x: cx, y: cy, half_x: tab_w / 2.0, half_y: r * 0.8, round: r * 0.32, color: if active { MARIGOLD } else if over { SOFT } else { REMODEL_PILL } })
+        let tsize = (r * 0.94).min((tab_w - r * 0.35) / c.paper.font.width(labels[i]).max(1.0))
+        c.paper.writes_amid(labels[i], cx, cy + tsize * 0.33, tsize, PLUM)
+        c.paper.listens(cx, cy, tab_w / 2.0, r * 0.82, "remodel group $i")
     }
 
-    let items = town.catalog_in(town.ROOM_GROUPS[c.remodel.group])
-    let list_top = top + r * 7.65
     let footer_h = r * 6.9
     let list_bottom = top + tall - footer_h
     let row_h = r * 2.85
-    let per_page = std.num.max(1u64, ((list_bottom - list_top) / row_h).floor().to_u64())
-    let pages = std.num.max(1u64, (items.len() + per_page - 1) / per_page)
-    if pages > 1 {
-        per_page = std.num.max(1u64, ((list_bottom - list_top - r * 2.1) / row_h).floor().to_u64())
-        pages = std.num.max(1u64, (items.len() + per_page - 1) / per_page)
-    }
-    c.remodel.page = std.num.min(c.remodel.page, pages - 1)
-    let start = c.remodel.page * per_page
-    let end = std.num.min(start + per_page, items.len())
     let coin_col = left + wide - pad - r * 3.1
-    for i in start..end {
-        let item = items[i]
-        let ry = list_top + row_h * ((i - start).to_f64() + 0.5)
-        let picked = c.remodel.buying == .Some(item.model.clone())
-        let over = c.paper.is_over(mid, ry, inner / 2.0, row_h * 0.46)
-        let can_buy = coins >= item.price
-        if picked || over {
-            c.paper.puts(Shape { x: mid, y: ry, half_x: inner / 2.0, half_y: row_h * 0.45, round: r * 0.34, color: if picked { MARIGOLD } else { SOFT } })
+    if c.remodel.group == REMODEL_SURFACE_TAB {
+        let sub_y = top + r * 8.15
+        let sub_w = (inner - r * 0.4) / 2.0
+        for (idx, label, kind, cmd) in [(0u64, "Wallpapers", town.SurfaceKind.Wall, "remodel surface wall"), (1u64, "Flooring", town.SurfaceKind.Floor, "remodel surface floor")] {
+            let sx = left + pad + sub_w / 2.0 + idx.to_f64() * (sub_w + r * 0.4)
+            let active = c.remodel.surface_kind == kind
+            let over = c.paper.is_over(sx, sub_y, sub_w / 2.0, r * 0.72)
+            c.paper.puts(Shape { x: sx, y: sub_y, half_x: sub_w / 2.0, half_y: r * 0.7, round: r * 0.28, color: if active { PLUM } else if over { SOFT } else { REMODEL_PILL } })
+            c.paper.writes_amid(label, sx, sub_y + r * 0.29, r * 0.9, if active { WHITE } else { PLUM })
+            c.paper.listens(sx, sub_y, sub_w / 2.0, r * 0.72, cmd)
         }
-        c.paper.line(capital(item.name), left + pad + r * 0.45, ry - r * 0.48, inner - r * 4.5, r * 1.05, if can_buy || picked { PLUM } else { INK_FAINT })
-        c.paper.line(remodel_note(item.model), left + pad + r * 0.45, ry + r * 0.58, inner - r * 4.5, r * 0.82, if picked { PLUM_LIGHT } else { INK_FAINT })
-        let price_str = "${item.price}"
-        let dot_color = if !can_buy { CORAL } else if picked { WHITE } else { MARIGOLD }
-        c.paper.puts(Shape { x: coin_col, y: ry, half_x: r * 0.32, half_y: r * 0.32, round: r * 0.32, color: dot_color })
-        c.paper.line(price_str, coin_col + r * 0.62, ry, r * 2.4, r * 1.02, if can_buy { PLUM } else { CORAL })
-        c.paper.listens(mid, ry, inner / 2.0, row_h * 0.46, "remodel pick ${item.model}")
-    }
-    if pages > 1 {
-        let py = list_bottom - r * 1.05
-        c.paper.writes_amid("${c.remodel.page + 1} / $pages", mid, py + r * 0.3, r * 0.92, INK_FAINT)
-        let _ = c.paper.remodel_pill("prev", left + pad, py, r * 4.2, "remodel page 0", SOFT)
-        let _ = c.paper.remodel_pill("next", left + wide - pad - r * 4.2, py, r * 4.2, "remodel page 1", SOFT)
+        let styles = if c.remodel.surface_kind == .Wall { town.wall_styles() } else { town.floor_styles() }
+        let list_top = top + r * 9.25
+        let per_page = std.num.max(1u64, ((list_bottom - list_top) / row_h).floor().to_u64())
+        let pages = std.num.max(1u64, (styles.len() + per_page - 1) / per_page)
+        if pages > 1 {
+            per_page = std.num.max(1u64, ((list_bottom - list_top - r * 2.1) / row_h).floor().to_u64())
+            pages = std.num.max(1u64, (styles.len() + per_page - 1) / per_page)
+        }
+        c.remodel.page = std.num.min(c.remodel.page, pages - 1)
+        let start = c.remodel.page * per_page
+        let end = std.num.min(start + per_page, styles.len())
+        for i in start..end {
+            let st = styles[i]
+            let ry = list_top + row_h * ((i - start).to_f64() + 0.5)
+            let picked = c.remodel.painting == .Some((st.kind, st.id.clone()))
+            let over = c.paper.is_over(mid, ry, inner / 2.0, row_h * 0.46)
+            let can_buy = coins >= st.price
+            if picked || over {
+                c.paper.puts(Shape { x: mid, y: ry, half_x: inner / 2.0, half_y: row_h * 0.45, round: r * 0.34, color: if picked { MARIGOLD } else { SOFT } })
+            }
+            let sw_x = left + pad + r * 1.15
+            c.paper.puts(Shape { x: sw_x, y: ry, half_x: r * 0.82, half_y: r * 0.82, round: r * 0.24, color: PLUM })
+            c.paper.puts(Shape { x: sw_x, y: ry, half_x: r * 0.72, half_y: r * 0.72, round: r * 0.18, color: st.swatch })
+            c.paper.puts(Shape { x: sw_x, y: ry + r * 0.36, half_x: r * 0.72, half_y: r * 0.36, round: r * 0.12, color: st.accent })
+            let text_x = left + pad + r * 2.35
+            c.paper.line(capital(st.name), text_x, ry - r * 0.48, inner - r * 6.3, r * 1.02, if can_buy || picked { PLUM } else { INK_FAINT })
+            c.paper.line(st.note, text_x, ry + r * 0.56, inner - r * 6.3, r * 0.8, if picked { PLUM_LIGHT } else { INK_FAINT })
+            let dot_color = if !can_buy { CORAL } else if picked { WHITE } else { MARIGOLD }
+            c.paper.puts(Shape { x: coin_col, y: ry, half_x: r * 0.32, half_y: r * 0.32, round: r * 0.32, color: dot_color })
+            c.paper.line("${st.price}", coin_col + r * 0.62, ry, r * 2.4, r * 1.02, if can_buy { PLUM } else { CORAL })
+            c.paper.listens(mid, ry, inner / 2.0, row_h * 0.46, "remodel paint ${st.id}")
+        }
+        if pages > 1 {
+            let py = list_bottom - r * 1.05
+            c.paper.writes_amid("${c.remodel.page + 1} / $pages", mid, py + r * 0.3, r * 0.92, INK_FAINT)
+            let _ = c.paper.remodel_pill("prev", left + pad, py, r * 4.2, "remodel page 0", SOFT)
+            let _ = c.paper.remodel_pill("next", left + wide - pad - r * 4.2, py, r * 4.2, "remodel page 1", SOFT)
+        }
+    } else {
+        let items = town.catalog_in(town.ROOM_GROUPS[c.remodel.group])
+        let list_top = top + r * 7.65
+        let per_page = std.num.max(1u64, ((list_bottom - list_top) / row_h).floor().to_u64())
+        let pages = std.num.max(1u64, (items.len() + per_page - 1) / per_page)
+        if pages > 1 {
+            per_page = std.num.max(1u64, ((list_bottom - list_top - r * 2.1) / row_h).floor().to_u64())
+            pages = std.num.max(1u64, (items.len() + per_page - 1) / per_page)
+        }
+        c.remodel.page = std.num.min(c.remodel.page, pages - 1)
+        let start = c.remodel.page * per_page
+        let end = std.num.min(start + per_page, items.len())
+        for i in start..end {
+            let item = items[i]
+            let ry = list_top + row_h * ((i - start).to_f64() + 0.5)
+            let picked = c.remodel.buying == .Some(item.model.clone())
+            let over = c.paper.is_over(mid, ry, inner / 2.0, row_h * 0.46)
+            let can_buy = coins >= item.price
+            if picked || over {
+                c.paper.puts(Shape { x: mid, y: ry, half_x: inner / 2.0, half_y: row_h * 0.45, round: r * 0.34, color: if picked { MARIGOLD } else { SOFT } })
+            }
+            c.paper.line(capital(item.name), left + pad + r * 0.45, ry - r * 0.48, inner - r * 4.5, r * 1.05, if can_buy || picked { PLUM } else { INK_FAINT })
+            c.paper.line(remodel_note(item.model), left + pad + r * 0.45, ry + r * 0.58, inner - r * 4.5, r * 0.82, if picked { PLUM_LIGHT } else { INK_FAINT })
+            let price_str = "${item.price}"
+            let dot_color = if !can_buy { CORAL } else if picked { WHITE } else { MARIGOLD }
+            c.paper.puts(Shape { x: coin_col, y: ry, half_x: r * 0.32, half_y: r * 0.32, round: r * 0.32, color: dot_color })
+            c.paper.line(price_str, coin_col + r * 0.62, ry, r * 2.4, r * 1.02, if can_buy { PLUM } else { CORAL })
+            c.paper.listens(mid, ry, inner / 2.0, row_h * 0.46, "remodel pick ${item.model}")
+        }
+        if pages > 1 {
+            let py = list_bottom - r * 1.05
+            c.paper.writes_amid("${c.remodel.page + 1} / $pages", mid, py + r * 0.3, r * 0.92, INK_FAINT)
+            let _ = c.paper.remodel_pill("prev", left + pad, py, r * 4.2, "remodel page 0", SOFT)
+            let _ = c.paper.remodel_pill("next", left + wide - pad - r * 4.2, py, r * 4.2, "remodel page 1", SOFT)
+        }
     }
 
     let foot_top = top + tall - footer_h
     c.paper.mark(mid, foot_top + r * 0.25, inner / r / 2.0, 0.05, 0.0, SOFT)
     let btn_y = top + tall - r * 1.65
-    if c.remodel.buying is .Some(model) {
+    if c.remodel.painting is .Some((kind, style_id)) {
+        let heading_label = match town.surface_style(kind, style_id) {
+            .Some(st) => "${if kind == .Wall { "Wall" } else { "Floor" }}: ${capital(st.name)}  ·  ${st.price} coins",
+            .None => capital(style_id),
+        }
+        c.paper.line(heading_label, left + pad, foot_top + r * 1.35, inner, r * 1.02, PLUM)
+        let status = match c.remodel.fault { .Some(why) => why, .None => "Click any room in your flat to apply" }
+        c.paper.line(status, left + pad, foot_top + r * 2.85, inner, r * 0.9, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
+        let bw = (inner - r * 0.4) / 2.0
+        c.paper.remodel_pill("Cancel", left + pad, btn_y, bw, "remodel cancel", SOFT)
+        c.paper.remodel_pill("Done", left + pad + bw + r * 0.4, btn_y, bw, "remodel close", MARIGOLD)
+    } else if c.remodel.buying is .Some(model) {
         let item_name = match town.catalog_item(model) { .Some(it) => "${capital(it.name)}  ·  ${it.price} coins", .None => capital(model) }
         c.paper.line(item_name, left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
-        let status = match c.remodel.fault { .Some(why) => why, .None => "Click floor to place   ·   Right-click turns" }
+        let is_wall = town.is_wall_model(model)
+        let hint = if is_wall { "Aim at an interior wall · Click to hang" } else { "Click floor to place   ·   Right-click turns" }
+        let status = match c.remodel.fault { .Some(why) => why, .None => hint }
         c.paper.line(status, left + pad, foot_top + r * 2.85, inner, r * 0.9, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
-        let bw = (inner - r * 0.8) / 3.0
-        c.paper.remodel_pill("Rotate [R]", left + pad, btn_y, bw, "remodel rotate", SOFT)
-        c.paper.remodel_pill("Cancel", left + pad + bw + r * 0.4, btn_y, bw, "remodel cancel", SOFT)
-        c.paper.remodel_pill("Done", left + pad + (bw + r * 0.4) * 2.0, btn_y, bw, "remodel close", MARIGOLD)
+        if is_wall {
+            let bw = (inner - r * 0.4) / 2.0
+            c.paper.remodel_pill("Cancel", left + pad, btn_y, bw, "remodel cancel", SOFT)
+            c.paper.remodel_pill("Done", left + pad + bw + r * 0.4, btn_y, bw, "remodel close", MARIGOLD)
+        } else {
+            let bw = (inner - r * 0.8) / 3.0
+            c.paper.remodel_pill("Rotate [R]", left + pad, btn_y, bw, "remodel rotate", SOFT)
+            c.paper.remodel_pill("Cancel", left + pad + bw + r * 0.4, btn_y, bw, "remodel cancel", SOFT)
+            c.paper.remodel_pill("Done", left + pad + (bw + r * 0.4) * 2.0, btn_y, bw, "remodel close", MARIGOLD)
+        }
     } else if c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
         let model = w.sites[spot.n].props[idx].model
         let label = match town.catalog_item(model) { .Some(it) => capital(it.name), .None => capital(model) }
         c.paper.line("Moving $label", left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
-        let status = match c.remodel.fault { .Some(why) => why, .None => "Click floor to set down   ·   Right-click turns" }
+        let is_wall = town.is_wall_model(model)
+        let hint = if is_wall { "Aim at a wall to rehang" } else { "Click floor to set down   ·   Right-click turns" }
+        let status = match c.remodel.fault { .Some(why) => why, .None => hint }
         c.paper.line(status, left + pad, foot_top + r * 2.85, inner, r * 0.9, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
-        let bw = (inner - r * 0.4) / 2.0
-        c.paper.remodel_pill("Rotate [R]", left + pad, btn_y, bw, "remodel rotate", SOFT)
-        c.paper.remodel_pill("Cancel", left + pad + bw + r * 0.4, btn_y, bw, "remodel cancel", SOFT)
+        if is_wall {
+            c.paper.remodel_pill("Cancel", left + pad, btn_y, inner, "remodel cancel", SOFT)
+        } else {
+            let bw = (inner - r * 0.4) / 2.0
+            c.paper.remodel_pill("Rotate [R]", left + pad, btn_y, bw, "remodel rotate", SOFT)
+            c.paper.remodel_pill("Cancel", left + pad + bw + r * 0.4, btn_y, bw, "remodel cancel", SOFT)
+        }
     } else if c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
         let model = w.sites[spot.n].props[idx].model
         let label = match town.catalog_item(model) { .Some(it) => capital(it.name), .None => capital(model) }
         let refund = town.sell_price(model)
+        let is_wall = town.is_wall_model(model)
         c.paper.line("$label   (selected)", left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
-        c.paper.line("Move, turn in place, or sell for +$refund coins", left + pad, foot_top + r * 2.85, inner, r * 0.9, INK_FAINT)
-        let bw = (inner - r * 0.8) / 3.0
-        c.paper.remodel_pill("Move", left + pad, btn_y, bw, "remodel move", MARIGOLD)
-        c.paper.remodel_pill("Rotate", left + pad + bw + r * 0.4, btn_y, bw, "remodel rotate", SOFT)
-        c.paper.remodel_pill("Sell +$refund", left + pad + (bw + r * 0.4) * 2.0, btn_y, bw, "remodel sell", CORAL)
+        c.paper.line(if is_wall { "Move to another wall, or sell for +$refund coins" } else { "Move, turn in place, or sell for +$refund coins" }, left + pad, foot_top + r * 2.85, inner, r * 0.9, INK_FAINT)
+        if is_wall {
+            let bw = (inner - r * 0.4) / 2.0
+            c.paper.remodel_pill("Move", left + pad, btn_y, bw, "remodel move", MARIGOLD)
+            c.paper.remodel_pill("Sell +$refund", left + pad + bw + r * 0.4, btn_y, bw, "remodel sell", CORAL)
+        } else {
+            let bw = (inner - r * 0.8) / 3.0
+            c.paper.remodel_pill("Move", left + pad, btn_y, bw, "remodel move", MARIGOLD)
+            c.paper.remodel_pill("Rotate", left + pad + bw + r * 0.4, btn_y, bw, "remodel rotate", SOFT)
+            c.paper.remodel_pill("Sell +$refund", left + pad + (bw + r * 0.4) * 2.0, btn_y, bw, "remodel sell", CORAL)
+        }
     } else {
-        c.paper.line("Pick a piece above, or click one in the flat", left + pad, foot_top + r * 1.55, inner, r * 0.92, INK_FAINT)
+        let prompt = if c.remodel.group == REMODEL_SURFACE_TAB { "Pick a wallpaper or floor above, then click a room" } else { "Pick a piece above, or click one in the flat" }
+        c.paper.line(prompt, left + pad, foot_top + r * 1.55, inner, r * 0.92, INK_FAINT)
         let walls_text = match c.camera.walls { .Up => "Walls up", .Cut => "Cutaway", .Down => "Walls down" }
         let bw = (inner - r * 0.4) / 2.0
         c.paper.remodel_pill(walls_text, left + pad, btn_y, bw, "remodel walls", SOFT)
@@ -631,11 +926,26 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
     }
 
     c.updates_remodel_preview()
-    if c.remodel.hover.is_some() && c.paper.touched().is_none() {
+    if c.remodel.hover_room is .Some(r_idx) && c.remodel.painting is .Some((kind, style_id)) && c.paper.touched().is_none() {
+        let rname = if w.sites[spot.n].place is .Some(place) && r_idx < w.rooms_of(place).len() { room_label(w.rooms_of(place)[r_idx].use_) } else { "Room" }
+        let label = match c.remodel.fault {
+            .Some(why) => "$rname · $why",
+            .None => match town.surface_style(kind, style_id) { .Some(st) => "$rname · ${capital(st.name)} · ${st.price} coins", .None => rname },
+        }
+        let tone = if c.remodel.fault.is_some() { CORAL } else { MARIGOLD }
+        let tw = c.paper.tag_width(label)
+        let max_x = if portrait { c.paper.width - tw - r * 0.6 } else { (left - tw - r * 0.6).max(r * 0.6) }
+        let tx = held(c.paper.mouse.0 + r * 0.9, r * 0.6, max_x)
+        let ty = held(c.paper.mouse.1 - r * 1.9, r * 1.4, c.paper.height - r * 1.4)
+        let _ = c.paper.tag(label, tx, ty, "", tone)
+    } else if c.remodel.hover.is_some() && c.paper.touched().is_none() {
         let label = match c.remodel.fault {
             .Some(why) => why,
             .None => match c.remodel.buying {
-                .Some(model) => match town.catalog_item(model) { .Some(it) => "Place · ${it.price} coins", .None => "Place" },
+                .Some(model) => match town.catalog_item(model) {
+                    .Some(it) => if it.is_wall { "Hang · ${it.price} coins" } else { "Place · ${it.price} coins" },
+                    .None => "Place",
+                },
                 .None => "Set down",
             },
         }
