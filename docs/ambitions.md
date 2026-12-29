@@ -48,3 +48,49 @@ The [professional test](principles.md#1-the-professional-test) applies not only 
 - **City & infrastructure:** transit dispatchers and drivers at timetables and depots, utility crews at water mains, sewers, substations and district heating, road and rail engineers at intersections, paving, tracks and repairs, sanitation crews at routes and bins, logistics and postal workers at deliveries, emergency responders at dispatch and access.
 
 Any specialist looking at their piece of the city may say *"you simplified this"*. They must never say *"this makes zero sense"*.
+
+## 7. People, genetics, and physical clothing
+
+Any real person can be recreated cleanly from a single photo. Bodies age continuously, gain or lose weight and muscle, scar, bruise, and grow hair and beards over time.
+
+Clothing is real layered garments built on the procedural fabric engine — not body paint. Clothes get wet, dirty, torn, laundered, and removed piece by piece, connecting everyday life, fashion, weather, and 18+ intimacy.
+
+## 8. Whole real-time open city and multiplayer
+
+Zero loading screens between lots. The entire city of Aldermouth runs live at once: at any moment you can zoom out across the whole city and zoom straight into any random street, apartment, or shop and watch it living in real time.
+
+Friends drop into the same city, live in neighbouring flats, marry, quarrel, and run businesses in one shared clock.
+
+## 9. Real building, renovation, and start-of-game modes
+
+Freeform architecture beyond rigid grid boxes — attics, basements, balconies, angled walls, real pipes and wiring.
+
+Before starting a save, players choose a world preset or mix sliders freely:
+- **Realistic:** real renovation crews, materials, noise, dust, bills, and strict consequences.
+- **Casual:** instant Sims-style build mode, forgiving rules, relaxed pacing.
+- **Chaos / Absurd:** dials up weird, funny, surreal Sims-like events on top of the same living city.
+
+## 10. Full end-to-end economy, business, law, and shadow city
+
+No rabbit-hole jobs. Every profession and business — from a cafe or workshop to a nightclub or studio — runs end-to-end with real suppliers, prices, rent, wages, debt, and strikes.
+
+The shadow side runs on the same rules: theft, blackmail, gambling, underground venues, sex work, police investigation, and courts. The core keyword vocabulary itself stays open to being refined or expanded whenever a real-world system truly outgrows the original twenty words.
+
+## 11. Uncensored adult life
+
+Alcohol, tobacco, addictions, illness, injuries, ambulances and hospitals, real fistfights, infidelity, divorce, arrests, and mental health — real human drama without Disney censorship or "cloud of dust" slapstick.
+
+## 12. Dynasties and generational continuity
+
+A grounded, natural echo across generations: children inherit facial structure, traits, family recipes, heirlooms, debts, and reputation, leaving real traces of earlier generations across the city without turning everything into melodrama.
+
+## 13. Pets, nature, and seasons with real consequences
+
+Pets and stray animals with their own personalities, routines, and vets. Weather and seasons that physically reshape daily life: heating bills, icy streets, snowploughs, river flooding, harvests, wet clothes, and seasonal illness.
+
+## 14. Living culture, media, worldbuilding, and constructed language
+
+In-world media and social networks where rumours, trends, scandals, and local news spread organically.
+
+A deeply authored setting with its own history, geography, culture, and real constructed language for voices and texts — backed by shelves of real readable books about Aldermouth's history, language, and world inside the city library.
+
