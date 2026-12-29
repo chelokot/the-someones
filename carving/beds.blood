@@ -3,6 +3,211 @@ namespace carving
 const BED_LONG: f64 = 2.06
 const MATTRESS: f64 = 0.5
 
+pub const BED_FRAMES: u64 = 5
+pub const BED_DRESSINGS: u64 = 4
+pub const BED_THROWS: u64 = 4
+pub const MAX_BED_STYLE: u64 = 1000000
+
+@derive(Copy, Eq, Show) pub enum BedFrame { TurnedOak, ForgedIron, TuftedVelvet, ScandiSlatted, Canopy }
+@derive(Copy, Eq, Show) pub enum BedDressing { CrispFold, RelaxedDrape, LayeredQuilt, SkirtedParlor }
+@derive(Copy, Eq, Show) pub enum BedThrow { None, FootFold, CasualToss, QuiltedRunner }
+
+@derive(Copy, Eq) pub struct BedSpec {
+    pub frame: BedFrame
+    pub dressing: BedDressing
+    pub throw_: BedThrow
+    pub pattern: u8
+    pub palette: u8
+    pub edge: u8
+    pub is_double: bool = false
+}
+
+const ALL_BED_FRAMES: [BedFrame; 5] = [.TurnedOak, .ForgedIron, .TuftedVelvet, .ScandiSlatted, .Canopy]
+const ALL_BED_DRESSINGS: [BedDressing; 4] = [.CrispFold, .RelaxedDrape, .LayeredQuilt, .SkirtedParlor]
+const ALL_BED_THROWS: [BedThrow; 4] = [.None, .FootFold, .CasualToss, .QuiltedRunner]
+
+const BED_FRAME_NAMES: [str; 5] = ["Turned Oak", "Forged Iron", "Tufted Velvet", "Scandi Slatted", "Canopy"]
+const BED_DRESSING_NAMES: [str; 4] = ["Crisp Fold", "Relaxed", "Layered Quilt", "Skirted"]
+const BED_THROW_NAMES: [str; 4] = ["No Throw", "Folded Throw", "Casual Toss", "Quilt Runner"]
+
+pub fn bed_frame_name(id: u64) -> str { BED_FRAME_NAMES[id % BED_FRAMES] }
+pub fn bed_dressing_name(id: u64) -> str { BED_DRESSING_NAMES[id % BED_DRESSINGS] }
+pub fn bed_throw_name(id: u64) -> str { BED_THROW_NAMES[id % BED_THROWS] }
+
+pub fn BedFrame.id(f: BedFrame) -> u64 {
+    match f { .TurnedOak => 0, .ForgedIron => 1, .TuftedVelvet => 2, .ScandiSlatted => 3, .Canopy => 4 }
+}
+
+pub fn BedDressing.id(d: BedDressing) -> u64 {
+    match d { .CrispFold => 0, .RelaxedDrape => 1, .LayeredQuilt => 2, .SkirtedParlor => 3 }
+}
+
+pub fn BedThrow.id(t: BedThrow) -> u64 {
+    match t { .None => 0, .FootFold => 1, .CasualToss => 2, .QuiltedRunner => 3 }
+}
+
+pub fn BedSpec.encode(s: BedSpec) -> u64 {
+    let fr = s.frame.id()
+    let dr = s.dressing.id()
+    let th = s.throw_.id()
+    let pt = s.pattern.to_u64() % FABRIC_PATTERNS
+    let pa = s.palette.to_u64() % FABRIC_PALETTES
+    let ed = s.edge.to_u64() % FABRIC_EDGES
+    1 + fr + 5 * (dr + 4 * (th + 4 * (pt + 16 * (pa + 20 * ed))))
+}
+
+pub fn BedSpec.decode(code: u64, is_double: bool) -> BedSpec {
+    let v = if code > 0 { code - 1 } else { 0 }
+    let fr = v % 5; let v1 = v / 5
+    let dr = v1 % 4; let v2 = v1 / 4
+    let th = v2 % 4; let v3 = v2 / 4
+    let pt = v3 % 16; let v4 = v3 / 16
+    let pa = v4 % 20; let ed = (v4 / 20) % 5
+    BedSpec {
+        frame: ALL_BED_FRAMES[fr],
+        dressing: ALL_BED_DRESSINGS[dr],
+        throw_: ALL_BED_THROWS[th],
+        pattern: pt.to_u8(),
+        palette: pa.to_u8(),
+        edge: ed.to_u8(),
+        is_double,
+    }
+}
+
+pub fn BedSpec.for_room(seed: u64, taste: Taste, wall_style: str, floor_style: str, is_double: bool) -> BedSpec {
+    let mix_s = seed * 2654435761 + wall_style.len() * 131 + floor_style.len() * 43 + if is_double { 17 } else { 3 }
+    let (frame, dressing, throw_, pat, pal, edge): (BedFrame, BedDressing, BedThrow, u8, u8, u8) = match wall_style {
+        "botanical_floral" => (
+            [BedFrame.TuftedVelvet, .TurnedOak, .ForgedIron, .Canopy][(mix_s / 3) % 4],
+            [BedDressing.LayeredQuilt, .SkirtedParlor, .RelaxedDrape, .CrispFold][(mix_s / 7) % 4],
+            [BedThrow.FootFold, .CasualToss, .QuiltedRunner, .None][(mix_s / 11) % 4],
+            [0u8, 1, 10, 12][(mix_s / 17) % 4],
+            [0u8, 9, 1, 15][(mix_s / 23) % 4],
+            [3u8, 2, 1, 0][(mix_s / 29) % 4],
+        ),
+        "sage_wainscot" => (
+            [BedFrame.ForgedIron, .TurnedOak, .TuftedVelvet, .Canopy][(mix_s / 3) % 4],
+            [BedDressing.RelaxedDrape, .LayeredQuilt, .CrispFold, .SkirtedParlor][(mix_s / 7) % 4],
+            [BedThrow.CasualToss, .FootFold, .QuiltedRunner, .None][(mix_s / 11) % 4],
+            [1u8, 2, 12, 15][(mix_s / 17) % 4],
+            [3u8, 1, 15, 17][(mix_s / 23) % 4],
+            [3u8, 1, 2, 0][(mix_s / 29) % 4],
+        ),
+        "navy_paneling" => (
+            [BedFrame.TuftedVelvet, .Canopy, .TurnedOak, .ForgedIron][(mix_s / 3) % 4],
+            [BedDressing.CrispFold, .SkirtedParlor, .LayeredQuilt, .CrispFold][(mix_s / 7) % 4],
+            [BedThrow.QuiltedRunner, .FootFold, .None, .CasualToss][(mix_s / 11) % 4],
+            [5u8, 11, 7, 14][(mix_s / 17) % 4],
+            [8u8, 16, 13, 6][(mix_s / 23) % 4],
+            [1u8, 4, 3, 1][(mix_s / 29) % 4],
+        ),
+        "classic_stripe" => (
+            [BedFrame.Canopy, .TuftedVelvet, .TurnedOak, .ForgedIron][(mix_s / 3) % 4],
+            [BedDressing.SkirtedParlor, .CrispFold, .LayeredQuilt, .RelaxedDrape][(mix_s / 7) % 4],
+            [BedThrow.FootFold, .QuiltedRunner, .None, .CasualToss][(mix_s / 11) % 4],
+            [5u8, 15, 9, 11][(mix_s / 17) % 4],
+            [19u8, 9, 13, 2][(mix_s / 23) % 4],
+            [3u8, 1, 4, 2][(mix_s / 29) % 4],
+        ),
+        "terracotta" => (
+            [BedFrame.ForgedIron, .TurnedOak, .ScandiSlatted, .Canopy][(mix_s / 3) % 4],
+            [BedDressing.RelaxedDrape, .LayeredQuilt, .CrispFold, .RelaxedDrape][(mix_s / 7) % 4],
+            [BedThrow.CasualToss, .FootFold, .QuiltedRunner, .None][(mix_s / 11) % 4],
+            [2u8, 0, 12, 8][(mix_s / 17) % 4],
+            [4u8, 12, 14, 7][(mix_s / 23) % 4],
+            [2u8, 1, 0, 4][(mix_s / 29) % 4],
+        ),
+        "exposed_brick" => (
+            [BedFrame.ForgedIron, .ScandiSlatted, .TuftedVelvet, .TurnedOak][(mix_s / 3) % 4],
+            [BedDressing.RelaxedDrape, .CrispFold, .LayeredQuilt, .RelaxedDrape][(mix_s / 7) % 4],
+            [BedThrow.CasualToss, .FootFold, .None, .QuiltedRunner][(mix_s / 11) % 4],
+            [4u8, 7, 14, 6][(mix_s / 17) % 4],
+            [6u8, 18, 11, 14][(mix_s / 23) % 4],
+            [0u8, 1, 4, 0][(mix_s / 29) % 4],
+        ),
+        "ochre_linen" => (
+            [BedFrame.ScandiSlatted, .TurnedOak, .TuftedVelvet, .ForgedIron][(mix_s / 3) % 4],
+            [BedDressing.LayeredQuilt, .RelaxedDrape, .CrispFold, .SkirtedParlor][(mix_s / 7) % 4],
+            [BedThrow.FootFold, .CasualToss, .QuiltedRunner, .None][(mix_s / 11) % 4],
+            [12u8, 2, 6, 4][(mix_s / 17) % 4],
+            [7u8, 12, 15, 11][(mix_s / 23) % 4],
+            [1u8, 2, 3, 4][(mix_s / 29) % 4],
+        ),
+        "soft_cream" => (
+            [BedFrame.ScandiSlatted, .TuftedVelvet, .Canopy, .ForgedIron][(mix_s / 3) % 4],
+            [BedDressing.CrispFold, .LayeredQuilt, .RelaxedDrape, .SkirtedParlor][(mix_s / 7) % 4],
+            [BedThrow.FootFold, .CasualToss, .QuiltedRunner, .None][(mix_s / 11) % 4],
+            [0u8, 15, 13, 1][(mix_s / 17) % 4],
+            [9u8, 17, 10, 19][(mix_s / 23) % 4],
+            [2u8, 3, 1, 0][(mix_s / 29) % 4],
+        ),
+        "ceramic_tile" => (
+            [BedFrame.ForgedIron, .ScandiSlatted, .TurnedOak, .Canopy][(mix_s / 3) % 4],
+            [BedDressing.CrispFold, .RelaxedDrape, .LayeredQuilt, .CrispFold][(mix_s / 7) % 4],
+            [BedThrow.FootFold, .CasualToss, .None, .QuiltedRunner][(mix_s / 11) % 4],
+            [8u8, 3, 9, 13][(mix_s / 17) % 4],
+            [2u8, 13, 10, 5][(mix_s / 23) % 4],
+            [4u8, 1, 0, 2][(mix_s / 29) % 4],
+        ),
+        "warm_plaster" => (
+            [BedFrame.TurnedOak, .ForgedIron, .TuftedVelvet, .ScandiSlatted][(mix_s / 3) % 4],
+            [BedDressing.LayeredQuilt, .RelaxedDrape, .CrispFold, .SkirtedParlor][(mix_s / 7) % 4],
+            [BedThrow.FootFold, .CasualToss, .QuiltedRunner, .None][(mix_s / 11) % 4],
+            [0u8, 1, 10, 2][(mix_s / 17) % 4],
+            [0u8, 4, 1, 7][(mix_s / 23) % 4],
+            [2u8, 1, 3, 0][(mix_s / 29) % 4],
+        ),
+        _ => {
+            let bonus: u64 = if floor_style == "dark_walnut" { 2 } else if floor_style == "pale_pine" { 3 } else if floor_style == "wool_carpet" { 1 } else { 0 }
+            let k = (mix_s / 13 + bonus) % 6
+            match taste.form {
+                .Rustic => (
+                    [BedFrame.TurnedOak, .ForgedIron, .TurnedOak, .Canopy, .ForgedIron, .TurnedOak][k],
+                    [BedDressing.LayeredQuilt, .RelaxedDrape, .SkirtedParlor, .CrispFold, .LayeredQuilt, .RelaxedDrape][k],
+                    [BedThrow.FootFold, .CasualToss, .QuiltedRunner, .FootFold, .CasualToss, .None][k],
+                    [0u8, 1, 12, 10, 4, 2][k],
+                    [0u8, 4, 7, 15, 14, 3][k],
+                    [2u8, 3, 1, 2, 4, 1][k],
+                ),
+                .Slender => (
+                    [BedFrame.ScandiSlatted, .TuftedVelvet, .ForgedIron, .ScandiSlatted, .TuftedVelvet, .Canopy][k],
+                    [BedDressing.CrispFold, .RelaxedDrape, .LayeredQuilt, .CrispFold, .RelaxedDrape, .LayeredQuilt][k],
+                    [BedThrow.CasualToss, .FootFold, .QuiltedRunner, .FootFold, .None, .CasualToss][k],
+                    [1u8, 7, 6, 11, 14, 9][k],
+                    [1u8, 6, 10, 18, 17, 13][k],
+                    [1u8, 0, 4, 1, 0, 3][k],
+                ),
+                .Stately => (
+                    [BedFrame.Canopy, .TuftedVelvet, .TurnedOak, .Canopy, .TuftedVelvet, .ForgedIron][k],
+                    [BedDressing.SkirtedParlor, .LayeredQuilt, .CrispFold, .SkirtedParlor, .CrispFold, .RelaxedDrape][k],
+                    [BedThrow.QuiltedRunner, .FootFold, .None, .FootFold, .CasualToss, .QuiltedRunner][k],
+                    [5u8, 15, 2, 8, 11, 0][k],
+                    [8u8, 16, 19, 2, 9, 0][k],
+                    [3u8, 3, 1, 4, 1, 2][k],
+                ),
+            }
+        }
+    }
+    let resolved_frame = if !is_double && frame == .Canopy && wall_style.is_empty() && (mix_s / 37) % 2 == 0 {
+        BedFrame.TurnedOak
+    } else {
+        frame
+    }
+    BedSpec { frame: resolved_frame, dressing, throw_, pattern: pat, palette: pal, edge, is_double }
+}
+
+pub fn BedSpec.for_taste(taste: Taste, is_double: bool) -> BedSpec {
+    let seed: u64 = ((taste.wood ^ taste.accent ^ taste.quilt) % 97).to_u64()
+    BedSpec.for_room(seed, taste, "", "", is_double)
+}
+
+pub fn bed_model(spec: BedSpec, taste: Taste, seed: u64) -> Model {
+    let a = Carver.new(seed, 0.4)
+    a.taste = taste
+    a.carve_bed(spec)
+    a.build()
+}
+
 fn Carver.timber(mut a: Carver, size: (f64, f64, f64), at: (f64, f64, f64), color: u32, bevel: f64 = 0.006, turn: (f64, f64, f64) = FLAT, taper: f64 = 1.0) {
     a.box(size, at, blend(color, if a.random() < 0.5 { WHITE } else { INK }, a.random() * 0.05), bevel: bevel, turn: turn, taper: taper, look: .Of(.Oak))
 }
@@ -12,84 +217,1297 @@ fn Carver.spindle(mut a: Carver, at: (f64, f64, f64), tall: f64, thick: f64, col
 }
 
 fn Carver.post(mut a: Carver, x: f64, y: f64, tall: f64, thick: f64, color: u32) {
-    a.timber((thick, thick, tall - 0.05), (x, y, tall / 2.0 - 0.025), color, 0.009)
-    a.lathe([(thick * 0.3, 0.0), (thick * 0.34, 0.01), (thick * 0.26, 0.016), (thick * 0.5, 0.036), (thick * 0.42, 0.058), (0.0, 0.07)], (x, y, tall - 0.052), color, 16, smooth: .Some(60.0), look: .Of(.Oak))
+    let base_h = 0.36f64.min(tall * 0.45)
+    let shaft_z = tall - 0.085
+    a.timber((thick, thick, base_h), (x, y, base_h / 2.0), color, 0.007)
+    let r = thick * 0.48
+    if shaft_z > base_h + 0.08 {
+        let mid_z = base_h + (shaft_z - base_h) * 0.45
+        a.lathe([
+            (r * 0.95, base_h - 0.01),
+            (r * 0.72, base_h + 0.03),
+            (r * 1.04, base_h + 0.06),
+            (r * 0.78, base_h + 0.095),
+            (r * 0.96, mid_z),
+            (r * 0.86, shaft_z - 0.06),
+            (r * 0.66, shaft_z - 0.035),
+            (r * 1.02, shaft_z),
+            (r * 0.78, shaft_z + 0.018),
+        ], (x, y, 0.0), color, 16, smooth: .Some(60.0), look: .Of(.Oak))
+    } else {
+        a.timber((thick, thick, (shaft_z - base_h).max(0.04)), (x, y, (base_h + shaft_z) / 2.0), color, 0.008)
+    }
+    a.lathe([
+        (r * 0.68, 0.0),
+        (r * 0.86, 0.012),
+        (r * 0.56, 0.024),
+        (r * 1.06, 0.052),
+        (r * 0.92, 0.082),
+        (r * 0.42, 0.104),
+        (0.0, 0.118),
+    ], (x, y, shaft_z + 0.012), color, 16, smooth: .Some(60.0), look: .Of(.Oak))
 }
 
-fn Carver.headboard(mut a: Carver, wide: f64, tall: f64, y: f64) {
-    let t = a.taste
-    match t.form {
-        .Rustic => {
-            for x in SIDES { a.post(x * (wide / 2.0 - 0.02), y, tall + 0.06, 0.075, t.wood) }
-            for (z, high) in [(tall - 0.06, 0.1f64), (0.42, 0.09)] { a.timber((wide - 0.1, 0.036, high), (0.0, y, z), t.wood, 0.01) }
-            let count = rounded(wide / 0.13)
-            along(count.to_u64(), wide - 0.12) { x, _ => a.timber(((wide - 0.12) / count - 0.004, 0.02, tall - 0.56), (x, y, (tall + 0.36) / 2.0), t.wood, 0.004) }
-        },
-        .Slender => {
-            for x in SIDES { a.box((0.045, 0.045, tall - 0.1), (x * (wide / 2.0 - 0.1), y + 0.01, tall / 2.0 - 0.05), t.dark, bevel: 0.012, look: .Of(.Oak), turn: (0.06, 0.0, 0.0)) }
-            let count = rounded(wide / 0.26)
-            along(count.to_u64(), wide) { x, _ => a.plump((wide / count + 0.004, 0.11, tall - 0.42), (x, y - 0.01, (tall + 0.4) / 2.0), (-0.05, 0.0, 0.0), t.sofa, .Of(.Wool), 0.22) }
-        },
-        .Stately => {
-            for x in SIDES { a.post(x * (wide / 2.0 - 0.02), y, tall + 0.05, 0.08, t.wood) }
-            let crown = [(x, tall - 0.12 + 0.13 * (x / wide * PI).cos()) for x in [(i.to_f64() / 20.0 - 0.5) * (wide - 0.08) for i in 0..=20]]
-            let outline = joined(crown, [(wide / 2.0 - 0.04, 0.42), (0.04 - wide / 2.0, 0.42)])
-            a.plate([(x, z) for (x, z) in outline], 0.034, (0.0, y + 0.017, 0.0), t.wood, turn: (UP, 0.0, 0.0), bevel: 0.006, look: .Of(.Oak), smooth: .Some(30.0))
-            a.tube([(x, y, z + 0.004) for (x, z) in crown], 0.024, t.wood, 12, look: .Of(.Oak))
-            for side in [-1.0f64, 0.0, 1.0] { a.framed(wide / 3.0 - 0.06, tall - 0.66, (side * (wide / 3.0 - 0.02), y - 0.022, (tall + 0.24) / 2.0), t.wood, FLAT, .Of(.Oak)) }
-        },
+fn partner_calm_palette(pal: u8) -> u8 {
+    match pal % 20 {
+        0 => 19,
+        1 => 19,
+        2 => 13,
+        3 => 19,
+        4 => 11,
+        5 => 19,
+        6 => 13,
+        7 => 19,
+        8 => 19,
+        9 => 19,
+        10 => 19,
+        11 => 19,
+        12 => 19,
+        13 => 19,
+        14 => 11,
+        15 => 19,
+        16 => 19,
+        17 => 19,
+        18 => 11,
+        _ => 11,
     }
 }
 
-fn Carver.bedstead(mut a: Carver, wide: f64, long: f64) {
+fn partner_throw_palette(pal: u8) -> u8 {
+    match pal % 20 {
+        0 => 11,
+        1 => 16,
+        2 => 6,
+        3 => 7,
+        4 => 11,
+        5 => 18,
+        6 => 7,
+        7 => 11,
+        8 => 19,
+        9 => 16,
+        10 => 13,
+        11 => 7,
+        12 => 11,
+        13 => 7,
+        14 => 7,
+        15 => 11,
+        16 => 19,
+        17 => 3,
+        18 => 7,
+        _ => 11,
+    }
+}
+
+fn partner_calm_pattern(hero: u8) -> u8 {
+    match hero % 16 {
+        9 => 12,
+        12 => 15,
+        14 => 12,
+        15 => 9,
+        _ => 12,
+    }
+}
+
+fn partner_throw_pattern(hero: u8, throw_: BedThrow) -> u8 {
+    match throw_ {
+        .FootFold => if hero == 14 { 4 } else { 14 },
+        .CasualToss => if hero == 4 { 14 } else if hero == 7 { 14 } else { 14 },
+        .QuiltedRunner => match hero % 16 {
+            5 => 11,
+            6 => 14,
+            14 => 6,
+            _ => 5,
+        },
+        .None => 14,
+    }
+}
+
+fn velvet_tone_for(pal_id: u8, taste: Taste) -> u32 {
+    let pal = fabric_palette(pal_id.to_u64())
+    match pal_id % 20 {
+        0 => 0x5c262a,
+        1 => 0x56466d,
+        2 => 0x263f66,
+        3 => 0x3a5443,
+        4 => 0x7a3b2c,
+        5 => 0x6b262c,
+        6 => 0x22344e,
+        7 => 0x6c5234,
+        8 => 0x1d4036,
+        9 => 0x8f5662,
+        10 => 0x344e6e,
+        11 => 0x4b382d,
+        12 => 0x7d4626,
+        13 => 0x223856,
+        14 => 0x683526,
+        15 => 0x6c5838,
+        16 => 0x4d273f,
+        17 => 0x2f5950,
+        18 => 0x363a42,
+        _ => blend(pal.primary, taste.sofa, 0.45),
+    }
+}
+
+fn Carver.carve_turned_oak_frame(mut a: Carver, wide: f64, long: f64) {
     let t = a.taste
-    a.headboard(wide, if t.form == .Slender { 0.98 } else { 1.12 }, -0.04)
+    let wood = t.wood
+    let y: f64 = -0.04
     let foot = 0.03 - long
-    for x in SIDES {
-        a.timber((0.032, long - 0.1, 0.19), (x * (wide / 2.0 - 0.02), -long / 2.0, 0.285), t.wood, 0.008)
-        if t.form == .Slender { a.lathe([(0.012, 0.0), (0.014, 0.004), (0.026, 0.19)], (x * (wide / 2.0 - 0.09), foot + 0.09, 0.0), t.dark, 14, look: .Of(.Oak), turn: (0.12, x * 0.12, 0.0)) } else { a.post(x * (wide / 2.0 - 0.02), foot, if t.form == .Rustic { 0.56 } else { 0.66 }, 0.075, t.wood) }
+    let tall: f64 = 1.20
+    let hx = wide / 2.0 - 0.024
+
+    for sx in SIDES {
+        a.post(sx * hx, y, tall + 0.06, 0.076, wood)
+        a.post(sx * hx, foot, 0.70, 0.072, wood)
     }
-    a.timber((wide - 0.06, 0.034, if t.form == .Rustic { 0.26 } else { 0.2 }), (0.0, foot, 0.3), t.wood, 0.01)
-    if t.form == .Stately { a.tube([(-wide / 2.0 + 0.03, foot, 0.58), (wide / 2.0 - 0.03, foot, 0.58)], 0.02, t.wood, 12, look: .Of(.Oak)) }
-    along(5, long - 0.2) { y, _ => a.timber((wide - 0.06, 0.08, 0.02), (0.0, y - long / 2.0, 0.29), t.wood, 0.003) }
+
+    let crown = [(x, tall - 0.12 + 0.14 * (x / wide * PI).cos()) for x in [(i.to_f64() / 24.0 - 0.5) * (wide - 0.09) for i in 0..=24]]
+    let outline = joined(crown, [(wide / 2.0 - 0.045, 0.36), (0.045 - wide / 2.0, 0.36)])
+    a.plate([(x, z) for (x, z) in outline], 0.036, (0.0, y + 0.018, 0.0), wood, turn: (UP, 0.0, 0.0), bevel: 0.007, look: .Of(.Oak), smooth: .Some(35.0))
+    a.tube([(x, y, z + 0.008) for (x, z) in crown], 0.026, blend(wood, t.dark, 0.12), 14, look: .Of(.Oak))
+    a.timber((wide - 0.10, 0.042, 0.055), (0.0, y, 0.38), blend(wood, t.dark, 0.08), 0.008)
+
+    let panels: u64 = if wide > 1.2 { 3 } else { 2 }
+    let pw = (wide - 0.18) / panels.to_f64() - 0.035
+    along(panels, wide - 0.16) { x, _ =>
+        a.framed(pw, 0.54, (x, y - 0.020, 0.72), wood, FLAT, .Of(.Oak))
+    }
+
+    a.timber((wide - 0.10, 0.038, 0.16), (0.0, foot, 0.29), wood, 0.009)
+    a.tube([(-hx + 0.02, foot, 0.58), (hx - 0.02, foot, 0.58)], 0.022, blend(wood, t.dark, 0.12), 12, look: .Of(.Oak))
+    let sp_n: u64 = if wide > 1.2 { 9 } else { 5 }
+    along(sp_n, wide - 0.22) { x, _ =>
+        a.spindle((x, foot, 0.36), 0.215, 0.013, wood)
+    }
+
+    for sx in SIDES {
+        a.timber((0.034, long - 0.10, 0.18), (sx * hx, -long / 2.0, 0.285), wood, 0.008)
+        a.timber((0.014, long - 0.16, 0.026), (sx * (hx + 0.014), -long / 2.0, 0.22), blend(wood, t.dark, 0.2), 0.004)
+    }
+    along(5, long - 0.22) { sy, _ => a.timber((wide - 0.08, 0.075, 0.02), (0.0, sy - long / 2.0, 0.29), wood, 0.003) }
 }
 
-fn Carver.mattress(mut a: Carver, wide: f64, long: f64) {
-    let ticking = blend(a.taste.linen, WHITE, 0.4)
-    a.box((wide - 0.07, long - 0.13, 0.2), (0.0, -long / 2.0 - 0.01, 0.4), ticking, bevel: 0.045, look: .Of(.Linen))
-    for z in [0.325f64, 0.475] {
-        let (x, near, far) = (wide / 2.0 - 0.04, -0.08f64, 0.05 - long)
-        a.tube([(-x, near, z), (x, near, z), (x, far, z), (-x, far, z)], 0.006, blend(ticking, INK, 0.2), 6, closed: true)
-    }
+fn Carver.brass_finial(mut a: Carver, x: f64, y: f64, z: f64, r: f64) {
+    a.lathe([
+        (r * 0.72, 0.0), (r * 0.92, r * 0.25), (r * 0.58, r * 0.52),
+        (r * 0.96, r * 0.96), (r * 1.15, r * 1.48), (r * 1.05, r * 1.98),
+        (r * 0.62, r * 2.38), (r * 0.25, r * 2.62), (0.0, r * 2.80),
+    ], (x, y, z), BRASS, 18, smooth: .Some(70.0), look: .Chrome)
 }
 
-/// Everything that makes a bed soft. Somebody left it made, more or less.
-fn Carver.bedding(mut a: Carver, wide: f64, long: f64, sleepers: u64) {
+fn Carver.brass_collar(mut a: Carver, x: f64, y: f64, z: f64, r: f64) {
+    a.lathe([
+        (r * 0.95, 0.0), (r * 1.24, 0.010), (r * 1.28, 0.022), (r * 0.95, 0.032),
+    ], (x, y, z), BRASS, 14, smooth: .Some(60.0), look: .Chrome)
+}
+
+fn Carver.carve_forged_iron_frame(mut a: Carver, wide: f64, long: f64) {
+    let iron = 0x252930u32
+    let y: f64 = -0.04
+    let foot = 0.03 - long
+    let hx = wide / 2.0 - 0.026
+    let head_post_h: f64 = 1.16
+    let foot_post_h: f64 = 0.66
+
+    for sx in SIDES {
+        a.cylinder(0.022, head_post_h, (sx * hx, y, 0.02), iron, 14, bevel: 0.002, look: .Matte)
+        a.cylinder(0.024, 0.026, (sx * hx, y, 0.0), BRASS, 14, bevel: 0.003, look: .Chrome)
+        a.brass_collar(sx * hx, y, 0.30, 0.024)
+        a.brass_collar(sx * hx, y, 0.98, 0.024)
+        a.brass_finial(sx * hx, y, head_post_h + 0.01, 0.032)
+
+        a.cylinder(0.021, foot_post_h, (sx * hx, foot, 0.02), iron, 14, bevel: 0.002, look: .Matte)
+        a.cylinder(0.023, 0.026, (sx * hx, foot, 0.0), BRASS, 14, bevel: 0.003, look: .Chrome)
+        a.brass_collar(sx * hx, foot, 0.30, 0.022)
+        a.brass_finial(sx * hx, foot, foot_post_h + 0.01, 0.028)
+    }
+
+    let arch_hi = path(25) { i =>
+        let u = i.to_f64() / 24.0 * 2.0 - 1.0
+        (u * hx, y, 1.05 + 0.24 * (1.0 - u * u).pow(0.85))
+    }
+    let arch_mid = path(25) { i =>
+        let u = i.to_f64() / 24.0 * 2.0 - 1.0
+        (u * hx, y, 0.96 + 0.22 * (1.0 - u * u).pow(0.85))
+    }
+    a.tube(arch_hi, 0.019, iron, 12, look: .Matte)
+    a.tube(arch_mid, 0.012, iron, 10, look: .Matte)
+    a.tube([(-hx, y, 0.44), (hx, y, 0.44)], 0.014, iron, 10, look: .Matte)
+    a.tube([(-hx, y, 0.31), (hx, y, 0.31)], 0.016, iron, 10, look: .Matte)
+
+    let pickets: u64 = if wide > 1.2 { 11 } else { 7 }
+    along(pickets, wide - 0.16) { x, i =>
+        let u = (x / hx).max(-0.98).min(0.98)
+        let z_top = 0.96 + 0.22 * (1.0 - u * u).pow(0.85)
+        let is_mid = wide > 1.2 && (i == 4 || i == 5 || i == 6) || wide <= 1.2 && i == 3
+        if !is_mid {
+            a.tube([(x, y, 0.44), (x, y, z_top)], 0.0075, iron, 8, look: .Matte)
+            a.ball(0.012, (x, y, (0.44 + z_top) * 0.5), BRASS, 1, look: .Chrome)
+        } else {
+            a.tube([(x, y, 0.44), (x, y, 0.62)], 0.0075, iron, 8, look: .Matte)
+        }
+    }
+
+    let scroll_span = if wide > 1.2 { 0.32 } else { 0.21 }
+    for sx in SIDES {
+        let heart = curved([
+            (0.0, y, 0.66),
+            (sx * scroll_span * 0.48, y, 0.72),
+            (sx * scroll_span * 0.92, y, 0.89),
+            (sx * scroll_span * 0.74, y, 1.07),
+            (sx * scroll_span * 0.34, y, 1.08),
+            (0.0, y, 0.97),
+        ], 6)
+        a.tube(heart, 0.010, iron, 8, look: .Matte)
+
+        let volute = curved([
+            (sx * scroll_span * 0.95, y, 0.60),
+            (sx * scroll_span * 0.62, y, 0.68),
+            (sx * scroll_span * 0.26, y, 0.60),
+            (sx * scroll_span * 0.42, y, 0.52),
+        ], 5)
+        a.tube(volute, 0.007, iron, 8, look: .Matte)
+
+        let outer_x = hx * 0.68
+        let s_scroll = curved([
+            (sx * (outer_x - 0.08), y, 1.00),
+            (sx * outer_x, y, 1.08),
+            (sx * (outer_x + 0.07), y, 1.01),
+            (sx * (outer_x + 0.02), y, 0.95),
+        ], 5)
+        a.tube(s_scroll, 0.0065, iron, 8, look: .Matte)
+    }
+    a.ring(0.048, 0.0075, (0.0, y, 0.84), BRASS, 18, 8, (UP, 0.0, 0.0))
+    a.ball(0.017, (0.0, y, 0.84), BRASS, 2, look: .Chrome)
+    a.ball(0.015, (0.0, y, 1.28), BRASS, 2, look: .Chrome)
+
+    let foot_arch = path(21) { i =>
+        let u = i.to_f64() / 20.0 * 2.0 - 1.0
+        (u * hx, foot, 0.56 + 0.11 * (1.0 - u * u))
+    }
+    a.tube(foot_arch, 0.015, iron, 10, look: .Matte)
+    a.tube([(-hx, foot, 0.31), (hx, foot, 0.31)], 0.016, iron, 10, look: .Matte)
+    along(if wide > 1.2 { 9 } else { 5 }, wide - 0.18) { x, _ =>
+        let u = (x / hx).max(-0.98).min(0.98)
+        let z_top = 0.56 + 0.11 * (1.0 - u * u)
+        a.tube([(x, foot, 0.31), (x, foot, z_top)], 0.007, iron, 8, look: .Matte)
+        a.ball(0.010, (x, foot, (0.31 + z_top) * 0.5), BRASS, 1, look: .Chrome)
+    }
+
+    for sx in SIDES {
+        a.box((0.026, long - 0.08, 0.055), (sx * hx, -long / 2.0, 0.30), iron, bevel: 0.004, look: .Matte)
+    }
+    along(5, long - 0.24) { sy, _ => a.box((wide - 0.08, 0.06, 0.018), (0.0, sy - long / 2.0, 0.29), iron, bevel: 0.002, look: .Matte) }
+}
+
+fn Carver.carve_tufted_velvet_frame(mut a: Carver, wide: f64, long: f64, spec: BedSpec) {
     let t = a.taste
-    let half = wide / 2.0 + 0.005
-    let sheet = blend(t.linen, WHITE, 0.35)
-    a.drapes(wide + 0.52, long - 0.68, half, (0.0, -0.6, MATTRESS + 0.012), 0.028, t.quilt, .Of(.Linen))
-    a.drapes(wide + 0.5, 0.24, half + 0.014, (0.0, -0.53, MATTRESS + 0.028), 0.03, sheet, .Of(.Linen))
-    a.drapes(wide + 0.36, 0.5, half + 0.016, (0.0, 0.62 - long, MATTRESS + 0.03), 0.024, t.accent, .Of(.Wool))
-    along(sleepers, wide - 0.06) { x, _ =>
-        let lies = (a.random() - 0.5) * 0.12
-        a.plump((0.7, 0.44, 0.17), (x, -0.2, MATTRESS + 0.13), (0.62, 0.0, 0.0), blend(t.linen, t.quilt, 0.35), .Of(.Linen), 0.5, 0.02)
-        a.plump((0.69, 0.45, 0.16), (x + lies * 0.3, -0.33, MATTRESS + 0.1), (0.24, 0.0, lies), sheet, .Of(.Linen), 0.5, 0.03)
+    let velvet = velvet_tone_for(spec.palette, t)
+    let velvet_deep = blend(velvet, INK, 0.22)
+    let piping = blend(velvet, BRASS, 0.35)
+    let y: f64 = -0.045
+    let foot = 0.02 - long
+    let tall: f64 = 1.28
+    let hw = wide / 2.0 + 0.025
+    let leg_h: f64 = 0.15
+
+    for sx in SIDES {
+        for sy in [y - 0.05, foot + 0.08] {
+            a.lathe([
+                (0.014, 0.0), (0.017, 0.036), (0.024, leg_h * 0.6), (0.029, leg_h),
+            ], (sx * (hw - 0.08), sy, 0.0), t.dark, 14, smooth: .Some(60.0), look: .Of(.Oak))
+            a.cylinder(0.0175, 0.035, (sx * (hw - 0.08), sy, 0.0), BRASS, 12, bevel: 0.002, look: .Chrome)
+        }
     }
+
+    a.box((hw * 2.0, 0.075, tall - leg_h), (0.0, y + 0.025, (tall + leg_h) * 0.5), velvet_deep, bevel: 0.024, look: .Of(.Wool))
+
+    for sx in SIDES {
+        let wing_x = sx * (hw - 0.028)
+        a.box((0.056, 0.14, tall - leg_h - 0.02), (wing_x, y - 0.032, (tall + leg_h) * 0.5), velvet, bevel: 0.022, look: .Of(.Wool))
+        let stud_n: u64 = 12
+        for k in 0..stud_n {
+            let sz = 0.36 + k.to_f64() / (stud_n - 1).to_f64() * (tall - 0.42)
+            a.ball(0.0075, (wing_x - sx * 0.012, y - 0.103, sz), BRASS, 1, look: .Chrome)
+        }
+    }
+
+    let z0 = 0.42
+    let z1 = tall - 0.04
+    let inner_hw = hw - 0.06
+    let nx: u64 = if wide > 1.2 { 44 } else { 28 }
+    let nz: u64 = 24
+    let pitch_x = (inner_hw * 2.0) / if wide > 1.2 { 5.0 } else { 3.0 }
+    let pitch_z = (z1 - z0) / 3.0
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    for rz in 0..=nz {
+        let vz = rz.to_f64() / nz.to_f64()
+        let z = mix(z0, z1, vz)
+        let row: Vec<(f64, f64, f64)> = []
+        for cx in 0..=nx {
+            let vx = cx.to_f64() / nx.to_f64()
+            let x = (vx * 2.0 - 1.0) * inner_hw
+            let edge_m = (vx * (1.0 - vx) * 14.0).min(1.0) * (vz * (1.0 - vz) * 12.0).min(1.0)
+            let u = x / pitch_x
+            let w = (z - z0) / pitch_z
+            let d1 = ((u + w) - (u + w).round()).abs()
+            let d2 = ((u - w) - (u - w).round()).abs()
+            let dist_node = d1.hypot(d2)
+            let puff = (1.0 - (-dist_node * 5.2).exp()) * 0.052 * edge_m
+            let diamond_ridge = ((u + w) * PI).sin().abs().pow(0.75) * ((u - w) * PI).sin().abs().pow(0.75) * 0.014 * edge_m
+            let py = y - 0.012 - puff - diamond_ridge
+            row.push((x, py, z))
+        }
+        rows.push(move row)
+    }
+    a.sheet(rows, (0.0, y + 0.14, (z0 + z1) * 0.5), 85.0) { r, c =>
+        let vx = (c.to_f64() + 0.5) / nx.to_f64()
+        let vz = (r.to_f64() + 0.5) / nz.to_f64()
+        let x = (vx * 2.0 - 1.0) * inner_hw
+        let z = mix(z0, z1, vz)
+        let u = x / pitch_x
+        let w = (z - z0) / pitch_z
+        let d1 = ((u + w) - (u + w).round()).abs()
+        let d2 = ((u - w) - (u - w).round()).abs()
+        let dn = d1.hypot(d2)
+        let shade = (0.78 + 0.26 * (dn * 2.6).min(1.0)).min(1.04)
+        let col = if shade < 0.94 { blend(velvet, INK, (1.0 - shade) * 0.95) } else { blend(velvet, WHITE, (shade - 0.94) * 0.35) }
+        Skin { color: col, look: .Of(.Wool) }
+    }
+
+    let cols_b: i64 = if wide > 1.2 { 5 } else { 3 }
+    for bz in 1..=5i64 {
+        let z = z0 + bz.to_f64() * 0.5 * pitch_z
+        if z < z0 + 0.08 || z > z1 - 0.08 { continue }
+        for bx in -cols_b..=cols_b {
+            if (bx + bz).abs() % 2 != 0 { continue }
+            let x = bx.to_f64() * 0.5 * pitch_x
+            if x.abs() < inner_hw - 0.08 {
+                a.ball(0.012, (x, y - 0.020, z), BRASS, 1, look: .Chrome)
+            }
+        }
+    }
+
+    let top_studs: u64 = if wide > 1.2 { 19 } else { 13 }
+    along(top_studs, hw * 2.0 - 0.14) { x, _ =>
+        a.ball(0.007, (x, y - 0.018, tall - 0.018), BRASS, 1, look: .Chrome)
+    }
+
+    a.tube([
+        (-hw + 0.025, y - 0.014, 0.36), (-hw + 0.025, y - 0.014, tall - 0.012),
+        (hw - 0.025, y - 0.014, tall - 0.012), (hw - 0.025, y - 0.014, 0.36),
+    ], 0.0075, piping, 8, look: .Of(.Wool))
+
+    let rail_foot = 0.055 - long
+    for sx in SIDES {
+        a.box((0.048, long - 0.08, 0.21), (sx * (hw - 0.032), -long / 2.0 + 0.005, 0.25), velvet, bevel: 0.020, look: .Of(.Wool))
+        a.tube([(sx * (hw - 0.008), y - 0.08, 0.155), (sx * (hw - 0.008), rail_foot + 0.01, 0.155)], 0.0055, piping, 6, look: .Of(.Wool))
+    }
+    a.box((hw * 2.0 - 0.016, 0.046, 0.21), (0.0, rail_foot, 0.25), velvet, bevel: 0.020, look: .Of(.Wool))
+    a.tube([(-hw + 0.015, rail_foot - 0.022, 0.155), (hw - 0.015, rail_foot - 0.022, 0.155)], 0.0055, piping, 6, look: .Of(.Wool))
+}
+
+fn Carver.carve_scandi_slatted_frame(mut a: Carver, wide: f64, long: f64) {
+    let ash = blend(a.taste.wood, 0xd9c098, 0.48)
+    let warm_oak = blend(ash, a.taste.dark, 0.18)
+    let y: f64 = -0.04
+    let foot = 0.02 - long
+    let tall: f64 = 1.08
+    let hx = wide / 2.0 - 0.018
+    let lean: f64 = -0.10
+
+    for sx in SIDES {
+        for (sy, ty) in [(y - 0.08, 0.10f64), (foot + 0.09, -0.10)] {
+            a.lathe([
+                (0.012, 0.0), (0.015, 0.035), (0.026, 0.24),
+            ], (sx * (hx - 0.06), sy, 0.0), warm_oak, 14, turn: (ty, sx * 0.10, 0.0), look: .Of(.Oak))
+            a.lathe([
+                (0.0125, 0.0), (0.0155, 0.032),
+            ], (sx * (hx - 0.06), sy, 0.0), BRASS, 12, turn: (ty, sx * 0.10, 0.0), look: .Chrome)
+        }
+    }
+
+    a.at((0.0, y, 0.36), (lean, 0.0, 0.0)) { mut a =>
+        let hb_h = tall - 0.36
+        for sx in SIDES {
+            a.timber((0.046, 0.042, hb_h), (sx * (hx - 0.01), 0.0, hb_h * 0.5), ash, 0.012)
+        }
+        a.timber((wide - 0.04, 0.046, 0.056), (0.0, 0.0, hb_h - 0.022), ash, 0.014)
+        a.timber((wide - 0.06, 0.040, 0.048), (0.0, 0.0, 0.024), ash, 0.010)
+        let slats: u64 = if wide > 1.2 { 17 } else { 10 }
+        along(slats, wide - 0.16) { x, _ =>
+            a.lathe([
+                (0.009, 0.04), (0.013, hb_h * 0.45), (0.010, hb_h - 0.04),
+            ], (x, 0.0, 0.0), ash, 10, smooth: .Some(50.0), look: .Of(.Oak))
+        }
+    }
+
+    let foot = 0.05 - long
+    for sx in SIDES {
+        a.timber((0.036, long - 0.08, 0.145), (sx * hx, -long / 2.0 + 0.01, 0.295), ash, 0.011)
+    }
+    a.timber((wide - 0.02, 0.034, 0.145), (0.0, foot, 0.295), ash, 0.011)
+    a.timber((wide - 0.04, 0.034, 0.145), (0.0, y, 0.295), warm_oak, 0.008)
+    along(5, long - 0.22) { sy, _ => a.timber((wide - 0.08, 0.075, 0.02), (0.0, sy - long / 2.0, 0.29), warm_oak, 0.003) }
+}
+
+fn Carver.carve_canopy_frame(mut a: Carver, wide: f64, long: f64, spec: BedSpec) {
+    let wood = blend(a.taste.wood, a.taste.dark, 0.28)
+    let dark = a.taste.dark
+    let y: f64 = -0.04
+    let foot = 0.03 - long
+    let hx = wide / 2.0 - 0.022
+    let beam_z: f64 = 1.88
+
+    for sx in SIDES {
+        for sy in [y, foot] {
+            let (px, py) = (sx * hx, sy)
+            let is_head = sy == y
+            let post_h: f64 = if is_head { 2.00 } else { 1.93 }
+            a.timber((0.064, 0.064, 0.36), (px, py, 0.18), wood, 0.006)
+            a.lathe([
+                (0.032, 0.35), (0.022, 0.39), (0.035, 0.43), (0.024, 0.47),
+                (0.028, 0.56), (0.026, 1.38), (0.024, beam_z - 0.06),
+                (0.034, beam_z - 0.02), (0.030, post_h),
+            ], (px, py, 0.0), wood, 16, smooth: .Some(60.0), look: .Of(.Oak))
+            if is_head {
+                a.lathe([
+                    (0.024, 0.0), (0.032, 0.016), (0.018, 0.032),
+                    (0.030, 0.056), (0.016, 0.082), (0.0, 0.096),
+                ], (px, py, post_h), BRASS, 14, smooth: .Some(60.0), look: .Chrome)
+            } else {
+                a.lathe([
+                    (0.028, 0.0), (0.032, 0.010), (0.020, 0.022), (0.0, 0.028),
+                ], (px, py, post_h), BRASS, 14, smooth: .Some(60.0), look: .Chrome)
+            }
+        }
+    }
+
+    for sx in SIDES {
+        a.timber((0.044, long - 0.05, 0.050), (sx * hx, -long / 2.0, beam_z), wood, 0.007)
+        a.timber((0.056, long - 0.03, 0.018), (sx * hx, -long / 2.0, beam_z + 0.028), dark, 0.005)
+    }
+    for sy in [y, foot] {
+        a.timber((wide - 0.05, 0.044, 0.050), (0.0, sy, beam_z), wood, 0.007)
+        a.timber((wide - 0.03, 0.056, 0.018), (0.0, sy, beam_z + 0.028), dark, 0.005)
+    }
+
+    let crown_arch = [(x, beam_z + 0.03 + 0.18 * (x / wide * PI).cos().pow(0.8)) for x in [(i.to_f64() / 20.0 - 0.5) * (wide - 0.10) for i in 0..=20]]
+    let crown_outline = joined(crown_arch, [(wide / 2.0 - 0.05, beam_z + 0.01), (0.05 - wide / 2.0, beam_z + 0.01)])
+    a.plate([(x, z) for (x, z) in crown_outline], 0.032, (0.0, y + 0.016, 0.0), wood, turn: (UP, 0.0, 0.0), bevel: 0.006, look: .Of(.Oak), smooth: .Some(35.0))
+    a.tube([(x, y, z + 0.008) for (x, z) in crown_arch], 0.020, dark, 12, look: .Of(.Oak))
+
+    let hb_tall: f64 = 1.12
+    a.timber((wide - 0.10, 0.034, hb_tall - 0.36), (0.0, y, (hb_tall + 0.36) * 0.5), wood, 0.008)
+    a.timber((wide - 0.08, 0.050, 0.046), (0.0, y, hb_tall), dark, 0.010)
+    let panels: u64 = if wide > 1.2 { 3 } else { 2 }
+    let pw = (wide - 0.18) / panels.to_f64() - 0.032
+    along(panels, wide - 0.16) { x, _ =>
+        a.framed(pw, 0.56, (x, y - 0.020, 0.72), wood, FLAT, .Of(.Oak))
+    }
+
+    for sx in SIDES {
+        a.timber((0.034, long - 0.09, 0.18), (sx * hx, -long / 2.0, 0.285), wood, 0.008)
+    }
+    a.timber((wide - 0.09, 0.036, 0.18), (0.0, foot, 0.285), wood, 0.009)
+    along(5, long - 0.22) { sy, _ => a.timber((wide - 0.08, 0.075, 0.02), (0.0, sy - long / 2.0, 0.29), wood, 0.003) }
+
+    let drape_pal = partner_calm_palette(spec.palette)
+    let drape_pat: u8 = 15
+    for sx in SIDES {
+        for sy in [y, foot] {
+            a.carve_canopy_corner_drape(sx * hx, sy, drape_pat, drape_pal, sx * 2.1 + sy * 1.3)
+        }
+    }
+    a.carve_canopy_valance(hx, y, foot, beam_z - 0.022, drape_pat, drape_pal, 3)
+}
+
+fn Carver.carve_canopy_corner_drape(mut a: Carver, cx: f64, cy: f64, pattern: u8, palette: u8, seed: f64) {
+    let segs: u64 = 20
+    let z_steps: u64 = 12
+    let z_top: f64 = 1.86
+    let z_tie: f64 = 1.02
+    let z_bot: f64 = 0.26
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+    for rz in 0..=z_steps {
+        let t = rz.to_f64() / z_steps.to_f64()
+        let z = mix(z_top, z_bot, t)
+        let d_tie = ((z - z_tie) / 0.45).abs().min(1.0)
+        let waist = 0.044 + 0.036 * d_tie.pow(1.4) + 0.012 * t * t
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for c in 0..=segs {
+            let phi = (c % segs).to_f64() / segs.to_f64() * TAU
+            let pleat = (phi * 5.0 + seed).sin() * 0.008 * (0.35 + 0.65 * d_tie)
+            let rad = waist + pleat
+            row.push((cx + phi.cos() * rad, cy + phi.sin() * rad, z))
+            uvs.push((phi * 0.075 - 0.24, (z - 1.1) * 0.85, 0.24))
+            shades.push((0.92 + 0.12 * (phi * 5.0 + seed).sin() - 0.06 * (1.0 - d_tie)).max(0.72).min(1.04))
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    a.fabric_sheet(rows, uv_rows, shade_rows, true, pattern, palette, 0)
+    a.ring(0.050, 0.0085, (cx, cy, z_tie), BRASS, 18, 6)
+}
+
+fn Carver.carve_canopy_valance(mut a: Carver, hx: f64, y_head: f64, y_foot: f64, z_top: f64, pattern: u8, palette: u8, edge: u8) {
+    let z_steps: u64 = 5
+    for (p0, p1, nx, ny, drop) in [
+        ((-hx + 0.04, y_head - 0.025), (hx - 0.04, y_head - 0.025), 0.0f64, -1.0f64, 0.145f64),
+        ((hx - 0.04, y_foot + 0.025), (-hx + 0.04, y_foot + 0.025), 0.0, 1.0, 0.095),
+        ((-hx - 0.024, y_head - 0.04), (-hx - 0.024, y_foot + 0.04), -1.0, 0.0, 0.125),
+        ((hx + 0.024, y_foot + 0.04), (hx + 0.024, y_head - 0.04), 1.0, 0.0, 0.125),
+    ] {
+        let segs: u64 = 24
+        let span = (p1.0 - p0.0).hypot(p1.1 - p0.1)
+        let rows: Vec<Vec<(f64, f64, f64)>> = []
+        let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+        let shade_rows: Vec<Vec<f64>> = []
+        for rz in 0..=z_steps {
+            let t = rz.to_f64() / z_steps.to_f64()
+            let row: Vec<(f64, f64, f64)> = []
+            let uvs: Vec<(f64, f64, f64)> = []
+            let shades: Vec<f64> = []
+            for c in 0..=segs {
+                let u = c.to_f64() / segs.to_f64()
+                let arch = 1.0 - 0.30 * (u * PI).sin()
+                let local_drop = drop * arch
+                let wave = (u * 14.0 * PI).sin() * 0.008 * t
+                let x = mix(p0.0, p1.0, u) + nx * (0.008 * t + wave)
+                let y = mix(p0.1, p1.1, u) + ny * (0.008 * t + wave)
+                let z = z_top - local_drop * t
+                row.push((x, y, z))
+                uvs.push(((u - 0.5) * span, (0.5 - t) * local_drop, local_drop * (1.0 - t)))
+                shades.push((0.94 + 0.10 * (u * 14.0 * PI).sin() * t).max(0.76).min(1.04))
+            }
+            rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+        }
+        a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+    }
+}
+
+fn Carver.carve_mattress(mut a: Carver, wide: f64, long: f64, spec: BedSpec) {
+    let pal = fabric_palette(spec.palette.to_u64())
+    let sheet_col = blend(0xf5efe2u32, pal.ground, 0.08)
+    let piping_col = blend(sheet_col, pal.primary, 0.25)
+    a.box((wide - 0.07, long - 0.13, 0.205), (0.0, -long / 2.0 - 0.01, 0.40), sheet_col, bevel: 0.045, look: .Of(.Linen))
+    for z in [0.322f64, 0.478] {
+        let (x, near, far) = (wide / 2.0 - 0.042, -0.08f64, 0.05 - long)
+        a.tube([(-x, near, z), (x, near, z), (x, far, z), (-x, far, z)], 0.0055, piping_col, 6, closed: true)
+    }
+}
+
+fn Carver.carve_bedskirt(mut a: Carver, wide: f64, long: f64, pattern: u8, palette: u8, edge: u8, seed: f64) {
+    let hx = wide / 2.0 - 0.012
+    let y0 = -0.09
+    let y1 = 0.04 - long
+    let z_top = 0.315
+    let z_bot = 0.028
+    let drop = z_top - z_bot
+
+    let track: Vec<(f64, f64, f64, f64)> = []
+    let side_n: u64 = 30
+    let foot_n: u64 = 24
+    for i in 0..side_n {
+        let t = i.to_f64() / side_n.to_f64()
+        track.push((-hx, mix(y0, y1, t), -1.0, 0.0))
+    }
+    for i in 0..=foot_n {
+        let t = i.to_f64() / foot_n.to_f64()
+        let x = mix(-hx, hx, t)
+        let (nx, ny): (f64, f64) = if i == 0 { (-0.707, -0.707) } else if i == foot_n { (0.707, -0.707) } else { (0.0, -1.0) }
+        track.push((x, y1, nx, ny))
+    }
+    for i in 1..=side_n {
+        let t = i.to_f64() / side_n.to_f64()
+        track.push((hx, mix(y1, y0, t), 1.0, 0.0))
+    }
+
+    let arc_s: Vec<f64> = [0.0]
+    let total_s = 0.0
+    for i in 1..track.len() {
+        total_s += (track[i].0 - track[i - 1].0).hypot(track[i].1 - track[i - 1].1)
+        arc_s.push(total_s)
+    }
+
+    let z_ts: [f64; 6] = [0.0, 0.22, 0.45, 0.68, 0.88, 1.0]
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+    for t in z_ts {
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for i in 0..track.len() {
+            let (px, py, nx, ny) = track[i]
+            let s = arc_s[i]
+            let pleat = (s * 34.0 + seed).sin() * 0.65 + (s * 68.0 + seed * 1.7).sin() * 0.35
+            let out = 0.012 + (0.022 + 0.015 * pleat) * t.pow(1.15)
+            let z = z_top - drop * t - 0.004 * pleat * t
+            let under_shadow = (1.0 - t) * (1.0 - t) * 0.16
+            let shade = (0.90 + 0.15 * pleat * t - under_shadow).max(0.60).min(1.03)
+            row.push((px + nx * out, py + ny * out, z))
+            uvs.push((s - total_s * 0.5, (0.5 - t) * drop, drop * (1.0 - t)))
+            shades.push(shade)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+}
+
+fn bed_side_profile(s: f64, flat_hx: f64, bend_r: f64) -> (f64, f64, f64) {
+    let way = s.abs()
+    let sgn = if s >= 0.0 { 1.0 } else { -1.0 }
+    if way <= flat_hx {
+        return (s, 0.0, 0.0)
+    }
+    let bend_arc = bend_r * UP
+    let over = way - flat_hx
+    if over <= bend_arc {
+        let ang = over / bend_r
+        return (sgn * (flat_hx + bend_r * ang.sin()), bend_r * (1.0 - ang.cos()), ang / UP * 0.25)
+    }
+    let hang = over - bend_arc
+    (sgn * (flat_hx + bend_r), bend_r + hang, 0.25 + hang)
+}
+
+fn bed_foot_profile(v: f64, flat_len: f64, bend_r: f64) -> (f64, f64, f64) {
+    if v <= flat_len {
+        return (v, 0.0, 0.0)
+    }
+    let bend_arc = bend_r * UP
+    let over = v - flat_len
+    if over <= bend_arc {
+        let ang = over / bend_r
+        return (flat_len + bend_r * ang.sin(), bend_r * (1.0 - ang.cos()), ang / UP * 0.25)
+    }
+    let hang = over - bend_arc
+    (flat_len + bend_r, bend_r + hang, 0.25 + hang)
+}
+
+fn Carver.carve_duvet_sheet(
+    mut a: Carver,
+    wide: f64,
+    y_start: f64,
+    y_foot_edge: f64,
+    base_z: f64,
+    puff: f64,
+    side_drop: f64,
+    foot_drop: f64,
+    ripple_amp: f64,
+    asym_top: f64,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let bend_r = 0.052
+    let bend_arc = bend_r * UP
+    let flat_hx = wide / 2.0 - 0.028
+    let half_u = flat_hx + bend_arc + side_drop
+    let cols: u64 = 46
+    let rows_n: u64 = 34
+
+    let flat_len = (y_start - y_foot_edge).max(0.25)
+    let total_v = flat_len + bend_arc + foot_drop
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+
+    for r in 0..=rows_n + 1 {
+        let is_hem_back = r == rows_n + 1
+        let vr = std.num.min(r, rows_n).to_f64() / rows_n.to_f64()
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for c in 0..=cols + 2 {
+            let is_left_lip = c == 0
+            let is_right_lip = c == cols + 2
+            let uc = (std.num.clamp(c, 1, cols + 1) - 1).to_f64() / cols.to_f64() * 2.0 - 1.0
+            let u = uc * half_u
+
+            let top_skew = asym_top * (0.5 + 0.5 * uc) * (1.0 - vr).pow(1.4)
+            let local_y0 = y_start - top_skew
+            let local_flat_len = (local_y0 - y_foot_edge).max(0.20)
+            let local_total_v = local_flat_len + bend_arc + foot_drop
+            let v = vr * local_total_v
+
+            let (sx, z_side, side_hang) = bed_side_profile(u, flat_hx, bend_r)
+            let (dy_f, z_foot, foot_hang) = bed_foot_profile(v, local_flat_len, bend_r)
+
+            let side_t = ((side_hang - 0.25) / side_drop.max(0.01)).max(0.0).min(1.0)
+            let foot_t = ((foot_hang - 0.25) / foot_drop.max(0.01)).max(0.0).min(1.0)
+            let hang_t = side_t.max(foot_t)
+            let corner_overlap = (side_hang * foot_hang * 14.0).min(1.0)
+
+            let py_base = local_y0 - dy_f
+            let n1 = (u * 5.2 + py_base * 4.4 + seed).sin() * (py_base * 6.8 - u * 3.1 + seed * 1.4).cos()
+            let n2 = (u * 10.5 - py_base * 9.2 + seed * 2.3).sin() * 0.45
+            let baffle = ((u * 8.5).cos() * (py_base * 7.5).cos()) * 0.0055
+            let top_ripple = (n1 * 0.65 + n2 * 0.35) * ripple_amp + baffle
+
+            let edge_soft = ((v / 0.065).min(1.0) * ((local_total_v - v) / 0.05).min(1.0)).pow(0.45)
+            let top_loft = (1.0 - (side_hang * 3.0).min(1.0)) * (1.0 - (foot_hang * 3.0).min(1.0)) * (puff * edge_soft + top_ripple)
+
+            let side_wave = (py_base * 13.5 + seed * 1.7 + uc * 1.5).sin() * 0.6 + (py_base * 23.0 + seed * 3.1).sin() * 0.4
+            let foot_wave = (u * 14.0 + seed * 2.1).sin() * 0.6 + (u * 25.0 + seed * 0.9).sin() * 0.4
+            let flare_x = uc.signum() * ((0.022 + 0.018 * side_wave + 0.026 * corner_overlap) * side_t.pow(1.2))
+            let flare_y = -((0.018 + 0.015 * foot_wave + 0.024 * corner_overlap) * foot_t.pow(1.2))
+
+            let fall = z_side.max(z_foot) + corner_overlap * 0.018 * (side_t.min(foot_t))
+            let hem_wave_z = -0.008 * (side_wave * side_t + foot_wave * foot_t)
+
+            let px = sx + flare_x
+            let py = py_base + flare_y
+            let pz = base_z + top_loft - fall + hem_wave_z
+
+            if is_left_lip {
+                px += 0.014
+                pz += 0.010
+            } else if is_right_lip {
+                px -= 0.014
+                pz += 0.010
+            }
+            if is_hem_back {
+                py += 0.014
+                pz += 0.012
+            }
+
+            let fold_ao = 0.97 + 0.14 * (n1 * 0.65 + n2 * 0.35) * (1.0 - hang_t) * (ripple_amp / 0.012).min(1.6)
+                + 0.16 * side_wave * side_t + 0.14 * foot_wave * foot_t
+                - 0.09 * (side_t * (1.0 - side_t) * 4.0).max(foot_t * (1.0 - foot_t) * 4.0) * 0.5
+                - if is_left_lip || is_right_lip || is_hem_back { 0.32 } else { 0.0 }
+            let shade = fold_ao.max(0.56).min(1.05)
+
+            let edge_d = if is_left_lip || is_right_lip || is_hem_back {
+                0.0
+            } else {
+                (half_u - u.abs()).min(local_total_v - v).max(0.0)
+            }
+
+            row.push((px, py, pz))
+            uvs.push((u, v - total_v * 0.5, edge_d))
+            shades.push(shade)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+
+    a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+}
+
+fn Carver.carve_cuff_sheet(
+    mut a: Carver,
+    wide: f64,
+    y_fold: f64,
+    cuff_len: f64,
+    base_z: f64,
+    side_drop: f64,
+    asym: f64,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let bend_r = 0.056
+    let bend_arc = bend_r * UP
+    let flat_hx = wide / 2.0 - 0.022
+    let half_u = flat_hx + bend_arc + side_drop
+    let cols: u64 = 44
+    let v_steps: u64 = 10
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+
+    for r in 0..=v_steps + 1 {
+        let is_lip_top = r == 0
+        let is_lip_bot = r == v_steps + 1
+        let vr = if is_lip_top { 0.0 } else if is_lip_bot { 1.0 } else { (r - 1).to_f64() / (v_steps - 1).to_f64() }
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for c in 0..=cols + 2 {
+            let is_left_lip = c == 0
+            let is_right_lip = c == cols + 2
+            let uc = (std.num.clamp(c, 1, cols + 1) - 1).to_f64() / cols.to_f64() * 2.0 - 1.0
+            let u = uc * half_u
+
+            let local_y0 = y_fold - asym * (0.5 + 0.5 * uc)
+            let local_len = cuff_len + asym * 0.45 * (0.5 + 0.5 * uc)
+            let v = vr * local_len
+
+            let (sx, z_side, side_hang) = bed_side_profile(u, flat_hx, bend_r)
+            let side_t = ((side_hang - 0.25) / side_drop.max(0.01)).max(0.0).min(1.0)
+            let on_top = (1.0 - (side_hang * 3.0).min(1.0)).max(0.0)
+
+            let py = local_y0 - v
+            let roll_up = if is_lip_top { -0.014 } else if is_lip_bot { -0.010 } else {
+                let cap = (vr * PI).sin().pow(0.45)
+                0.020 * cap + 0.005 * (u * 7.5 + seed).sin() * (vr * PI).sin()
+            }
+            let py_adj = if is_lip_top { py + 0.015 } else if is_lip_bot { py + 0.006 } else { py }
+
+            let wave = (py * 15.0 + seed * 1.9).sin() * 0.012
+            let flare_x = uc.signum() * ((0.028 + wave) * side_t.pow(1.15))
+
+            let px = sx + flare_x
+            let pz = base_z + on_top * roll_up - z_side
+            if is_left_lip {
+                px += 0.012
+                pz += 0.008
+            } else if is_right_lip {
+                px -= 0.012
+                pz += 0.008
+            }
+
+            let fold_shadow = if is_lip_top { 0.72 } else if is_lip_bot { 0.62 } else if is_left_lip || is_right_lip { 0.65 } else {
+                (0.99 + 0.08 * (u * 7.5 + seed).sin() * on_top + 0.14 * (py * 15.0 + seed * 1.9).sin() * side_t - 0.05 * (1.0 - vr).pow(2.0)).max(0.72).min(1.05)
+            }
+            let edge_d = if is_lip_bot || is_left_lip || is_right_lip { 0.0 } else { (local_len - v).min(half_u - u.abs()).max(0.0) }
+
+            row.push((px, py_adj, pz))
+            uvs.push((u, v - cuff_len * 0.5, edge_d))
+            shades.push(fold_shadow)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+
+    a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+}
+
+fn Carver.carve_foot_throw(
+    mut a: Carver,
+    wide: f64,
+    y_start: f64,
+    band_len: f64,
+    base_z: f64,
+    side_drop: f64,
+    with_fringe: bool,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let bend_r = 0.058
+    let bend_arc = bend_r * UP
+    let flat_hx = wide / 2.0 - 0.016
+    let half_u = flat_hx + bend_arc + side_drop
+    let cols: u64 = 44
+    let v_steps: u64 = 12
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+
+    for r in 0..=v_steps + 1 {
+        let is_top_lip = r == 0
+        let is_bot_lip = r == v_steps + 1
+        let vr = if is_top_lip { 0.0 } else if is_bot_lip { 1.0 } else { (r - 1).to_f64() / (v_steps - 1).to_f64() }
+        let v = vr * band_len
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for c in 0..=cols {
+            let uc = c.to_f64() / cols.to_f64() * 2.0 - 1.0
+            let u = uc * half_u
+            let (sx, z_side, side_hang) = bed_side_profile(u, flat_hx, bend_r)
+            let side_t = ((side_hang - 0.25) / side_drop.max(0.01)).max(0.0).min(1.0)
+            let on_top = (1.0 - (side_hang * 3.0).min(1.0)).max(0.0)
+
+            let py = y_start - v
+            let loft = if is_top_lip || is_bot_lip { -0.008 } else {
+                0.022 * (vr * PI).sin().pow(0.35) + 0.005 * (u * 8.0 + seed).sin() * (vr * PI).sin()
+            }
+            let py_adj = if is_top_lip { py - 0.006 } else if is_bot_lip { py + 0.006 } else { py }
+            let wave = (vr * 3.4 * PI + seed).sin() * 0.014
+            let flare_x = uc.signum() * ((0.032 + wave) * side_t.pow(1.15))
+
+            let px = sx + flare_x
+            let pz = base_z + on_top * loft - z_side - 0.004 * (vr * 3.4 * PI + seed).sin() * side_t
+            let shade = if is_top_lip || is_bot_lip { 0.68 } else {
+                (0.97 + 0.07 * (u * 8.0 + seed).sin() * on_top + 0.14 * (vr * 3.4 * PI + seed).sin() * side_t).max(0.72).min(1.04)
+            }
+            let edge_d = if is_top_lip || is_bot_lip { 0.0 } else { v.min(band_len - v).min(half_u - u.abs()).max(0.0) }
+
+            row.push((px, py_adj, pz))
+            uvs.push((u, v - band_len * 0.5, edge_d))
+            shades.push(shade)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+
+    if with_fringe {
+        let pal = fabric_palette(palette.to_u64())
+        let tassel_col = blend(pal.primary, pal.accent, 0.35)
+        let fringe_n: u64 = 13
+        let (sx_end, z_end, _) = bed_side_profile(half_u, flat_hx, bend_r)
+        for side in SIDES {
+            for k in 0..fringe_n {
+                let vr = (k.to_f64() + 0.5) / fringe_n.to_f64()
+                let py = y_start - vr * band_len
+                let wave = (vr * 3.4 * PI + seed).sin() * 0.014
+                let px = side * (sx_end + 0.032 + wave)
+                let pz = base_z - z_end - 0.004 * (vr * 3.4 * PI + seed).sin()
+                a.tube([(px, py, pz), (px + side * 0.005, py + 0.003 * (k % 2).to_f64(), pz - 0.042)], 0.0032, tassel_col, 4)
+            }
+        }
+    }
+}
+
+fn Carver.carve_casual_toss_throw(
+    mut a: Carver,
+    wide: f64,
+    y_foot_edge: f64,
+    base_z: f64,
+    foot_drop: f64,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let bend_r = 0.056
+    let flat_hx = wide / 2.0 - 0.020
+    let side_drop = 0.27
+    let rows_n: u64 = 20
+    let cols_n: u64 = 28
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+
+    let x_left_base = -wide * 0.34
+    let x_right_u = flat_hx + bend_r * UP + side_drop
+
+    for r in 0..=rows_n {
+        let vr = r.to_f64() / rows_n.to_f64()
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for c in 0..=cols_n {
+            let uc = c.to_f64() / cols_n.to_f64()
+            let u_start = x_left_base + 0.22 * (1.0 - vr) + 0.05 * (vr * 5.0 + seed).sin()
+            let u = mix(u_start, x_right_u, uc)
+            let y_top = -1.24 - 0.34 * (1.0 - uc) + 0.045 * (uc * 4.5 + seed).sin()
+            let local_flat = (y_top - y_foot_edge).max(0.24)
+            let local_total_v = local_flat + bend_r * UP + foot_drop
+            let v = vr * local_total_v
+
+            let (sx, z_side, side_hang) = bed_side_profile(u, flat_hx, bend_r)
+            let (dy_f, z_foot, foot_hang) = bed_foot_profile(v, local_flat, bend_r)
+            let side_t = ((side_hang - 0.25) / side_drop).max(0.0).min(1.0)
+            let foot_t = ((foot_hang - 0.25) / foot_drop.max(0.01)).max(0.0).min(1.0)
+            let on_top = (1.0 - (side_hang * 3.0).min(1.0)) * (1.0 - (foot_hang * 3.0).min(1.0))
+
+            let rumple = (uc * 11.0 - vr * 9.0 + seed).sin() * 0.65 + (uc * 19.0 + vr * 14.0 + seed * 1.7).cos() * 0.35
+            let edge_soft = (uc * (1.0 - uc) * 16.0).min(1.0) * (vr * (1.0 - vr) * 14.0).min(1.0)
+            let loft = on_top * (0.018 * edge_soft.pow(0.4) + 0.014 * (0.5 + 0.5 * rumple) * edge_soft)
+
+            let flare_x = if u > 0.0 { (0.030 + 0.016 * rumple) * side_t.pow(1.15) } else { 0.0 }
+            let flare_y = -(0.024 + 0.014 * rumple) * foot_t.pow(1.15)
+            let fall = z_side.max(z_foot)
+
+            let px = sx + flare_x
+            let py = y_top - dy_f + flare_y
+            let pz = base_z + loft - fall - 0.006 * rumple * side_t.max(foot_t)
+
+            let shade = (0.96 + 0.16 * rumple * (0.5 + 0.5 * side_t.max(foot_t)) - 0.10 * (1.0 - edge_soft)).max(0.65).min(1.05)
+            let span_u = x_right_u - u_start
+            let edge_d = (uc * span_u).min((1.0 - uc) * span_u).min(v).min(local_total_v - v).max(0.0)
+
+            row.push((px, py, pz))
+            uvs.push(((uc - 0.5) * span_u, (vr - 0.5) * local_total_v, edge_d))
+            shades.push(shade)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+
+    let pal = fabric_palette(palette.to_u64())
+    let tassel_col = blend(pal.accent, pal.primary, 0.4)
+    for k in 0..9u64 {
+        let vr = (k.to_f64() + 0.5) / 9.0
+        let r_idx = std.num.min((vr * rows_n.to_f64()).round().to_u64(), rows_n)
+        let p = rows[r_idx][cols_n]
+        a.tube([p, (p.0 + 0.006, p.1, p.2 - 0.040)], 0.0034, tassel_col, 4)
+    }
+}
+
+fn Carver.carve_fabric_pillow(
+    mut a: Carver,
+    size: (f64, f64, f64),
+    at: (f64, f64, f64),
+    turn: (f64, f64, f64),
+    square: f64,
+    sag: f64,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    piping: Option<u32>,
+    seed: f64,
+) {
+    let lat_n: u64 = 16
+    let lon_n: u64 = 36
+    let (w, d, h) = size
+
+    a.at(at, turn) { mut a =>
+        let rows: Vec<Vec<(f64, f64, f64)>> = []
+        let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+        let shade_rows: Vec<Vec<f64>> = []
+
+        for r in 0..=lat_n {
+            let t = r.to_f64() / lat_n.to_f64()
+            let lift = (0.5 - t) * PI
+            let flat = if r == 0 || r == lat_n {
+                0.0008
+            } else if r == 1 || r == lat_n - 1 {
+                0.24
+            } else {
+                squared(lift.cos().max(0.0), 0.36)
+            }
+            let z_base = squared(lift.sin(), 0.60)
+            let row: Vec<(f64, f64, f64)> = []
+            let uvs: Vec<(f64, f64, f64)> = []
+            let shades: Vec<f64> = []
+            for c in 0..=lon_n {
+                let phi = (c % lon_n).to_f64() / lon_n.to_f64() * TAU
+                let sx = flat * squared(phi.cos(), square)
+                let sy = flat * squared(phi.sin(), square)
+                let pinch = 1.0 - 0.055 * (1.0 - (sx * sy).abs()) * (sx.abs() + sy.abs())
+                let px = w * 0.5 * sx * pinch
+                let py = d * 0.5 * sy * pinch
+                let wrinkle = (px * 18.0 + seed).sin() * (py * 16.0 - seed * 1.3).cos() * 0.06
+                let dip = if lift > 0.0 { sag * (1.0 - sx * sx) * (1.0 - sy * sy) } else { 0.0 }
+                let pz = h * 0.5 * z_base * (1.0 + wrinkle) - dip
+                let seam_d = if edge == 0 { 0.26 } else { 0.22 * (1.0 - flat.pow(6.0)) }
+                let seam_ao = 0.86 + 0.14 * (1.0 - flat * flat * 0.82)
+                let dip_ao = if lift > 0.0 { 1.0 - 0.08 * (dip / sag.max(0.001)).min(1.0) } else { 0.84 }
+                let shade = (seam_ao * dip_ao + 0.04 * wrinkle).max(0.68).min(1.04)
+                row.push((px, py, pz))
+                uvs.push((px * 1.15, py * 1.15, seam_d))
+                shades.push(shade)
+            }
+            rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+        }
+        a.fabric_sheet(rows, uv_rows, shade_rows, true, pattern, palette, edge)
+        if piping is .Some(cord) {
+            let rim = path(lon_n) { c =>
+                let phi = c.to_f64() / lon_n.to_f64() * TAU
+                let sx = squared(phi.cos(), square)
+                let sy = squared(phi.sin(), square)
+                let pinch = 1.0 - 0.055 * (1.0 - (sx * sy).abs()) * (sx.abs() + sy.abs())
+                (w * 0.5 * sx * pinch, d * 0.5 * sy * pinch, 0.0)
+            }
+            a.tube(rim, 0.0062, cord, 6, closed: true, look: .Of(.Wool))
+        }
+    }
+}
+
+fn Carver.carve_bolster(
+    mut a: Carver,
+    len: f64,
+    radius: f64,
+    at: (f64, f64, f64),
+    turn: (f64, f64, f64),
+    pattern: u8,
+    palette: u8,
+    piping: u32,
+) {
+    let segs: u64 = 28
+    let hl = len * 0.5
+    let profile: [(f64, f64, f64); 11] = [
+        (hl + 0.004, radius * 0.04, 0.72),
+        (hl + 0.002, radius * 0.55, 0.84),
+        (hl - 0.004, radius * 0.94, 0.90),
+        (hl - 0.024, radius * 1.00, 0.98),
+        (hl * 0.50, radius * 1.02, 1.02),
+        (0.0, radius * 1.03, 1.03),
+        (-hl * 0.50, radius * 1.02, 1.02),
+        (-hl + 0.024, radius * 1.00, 0.98),
+        (-hl + 0.004, radius * 0.94, 0.90),
+        (-hl - 0.002, radius * 0.55, 0.84),
+        (-hl - 0.004, radius * 0.04, 0.72),
+    ]
+
+    a.at(at, turn) { mut a =>
+        let rows: Vec<Vec<(f64, f64, f64)>> = []
+        let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+        let shade_rows: Vec<Vec<f64>> = []
+        for (px, rad, sh) in profile {
+            let row: Vec<(f64, f64, f64)> = []
+            let uvs: Vec<(f64, f64, f64)> = []
+            let shades: Vec<f64> = []
+            let edge_d = 0.22 * (1.0 - (px.abs() / hl).min(1.0).pow(6.0))
+            for c in 0..=segs {
+                let phi = (c % segs).to_f64() / segs.to_f64() * TAU
+                let pleat = if rad < radius * 0.9 { 0.003 * (phi * 10.0).sin() } else { 0.0 }
+                row.push((px + pleat, phi.cos() * rad, phi.sin() * rad))
+                uvs.push((px, (phi - PI) * radius, edge_d))
+                shades.push((sh + 0.06 * phi.sin()).max(0.66).min(1.04))
+            }
+            rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+        }
+        a.fabric_sheet(rows, uv_rows, shade_rows, true, pattern, palette, 1)
+        for sx in SIDES {
+            a.ring(radius * 0.96, 0.006, (sx * (hl - 0.004), 0.0, 0.0), piping, 24, 6, (0.0, UP, 0.0))
+            a.ball(0.015, (sx * (hl + 0.004), 0.0, 0.0), piping, 1, look: .Of(.Wool))
+        }
+    }
+}
+
+fn Carver.carve_pillows(mut a: Carver, wide: f64, spec: BedSpec, calm_pal: u8, calm_pat: u8) {
+    let pal = fabric_palette(spec.palette.to_u64())
+    let piping = blend(pal.accent, pal.primary, 0.35)
+    let calm_piping = blend(pal.primary, WHITE, 0.45)
+    let is_double = spec.is_double
+
+    if is_double {
+        along(2, wide - 0.16) { x, i =>
+            let tilt_z = (if i == 0 { 0.04 } else { -0.04 }) + (a.random() - 0.5) * 0.04
+            a.carve_fabric_pillow(
+                (0.60, 0.48, 0.16),
+                (x, -0.17, MATTRESS + 0.20),
+                (1.12, 0.0, tilt_z * 0.4),
+                0.30, 0.010,
+                spec.pattern, spec.palette, 1, .Some(piping), 3.1 + i.to_f64() * 5.7,
+            )
+            a.carve_fabric_pillow(
+                (0.66, 0.42, 0.155),
+                (x + tilt_z * 0.18, -0.34, MATTRESS + 0.125),
+                (0.46, 0.0, tilt_z),
+                0.56, 0.026,
+                calm_pat, calm_pal, 0, .Some(calm_piping), 11.4 + i.to_f64() * 4.3,
+            )
+        }
+        if spec.dressing == .CrispFold || spec.frame == .TuftedVelvet {
+            a.carve_bolster(
+                0.66, 0.092,
+                (0.0, -0.52, MATTRESS + 0.105),
+                (0.0, 0.0, (a.random() - 0.5) * 0.08),
+                spec.pattern, spec.palette, piping,
+            )
+        } else {
+            a.carve_fabric_pillow(
+                (0.40, 0.40, 0.15),
+                (-0.18, -0.50, MATTRESS + 0.175),
+                (1.06, -0.08, -0.16),
+                0.32, 0.008,
+                spec.pattern, spec.palette, 1, .Some(piping), 21.7,
+            )
+            a.carve_fabric_pillow(
+                (0.36, 0.36, 0.14),
+                (0.20, -0.53, MATTRESS + 0.165),
+                (1.02, 0.10, 0.22),
+                0.34, 0.008,
+                partner_throw_pattern(spec.pattern, .FootFold), partner_throw_palette(spec.palette), 0, .Some(piping), 29.3,
+            )
+        }
+    } else {
+        a.carve_fabric_pillow(
+            (0.62, 0.46, 0.16),
+            (0.0, -0.18, MATTRESS + 0.19),
+            (1.08, 0.0, 0.02),
+            0.34, 0.012,
+            calm_pat, calm_pal, 0, .Some(calm_piping), 7.2,
+        )
+        a.carve_fabric_pillow(
+            (0.64, 0.41, 0.15),
+            (0.02, -0.34, MATTRESS + 0.12),
+            (0.42, 0.0, -0.05),
+            0.56, 0.024,
+            15, calm_pal, 0, .None, 14.8,
+        )
+        if spec.frame == .ScandiSlatted || spec.frame == .TuftedVelvet {
+            a.carve_bolster(
+                0.50, 0.085,
+                (0.0, -0.51, MATTRESS + 0.10),
+                (0.0, 0.0, 0.05),
+                spec.pattern, spec.palette, piping,
+            )
+        } else {
+            a.carve_fabric_pillow(
+                (0.38, 0.38, 0.145),
+                (0.06, -0.50, MATTRESS + 0.17),
+                (1.02, 0.06, 0.14),
+                0.32, 0.008,
+                spec.pattern, spec.palette, 1, .Some(piping), 23.1,
+            )
+        }
+    }
+}
+
+pub fn Carver.carve_bed(mut a: Carver, spec: BedSpec) {
+    let wide = if spec.is_double { 1.62 } else { 0.98 }
+    let long = BED_LONG
+    let seed = a.random() * 19.0 + 1.3
+
+    match spec.frame {
+        .TurnedOak => a.carve_turned_oak_frame(wide, long),
+        .ForgedIron => a.carve_forged_iron_frame(wide, long),
+        .TuftedVelvet => a.carve_tufted_velvet_frame(wide, long, spec),
+        .ScandiSlatted => a.carve_scandi_slatted_frame(wide, long),
+        .Canopy => a.carve_canopy_frame(wide, long, spec),
+    }
+
+    a.carve_mattress(wide, long, spec)
+
+    let calm_pal = partner_calm_palette(spec.palette)
+    let calm_pat = partner_calm_pattern(spec.pattern)
+    let throw_pal = partner_throw_palette(spec.palette)
+    let throw_pat = partner_throw_pattern(spec.pattern, spec.throw_)
+
+    let has_footboard = spec.frame == .TurnedOak || spec.frame == .ForgedIron
+    let y_foot_edge = if has_footboard { 0.12 - long } else { 0.06 - long }
+    let foot_drop = if has_footboard { 0.13 } else { 0.23 }
+
+    match spec.dressing {
+        .CrispFold => {
+            a.carve_duvet_sheet(wide, -0.60, y_foot_edge, MATTRESS + 0.012, 0.038, 0.22, foot_drop, 0.008, 0.0, spec.pattern, spec.palette, spec.edge, seed)
+            a.carve_cuff_sheet(wide, -0.58, 0.23, MATTRESS + 0.048, 0.21, 0.0, calm_pat, calm_pal, 1, seed + 2.1)
+        }
+        .RelaxedDrape => {
+            a.carve_duvet_sheet(wide, -0.58, y_foot_edge, MATTRESS + 0.012, 0.042, 0.29, foot_drop + 0.03, 0.017, 0.10, spec.pattern, spec.palette, spec.edge, seed)
+            a.carve_cuff_sheet(wide, -0.56, 0.24, MATTRESS + 0.052, 0.26, 0.10, calm_pat, calm_pal, 0, seed + 3.4)
+        }
+        .LayeredQuilt => {
+            a.carve_duvet_sheet(wide, -0.58, y_foot_edge, MATTRESS + 0.010, 0.032, 0.21, foot_drop * 0.85, 0.007, 0.0, calm_pat, calm_pal, 0, seed)
+            a.carve_cuff_sheet(wide, -0.56, 0.20, MATTRESS + 0.042, 0.19, 0.0, 15, calm_pal, 3, seed + 1.5)
+            a.carve_duvet_sheet(wide + 0.02, -1.00, y_foot_edge - 0.01, MATTRESS + 0.038, 0.024, 0.27, foot_drop + 0.02, 0.011, 0.0, spec.pattern, spec.palette, spec.edge, seed + 5.7)
+        }
+        .SkirtedParlor => {
+            a.carve_bedskirt(wide, long, calm_pat, calm_pal, 3, seed + 0.8)
+            a.carve_duvet_sheet(wide, -0.60, y_foot_edge, MATTRESS + 0.012, 0.042, 0.19, foot_drop * 0.85, 0.009, 0.0, spec.pattern, spec.palette, spec.edge, seed)
+            a.carve_cuff_sheet(wide, -0.58, 0.24, MATTRESS + 0.052, 0.18, 0.0, 15, calm_pal, 3, seed + 2.9)
+        }
+    }
+
+    let throw_z = if spec.dressing == .LayeredQuilt { MATTRESS + 0.068 } else { MATTRESS + 0.058 }
+    match spec.throw_ {
+        .None => {}
+        .FootFold => {
+            a.carve_foot_throw(wide + 0.03, -1.56, 0.36, throw_z, 0.25, true, throw_pat, throw_pal, 4, seed + 8.3)
+        }
+        .CasualToss => {
+            a.carve_casual_toss_throw(wide + 0.03, y_foot_edge - 0.01, throw_z + 0.015, foot_drop * 0.85, throw_pat, throw_pal, 0, seed + 9.6)
+        }
+        .QuiltedRunner => {
+            a.carve_foot_throw(wide + 0.03, -1.48, 0.44, throw_z, 0.23, false, throw_pat, throw_pal, 1, seed + 7.1)
+        }
+    }
+
+    a.carve_pillows(wide, spec, calm_pal, calm_pat)
 }
 
 fn Carver.double_bed(mut a: Carver) {
-    a.bedstead(1.62, BED_LONG)
-    a.mattress(1.62, BED_LONG)
-    a.bedding(1.6, BED_LONG, 2)
-    a.plump((0.42, 0.42, 0.15), (0.1, -0.5, MATTRESS + 0.2), (0.95, 0.0, 0.1), a.taste.accent, .Of(.Wool), 0.4, 0.0, .Some(blend(a.taste.accent, WHITE, 0.4)))
+    a.carve_bed(BedSpec.for_taste(a.taste, true))
 }
 
 fn Carver.bed(mut a: Carver) {
-    let t = a.taste
-    a.taste = Taste { quilt: blend(t.curtain, t.glaze, 0.5), accent: blend(t.quilt, t.linen, 0.25), ..t }
-    a.bedstead(0.98, BED_LONG)
-    a.mattress(0.98, BED_LONG)
-    a.bedding(0.96, BED_LONG, 1)
-    a.taste = t
+    a.carve_bed(BedSpec.for_taste(a.taste, false))
 }
