@@ -20,6 +20,8 @@ fn everything_said() -> Vec<Say> {
     all.push(.Remodel { who, spot, action: .Buy { model: "easel", at: town.Pos { x: -1250, z: 3750, y: 3800 }, turn: 2 } })
     all.push(.Remodel { who, spot, action: .Move { prop: 4, at: town.Pos { x: 500, z: -2000, y: 0 }, turn: 3 } })
     all.push(.Remodel { who, spot, action: .Sell { prop: 2 } })
+    all.push(.Remodel { who, spot, action: .Wall { room: 0, style: "botanical_floral" } })
+    all.push(.Remodel { who, spot, action: .Floor { room: 1, style: "herringbone_oak" } })
     for command in orders { all.push(.Order { who, command, when: .Now }) }
     all
 }
@@ -32,7 +34,7 @@ test "whatever is written is read back the same" {
 }
 
 test "rubbish is refused, not trusted" {
-    for text in ["", "5", "5 1", "5 1 dance", "x 1 out", "5 1 speed 9", "5 1 order 3 1 go", "5 1 claim -4", "5 1 order 3 1 walk 1", "5 1 look 3", "5 1 look 3 <b>", "5 1 remodel 1 2 buy bogus 0 0 0 0", "5 1 remodel 1 2 buy plant 0 0 0 9", "5 1 remodel 1 2 sell", "5 1 remodel 1 2 move 0 0 0"] {
+    for text in ["", "5", "5 1", "5 1 dance", "x 1 out", "5 1 speed 9", "5 1 order 3 1 go", "5 1 claim -4", "5 1 order 3 1 walk 1", "5 1 look 3", "5 1 look 3 <b>", "5 1 remodel 1 2 buy bogus 0 0 0 0", "5 1 remodel 1 2 buy plant 0 0 0 9", "5 1 remodel 1 2 sell", "5 1 remodel 1 2 move 0 0 0", "5 1 remodel 1 2 wall 0 bogus", "5 1 remodel 1 2 floor 0 bogus", "5 1 remodel 1 2 wall 0"] {
         assert (try read_line(text)) is .Err(_)
     }
     let t = Table.open(1)
@@ -128,4 +130,15 @@ test "remodel commands check ownership, sync over wire, and replay identically" 
     assert past.table.lobby.town.sites[home.n].props[before_props].at == at
     assert past.table.lobby.town.sites[home.n].props[before_props].turn == 1
     assert past.table.lobby.town.household_coins(home) == before_coins - 12
+
+    let wall = Line { clock_ms: 1300, player: ANN, say: .Remodel { who: kenji, spot: home, action: .Wall { room: 0, style: "sage_wainscot" } } }
+    let flr = Line { clock_ms: 1400, player: ANN, say: .Remodel { who: kenji, spot: home, action: .Floor { room: 0, style: "checkerboard" } } }
+    assert (try t.hears(Line { clock_ms: 1300, player: BEN, say: wall.say.clone() })) == .Err(lobby.Denied.NoRight)
+    t.hears(wall.clone())?
+    t.hears(flr.clone())?
+    assert t.lobby.town.sites[home.n].wall_style(0) == .Some("sage_wainscot")
+    assert t.lobby.town.sites[home.n].floor_style(0) == .Some("checkerboard")
+    let past2 = read_past("5 0 1600\n0 0 come Ann\n${wall.write()}\n${flr.write()}")?
+    assert past2.table.lobby.town.sites[home.n].wall_style(0) == .Some("sage_wainscot")
+    assert past2.table.lobby.town.sites[home.n].floor_style(0) == .Some("checkerboard")
 }

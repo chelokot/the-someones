@@ -105,3 +105,149 @@ test "invalid furniture placements are rejected cleanly without changing state" 
     w.souls[kenji.n].purse = coins
     assert w.sites[home.n].props.len() == count
 }
+
+fn find_wall_spot(w: World, who: Who, spot: Spot, model: str) -> Option<(Pos, i64)> {
+    let place = w.sites[spot.n].place ?? return .None
+    let y = floors.base_of(place.level)
+    for room in w.rooms_of(place) {
+        for turn in 0..4i64 {
+            let across = turn % 2 == 0
+            let (lo, hi) = if across { (room.x0 + 250, room.x1 - 250) } else { (room.z0 + 250, room.z1 - 250) }
+            let along = lo
+            while along < hi {
+                let at = match turn {
+                    0 => Pos { x: along, z: room.z0 + WALL_INSET, y },
+                    1 => Pos { x: room.x0 + WALL_INSET, z: along, y },
+                    2 => Pos { x: along, z: room.z1 - WALL_INSET, y },
+                    _ => Pos { x: room.x1 - WALL_INSET, z: along, y },
+                }
+                if w.remodel_fault(who, spot, .Buy { model: model.clone(), at, turn }).is_none() { return .Some((at, turn)) }
+                along += 125
+            }
+        }
+    }
+    .None
+}
+
+test "wallpapers and flooring restyle rooms, deduct coins, and enforce ownership" {
+    let w = World.new(7)
+    let kenji = w.settle("Kenji", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    let ada = w.settle("Ada", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    let home = w.souls[kenji.n].home
+    let place = w.sites[home.n].place ?? return
+    let room_count = w.rooms_of(place).len()
+    assert room_count > 0
+    assert wall_styles().len() >= 8 && floor_styles().len() >= 6
+
+    let coins0 = w.household_coins(home)
+    let Some(floral) = surface_style(.Wall, "botanical_floral") else { assert false; return }
+    let Some(oak) = surface_style(.Floor, "herringbone_oak") else { assert false; return }
+
+    assert w.remodel_fault(ada, home, .Wall { room: 0, style: "botanical_floral" }) == .Some("Not your home")
+    assert w.remodel_fault(kenji, home, .Wall { room: room_count + 5, style: "botanical_floral" }) == .Some("Room not found")
+    assert w.remodel_fault(kenji, home, .Wall { room: 0, style: "bogus" }) == .Some("Unknown wallpaper")
+    assert w.remodel_fault(kenji, home, .Floor { room: 0, style: "bogus" }) == .Some("Unknown flooring")
+
+    assert w.remodels_flat(kenji, home, .Wall { room: 0, style: "botanical_floral" })
+    assert w.sites[home.n].wall_style(0) == .Some("botanical_floral")
+    assert w.household_coins(home) == coins0 - floral.price
+    assert w.remodel_fault(kenji, home, .Wall { room: 0, style: "botanical_floral" }) == .Some("Already applied")
+    assert !w.remodels_flat(kenji, home, .Wall { room: 0, style: "botanical_floral" })
+
+    assert w.remodels_flat(kenji, home, .Floor { room: 0, style: "herringbone_oak" })
+    assert w.sites[home.n].floor_style(0) == .Some("herringbone_oak")
+    assert w.household_coins(home) == coins0 - floral.price - oak.price
+    assert w.remodel_fault(kenji, home, .Floor { room: 0, style: "herringbone_oak" }) == .Some("Already applied")
+    assert coins_match(w)
+
+    w.souls[kenji.n].purse = 5
+    assert w.remodel_fault(kenji, home, .Wall { room: 0, style: "navy_paneling" }) == .Some("Need 25 coins")
+    assert !w.remodels_flat(kenji, home, .Wall { room: 0, style: "navy_paneling" })
+}
+
+test "wall-mounted decor snaps to interior walls, rejects windows and doors, and offers actions" {
+    let w = World.new(7)
+    let kenji = w.settle("Kenji", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    w.brings(kenji, 300)
+    let home = w.souls[kenji.n].home
+    let place = w.sites[home.n].place ?? return
+    let y = floors.base_of(place.level)
+    let rooms = w.rooms_of(place)
+    let s = w.houses[place.house].storeys[place.level]
+    let _ = w.offer(Opportunity {
+        model: "wall_art", spot: .None, kind: w.sort("admire the painting"),
+        name: "admire the painting", present: "admires the painting", past: "admired the painting", order: "admire the painting", byword: "",
+        feeds: [0, 12, 0, 0, 0, 65], cleans: [0; 6],
+        least_min: 6, most_min: 8, seats: 1, company: 0, skill: .None,
+        posture: .Stand, radiates: 0, soils: 0, shows_signs: false,
+    })
+
+    let center = Pos { x: (rooms[0].x0 + rooms[0].x1) / 2, z: (rooms[0].z0 + rooms[0].z1) / 2, y }
+    assert w.remodel_fault(kenji, home, .Buy { model: "wall_art", at: center, turn: 0 }) == .Some("Must hang on a wall")
+    assert w.remodel_fault(kenji, home, .Buy { model: "wall_art", at: Pos { x: 0, z: 0, y }, turn: 0 }) == .Some("Outside the flat")
+    let Some((snapped, snap_turn)) = w.snap_to_wall(home, "wall_art", Pos { x: center.x, z: rooms[0].z0 + 120, y }) else { assert false; return }
+    assert snap_turn == 0 && snapped.z == rooms[0].z0 + WALL_INSET
+
+    for win in s.windows {
+        let wr = s.rooms[win.room]
+        if wr.flat != place.flat || wr.use_.is_shared() { continue }
+        let (wat, wturn): (Pos, i64) = if win.z <= wr.z0 { (Pos { x: win.x, z: wr.z0 + WALL_INSET, y }, 0) }
+            else if win.z >= wr.z1 { (Pos { x: win.x, z: wr.z1 - WALL_INSET, y }, 2) }
+            else if win.x <= wr.x0 { (Pos { x: wr.x0 + WALL_INSET, z: win.z, y }, 1) }
+            else { (Pos { x: wr.x1 - WALL_INSET, z: win.z, y }, 3) }
+        assert w.remodel_fault(kenji, home, .Buy { model: "wall_art", at: wat, turn: wturn }) == .Some("Overlaps a window")
+        break
+    }
+
+    for door in s.doors {
+        for side in s.sides(door) {
+            if side is .Some(r) && r.flat == place.flat && !r.use_.is_shared() {
+                let (dat, dturn): (Pos, i64) = if door.is_across {
+                    if (door.z - r.z0).abs() < (door.z - r.z1).abs() { (Pos { x: door.x, z: r.z0 + WALL_INSET, y }, 0) }
+                    else { (Pos { x: door.x, z: r.z1 - WALL_INSET, y }, 2) }
+                } else {
+                    if (door.x - r.x0).abs() < (door.x - r.x1).abs() { (Pos { x: r.x0 + WALL_INSET, z: door.z, y }, 1) }
+                    else { (Pos { x: r.x1 - WALL_INSET, z: door.z, y }, 3) }
+                }
+                if r.holds(dat.x, dat.z) {
+                    assert w.remodel_fault(kenji, home, .Buy { model: "wall_clock", at: dat, turn: dturn }).is_some()
+                }
+            }
+        }
+    }
+
+    let Some((art_at, art_turn)) = find_wall_spot(w, kenji, home, "wall_art") else { assert false; return }
+    assert w.remodels_flat(kenji, home, .Buy { model: "wall_art", at: art_at, turn: art_turn })
+    assert w.remodel_fault(kenji, home, .Buy { model: "wall_art", at: art_at, turn: art_turn }) == .Some("Overlaps another hanging")
+    let opps = w.at_object(home, art_at)
+    assert !opps.is_empty()
+    assert w.places.opportunities[opps[0]].order == "admire the painting"
+    assert w.can_use(kenji, home, opps[0])
+}
+
+test "opportunity slots are reused across repeated remodel cycles without unbounded growth" {
+    let w = World.new(7)
+    let kenji = w.settle("Kenji", Nature { temper: 500, honesty: 700, conscience: 600, diligence: 700, openness: 500 })
+    w.brings(kenji, 5000)
+    let home = w.souls[kenji.n].home
+    let _ = w.offer(Opportunity {
+        model: "chair", spot: .None, kind: w.sort("sit down"),
+        name: "sit down", present: "sits down", past: "sat down", order: "sit down", byword: "",
+        feeds: [0, 60, 0, 0, 0, 0], cleans: [0; 6],
+        least_min: 10, most_min: 15, seats: 1, company: 0, skill: .None,
+        posture: .Sit, radiates: 0, soils: 0, shows_signs: false,
+    })
+    let Some(first) = find_open_spot(w, kenji, home, "chair", 0) else { assert false; return }
+    assert w.remodels_flat(kenji, home, .Buy { model: "chair", at: first, turn: 0 })
+    let peak = w.places.opportunities.len()
+    let idx = w.sites[home.n].props.len() - 1
+    assert w.remodels_flat(kenji, home, .Sell { prop: idx })
+
+    for cycle in 0..40u64 {
+        assert w.remodels_flat(kenji, home, .Buy { model: "chair", at: first, turn: (cycle % 4).to_i64() })
+        let added = w.sites[home.n].props.len() - 1
+        assert w.remodels_flat(kenji, home, .Move { prop: added, at: first, turn: ((cycle + 1) % 4).to_i64() })
+        assert w.remodels_flat(kenji, home, .Sell { prop: added })
+    }
+    assert w.places.opportunities.len() <= peak + 1
+}
