@@ -24,6 +24,7 @@ struct Remodel {
     surface_kind: town.SurfaceKind = .Wall
     painting: Option<(town.SurfaceKind, str)> = .None
     buying: Option<str> = .None
+    table_style: u64 = 0
     selected: Option<u64> = .None
     is_moving: bool = false
     turn: i64 = 0
@@ -190,8 +191,8 @@ fn number_ghost_canvas(mut heap: Heap, taste: u64) {
     }
 }
 
-fn Preview.shows_ghost(mut preview: Preview, model: str, at: town.Pos, turn: i64, is_valid: bool, taste: u64) needs { stage.Stage } {
-    let key = "g $model $turn ${if is_valid { "1" } else { "0" }} $taste"
+fn Preview.shows_ghost(mut preview: Preview, model: str, at: town.Pos, turn: i64, is_valid: bool, taste: u64, style: u64 = 0) needs { stage.Stage } {
+    let key = "g $model $turn ${if is_valid { "1" } else { "0" }} $taste $style"
     preview.at = metres(at)
     preview.shown = true
     if preview.key == key { return }
@@ -199,7 +200,7 @@ fn Preview.shows_ghost(mut preview: Preview, model: str, at: town.Pos, turn: i64
     let heap = Heap.new(UNIT)
     let shed = Shed.new()
     shed.taste = taste
-    shed.furnishes(mut heap, town.Prop { model: item.model.clone(), at: town.Pos { x: 0, z: 0, y: 0 }, turn, half: item.half })
+    shed.furnishes(mut heap, town.Prop { model: item.model.clone(), at: town.Pos { x: 0, z: 0, y: 0 }, turn, half: item.half, style })
     if item.is_wall {
         number_ghost_canvas(mut heap, taste)
         if !is_valid { tint_heap(mut heap, CORAL, 0.5) } else { tint_heap(mut heap, MINT, 0.14) }
@@ -450,12 +451,22 @@ fn Client.remodel_action(mut c: Client, words: Vec<str>) needs { stage.Stage } {
             let model = words[2].clone()
             if c.remodel.buying == .Some(model.clone()) {
                 c.remodel.buying = .None
+                c.remodel.table_style = 0
             } else {
-                c.remodel.buying = .Some(model)
+                c.remodel.buying = .Some(model.clone())
+                c.remodel.table_style = if town.is_table_model(model) {
+                    carving.TableSpec.for_room(c.remodel.spot.n * 31 + 7, carving.taste(c.remodel.spot.n), "", "", model == "round_table", model == "coffee_table", true).encode()
+                } else { 0 }
                 c.remodel.painting = .None
                 c.remodel.selected = .None
                 c.remodel.is_moving = false
             }
+        }
+        "style" => {
+            if words.len() < 4 { return }
+            let field = words[2]
+            let step: i64 = if words[3] == "0" { -1 } else { 1 }
+            c.remodel_cycles_table_style(field, step)
         }
         "rotate" => c.remodel_rotates(),
         "cancel" => {
@@ -506,7 +517,8 @@ fn Client.remodel_click(mut c: Client, button: u32) needs { stage.Stage } {
     }
     if c.remodel.buying is .Some(model) {
         let .Some(pos) = c.remodel.hover else { return }
-        let act = town.Remodel.Buy { model: model.clone(), at: pos, turn: c.remodel.turn }
+        let style = if town.is_table_model(model) { c.remodel.table_style } else { 0 }
+        let act = town.Remodel.Buy { model: model.clone(), at: pos, turn: c.remodel.turn, style }
         if w.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
             stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
         }
@@ -649,14 +661,17 @@ fn Client.updates_remodel_preview(mut c: Client) needs { stage.Stage } {
         let .Some(hit) = ray.meets_floor(base_of(place.level)) else { return }
         let at = town.Pos { x: snap_mm((hit.x * 1000.0).round().to_i64()), z: snap_mm((hit.z * 1000.0).round().to_i64()), y: floors.base_of(place.level) }
         c.remodel.hover = .Some(at)
+        let buy_style: u64 = if c.remodel.buying is .Some(m) && town.is_table_model(m) { c.remodel.table_style }
+            else if c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() { w.sites[spot.n].props[idx].style }
+            else { 0 }
         let act = if c.remodel.is_moving && c.remodel.selected is .Some(idx) {
             town.Remodel.Move { prop: idx, at, turn: c.remodel.turn }
         } else {
-            town.Remodel.Buy { model: model.clone(), at, turn: c.remodel.turn }
+            town.Remodel.Buy { model: model.clone(), at, turn: c.remodel.turn, style: buy_style }
         }
         let fault = w.remodel_fault(c.remodel.who, spot, act)
         c.remodel.fault = fault.clone()
-        c.scene.preview.shows_ghost(model, at, c.remodel.turn, fault.is_none(), spot.n)
+        c.scene.preview.shows_ghost(model, at, c.remodel.turn, fault.is_none(), spot.n, buy_style)
         return
     }
     if c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
@@ -684,7 +699,8 @@ fn remodel_note(model: str) -> str {
         "nightstand" => "Bedside · books · lamp",
         "dresser" => "Outfits · fold clothes",
         "wardrobe" => "Outfits · clothes storage",
-        "table" => "Dining · books · dishes",
+        "table" => "Dining · draped · dishes",
+        "round_table" => "Round dining · draped · dishes",
         "coffee_table" => "Low table · books · dishes",
         "desk" => "Write · papers · radio",
         "bookshelf" => "Read · skill · browse",
@@ -708,6 +724,125 @@ fn remodel_note(model: str) -> str {
         "amplifier" => "Music corner · cables",
         _ => "",
     }
+}
+
+fn wrap_cycle(cur: u64, count: u64, step: i64) -> u64 {
+    if step < 0 { (cur + count - 1) % count } else { (cur + 1) % count }
+}
+
+fn Client.active_table_spec(c: Client) -> Option<carving.TableSpec> {
+    let w = c.table.lobby.town
+    let spot = c.remodel.spot
+    if c.remodel.buying is .Some(model) && town.is_table_model(model) {
+        let is_coffee = model == "coffee_table"
+        if c.remodel.table_style > 0 { return .Some(carving.TableSpec.decode(c.remodel.table_style, is_coffee)) }
+        return .Some(carving.TableSpec.for_room(spot.n * 31 + 7, carving.taste(spot.n), "", "", model == "round_table", is_coffee, true))
+    }
+    if !c.remodel.is_moving && c.remodel.selected is .Some(idx) && idx < w.sites[spot.n].props.len() {
+        let prop = w.sites[spot.n].props[idx]
+        if !town.is_table_model(prop.model) { return .None }
+        let shed = Shed.new()
+        let site = w.sites[spot.n]
+        shed.taste = spot.n
+        shed.is_dwelling = site.dwelling
+        shed.wall_styles = site.wall_styles.clone()
+        shed.floor_styles = site.floor_styles.clone()
+        shed.rooms = if site.place is .Some(place) { w.rooms_of(place) } else { [] }
+        return .Some(shed.table_spec(prop))
+    }
+    .None
+}
+
+fn Client.remodel_cycles_table_style(mut c: Client, field: str, step: i64) needs { stage.Stage } {
+    let .Some(spec) = c.active_table_spec() else { return }
+    let shapes: [carving.TableShape; 5] = [.Rect, .Round, .Oval, .Square, .Octagon]
+    let bases: [carving.TableBase; 5] = [.Turned, .Tapered, .Trestle, .Pedestal, .Bistro]
+    let cloths: [carving.ClothKind; 5] = [.Bare, .Full, .Double, .Runner, .Skirted]
+    let next = match field {
+        "shape" => carving.TableSpec { shape: shapes[wrap_cycle(spec.shape.id(), carving.TABLE_SHAPES, step)], ..spec },
+        "base" => carving.TableSpec { base: bases[wrap_cycle(spec.base.id(), carving.TABLE_BASES, step)], ..spec },
+        "cloth" => carving.TableSpec { cloth: cloths[wrap_cycle(spec.cloth.id(), carving.CLOTH_KINDS, step)], ..spec },
+        "pattern" => carving.TableSpec { pattern: wrap_cycle(spec.pattern.to_u64(), carving.FABRIC_PATTERNS, step).to_u8(), ..spec },
+        "palette" => carving.TableSpec { palette: wrap_cycle(spec.palette.to_u64(), carving.FABRIC_PALETTES, step).to_u8(), ..spec },
+        "edge" => carving.TableSpec { edge: wrap_cycle(spec.edge.to_u64(), carving.FABRIC_EDGES, step).to_u8(), ..spec },
+        _ => return,
+    }
+    let code = next.encode()
+    if c.remodel.buying is .Some(model) && town.is_table_model(model) {
+        c.remodel.table_style = code
+        return
+    }
+    if c.remodel.selected is .Some(idx) {
+        let act = town.Remodel.Style { prop: idx, style: code }
+        if c.table.lobby.town.remodel_fault(c.remodel.who, c.remodel.spot, act).is_none() {
+            stage.Stage.says(wire.Say.Remodel { who: c.remodel.who, spot: c.remodel.spot, action: act }.write())
+        }
+    }
+}
+
+fn Paper.remodel_cycler(mut paper: Paper, label: str, value: str, x: f64, y: f64, wide: f64, hh: f64, field: str, swatches: Vec<u32> = []) {
+    let r = paper.rem
+    let lw = (r * 4.0).min(wide * 0.28)
+    let arrow_w = (r * 1.45).min(wide * 0.14)
+    let mid_w = (wide - lw - arrow_w * 2.0 - r * 0.4).max(r * 2.0)
+    let left_x = x + lw
+    let mid_cx = left_x + arrow_w + r * 0.2 + mid_w / 2.0
+    let right_x = left_x + arrow_w + r * 0.4 + mid_w
+    let tsize = (r * 0.86).min(hh * 1.32)
+    paper.line(label, x, y, lw - r * 0.2, tsize, INK_FAINT)
+
+    for (ax, dir, glyph) in [(left_x + arrow_w / 2.0, 0u64, "<"), (right_x + arrow_w / 2.0, 1u64, ">")] {
+        let over = paper.is_over(ax, y, arrow_w / 2.0, hh)
+        paper.puts(Shape { x: ax, y, half_x: arrow_w / 2.0, half_y: hh, round: r * 0.24, color: if over { MARIGOLD } else { SOFT } })
+        paper.writes_amid(glyph, ax, y + tsize * 0.32, tsize, PLUM)
+        paper.listens(ax, y, arrow_w / 2.0, hh, "remodel style $field $dir")
+    }
+
+    paper.puts(Shape { x: mid_cx, y, half_x: mid_w / 2.0, half_y: hh, round: r * 0.24, color: REMODEL_PILL })
+    if !swatches.is_empty() {
+        let sw_r = (hh * 0.56).min(r * 0.34)
+        let sx0 = mid_cx - mid_w / 2.0 + r * 0.45 + sw_r
+        for k in 0..swatches.len() {
+            paper.puts(Shape { x: sx0 + k.to_f64() * (sw_r * 2.25), y, half_x: sw_r, half_y: sw_r, round: sw_r * 0.4, color: swatches[k] })
+        }
+        let tx = sx0 + swatches.len().to_f64() * (sw_r * 2.25) + r * 0.15
+        let avail = (mid_cx + mid_w / 2.0 - tx - r * 0.25).max(r * 1.0)
+        paper.line(value, tx, y, avail, tsize, PLUM)
+    } else {
+        let vs = tsize.min((mid_w - r * 0.4) / paper.font.width(value).max(1.0))
+        paper.writes_amid(value, mid_cx, y + vs * 0.32, vs, PLUM)
+    }
+    paper.listens(mid_cx, y, mid_w / 2.0, hh, "remodel style $field 1")
+}
+
+fn Paper.draws_table_customizer(mut paper: Paper, spec: carving.TableSpec, x: f64, y0: f64, wide: f64, step: f64) {
+    let r = paper.rem
+    let hh = (step * 0.43).min(r * 0.64)
+    let split = wide * 0.64
+    let chip_w = wide - split - r * 0.35
+    let chip_cx = x + split + r * 0.35 + chip_w / 2.0
+    let tsize = (r * 0.84).min(hh * 1.3)
+
+    paper.remodel_cycler("Shape", carving.table_shape_name(spec.shape.id()), x, y0, split, hh, "shape")
+    let edge_over = paper.is_over(chip_cx, y0, chip_w / 2.0, hh)
+    paper.puts(Shape { x: chip_cx, y: y0, half_x: chip_w / 2.0, half_y: hh, round: r * 0.24, color: if edge_over { MARIGOLD } else { REMODEL_PILL } })
+    let edge_lbl = carving.fabric_edge_name(spec.edge.to_u64())
+    let es = tsize.min((chip_w - r * 0.35) / paper.font.width(edge_lbl).max(1.0))
+    paper.writes_amid(edge_lbl, chip_cx, y0 + es * 0.32, es, PLUM)
+    paper.listens(chip_cx, y0, chip_w / 2.0, hh, "remodel style edge 1")
+
+    let y1 = y0 + step
+    paper.remodel_cycler("Cloth", carving.cloth_kind_name(spec.cloth.id()), x, y1, split, hh, "cloth")
+    let base_over = paper.is_over(chip_cx, y1, chip_w / 2.0, hh)
+    paper.puts(Shape { x: chip_cx, y: y1, half_x: chip_w / 2.0, half_y: hh, round: r * 0.24, color: if base_over { MARIGOLD } else { REMODEL_PILL } })
+    let base_lbl = carving.table_base_name(spec.base.id())
+    let bs = tsize.min((chip_w - r * 0.35) / paper.font.width(base_lbl).max(1.0))
+    paper.writes_amid(base_lbl, chip_cx, y1 + bs * 0.32, bs, PLUM)
+    paper.listens(chip_cx, y1, chip_w / 2.0, hh, "remodel style base 1")
+
+    paper.remodel_cycler("Art", carving.fabric_pattern_name(spec.pattern.to_u64()), x, y0 + step * 2.0, wide, hh, "pattern")
+    let pal = carving.fabric_palette(spec.palette.to_u64())
+    paper.remodel_cycler("Color", pal.name, x, y0 + step * 3.0, wide, hh, "palette", [pal.ground, pal.primary, pal.accent])
 }
 
 fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
@@ -763,7 +898,9 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
         c.paper.listens(cx, cy, tab_w / 2.0, r * 0.82, "remodel group $i")
     }
 
-    let footer_h = r * 6.9
+    let table_spec = c.active_table_spec()
+    let has_table = table_spec.is_some()
+    let footer_h = if has_table { (r * 12.6).min((tall - r * 9.8).max(r * 9.6)) } else { r * 6.9 }
     let list_bottom = top + tall - footer_h
     let row_h = r * 2.85
     let coin_col = left + wide - pad - r * 3.1
@@ -855,7 +992,9 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
 
     let foot_top = top + tall - footer_h
     c.paper.mark(mid, foot_top + r * 0.25, inner / r / 2.0, 0.05, 0.0, SOFT)
-    let btn_y = top + tall - r * 1.65
+    let btn_y = top + tall - r * 1.45
+    let custom_step = ((footer_h - r * 5.2) / 4.0).min(r * 1.52).max(r * 1.15)
+    let custom_y0 = foot_top + r * 3.55
     if c.remodel.painting is .Some((kind, style_id)) {
         let heading_label = match town.surface_style(kind, style_id) {
             .Some(st) => "${if kind == .Wall { "Wall" } else { "Floor" }}: ${capital(st.name)}  ·  ${st.price} coins",
@@ -869,11 +1008,12 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
         c.paper.remodel_pill("Done", left + pad + bw + r * 0.4, btn_y, bw, "remodel close", MARIGOLD)
     } else if c.remodel.buying is .Some(model) {
         let item_name = match town.catalog_item(model) { .Some(it) => "${capital(it.name)}  ·  ${it.price} coins", .None => capital(model) }
-        c.paper.line(item_name, left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
+        c.paper.line(item_name, left + pad, foot_top + r * 1.15, inner, r * 1.02, PLUM)
         let is_wall = town.is_wall_model(model)
         let hint = if is_wall { "Aim at an interior wall · Click to hang" } else { "Click floor to place   ·   Right-click turns" }
         let status = match c.remodel.fault { .Some(why) => why, .None => hint }
-        c.paper.line(status, left + pad, foot_top + r * 2.85, inner, r * 0.9, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
+        c.paper.line(status, left + pad, foot_top + r * 2.35, inner, r * 0.88, if c.remodel.fault.is_some() { CORAL } else { REMODEL_GREEN })
+        if table_spec is .Some(tspec) { c.paper.draws_table_customizer(tspec, left + pad, custom_y0, inner, custom_step) }
         if is_wall {
             let bw = (inner - r * 0.4) / 2.0
             c.paper.remodel_pill("Cancel", left + pad, btn_y, bw, "remodel cancel", SOFT)
@@ -904,8 +1044,9 @@ fn Client.draws_remodel(mut c: Client, _now: f64) needs { stage.Stage } {
         let label = match town.catalog_item(model) { .Some(it) => capital(it.name), .None => capital(model) }
         let refund = town.sell_price(model)
         let is_wall = town.is_wall_model(model)
-        c.paper.line("$label   (selected)", left + pad, foot_top + r * 1.35, inner, r * 1.05, PLUM)
-        c.paper.line(if is_wall { "Move to another wall, or sell for +$refund coins" } else { "Move, turn in place, or sell for +$refund coins" }, left + pad, foot_top + r * 2.85, inner, r * 0.9, INK_FAINT)
+        c.paper.line("$label   (selected)", left + pad, foot_top + r * 1.15, inner, r * 1.02, PLUM)
+        c.paper.line(if is_wall { "Move to another wall, or sell for +$refund coins" } else { "Move, turn in place, or sell for +$refund coins" }, left + pad, foot_top + r * 2.35, inner, r * 0.88, INK_FAINT)
+        if table_spec is .Some(tspec) { c.paper.draws_table_customizer(tspec, left + pad, custom_y0, inner, custom_step) }
         if is_wall {
             let bw = (inner - r * 0.4) / 2.0
             c.paper.remodel_pill("Move", left + pad, btn_y, bw, "remodel move", MARIGOLD)

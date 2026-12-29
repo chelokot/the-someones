@@ -105,9 +105,9 @@ pub fn TableSpec.for_room(seed: u64, taste: Taste, wall_style: str, floor_style:
         .Round
     } else {
         match taste.form {
-            .Rustic => [TableShape.Rect, .Oval, .Rect, .Square][mix_s % 4],
-            .Slender => [TableShape.Oval, .Rect, .Round, .Octagon][mix_s % 4],
-            .Stately => [TableShape.Oval, .Octagon, .Rect, .Round][mix_s % 4],
+            .Rustic => [TableShape.Rect, .Rect, .Oval, .Rect][mix_s % 4],
+            .Slender => [TableShape.Oval, .Rect, .Oval, .Rect][mix_s % 4],
+            .Stately => [TableShape.Oval, .Rect, .Oval, .Rect][mix_s % 4],
         }
     }
     let base: TableBase = match shape {
@@ -119,7 +119,7 @@ pub fn TableSpec.for_room(seed: u64, taste: Taste, wall_style: str, floor_style:
     let cloth: ClothKind = if is_round {
         [ClothKind.Full, .Double, .Skirted, .Full][(mix_s / 11) % 4]
     } else {
-        [ClothKind.Full, .Double, .Runner, .Full, .Skirted][(mix_s / 11) % 5]
+        [ClothKind.Full, .Double, .Runner, .Full][(mix_s / 11) % 4]
     }
     let (pat, pal, edge) = room_fabric(mix_s, taste, wall_style, floor_style)
     let setting: TableSetting = [TableSetting.Dining, .Feast, .Tea, .Dining][(mix_s / 17) % 4]
@@ -177,10 +177,10 @@ fn table_dims(spec: TableSpec) -> (f64, f64, f64) {
     } else {
         match spec.shape {
             .Rect => (0.60, 0.40, 0.75),
-            .Round => (0.50, 0.50, 0.75),
-            .Oval => (0.60, 0.41, 0.75),
+            .Round => (0.48, 0.48, 0.75),
+            .Oval => (0.60, 0.40, 0.75),
             .Square => (0.43, 0.43, 0.75),
-            .Octagon => (0.50, 0.44, 0.75),
+            .Octagon => (0.48, 0.42, 0.75),
         }
     }
 }
@@ -297,7 +297,7 @@ fn Carver.carve_tabletop(mut a: Carver, spec: TableSpec, hx: f64, hy: f64, tall:
     let t = a.taste
     let thick: f64 = if spec.is_coffee { 0.028 } else { 0.034 }
     let has_full = spec.cloth is .Full | .Double | .Skirted
-    let inset: f64 = if has_full { 0.004 } else { 0.0 }
+    let inset: f64 = if has_full { 0.026 } else { 0.0 }
     if !has_full && (spec.shape == .Rect || spec.shape == .Square) && (spec.base == .Trestle || spec.base == .Turned) {
         let wide = hx * 2.0
         let deep = hy * 2.0
@@ -575,6 +575,7 @@ fn Carver.carve_full_cloth(
 
 fn Carver.carve_double_topper(
     mut a: Carver,
+    shape: TableShape,
     hx: f64,
     hy: f64,
     top_z: f64,
@@ -585,24 +586,11 @@ fn Carver.carve_double_topper(
     seed: f64,
 ) {
     let segs: u64 = 96
-    let side = hx.min(hy) * 0.96
-    let base_ring = contour_ring(.Square, side, side, segs)
-    let rot = PI / 4.0
-    let (cr, sr) = (rot.cos(), rot.sin())
-    let ring: Vec<ContourPt> = []
-    for pt in base_ring {
-        let rx = pt.x * cr - pt.y * sr
-        let ry = pt.x * sr + pt.y * cr
-        let rnx = pt.nx * cr - pt.ny * sr
-        let rny = pt.nx * sr + pt.ny * cr
-        let sx = rx * (hx / side).min(1.18)
-        let sy = ry * (hy / side).min(1.18)
-        let nlen = rnx.hypot(rny).max(0.0001)
-        ring.push(ContourPt { x: sx, y: sy, nx: rnx / nlen, ny: rny / nlen, corner: pt.corner, phi: sy.atan2(sx) })
-    }
-    let bend_r: f64 = 0.024
+    let ring = contour_ring(shape, hx, hy, segs)
+    let bend_r: f64 = 0.023
     let bend_arc = bend_r * UP
-    let lift: f64 = 0.011
+    let lift: f64 = 0.010
+    let pad: f64 = 0.008
     let s1 = seed * 2.31 + 1.1
     let s2 = seed * 3.77 + 0.5
 
@@ -610,14 +598,15 @@ fn Carver.carve_double_topper(
     let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
     let shade_rows: Vec<Vec<f64>> = []
 
-    for f in [0.005f64, 0.42, 0.80, 0.96] {
+    for f in [0.005f64, 0.42, 0.80, 0.95] {
         let row: Vec<(f64, f64, f64)> = []
         let uvs: Vec<(f64, f64, f64)> = []
         let shades: Vec<f64> = []
         for i in 0..=segs {
             let pt = ring[i]
             let (x, y) = (pt.x * f, pt.y * f)
-            let d_tot = drop * (0.48 + 0.52 * pt.corner)
+            let lobe = (pt.phi * 2.0).sin().abs().pow(1.2)
+            let d_tot = drop * (0.28 + 0.72 * lobe)
             let edge_d = (1.0 - f) * pt.x.hypot(pt.y) + bend_arc + d_tot
             row.push((x, y, top_z + lift))
             uvs.push((x, y, edge_d))
@@ -630,11 +619,12 @@ fn Carver.carve_double_topper(
         let row: Vec<(f64, f64, f64)> = []
         let uvs: Vec<(f64, f64, f64)> = []
         let shades: Vec<f64> = []
-        let h_out = bend_r * ang.sin() + 0.014
+        let h_out = bend_r * ang.sin() + pad
         let v_dn = bend_r * (1.0 - ang.cos())
         for i in 0..=segs {
             let pt = ring[i]
-            let d_tot = drop * (0.48 + 0.52 * pt.corner)
+            let lobe = (pt.phi * 2.0).sin().abs().pow(1.2)
+            let d_tot = drop * (0.28 + 0.72 * lobe)
             let arc_s = bend_r * ang
             row.push((pt.x + pt.nx * h_out, pt.y + pt.ny * h_out, top_z + lift - v_dn))
             uvs.push((pt.x + pt.nx * arc_s, pt.y + pt.ny * arc_s, (bend_arc - arc_s) + d_tot))
@@ -648,10 +638,11 @@ fn Carver.carve_double_topper(
         let shades: Vec<f64> = []
         for i in 0..=segs {
             let pt = ring[i]
-            let d_tot = drop * (0.48 + 0.52 * pt.corner)
-            let wave = 0.6 * (16.0 * pt.phi + s1).sin() + 0.4 * (10.0 * pt.phi + s2).sin()
-            let out_d = bend_r + 0.016 + d_tot * (0.14 + 0.12 * pt.corner) * t.pow(1.3) + d_tot * 0.11 * wave * t.pow(1.3)
-            let z = top_z + lift - bend_r - d_tot * t - 0.008 * wave * t
+            let lobe = (pt.phi * 2.0).sin().abs().pow(1.2)
+            let d_tot = drop * (0.28 + 0.72 * lobe)
+            let wave = 0.58 * (16.0 * pt.phi + s1).sin() + 0.42 * (10.0 * pt.phi + s2).sin()
+            let out_d = bend_r + pad + d_tot * (0.11 + 0.08 * lobe) * t.pow(1.3) + d_tot * 0.12 * wave * t.pow(1.3)
+            let z = top_z + lift - bend_r - d_tot * t - 0.006 * wave * t
             let s_drop = bend_arc + d_tot * t
             row.push((pt.x + pt.nx * out_d, pt.y + pt.ny * out_d, z))
             uvs.push((pt.x + pt.nx * s_drop, pt.y + pt.ny * s_drop, d_tot * (1.0 - t)))
@@ -667,8 +658,8 @@ fn Carver.carve_double_topper(
         let pt = ring[i]
         let p = rows[last][i]
         let u = uv_rows[last][i]
-        back.push((p.0 - pt.nx * 0.008, p.1 - pt.ny * 0.008, p.2 + 0.018))
-        back_uv.push((u.0, u.1, 0.018))
+        back.push((p.0 - pt.nx * 0.006, p.1 - pt.ny * 0.006, p.2 + 0.016))
+        back_uv.push((u.0, u.1, 0.016))
         back_sh.push(0.62)
     }
     rows.push(move back); uv_rows.push(move back_uv); shade_rows.push(move back_sh)
@@ -687,9 +678,9 @@ fn Carver.carve_runner(
     seed: f64,
 ) {
     let along_x = hx >= hy
-    let half_run = if along_x { hx } else { hy }
+    let half_run = (if along_x { hx } else { hy }) - 0.015
     let half_w = (if along_x { hy } else { hx } * 0.42).min(if is_coffee { 0.13 } else { 0.18 })
-    let drop: f64 = if is_coffee { 0.12 } else { 0.23 }
+    let drop: f64 = if is_coffee { 0.12 } else { 0.19 }
     let bend_r: f64 = 0.019
     let bend_arc = bend_r * UP
     let lift: f64 = 0.0045
@@ -887,20 +878,20 @@ pub fn Carver.carve_table(mut a: Carver, spec: TableSpec) {
     let surface_z = match spec.cloth {
         .Bare => tall,
         .Full => {
-            let drop: f64 = if spec.is_coffee { 0.18 } else { 0.31 }
-            a.carve_full_cloth(spec.shape, hx, hy, tall, drop, 0.004, 0.0, spec.pattern, spec.palette, spec.edge, seed)
+            let drop: f64 = if spec.is_coffee { 0.17 } else { 0.265 }
+            a.carve_full_cloth(spec.shape, hx, hy, tall, drop, 0.004, -0.022, spec.pattern, spec.palette, spec.edge, seed)
             tall + 0.005
         }
         .Skirted => {
             let drop: f64 = if spec.is_coffee { 0.33 } else { 0.62 }
-            a.carve_full_cloth(spec.shape, hx, hy, tall, drop, 0.004, 0.0, spec.pattern, spec.palette, spec.edge, seed)
+            a.carve_full_cloth(spec.shape, hx, hy, tall, drop, 0.004, -0.022, spec.pattern, spec.palette, spec.edge, seed)
             tall + 0.005
         }
         .Double => {
-            let base_drop: f64 = if spec.is_coffee { 0.20 } else { 0.34 }
+            let base_drop: f64 = if spec.is_coffee { 0.19 } else { 0.275 }
             let base_pal: u8 = if spec.palette == 19 { 11 } else { 19 }
-            a.carve_full_cloth(spec.shape, hx, hy, tall, base_drop, 0.004, 0.0, 14, base_pal, 0, seed)
-            a.carve_double_topper(hx, hy, tall, base_drop * 0.72, spec.pattern, spec.palette, spec.edge, seed + 2.3)
+            a.carve_full_cloth(spec.shape, hx, hy, tall, base_drop, 0.004, -0.022, 14, base_pal, 0, seed)
+            a.carve_double_topper(spec.shape, hx - 0.022, hy - 0.022, tall, base_drop * 0.82, spec.pattern, spec.palette, spec.edge, seed + 2.3)
             tall + 0.012
         }
         .Runner => {

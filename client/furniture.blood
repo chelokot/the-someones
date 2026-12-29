@@ -18,6 +18,7 @@ fn pieces_of(model: str) -> Vec<Piece> {
         "wardrobe" | "desk" => [Piece { model: model.clone(), z: -0.3 }],
         "nightstand" => [Piece { model: "bedside", z: -0.2 }],
         "table" => [Piece { model: "laid_table" }],
+        "round_table" => [Piece { model: "round_table" }],
         "dresser" => [Piece { model: model.clone(), z: -0.23 }],
         "bookshelf" => [Piece { model: model.clone(), z: -0.17 }],
         "lamp" => [Piece { model: "floor_lamp" }],
@@ -68,16 +69,44 @@ fn rest_height(model: str) -> Option<f64> {
 }
 
 fn lamp_height(model: str) -> Option<(f64, f64)> {
-    match model { "lamp" => .Some((1.5, 4.0)), "table" => .Some((1.76, 4.4)), "nightstand" => .Some((0.84, 1.3)), "desk" => .Some((1.05, 1.5)), "street_lamp" => .Some((3.2, 15.0)), "ramen_counter" => .Some((2.1, 8.0)), "shop_counter" => .Some((2.2, 5.5)), _ => .None }
+    match model { "lamp" => .Some((1.5, 4.0)), "table" | "round_table" => .Some((1.76, 4.4)), "nightstand" => .Some((0.84, 1.3)), "desk" => .Some((1.05, 1.5)), "street_lamp" => .Some((3.2, 15.0)), "ramen_counter" => .Some((2.1, 8.0)), "shop_counter" => .Some((2.2, 5.5)), _ => .None }
 }
 
-struct Shed { known: Map<(str, u64), carving.Model>, taste: u64, clusters: Vec<Cluster> }
+struct Shed {
+    known: Map<(str, u64, u64), carving.Model>
+    taste: u64
+    clusters: Vec<Cluster>
+    is_dwelling: bool = true
+    wall_styles: Vec<(u64, str)> = []
+    floor_styles: Vec<(u64, str)> = []
+    rooms: Vec<floors.Room> = []
+}
 
-fn Shed.new() -> Shed { Shed { known: Map.new<(str, u64), carving.Model>(), taste: 0, clusters: [] } }
+fn Shed.new() -> Shed { Shed { known: Map.new<(str, u64, u64), carving.Model>(), taste: 0, clusters: [] } }
+
+fn Shed.room_styles(shed: Shed, at: town.Pos) -> (str, str) {
+    for r_idx in 0..shed.rooms.len() {
+        if !shed.rooms[r_idx].holds(at.x, at.z) { continue }
+        let ws = ""
+        let fs = ""
+        for (r, s) in shed.wall_styles { if r == r_idx { ws = s.clone(); break } }
+        for (r, s) in shed.floor_styles { if r == r_idx { fs = s.clone(); break } }
+        return (ws, fs)
+    }
+    ("", "")
+}
+
+fn Shed.table_spec(shed: Shed, prop: town.Prop) -> carving.TableSpec {
+    let is_coffee = prop.model == "coffee_table"
+    if prop.style > 0 { return carving.TableSpec.decode(prop.style, is_coffee) }
+    let (ws, fs) = shed.room_styles(prop.at)
+    let seed = shed.taste * 31 + (prop.at.x.abs() / 100 + prop.at.z.abs() / 100).to_u64()
+    carving.TableSpec.for_room(seed, carving.taste(shed.taste), ws, fs, prop.model == "round_table", is_coffee, shed.is_dwelling)
+}
 
 /// Puts a thing where it stands.
 fn Shed.puts(mut shed: Shed, mut heap: Heap, piece: Piece, at: Point, turn: f64) {
-    let name = (piece.model.clone(), shed.taste)
+    let name = (piece.model.clone(), shed.taste, 0u64)
     if !shed.known.contains(name) {
         let .Some(model) = carving.model_for(piece.model, carving.taste(shed.taste)) else { return }
         shed.known.insert(name.clone(), move model)
@@ -86,11 +115,27 @@ fn Shed.puts(mut shed: Shed, mut heap: Heap, piece: Piece, at: Point, turn: f64)
     heap.stands(model, at.plus(turned(point(piece.x, piece.y, piece.z), turn)), turn + piece.turn, piece.scale)
 }
 
+fn Shed.puts_table(mut shed: Shed, mut heap: Heap, prop: town.Prop, at: Point, turn: f64) {
+    let spec = shed.table_spec(prop)
+    let code = spec.encode()
+    let name = (prop.model.clone(), shed.taste, code)
+    if !shed.known.contains(name) {
+        let model = carving.table_model(spec, carving.taste(shed.taste), 12 + shed.taste * 7 + code % 97)
+        shed.known.insert(name.clone(), move model)
+    }
+    let .Some(model) = shed.known.get_view(name) else { return }
+    heap.stands(model, at, turn, 1.0)
+}
+
 fn turned(p: Point, turn: f64) -> Point { point(p.x * turn.cos() + p.z * turn.sin(), p.y, p.z * turn.cos() - p.x * turn.sin()) }
 
 fn Shed.furnishes(mut shed: Shed, mut heap: Heap, prop: town.Prop) {
     let at = metres(prop.at)
     let turn = prop.turn.to_f64() * PI / 2.0
+    if town.is_table_model(prop.model) {
+        shed.puts_table(mut heap, prop, at, turn)
+        return
+    }
     let is_other = prop.model == "counter" && (prop.at.x + prop.at.z) / COUNTER_STEP % 2 == 0
     let pieces = pieces_of(if is_other { "counter_doors" } else { prop.model })
     for piece in pieces { shed.puts(mut heap, piece, at, turn) }

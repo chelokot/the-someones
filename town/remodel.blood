@@ -16,6 +16,9 @@ pub fn RoomGroup.name(group: RoomGroup) -> str {
 }
 
 pub const WALL_INSET: i64 = 10
+pub const MAX_PROP_STYLE: u64 = 1000000
+
+pub fn is_table_model(model: str) -> bool { model == "table" || model == "round_table" || model == "coffee_table" }
 
 @derive(Copy, Eq, Show)
 pub enum SurfaceKind { Wall, Floor }
@@ -78,11 +81,12 @@ pub struct CatalogItem {
 
 @derive(Eq, Show)
 pub enum Remodel {
-    Buy { model: str, at: Pos, turn: i64 },
+    Buy { model: str, at: Pos, turn: i64, style: u64 = 0 },
     Move { prop: u64, at: Pos, turn: i64 },
     Sell { prop: u64 },
     Wall { room: u64, style: str },
     Floor { room: u64, style: str },
+    Style { prop: u64, style: u64 },
 }
 
 pub fn catalog() -> Vec<CatalogItem> {
@@ -98,6 +102,7 @@ pub fn catalog() -> Vec<CatalogItem> {
         CatalogItem { model: "wardrobe", name: "wardrobe", group: .Sleeping, price: 50, half: Pos { x: 500, z: 300 }, check_half: Pos { x: 500, z: 300 }, front: 700 },
 
         CatalogItem { model: "table", name: "dining table", group: .Study, price: 45, half: Pos { x: 600, z: 400 }, check_half: Pos { x: 600, z: 400 }, front: 0 },
+        CatalogItem { model: "round_table", name: "round dining table", group: .Study, price: 48, half: Pos { x: 520, z: 520 }, check_half: Pos { x: 520, z: 520 }, front: 0 },
         CatalogItem { model: "coffee_table", name: "coffee table", group: .Study, price: 25, half: Pos { x: 500, z: 260 }, check_half: Pos { x: 500, z: 260 }, front: 0 },
         CatalogItem { model: "desk", name: "desk", group: .Study, price: 50, half: Pos { x: 600, z: 300 }, check_half: Pos { x: 600, z: 300 }, front: 680 },
         CatalogItem { model: "bookshelf", name: "bookshelf", group: .Study, price: 35, half: Pos { x: 450, z: 170 }, check_half: Pos { x: 450, z: 170 }, front: 700 },
@@ -184,9 +189,11 @@ pub fn World.remodel_fault(w: World, who: Who, spot: Spot, action: Remodel) -> O
             if catalog_item(w.sites[spot.n].props[prop].model).is_none() { return .Some("Cannot sell this piece") }
             .None
         }
-        .Buy { model, at, turn } => {
+        .Buy { model, at, turn, style } => {
             let .Some(item) = catalog_item(model) else { return .Some("Unknown furniture") }
             if turn < 0 || turn > 3 { return .Some("Invalid rotation") }
+            if style > MAX_PROP_STYLE { return .Some("Invalid style") }
+            if style > 0 && !is_table_model(model) { return .Some("Cannot style this piece") }
             if w.household_coins(spot) < item.price { return .Some("Need ${item.price} coins") }
             w.spot_fault(spot, item, at, turn, .None)
         }
@@ -210,6 +217,12 @@ pub fn World.remodel_fault(w: World, who: Who, spot: Spot, action: Remodel) -> O
             let .Some(item) = surface_style(.Floor, style) else { return .Some("Unknown flooring") }
             if w.sites[spot.n].floor_style(room) == .Some(style.clone()) { return .Some("Already applied") }
             if w.household_coins(spot) < item.price { return .Some("Need ${item.price} coins") }
+            .None
+        }
+        .Style { prop, style } => {
+            if prop >= w.sites[spot.n].props.len() { return .Some("Piece not found") }
+            if !is_table_model(w.sites[spot.n].props[prop].model) { return .Some("Cannot style this piece") }
+            if style > MAX_PROP_STYLE { return .Some("Invalid style") }
             .None
         }
     }
@@ -454,10 +467,10 @@ pub fn World.remodels_flat(mut w: World, who: Who, spot: Spot, action: Remodel) 
     let urged = w.record(.None, .Urged, .Some(who), .None, spot, [])
     let causes: Vec<Because> = [Because { fact: urged, through: .Desire }]
     match action {
-        .Buy { model, at, turn } => {
+        .Buy { model, at, turn, style } => {
             let .Some(item) = catalog_item(model) else { return false }
             w.spend_household(who, spot, item.price)
-            w.sites[spot.n].props.push(Prop { model: item.model.clone(), at, turn, half: item.half })
+            w.sites[spot.n].props.push(Prop { model: item.model.clone(), at, turn, half: item.half, style })
             let kind = w.sort(item.name)
             let _ = w.record(.Some(who), .Furnished, .None, .Some(kind), spot, move causes)
         }
@@ -498,6 +511,12 @@ pub fn World.remodels_flat(mut w: World, who: Who, spot: Spot, action: Remodel) 
             if !updated { w.sites[spot.n].floor_styles.push((room, style.clone())) }
             let kind = w.sort(item.name)
             let _ = w.record(.Some(who), .Furnished, .None, .Some(kind), spot, move causes)
+            w.remodels.push(spot)
+            return true
+        }
+        .Style { prop, style } => {
+            w.sites[spot.n].props[prop].style = style
+            let _ = w.record(.Some(who), .Furnished, .None, .None, spot, move causes)
             w.remodels.push(spot)
             return true
         }
