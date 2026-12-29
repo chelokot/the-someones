@@ -11,7 +11,14 @@ const POOL: u64 = 4
 pub struct Bench { pub sitter: Sitter, care: Care, wide: u32, tall: u32, study: u32, sheet: u32, shade_size: u32, shaded: Vec<f32>, shades: Vec<bool> }
 
 pub fn Bench.new(easel: Easel, move sitter: Sitter, care: Care, wide: u32, tall: u32, samples: u32, shade_size: u32) -> Bench needs { stage.Stage } {
-    let shades = [["sun_turn", "sun_high"].any({ key => key == knob.key }) || GROWS_BY.any({ kind => kind.0.contains(knob.part) }) for knob in easel.style.knobs]
+    let hairy = HAIRY.split("|")
+    let shades = [
+        ["sun_turn", "sun_high"].any({ key => key == knob.key })
+        || knob.part == "Beard"
+        || hairy.contains(knob.part)
+        || care == .Fine && (knob.part == "Eyebrows" || knob.part == "Eyes")
+        for knob in easel.style.knobs
+    ]
     let sheet = if care == .Draft { stage.Stage.sheet(wide / POOL.to_u32(), tall / POOL.to_u32()) } else { stage.Stage.panorama(wide, tall) }
     Bench { sitter, care, wide, tall, study: stage.Stage.study(wide, tall, samples), sheet, shade_size, shaded: [], shades }
 }
@@ -28,10 +35,11 @@ fn Bench.is_shaded(bench: Bench, look: Vec<f32>) -> bool {
 fn tile(i: u64, wide: u32, size: u32) -> (u32, u32) { (i.to_u32() % (wide / size) * size, i.to_u32() / (wide / size) * size) }
 
 /// Paints looks side by side, each `size` pixels large, as many as there is room for.
-fn Bench.lays(mut bench: Bench, mut easel: Easel, looks: [Vec<f32>], stirs: [Stir], view: View, size: u32) needs { stage.Stage } {
+fn Bench.lays(mut bench: Bench, mut easel: Easel, looks: [Vec<f32>], stirs: [Stir], view: View, size: u32, cuts: [u64]) needs { stage.Stage } {
     let brushes = easel.brushes(bench.care)
     if bench.care == .Draft { stage.Stage.opens(bench.study, 0.0, 0.5, 0.5) } else { stage.Stage.opens(bench.study, 0.0, 0.0, 0.0) }
     for i in 0..looks.len() {
+        if i < cuts.len() && bench.sitter.cut != cuts[i] { easel.wears_cut(mut bench.sitter, cuts[i]) }
         bench.sitter.look = looks[i].clone()
         let (x, y) = tile(i, bench.wide, size)
         let (is_shaded, scene) = (bench.is_shaded(looks[i]), Scene { corner: [x.to_f32(), y.to_f32()], ..easel.scene(bench.sitter, view, Mien {}, 1.0) })
@@ -74,11 +82,12 @@ pub fn Bench.shots(mut bench: Bench, mut easel: Easel, looks: Vec<Vec<f32>>, sti
     let (shots, start): (Vec<Vec<u8>>, u64) = ([], 0)
     while start < looks.len() {
         let end = std.num.min(start + most, looks.len())
-        bench.lays(mut easel, looks.view_of()[start..end], if stirs.is_empty() { stirs.view_of() } else { stirs.view_of()[start..end] }, view, size)
+        bench.lays(mut easel, looks.view_of()[start..end], if stirs.is_empty() { stirs.view_of() } else { stirs.view_of()[start..end] }, view, size, [])
         stage.Stage.opens(bench.sheet, 0.0, 0.0, 0.0)
         stage.Stage.uses(easel.contact)
         sees([("tSeen", bench.study + 1), ("tParts", bench.study + 2)])
         numbers("uPart", part.to_vec(), 4)
+        numbers("uFresh", bench.sitter.fresh, 4)
         for i in start..end {
             let (x, y) = tile(i - start, bench.wide, size)
             stage.Stage.tiles(bench.sheet, x, y, size, size)
@@ -95,14 +104,65 @@ pub fn Bench.shots(mut bench: Bench, mut easel: Easel, looks: Vec<Vec<f32>>, sti
     shots
 }
 
+/// Paints full faces (each with its own shape, skin and look) on one sheet and reads all of them back at once.
+pub fn Bench.shot_faces(mut bench: Bench, mut easel: Easel, faces: Vec<Features>, view: View, size: u32, piece: Piece = .All) -> Vec<Vec<u8>> needs { stage.Stage } {
+    let part = match piece { .Hair => [1.0f32, 0.0, 0.0, 0.0], .Beard => [0.0f32, 1.0, 0.0, 0.0], .Brows => [0.0f32, 0.0, 1.0, 0.0], .All => [0.0f32, 0.0, 0.0, 1.0] }
+    let (across, most) = (bench.wide / size, (bench.wide / size * (bench.tall / size)).to_u64())
+    let brushes = easel.brushes(bench.care)
+    let (shots, start): (Vec<Vec<u8>>, u64) = ([], 0)
+    while start < faces.len() {
+        let end = std.num.min(start + most, faces.len())
+        let (looks, freshes): (Vec<Vec<f32>>, Vec<Vec<f32>>) = ([], [])
+        stage.Stage.opens(bench.study, 0.0, 0.0, 0.0)
+        for i in start..end {
+            easel.changes(mut bench.sitter, faces[i], true)
+            let (x, y) = tile(i - start, bench.wide, size)
+            let scene = Scene { corner: [x.to_f32(), y.to_f32()], ..easel.scene(bench.sitter, view, Mien {}, 1.0) }
+            easel.grows(mut bench.sitter, bench.care)
+            easel.pulls(mut bench.sitter, Mien {})
+            easel.casts_shade(mut bench.sitter, scene, bench.care, bench.shade_size)
+            bench.shaded = bench.sitter.look.clone()
+            stage.Stage.tiles(bench.study, x, y, size, size)
+            stage.Stage.uses(easel.back)
+            easel.knobs(bench.sitter.look)
+            stage.Stage.strips(3, 1)
+            stage.Stage.uses(easel.brushes[brushes].1.body)
+            numbers("uBend", [0.0, 0.0, 0.0], 3)
+            numbers("uDye", [0.0, 0.0, 0.0], 3)
+            easel.draws(bench.sitter, scene, brushes, 0)
+            looks.push(bench.sitter.look.clone())
+            freshes.push(bench.sitter.fresh.clone())
+        }
+        stage.Stage.develops(bench.study)
+        stage.Stage.opens(bench.sheet, 0.0, 0.0, 0.0)
+        stage.Stage.uses(easel.contact)
+        sees([("tSeen", bench.study + 1), ("tParts", bench.study + 2)])
+        numbers("uPart", part.to_vec(), 4)
+        for i in 0..end - start {
+            let (x, y) = tile(i, bench.wide, size)
+            stage.Stage.tiles(bench.sheet, x, y, size, size)
+            easel.tells_taste(looks[i])
+            numbers("uFresh", freshes[i], 4)
+            stage.Stage.strips(3, 1)
+        }
+        let pixels = stage.Stage.reads(bench.sheet, 0, bench.wide, ((end - start).to_u32() + across - 1) / across * size)
+        for i in 0..end - start {
+            let (x, y) = tile(i, bench.wide, size)
+            shots.push(cut_out(pixels, bench.wide, x, y, size))
+        }
+        start = end
+    }
+    shots
+}
+
 /// Sketches the hair of all the looks. A cell of each sketch, a few pixels large, tells how much of it is hair and which way the hair goes there: twice the angle, as two numbers around zero, times that share.
-pub fn Bench.sketches(mut bench: Bench, mut easel: Easel, looks: Vec<Vec<f32>>, view: View, size: u32) -> Vec<Vec<f32>> needs { stage.Stage } {
+pub fn Bench.sketches(mut bench: Bench, mut easel: Easel, looks: Vec<Vec<f32>>, view: View, size: u32, cuts: Vec<u64> = []) -> Vec<Vec<f32>> needs { stage.Stage } {
     let (cells, wide) = (size / POOL.to_u32(), bench.wide / POOL.to_u32())
     let (across, most) = (bench.wide / size, (bench.wide / size * (bench.tall / size)).to_u64())
     let (shots, start): (Vec<Vec<f32>>, u64) = ([], 0)
     while start < looks.len() {
         let end = std.num.min(start + most, looks.len())
-        bench.lays(mut easel, looks.view_of()[start..end], [], view, size)
+        bench.lays(mut easel, looks.view_of()[start..end], [], view, size, if cuts.is_empty() { cuts.view_of() } else { cuts.view_of()[start..end] })
         let tall = ((end - start).to_u32() + across - 1) / across * cells
         stage.Stage.patches(bench.sheet, 0, 0, wide, tall)
         stage.Stage.uses(easel.pooled)
