@@ -1,6 +1,7 @@
 namespace carving
 
 pub const TO_UNIT: f64 = 32767.0 / 32.0
+pub const FABRIC_UV_SCALE: f64 = 4.0
 const AMBIENT: f64 = 0.42
 const OPEN_ENOUGH: f64 = 1.25
 const BLUE_LIFT: f64 = 0.1
@@ -34,6 +35,7 @@ pub struct Model {
     pub index: Vec<u32>
     pub low: (f64, f64, f64)
     pub high: (f64, f64, f64)
+    pub uv: Vec<i16> = []
 }
 
 fn lit(channel: u32, light: f64) -> u8 { DISPLAY[rounded(LINEAR[channel.to_u64()] * light * SHADES).to_u64()] }
@@ -49,24 +51,37 @@ fn Mesh.lights(m: Mesh, count: u64, reach: f64) -> Vec<f64> {
     lights
 }
 
+fn pack_uv(v: f64) -> i16 { rounded((v * FABRIC_UV_SCALE * TO_UNIT).max(-32767.0).min(32767.0)).to_i16() }
+
 fn Mesh.pack(m: Mesh, reach: f64) -> Model {
     let count = m.spots.len()
     let own = count - m.twins
+    let has_uv = !m.uvs.is_empty()
     let model = Model {
         position: Vec.with_capacity(count * 4), normal: Vec.with_capacity(count * 4), tone: Vec.with_capacity(count * 4),
         index: [vertex.to_u32() for vertex in m.index], low: FLAT, high: FLAT,
+        uv: if has_uv { Vec.with_capacity(count * 4) } else { [] },
     }
     let lights = m.lights(own, reach)
     for i in 0..own {
         let light = lights[i]
         let color = m.paint[i]
         model.put(m.spots[i], m.facings[i], lit(color >> 16, light), lit((color >> 8) & 255, light), lit(color & 255, light * (1.0 - BLUE_LIFT) + BLUE_LIFT), m.codes[i])
+        if has_uv {
+            let (u, v, edge, meta) = m.uvs[i]
+            if meta != 0 {
+                model.uv.append_copy([pack_uv(u), pack_uv(v), pack_uv(edge.max(0.0)), meta])
+            } else {
+                model.uv.append_copy([0, 0, 0, 0])
+            }
+        }
     }
     for i in own - m.twins..own {
         let at = i * 4
         model.position.append_copy([-model.position[at], model.position[at + 1], model.position[at + 2], 0])
         model.normal.append_copy([-model.normal[at], model.normal[at + 1], model.normal[at + 2], 0])
         model.tone.append_copy([model.tone[at], model.tone[at + 1], model.tone[at + 2], model.tone[at + 3]])
+        if has_uv { model.uv.append_copy([-model.uv[at], model.uv[at + 1], model.uv[at + 2], model.uv[at + 3]]) }
     }
     model.measure()
     model
@@ -106,6 +121,16 @@ fn Model.join(mut m: Model, part: Model, frame: Frame) {
         m.normal.append_copy([rounded(facing.0).to_i8(), rounded(facing.1).to_i8(), rounded(facing.2).to_i8(), 0])
     }
     m.tone.append_copy(part.tone)
+    if !m.uv.is_empty() || !part.uv.is_empty() {
+        if m.uv.is_empty() {
+            for _ in 0..first.to_u64() * 4 { m.uv.push(0) }
+        }
+        if part.uv.is_empty() {
+            for _ in 0..part.position.len() { m.uv.push(0) }
+        } else {
+            m.uv.append_copy(part.uv)
+        }
+    }
     for vertex in part.index { m.index.push(first + vertex) }
     m.measure()
 }

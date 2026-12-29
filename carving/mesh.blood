@@ -8,6 +8,7 @@ struct Mesh {
     facings: Vec<(f64, f64, f64)>
     paint: Vec<u32>
     codes: Vec<u8>
+    uvs: Vec<(f64, f64, f64, i16)>
     index: Vec<u64>
     twins: u64
     twin_corners: u64
@@ -27,7 +28,7 @@ struct Weld {
 
 struct Stroke { world: Frame, local: Frame, color: u32, foot: Option<u32>, code: u8, smooth: f64, is_cut: bool }
 
-fn Mesh.new() -> Mesh { Mesh { spots: [], facings: [], paint: [], codes: [], index: [], twins: 0, twin_corners: 0 } }
+fn Mesh.new() -> Mesh { Mesh { spots: [], facings: [], paint: [], codes: [], uvs: [], index: [], twins: 0, twin_corners: 0 } }
 
 fn Weld.new() -> Weld {
     Weld { flat: [], unit: [], face_of: [], first: [], next: [], first_twin: [], next_twin: [], sums: [], vertices: [] }
@@ -59,7 +60,16 @@ fn Mesh.add(mut m: Mesh, mut w: Weld, draft: Draft, stroke: Stroke) {
         if stroke.foot is .Some(foot) { m.fade(draft, stroke, foot, draft.corners, w.vertices) }
         if stroke.is_cut { m.close_seam(base, stroke.smooth) }
     } else {
-        for point in 0..draft.points.len() { m.push(draft.points[point], draft.normals[point], stroke.world, facing, stroke.color, stroke.code) }
+        let has_uv = !draft.uvs.is_empty()
+        let has_colors = !draft.colors.is_empty()
+        if has_uv && m.uvs.is_empty() {
+            for _ in 0..base { m.uvs.push((0.0, 0.0, 0.0, 0)) }
+        }
+        for point in 0..draft.points.len() {
+            let color = if has_colors { draft.colors[point] } else { stroke.color }
+            let uv: (f64, f64, f64, i16) = if has_uv { draft.uvs[point] } else { (0.0, 0.0, 0.0, 0) }
+            m.push_uv(draft.points[point], draft.normals[point], stroke.world, facing, color, stroke.code, uv)
+        }
         for corner in draft.corners { w.vertices.push(base + corner) }
         if stroke.foot is .Some(foot) {
             let points = [point for point in 0..draft.points.len()]
@@ -82,6 +92,15 @@ fn Mesh.push(mut m: Mesh, spot: (f64, f64, f64), normal: (f64, f64, f64), world:
     m.facings.push(unit_of(facing.turns(normal)))
     m.paint.push(color)
     m.codes.push(code)
+    if !m.uvs.is_empty() { m.uvs.push((0.0, 0.0, 0.0, 0)) }
+}
+
+fn Mesh.push_uv(mut m: Mesh, spot: (f64, f64, f64), normal: (f64, f64, f64), world: Frame, facing: Frame, color: u32, code: u8, uv: (f64, f64, f64, i16)) {
+    m.spots.push(world.puts(spot))
+    m.facings.push(unit_of(facing.turns(normal)))
+    m.paint.push(color)
+    m.codes.push(code)
+    if !m.uvs.is_empty() { m.uvs.push(uv) }
 }
 
 fn Weld.measure(mut w: Weld, draft: Draft) {
@@ -191,11 +210,22 @@ fn Mesh.reflect(mut m: Mesh, half: Mesh) {
     let first = m.spots.len()
     let count = half.spots.len()
     let corners = half.index.len()
+    let need_uv = !m.uvs.is_empty() || !half.uvs.is_empty()
+    if need_uv && m.uvs.is_empty() {
+        for _ in 0..first { m.uvs.push((0.0, 0.0, 0.0, 0)) }
+    }
     for side in [1.0f64, -1.0] {
         for (x, y, z) in half.spots { m.spots.push((x * side, y, z)) }
         for (x, y, z) in half.facings { m.facings.push((x * side, y, z)) }
         m.paint.append_copy(half.paint)
         m.codes.append_copy(half.codes)
+        if need_uv {
+            if half.uvs.is_empty() {
+                for _ in 0..count { m.uvs.push((0.0, 0.0, 0.0, 0)) }
+            } else {
+                for (u, v, e, meta) in half.uvs { m.uvs.push((u * side, v, e, meta)) }
+            }
+        }
     }
     for vertex in half.index { m.index.push(first + vertex) }
     for back in 1..=corners { m.index.push(first + count + half.index[corners - back]) }

@@ -1,0 +1,912 @@
+namespace carving
+
+pub const TABLE_SHAPES: u64 = 5
+pub const TABLE_BASES: u64 = 5
+pub const CLOTH_KINDS: u64 = 5
+pub const TABLE_SETTINGS: u64 = 5
+pub const MAX_TABLE_STYLE: u64 = 1000000
+
+@derive(Copy, Eq, Show) pub enum TableShape { Rect, Round, Oval, Square, Octagon }
+@derive(Copy, Eq, Show) pub enum TableBase { Turned, Tapered, Trestle, Pedestal, Bistro }
+@derive(Copy, Eq, Show) pub enum ClothKind { Bare, Full, Double, Runner, Skirted }
+@derive(Copy, Eq, Show) pub enum TableSetting { None, Dining, Tea, Cozy, Feast }
+
+@derive(Copy, Eq) pub struct TableSpec {
+    pub shape: TableShape
+    pub base: TableBase
+    pub cloth: ClothKind
+    pub pattern: u8
+    pub palette: u8
+    pub edge: u8
+    pub setting: TableSetting
+    pub is_coffee: bool = false
+}
+
+const ALL_SHAPES: [TableShape; 5] = [.Rect, .Round, .Oval, .Square, .Octagon]
+const ALL_BASES: [TableBase; 5] = [.Turned, .Tapered, .Trestle, .Pedestal, .Bistro]
+const ALL_CLOTHS: [ClothKind; 5] = [.Bare, .Full, .Double, .Runner, .Skirted]
+const ALL_SETTINGS: [TableSetting; 5] = [.None, .Dining, .Tea, .Cozy, .Feast]
+
+const SHAPE_NAMES: [str; 5] = ["Rectangle", "Round", "Oval", "Square", "Octagon"]
+const BASE_NAMES: [str; 5] = ["Turned", "Tapered", "Trestle", "Pedestal", "Bistro"]
+const CLOTH_NAMES: [str; 5] = ["Bare Wood", "Full Cloth", "Layered", "Runner", "Skirted"]
+const SETTING_NAMES: [str; 5] = ["Clear", "Dining", "Tea", "Cozy", "Feast"]
+
+pub fn table_shape_name(id: u64) -> str { SHAPE_NAMES[id % TABLE_SHAPES] }
+pub fn table_base_name(id: u64) -> str { BASE_NAMES[id % TABLE_BASES] }
+pub fn cloth_kind_name(id: u64) -> str { CLOTH_NAMES[id % CLOTH_KINDS] }
+pub fn table_setting_name(id: u64) -> str { SETTING_NAMES[id % TABLE_SETTINGS] }
+
+pub fn TableShape.id(s: TableShape) -> u64 {
+    match s { .Rect => 0, .Round => 1, .Oval => 2, .Square => 3, .Octagon => 4 }
+}
+
+pub fn TableBase.id(b: TableBase) -> u64 {
+    match b { .Turned => 0, .Tapered => 1, .Trestle => 2, .Pedestal => 3, .Bistro => 4 }
+}
+
+pub fn ClothKind.id(c: ClothKind) -> u64 {
+    match c { .Bare => 0, .Full => 1, .Double => 2, .Runner => 3, .Skirted => 4 }
+}
+
+pub fn TableSetting.id(s: TableSetting) -> u64 {
+    match s { .None => 0, .Dining => 1, .Tea => 2, .Cozy => 3, .Feast => 4 }
+}
+
+pub fn TableSpec.encode(s: TableSpec) -> u64 {
+    let sh = s.shape.id()
+    let cl = s.cloth.id()
+    let pt = s.pattern.to_u64() % FABRIC_PATTERNS
+    let pa = s.palette.to_u64() % FABRIC_PALETTES
+    let ed = s.edge.to_u64() % FABRIC_EDGES
+    let ba = s.base.id()
+    let st = s.setting.id()
+    1 + sh + 5 * (cl + 5 * (pt + 16 * (pa + 20 * (ed + 5 * (ba + 5 * st)))))
+}
+
+pub fn TableSpec.decode(code: u64, is_coffee: bool) -> TableSpec {
+    let v = if code > 0 { code - 1 } else { 0 }
+    let sh = v % 5; let v1 = v / 5
+    let cl = v1 % 5; let v2 = v1 / 5
+    let pt = v2 % 16; let v3 = v2 / 16
+    let pa = v3 % 20; let v4 = v3 / 20
+    let ed = v4 % 5; let v5 = v4 / 5
+    let ba = v5 % 5; let st = (v5 / 5) % 5
+    TableSpec {
+        shape: ALL_SHAPES[sh], base: ALL_BASES[ba], cloth: ALL_CLOTHS[cl],
+        pattern: pt.to_u8(), palette: pa.to_u8(), edge: ed.to_u8(),
+        setting: ALL_SETTINGS[st], is_coffee,
+    }
+}
+
+pub fn TableSpec.for_room(seed: u64, taste: Taste, wall_style: str, floor_style: str, is_round: bool, is_coffee: bool, is_dwelling: bool) -> TableSpec {
+    let mix_s = seed * 2654435761 + wall_style.len() * 97 + floor_style.len() * 31
+    if !is_dwelling {
+        let cloth: ClothKind = if seed % 2 == 0 { .Runner } else { .Bare }
+        return TableSpec {
+            shape: if is_round { .Round } else { .Rect },
+            base: if is_round { .Bistro } else { .Trestle },
+            cloth,
+            pattern: [3u8, 7, 9, 14][(mix_s / 7) % 4],
+            palette: [5u8, 6, 11, 13][(mix_s / 13) % 4],
+            edge: 0,
+            setting: if is_coffee { .Cozy } else { .Tea },
+            is_coffee,
+        }
+    }
+    if is_coffee {
+        let shape: TableShape = if is_round { .Round } else { [TableShape.Oval, .Rect, .Round, .Octagon][mix_s % 4] }
+        let base: TableBase = match taste.form { .Slender => .Tapered, .Stately => .Turned, .Rustic => .Trestle }
+        let cloth: ClothKind = [ClothKind.Runner, .Bare, .Runner, .Full][(mix_s / 3) % 4]
+        let (pat, pal, edge) = room_fabric(mix_s, taste, wall_style, floor_style)
+        return TableSpec { shape, base, cloth, pattern: pat, palette: pal, edge, setting: .Cozy, is_coffee: true }
+    }
+    let shape: TableShape = if is_round {
+        .Round
+    } else {
+        match taste.form {
+            .Rustic => [TableShape.Rect, .Oval, .Rect, .Square][mix_s % 4],
+            .Slender => [TableShape.Oval, .Rect, .Round, .Octagon][mix_s % 4],
+            .Stately => [TableShape.Oval, .Octagon, .Rect, .Round][mix_s % 4],
+        }
+    }
+    let base: TableBase = match shape {
+        .Round => [TableBase.Pedestal, .Bistro, .Turned][(mix_s / 5) % 3],
+        .Oval => [TableBase.Pedestal, .Turned, .Tapered][(mix_s / 5) % 3],
+        .Square => [TableBase.Bistro, .Tapered, .Turned][(mix_s / 5) % 3],
+        _ => match taste.form { .Rustic => .Trestle, .Slender => .Tapered, .Stately => .Turned },
+    }
+    let cloth: ClothKind = if is_round {
+        [ClothKind.Full, .Double, .Skirted, .Full][(mix_s / 11) % 4]
+    } else {
+        [ClothKind.Full, .Double, .Runner, .Full, .Skirted][(mix_s / 11) % 5]
+    }
+    let (pat, pal, edge) = room_fabric(mix_s, taste, wall_style, floor_style)
+    let setting: TableSetting = [TableSetting.Dining, .Feast, .Tea, .Dining][(mix_s / 17) % 4]
+    TableSpec { shape, base, cloth, pattern: pat, palette: pal, edge, setting, is_coffee: false }
+}
+
+fn room_fabric(seed: u64, taste: Taste, wall_style: str, floor_style: str) -> (u8, u8, u8) {
+    let pick = seed / 19
+    match wall_style {
+        "botanical_floral" => ([0u8, 10, 1, 12][pick % 4], [0u8, 9, 15, 1][pick % 4], [2u8, 3, 0, 1][pick % 4]),
+        "sage_wainscot" => ([1u8, 2, 12, 10][pick % 4], [3u8, 1, 17, 15][pick % 4], [3u8, 0, 2, 4][pick % 4]),
+        "ceramic_tile" => ([8u8, 3, 9, 13][pick % 4], [2u8, 13, 10, 5][pick % 4], [4u8, 1, 0, 2][pick % 4]),
+        "navy_paneling" => ([5u8, 11, 14, 7][pick % 4], [8u8, 16, 13, 6][pick % 4], [1u8, 4, 0, 1][pick % 4]),
+        "classic_stripe" => ([5u8, 9, 15, 11][pick % 4], [13u8, 9, 19, 2][pick % 4], [3u8, 4, 1, 2][pick % 4]),
+        "terracotta" => ([2u8, 0, 12, 8][pick % 4], [4u8, 12, 14, 7][pick % 4], [2u8, 0, 1, 4][pick % 4]),
+        "exposed_brick" => ([4u8, 7, 14, 9][pick % 4], [6u8, 18, 11, 14][pick % 4], [0u8, 4, 1, 0][pick % 4]),
+        "ochre_linen" => ([12u8, 2, 6, 4][pick % 4], [7u8, 12, 15, 11][pick % 4], [0u8, 2, 3, 4][pick % 4]),
+        "soft_cream" => ([0u8, 15, 13, 3][pick % 4], [0u8, 5, 17, 10][pick % 4], [2u8, 3, 1, 0][pick % 4]),
+        "warm_plaster" => ([0u8, 1, 10, 3][pick % 4], [0u8, 4, 1, 7][pick % 4], [2u8, 0, 3, 1][pick % 4]),
+        _ => {
+            let bonus: u64 = if floor_style == "dark_walnut" { 2 } else if floor_style == "checkerboard" { 5 } else { 0 }
+            let k = (pick + bonus) % 6
+            match taste.form {
+                .Rustic => ([0u8, 3, 12, 10, 4, 13][k], [0u8, 5, 7, 12, 4, 14][k], [2u8, 0, 3, 2, 4, 1][k]),
+                .Slender => ([1u8, 7, 9, 11, 14, 6][k], [1u8, 6, 10, 18, 17, 2][k], [0u8, 1, 4, 1, 0, 4][k]),
+                .Stately => ([5u8, 15, 2, 8, 11, 0][k], [16u8, 19, 8, 2, 9, 0][k], [3u8, 3, 1, 4, 1, 2][k]),
+            }
+        }
+    }
+}
+
+pub fn TableSpec.for_taste(taste: Taste, is_round: bool, is_coffee: bool) -> TableSpec {
+    let seed: u64 = ((taste.wood ^ taste.accent ^ taste.quilt) % 97).to_u64()
+    TableSpec.for_room(seed, taste, "", "", is_round, is_coffee, true)
+}
+
+pub fn table_model(spec: TableSpec, taste: Taste, seed: u64) -> Model {
+    let a = Carver.new(seed, 0.4)
+    a.taste = taste
+    a.carve_table(spec)
+    a.build()
+}
+
+@derive(Copy) struct ContourPt { x: f64, y: f64, nx: f64, ny: f64, corner: f64, phi: f64 }
+
+fn table_dims(spec: TableSpec) -> (f64, f64, f64) {
+    if spec.is_coffee {
+        match spec.shape {
+            .Rect => (0.50, 0.26, 0.42),
+            .Round => (0.36, 0.36, 0.42),
+            .Oval => (0.50, 0.27, 0.42),
+            .Square => (0.34, 0.34, 0.42),
+            .Octagon => (0.42, 0.30, 0.42),
+        }
+    } else {
+        match spec.shape {
+            .Rect => (0.60, 0.40, 0.75),
+            .Round => (0.50, 0.50, 0.75),
+            .Oval => (0.60, 0.41, 0.75),
+            .Square => (0.43, 0.43, 0.75),
+            .Octagon => (0.50, 0.44, 0.75),
+        }
+    }
+}
+
+fn contour_poly(verts: [(f64, f64)], corner_r: f64, count: u64) -> Vec<ContourPt> {
+    let n = verts.len()
+    let seg_len: Vec<f64> = []
+    let seg_dir: Vec<(f64, f64)> = []
+    let seg_nrm: Vec<(f64, f64)> = []
+    let total: f64 = 0.0
+    for i in 0..n {
+        let a = verts[i]
+        let b = verts[(i + 1) % n]
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let l = dx.hypot(dy).max(0.0001)
+        seg_len.push(l)
+        seg_dir.push((dx / l, dy / l))
+        seg_nrm.push((dy / l, -dx / l))
+        total += l
+    }
+    let half_w = (corner_r * 3.2).max(0.09)
+    let pts: Vec<ContourPt> = []
+    for k in 0..=count {
+        let s = (k % count).to_f64() / count.to_f64() * total
+        let acc: f64 = 0.0
+        let edge_i: u64 = 0
+        while edge_i + 1 < n && acc + seg_len[edge_i] <= s {
+            acc += seg_len[edge_i]
+            edge_i += 1
+        }
+        let local = (s - acc).max(0.0).min(seg_len[edge_i])
+        let len_i = seg_len[edge_i]
+        let a = verts[edge_i]
+        let d = seg_dir[edge_i]
+        let prev_i = (edge_i + n - 1) % n
+        let next_i = (edge_i + 1) % n
+        let (px, py) = (a.0 + d.0 * local, a.1 + d.1 * local)
+        let (nx, ny) = seg_nrm[edge_i]
+        let cr = corner_r.min(len_i * 0.42)
+        if local < cr {
+            let t = 0.5 + 0.5 * (local / cr)
+            let p_n = seg_nrm[prev_i]
+            let bx = mix(p_n.0, nx, t)
+            let by = mix(p_n.1, ny, t)
+            let bl = bx.hypot(by).max(0.0001)
+            nx = bx / bl; ny = by / bl
+            let pull = (1.0 - local / cr).pow(2.0) * cr * 0.28
+            px -= nx * pull; py -= ny * pull
+        } else if len_i - local < cr {
+            let u = (len_i - local) / cr
+            let t = 0.5 * u
+            let n_n = seg_nrm[next_i]
+            let bx = mix(n_n.0, nx, t)
+            let by = mix(n_n.1, ny, t)
+            let bl = bx.hypot(by).max(0.0001)
+            nx = bx / bl; ny = by / bl
+            let pull = (1.0 - u).pow(2.0) * cr * 0.28
+            px -= nx * pull; py -= ny * pull
+        }
+        let d_corner = local.min(len_i - local)
+        let cw = if d_corner < half_w {
+            let u = 1.0 - d_corner / half_w
+            u * u * (3.0 - 2.0 * u)
+        } else {
+            0.0
+        }
+        let phi = py.atan2(px)
+        pts.push(ContourPt { x: px, y: py, nx, ny, corner: cw, phi })
+    }
+    pts
+}
+
+fn contour_ring(shape: TableShape, hx: f64, hy: f64, count: u64) -> Vec<ContourPt> {
+    match shape {
+        .Round => {
+            let r = hx.min(hy)
+            let pts: Vec<ContourPt> = []
+            for i in 0..=count {
+                let phi = (i % count).to_f64() / count.to_f64() * TAU
+                let (c, s) = (phi.cos(), phi.sin())
+                pts.push(ContourPt { x: r * c, y: r * s, nx: c, ny: s, corner: 0.0, phi })
+            }
+            pts
+        }
+        .Oval => {
+            let pts: Vec<ContourPt> = []
+            for i in 0..=count {
+                let phi = (i % count).to_f64() / count.to_f64() * TAU
+                let (c, s) = (phi.cos(), phi.sin())
+                let (gx, gy) = (c / hx, s / hy)
+                let gl = gx.hypot(gy).max(0.0001)
+                pts.push(ContourPt { x: hx * c, y: hy * s, nx: gx / gl, ny: gy / gl, corner: 0.22 * c * c, phi })
+            }
+            pts
+        }
+        .Rect | .Square => {
+            let verts: [(f64, f64); 4] = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+            contour_poly(verts, 0.045, count)
+        }
+        .Octagon => {
+            let cut = hx.min(hy) * 0.42
+            let verts: [(f64, f64); 8] = [
+                (-hx + cut, -hy), (hx - cut, -hy),
+                (hx, -hy + cut), (hx, hy - cut),
+                (hx - cut, hy), (-hx + cut, hy),
+                (-hx, hy - cut), (-hx, -hy + cut),
+            ]
+            contour_poly(verts, 0.025, count)
+        }
+    }
+}
+
+fn Carver.carve_tabletop(mut a: Carver, spec: TableSpec, hx: f64, hy: f64, tall: f64) {
+    let t = a.taste
+    let thick: f64 = if spec.is_coffee { 0.028 } else { 0.034 }
+    let has_full = spec.cloth is .Full | .Double | .Skirted
+    let inset: f64 = if has_full { 0.004 } else { 0.0 }
+    if !has_full && (spec.shape == .Rect || spec.shape == .Square) && (spec.base == .Trestle || spec.base == .Turned) {
+        let wide = hx * 2.0
+        let deep = hy * 2.0
+        let planks: u64 = if spec.is_coffee { 3 } else { 5 }
+        let cleat = 0.085f64.min(wide * 0.12)
+        along(planks, deep) { y, i =>
+            let tone = blend(t.wood, if i % 2 == 0 { WHITE } else { t.dark }, 0.06)
+            a.timber((wide - cleat * 2.0, deep / planks.to_f64() - 0.003, thick), (0.0, y, tall - thick / 2.0), tone, 0.004)
+        }
+        for side in SIDES {
+            a.timber((cleat, deep, thick + 0.002), (side * (hx - cleat / 2.0), 0.0, tall - thick / 2.0), blend(t.wood, t.dark, 0.14), 0.007)
+        }
+        return
+    }
+    let ring = contour_ring(spec.shape, hx - inset, hy - inset, 48)
+    let outline: Vec<(f64, f64)> = [(ring[i].x, ring[i].y) for i in 0..48]
+    a.plate(outline, thick, (0.0, 0.0, tall - thick), t.wood, bevel: 0.009, look: .Of(.Oak), smooth: .Some(50.0))
+    if !has_full {
+        let rim = contour_ring(spec.shape, hx - 0.016, hy - 0.016, 48)
+        let inner_out: Vec<(f64, f64)> = [(rim[i].x, rim[i].y) for i in 0..48]
+        a.plate(inner_out, 0.006, (0.0, 0.0, tall - thick - 0.006), t.dark, bevel: 0.0015, look: .Of(.Oak), smooth: .Some(45.0))
+    }
+}
+
+fn Carver.carve_base(mut a: Carver, spec: TableSpec, hx: f64, hy: f64, tall: f64) {
+    let t = a.taste
+    let leg_h = tall - 0.032
+    let lx = (hx * 0.72).min(hx - 0.085).max(0.14)
+    let ly = (hy * 0.70).min(hy - 0.08).max(0.14)
+    let (ix, iy) = if spec.shape == .Round || spec.shape == .Oval || spec.shape == .Octagon {
+        (lx * 0.74, ly * 0.74)
+    } else {
+        (lx, ly)
+    }
+    match spec.base {
+        .Turned => {
+            let apron_h: f64 = if spec.is_coffee { 0.055 } else { 0.095 }
+            for x in SIDES {
+                for y in SIDES {
+                    let (px, py) = (x * ix, y * iy)
+                    a.lathe([
+                        (0.017, 0.0), (0.020, 0.035), (0.023, 0.04),
+                        (0.019, 0.065), (0.032, leg_h * 0.28), (0.037, leg_h * 0.56),
+                        (0.024, leg_h * 0.70), (0.034, leg_h * 0.75), (0.028, leg_h - apron_h),
+                    ], (px, py, 0.0), t.wood, 18, look: .Of(.Oak), smooth: .Some(60.0))
+                    a.cylinder(0.0205, 0.036, (px, py, 0.0), t.metal, 14, bevel: 0.002, look: .Gloss)
+                    a.timber((0.066, 0.066, apron_h), (px, py, leg_h - apron_h / 2.0), t.wood, 0.005)
+                }
+            }
+            for y in SIDES { a.timber((ix * 2.0 - 0.04, 0.022, apron_h * 0.86), (0.0, y * iy, leg_h - apron_h * 0.5), t.wood) }
+            for x in SIDES { a.timber((0.022, iy * 2.0 - 0.04, apron_h * 0.86), (x * ix, 0.0, leg_h - apron_h * 0.5), t.wood) }
+        }
+        .Tapered => {
+            let apron_h: f64 = if spec.is_coffee { 0.042 } else { 0.062 }
+            for x in SIDES {
+                for y in SIDES {
+                    a.lathe([(0.012, 0.0), (0.015, 0.045), (0.028, leg_h)], (x * ix, y * iy, 0.0), t.dark, 16, turn: (y * -0.10, x * 0.10, 0.0), look: .Of(.Oak))
+                    a.lathe([(0.0125, 0.0), (0.0155, 0.042)], (x * ix, y * iy, 0.0), t.metal, 14, turn: (y * -0.10, x * 0.10, 0.0), look: .Gloss)
+                }
+            }
+            for y in SIDES { a.timber((ix * 1.85, 0.022, apron_h), (0.0, y * (iy * 0.88), leg_h - apron_h * 0.5), t.dark) }
+            for x in SIDES { a.timber((0.022, iy * 1.85, apron_h), (x * (ix * 0.88), 0.0, leg_h - apron_h * 0.5), t.dark) }
+        }
+        .Trestle => {
+            let span = (hx * 0.58).max(0.20)
+            let foot_d = (hy * 1.38).min(hy * 1.65)
+            for x in SIDES {
+                let tx = x * span
+                a.timber((0.072, foot_d, 0.056), (tx, 0.0, 0.028), t.wood, 0.008)
+                a.timber((0.068, foot_d * 0.78, 0.042), (tx, 0.0, leg_h - 0.024), t.wood, 0.006)
+                for y in SIDES {
+                    a.timber((0.062, 0.062, leg_h - 0.06), (tx, y * (foot_d * 0.24), leg_h * 0.5), t.wood, 0.006)
+                }
+                a.timber((0.052, foot_d * 0.42, 0.072), (tx, 0.0, leg_h * 0.28), t.dark, 0.005)
+            }
+            a.timber((span * 2.0 + 0.14, 0.048, 0.064), (0.0, 0.0, leg_h * 0.28), t.wood, 0.006)
+            for x in SIDES {
+                a.box((0.022, 0.018, 0.095), (x * (span + 0.052), 0.0, leg_h * 0.28), t.dark, bevel: 0.003, turn: (0.0, x * 0.12, 0.0), look: .Of(.Oak))
+            }
+        }
+        .Pedestal => {
+            let spread = (hx.min(hy) * 0.78).max(0.24)
+            a.lathe([
+                (0.068, 0.08), (0.092, 0.11), (0.078, 0.15), (0.056, 0.20),
+                (0.074, leg_h * 0.44), (0.064, leg_h * 0.62), (0.042, leg_h * 0.72),
+                (0.068, leg_h * 0.78), (0.058, leg_h * 0.88), (0.085, leg_h - 0.01),
+            ], (0.0, 0.0, 0.0), t.wood, 24, look: .Of(.Oak), smooth: .Some(60.0))
+            for k in 0..4u64 {
+                let a_rad = (k.to_f64() + 0.5) * UP
+                let (c, s) = (a_rad.cos(), a_rad.sin())
+                a.tube(curved([
+                    (c * 0.05, s * 0.05, 0.16),
+                    (c * (spread * 0.46), s * (spread * 0.46), 0.145),
+                    (c * (spread * 0.82), s * (spread * 0.82), 0.055),
+                    (c * spread, s * spread, 0.020),
+                ], 5), 0.022, t.wood, 12, look: .Of(.Oak))
+                a.cylinder(0.024, 0.022, (c * spread, s * spread, 0.0), t.metal, 12, bevel: 0.003, look: .Gloss)
+            }
+            a.timber((hx * 0.9, 0.065, 0.032), (0.0, 0.0, leg_h - 0.018), t.wood, 0.004)
+            a.timber((0.065, hy * 0.9, 0.032), (0.0, 0.0, leg_h - 0.018), t.wood, 0.004)
+        }
+        .Bistro => {
+            let spread = (hx.min(hy) * 0.74).max(0.22)
+            let iron = 0x262a30u32
+            a.lathe([
+                (0.085, 0.03), (0.072, 0.06), (0.048, 0.12), (0.032, 0.18),
+                (0.026, leg_h * 0.52), (0.038, leg_h * 0.56), (0.025, leg_h * 0.62),
+                (0.026, leg_h * 0.88), (0.052, leg_h - 0.015),
+            ], (0.0, 0.0, 0.0), iron, 20, look: .Gloss, smooth: .Some(55.0))
+            a.ring(0.040, 0.008, (0.0, 0.0, leg_h * 0.56), t.metal, 20, 8)
+            for k in 0..3u64 {
+                let a_rad = k.to_f64() * TAU / 3.0 + 0.35
+                let (c, s) = (a_rad.cos(), a_rad.sin())
+                a.tube(curved([
+                    (c * 0.045, s * 0.045, 0.14),
+                    (c * (spread * 0.52), s * (spread * 0.52), 0.11),
+                    (c * (spread * 0.86), s * (spread * 0.86), 0.036),
+                    (c * spread, s * spread, 0.014),
+                ], 5), 0.016, iron, 10, look: .Gloss)
+            }
+            a.cylinder(0.11, 0.018, (0.0, 0.0, leg_h - 0.018), iron, 18, look: .Gloss)
+        }
+    }
+    if spec.is_coffee && spec.base != .Pedestal && spec.base != .Bistro && spec.cloth != .Full && spec.cloth != .Skirted {
+        a.timber((ix * 1.8, iy * 1.7, 0.016), (0.0, 0.0, 0.14), t.wood, 0.004)
+    }
+}
+
+fn Carver.carve_full_cloth(
+    mut a: Carver,
+    shape: TableShape,
+    hx: f64,
+    hy: f64,
+    top_z: f64,
+    drop: f64,
+    lift: f64,
+    out_pad: f64,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let segs: u64 = 96
+    let ring = contour_ring(shape, hx + out_pad, hy + out_pad, segs)
+    let bend_r: f64 = 0.022
+    let bend_arc = bend_r * UP
+    let is_roundish = shape == .Round || shape == .Oval
+    let s1 = seed * 1.73 + 0.4
+    let s2 = seed * 2.91 + 1.3
+    let s3 = seed * 4.17 + 2.1
+    let s4 = seed * 0.83 + 0.9
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+
+    let top_fracs: [f64; 4] = [0.004, 0.36, 0.72, 0.94]
+    for f in top_fracs {
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for i in 0..=segs {
+            let pt = ring[i]
+            let (x, y) = (pt.x * f, pt.y * f)
+            let rim_d = pt.x.hypot(pt.y)
+            let damp = (f * (1.0 - f) * 3.8).min(1.0)
+            let rip = (x * 9.0 + s1).sin() * (y * 11.0 + s2).cos() * 0.0012 * damp
+            let max_drop = (top_z + lift - bend_r - 0.024).max(0.05)
+            let corner_extra = if is_roundish { 0.0 } else { drop * 0.22 * pt.corner }
+            let total_drop = (drop + corner_extra).min(max_drop)
+            let edge_d = (1.0 - f) * rim_d + bend_arc + total_drop
+            row.push((x, y, top_z + lift + rip))
+            uvs.push((x, y, edge_d))
+            shades.push(0.985 + 0.015 * (rip / 0.0012))
+        }
+        rows.push(move row)
+        uv_rows.push(move uvs)
+        shade_rows.push(move shades)
+    }
+
+    let bend_steps: [f64; 4] = [0.0, 0.33, 0.67, 1.0]
+    for b in bend_steps {
+        let ang = b * UP
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        let h_out = bend_r * ang.sin()
+        let v_dn = bend_r * (1.0 - ang.cos())
+        for i in 0..=segs {
+            let pt = ring[i]
+            let max_drop = (top_z + lift - bend_r - 0.024).max(0.05)
+            let corner_extra = if is_roundish { 0.0 } else { drop * 0.22 * pt.corner }
+            let total_drop = (drop + corner_extra).min(max_drop)
+            let arc_s = bend_r * ang
+            let (x, y) = (pt.x + pt.nx * h_out, pt.y + pt.ny * h_out)
+            row.push((x, y, top_z + lift - v_dn))
+            uvs.push((pt.x + pt.nx * arc_s, pt.y + pt.ny * arc_s, (bend_arc - arc_s) + total_drop))
+            shades.push(1.0 - 0.06 * b)
+        }
+        rows.push(move row)
+        uv_rows.push(move uvs)
+        shade_rows.push(move shades)
+    }
+
+    let drop_ts: [f64; 8] = [0.12, 0.24, 0.37, 0.50, 0.63, 0.76, 0.88, 1.0]
+    for t in drop_ts {
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        let grow = t.pow(1.32)
+        for i in 0..=segs {
+            let pt = ring[i]
+            let max_drop = (top_z + lift - bend_r - 0.024).max(0.05)
+            let corner_extra = if is_roundish { 0.0 } else { drop * 0.22 * pt.corner }
+            let total_drop = (drop + corner_extra).min(max_drop)
+            let wave = if is_roundish {
+                0.46 * (10.0 * pt.phi + s1 + 0.18 * t).sin()
+                    + 0.28 * (16.0 * pt.phi + s2 - 0.14 * t).sin()
+                    + 0.16 * (23.0 * pt.phi + s3).sin()
+                    + 0.10 * (6.0 * pt.phi + s4).sin()
+            } else {
+                let side_w = 0.55 * (8.0 * pt.phi + s1).sin() + 0.45 * (14.0 * pt.phi + s2).sin()
+                let c_w = 0.55 * (20.0 * pt.phi + s1 + 0.15 * t).sin() + 0.45 * (12.0 * pt.phi + s2).sin()
+                mix(side_w, c_w, pt.corner)
+            }
+            let flare = if is_roundish {
+                total_drop * 0.105 * t.pow(1.35)
+            } else {
+                total_drop * mix(0.042, 0.165, pt.corner) * t.pow(1.35)
+            }
+            let amp = if is_roundish {
+                total_drop * 0.145 * grow
+            } else {
+                total_drop * mix(0.030, 0.165, pt.corner) * grow
+            }
+            let out_d = bend_r + flare + amp * wave
+            let scallop = if edge == 2 { 0.004 * (pt.phi * 52.0).sin() * t * t } else { 0.0 }
+            let hem_wave = -0.011 * wave * t + scallop
+            let z = top_z + lift - bend_r - total_drop * t + hem_wave
+            let s_drop = bend_arc + total_drop * t
+            let under_lip = (1.0 - t) * (1.0 - t) * 0.09
+            let shade = (0.93 + 0.14 * wave * t - under_lip).max(0.66).min(1.04)
+            row.push((pt.x + pt.nx * out_d, pt.y + pt.ny * out_d, z))
+            uvs.push((pt.x + pt.nx * s_drop, pt.y + pt.ny * s_drop, total_drop * (1.0 - t)))
+            shades.push(shade)
+        }
+        rows.push(move row)
+        uv_rows.push(move uvs)
+        shade_rows.push(move shades)
+    }
+
+    let last = rows.len() - 1
+    let hem_lip: Vec<(f64, f64, f64)> = []
+    let hem_lip_uv: Vec<(f64, f64, f64)> = []
+    let hem_lip_sh: Vec<f64> = []
+    let hem_back: Vec<(f64, f64, f64)> = []
+    let hem_back_uv: Vec<(f64, f64, f64)> = []
+    let hem_back_sh: Vec<f64> = []
+    for i in 0..=segs {
+        let pt = ring[i]
+        let p = rows[last][i]
+        let u = uv_rows[last][i]
+        hem_lip.push((p.0 - pt.nx * 0.004, p.1 - pt.ny * 0.004, p.2 - 0.002))
+        hem_lip_uv.push((u.0, u.1, 0.0))
+        hem_lip_sh.push(0.72)
+        hem_back.push((p.0 - pt.nx * 0.013, p.1 - pt.ny * 0.013, p.2 + 0.026))
+        hem_back_uv.push((u.0 - pt.nx * 0.026, u.1 - pt.ny * 0.026, 0.026))
+        hem_back_sh.push(0.56)
+    }
+    rows.push(move hem_lip); uv_rows.push(move hem_lip_uv); shade_rows.push(move hem_lip_sh)
+    rows.push(move hem_back); uv_rows.push(move hem_back_uv); shade_rows.push(move hem_back_sh)
+
+    a.fabric_sheet(rows, uv_rows, shade_rows, true, pattern, palette, edge)
+}
+
+fn Carver.carve_double_topper(
+    mut a: Carver,
+    hx: f64,
+    hy: f64,
+    top_z: f64,
+    drop: f64,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let segs: u64 = 96
+    let side = hx.min(hy) * 0.96
+    let base_ring = contour_ring(.Square, side, side, segs)
+    let rot = PI / 4.0
+    let (cr, sr) = (rot.cos(), rot.sin())
+    let ring: Vec<ContourPt> = []
+    for pt in base_ring {
+        let rx = pt.x * cr - pt.y * sr
+        let ry = pt.x * sr + pt.y * cr
+        let rnx = pt.nx * cr - pt.ny * sr
+        let rny = pt.nx * sr + pt.ny * cr
+        let sx = rx * (hx / side).min(1.18)
+        let sy = ry * (hy / side).min(1.18)
+        let nlen = rnx.hypot(rny).max(0.0001)
+        ring.push(ContourPt { x: sx, y: sy, nx: rnx / nlen, ny: rny / nlen, corner: pt.corner, phi: sy.atan2(sx) })
+    }
+    let bend_r: f64 = 0.024
+    let bend_arc = bend_r * UP
+    let lift: f64 = 0.011
+    let s1 = seed * 2.31 + 1.1
+    let s2 = seed * 3.77 + 0.5
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+
+    for f in [0.005f64, 0.42, 0.80, 0.96] {
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for i in 0..=segs {
+            let pt = ring[i]
+            let (x, y) = (pt.x * f, pt.y * f)
+            let d_tot = drop * (0.48 + 0.52 * pt.corner)
+            let edge_d = (1.0 - f) * pt.x.hypot(pt.y) + bend_arc + d_tot
+            row.push((x, y, top_z + lift))
+            uvs.push((x, y, edge_d))
+            shades.push(0.99)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    for b in [0.0f64, 0.45, 1.0] {
+        let ang = b * UP
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        let h_out = bend_r * ang.sin() + 0.014
+        let v_dn = bend_r * (1.0 - ang.cos())
+        for i in 0..=segs {
+            let pt = ring[i]
+            let d_tot = drop * (0.48 + 0.52 * pt.corner)
+            let arc_s = bend_r * ang
+            row.push((pt.x + pt.nx * h_out, pt.y + pt.ny * h_out, top_z + lift - v_dn))
+            uvs.push((pt.x + pt.nx * arc_s, pt.y + pt.ny * arc_s, (bend_arc - arc_s) + d_tot))
+            shades.push(1.0 - 0.05 * b)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    for t in [0.20f64, 0.42, 0.65, 0.85, 1.0] {
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        for i in 0..=segs {
+            let pt = ring[i]
+            let d_tot = drop * (0.48 + 0.52 * pt.corner)
+            let wave = 0.6 * (16.0 * pt.phi + s1).sin() + 0.4 * (10.0 * pt.phi + s2).sin()
+            let out_d = bend_r + 0.016 + d_tot * (0.14 + 0.12 * pt.corner) * t.pow(1.3) + d_tot * 0.11 * wave * t.pow(1.3)
+            let z = top_z + lift - bend_r - d_tot * t - 0.008 * wave * t
+            let s_drop = bend_arc + d_tot * t
+            row.push((pt.x + pt.nx * out_d, pt.y + pt.ny * out_d, z))
+            uvs.push((pt.x + pt.nx * s_drop, pt.y + pt.ny * s_drop, d_tot * (1.0 - t)))
+            shades.push((0.95 + 0.12 * wave * t).max(0.72).min(1.04))
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    let last = rows.len() - 1
+    let back: Vec<(f64, f64, f64)> = []
+    let back_uv: Vec<(f64, f64, f64)> = []
+    let back_sh: Vec<f64> = []
+    for i in 0..=segs {
+        let pt = ring[i]
+        let p = rows[last][i]
+        let u = uv_rows[last][i]
+        back.push((p.0 - pt.nx * 0.008, p.1 - pt.ny * 0.008, p.2 + 0.018))
+        back_uv.push((u.0, u.1, 0.018))
+        back_sh.push(0.62)
+    }
+    rows.push(move back); uv_rows.push(move back_uv); shade_rows.push(move back_sh)
+    a.fabric_sheet(rows, uv_rows, shade_rows, true, pattern, palette, edge)
+}
+
+fn Carver.carve_runner(
+    mut a: Carver,
+    hx: f64,
+    hy: f64,
+    top_z: f64,
+    is_coffee: bool,
+    pattern: u8,
+    palette: u8,
+    edge: u8,
+    seed: f64,
+) {
+    let along_x = hx >= hy
+    let half_run = if along_x { hx } else { hy }
+    let half_w = (if along_x { hy } else { hx } * 0.42).min(if is_coffee { 0.13 } else { 0.18 })
+    let drop: f64 = if is_coffee { 0.12 } else { 0.23 }
+    let bend_r: f64 = 0.019
+    let bend_arc = bend_r * UP
+    let lift: f64 = 0.0045
+    let cols: u64 = 20
+
+    let stations: Vec<(f64, f64, f64, f64)> = []
+    let end_drop_steps = 6u64
+    for i in 0..=end_drop_steps {
+        let t = 1.0 - i.to_f64() / end_drop_steps.to_f64()
+        let s = -(half_run + bend_arc + drop * t)
+        let x = -(half_run + bend_r)
+        let z = top_z + lift - bend_r - drop * t
+        stations.push((x, z, s, drop * (1.0 - t)))
+    }
+    for b in [0.67f64, 0.33, 0.0] {
+        let ang = b * UP
+        let x = -(half_run + bend_r * ang.sin())
+        let z = top_z + lift - bend_r * (1.0 - ang.cos())
+        let s = -(half_run + bend_r * ang)
+        stations.push((x, z, s, drop + bend_arc - bend_r * ang))
+    }
+    for f in [-0.65f64, -0.32, 0.0, 0.32, 0.65] {
+        let x = half_run * f
+        let d_end = half_run - x.abs() + bend_arc + drop
+        stations.push((x, top_z + lift, x, d_end))
+    }
+    for b in [0.0f64, 0.33, 0.67] {
+        let ang = b * UP
+        let x = half_run + bend_r * ang.sin()
+        let z = top_z + lift - bend_r * (1.0 - ang.cos())
+        let s = half_run + bend_r * ang
+        stations.push((x, z, s, drop + bend_arc - bend_r * ang))
+    }
+    for i in 0..=end_drop_steps {
+        let t = i.to_f64() / end_drop_steps.to_f64()
+        let s = half_run + bend_arc + drop * t
+        let x = half_run + bend_r
+        let z = top_z + lift - bend_r - drop * t
+        stations.push((x, z, s, drop * (1.0 - t)))
+    }
+
+    let rows: Vec<Vec<(f64, f64, f64)>> = []
+    let uv_rows: Vec<Vec<(f64, f64, f64)>> = []
+    let shade_rows: Vec<Vec<f64>> = []
+    for (sx, sz, u_coord, end_d) in stations {
+        let row: Vec<(f64, f64, f64)> = []
+        let uvs: Vec<(f64, f64, f64)> = []
+        let shades: Vec<f64> = []
+        let hanging = ((top_z + lift - bend_r - sz) / drop).max(0.0).min(1.0)
+        let side_sgn = if sx >= 0.0 { 1.0 } else { -1.0 }
+        for c in 0..=cols {
+            let v_frac = c.to_f64() / cols.to_f64() * 2.0 - 1.0
+            let w = v_frac * half_w
+            let pleat = (v_frac * 5.2 + seed * 1.9).sin() * 0.011 * hanging.pow(1.3)
+            let flare = 0.016 * hanging.pow(1.3)
+            let px = sx + side_sgn * (flare + pleat)
+            let py = w
+            let pz = sz + 0.001 * (u_coord * 8.0).sin() * (1.0 - hanging)
+            let edge_d = end_d.min(half_w - w.abs())
+            let shade = (0.96 + 0.10 * (v_frac * 5.2 + seed * 1.9).sin() * hanging - 0.08 * hanging * (1.0 - hanging)).max(0.72).min(1.03)
+            if along_x {
+                row.push((px, py, pz))
+                uvs.push((u_coord, w, edge_d))
+            } else {
+                row.push((-py, px, pz))
+                uvs.push((w, u_coord, edge_d))
+            }
+            shades.push(shade)
+        }
+        rows.push(move row); uv_rows.push(move uvs); shade_rows.push(move shades)
+    }
+    a.fabric_sheet(rows, uv_rows, shade_rows, false, pattern, palette, edge)
+
+    let pal = fabric_palette(palette.to_u64())
+    let tassel_col = blend(pal.accent, pal.primary, 0.45)
+    let fringe_n: u64 = 11
+    for side in SIDES {
+        let base_s = side * (half_run + bend_r + 0.016)
+        let base_z = top_z + lift - bend_r - drop
+        for k in 0..fringe_n {
+            let v = ((k.to_f64() + 0.5) / fringe_n.to_f64() * 2.0 - 1.0) * (half_w * 0.94)
+            let pleat = ((v / half_w) * 5.2 + seed * 1.9).sin() * 0.011
+            let p0 = if along_x { (base_s + side * pleat, v, base_z) } else { (-v, base_s + side * pleat, base_z) }
+            let p1 = if along_x { (base_s + side * (pleat + 0.004), v, base_z - 0.036) } else { (-v, base_s + side * (pleat + 0.004), base_z - 0.036) }
+            a.tube([p0, p1], 0.0028, tassel_col, 4)
+        }
+    }
+}
+
+fn Carver.carve_place_setting(mut a: Carver, at: (f64, f64, f64), yaw: f64, glaze: u32, napkin: u32) {
+    a.at(at, (0.0, 0.0, yaw)) { mut a =>
+        a.saucer((0.0, 0.0, 0.0), 0.118, CREAM)
+        a.ring(0.106, 0.003, (0.0, 0.0, 0.019), glaze, 24, 6)
+        a.saucer((0.0, 0.0, 0.010), 0.080, blend(glaze, CREAM, 0.55))
+        a.box((0.072, 0.135, 0.011), (-0.155, 0.0, 0.006), napkin, bevel: 0.004, turn: (0.0, 0.0, 0.04), look: .Of(.Linen))
+        a.box((0.008, 0.145, 0.004), (-0.155, 0.0, 0.014), STEEL, bevel: 0.001, look: .Chrome)
+        a.box((0.009, 0.158, 0.004), (0.145, 0.0, 0.003), STEEL, bevel: 0.001, look: .Chrome)
+        a.lathe([(0.019, 0.0), (0.021, 0.003), (0.004, 0.010), (0.004, 0.056), (0.024, 0.078), (0.026, 0.118), (0.024, 0.118), (0.021, 0.078)], (0.115, 0.105, 0.0), 0xdbe6e8, 16, open: true, look: .Gloss, smooth: .Some(50.0))
+    }
+}
+
+fn Carver.carve_pitcher_bouquet(mut a: Carver, at: (f64, f64, f64), vase_col: u32, blooms: [u32; 3]) {
+    a.at(at, FLAT) { mut a =>
+        a.glazed([
+            (0.044, 0.0), (0.062, 0.026), (0.070, 0.082), (0.046, 0.150),
+            (0.036, 0.185), (0.044, 0.212), (0.038, 0.210), (0.028, 0.180),
+        ], FLAT, vase_col)
+        a.tube(curved([(0.042, 0.0, 0.175), (0.086, 0.0, 0.160), (0.088, 0.0, 0.095), (0.062, 0.0, 0.065)], 4), 0.0065, vase_col, 8, look: .Gloss)
+        for i in 0..13u64 {
+            let turn = i.to_f64() * SPREAD
+            let lean = 0.045 + 0.095 * (i % 4).to_f64() / 3.0
+            let tall = 0.29 + a.random() * 0.13
+            let head = (turn.cos() * lean, turn.sin() * lean, tall)
+            a.tube([(0.0, 0.0, 0.17), (head.0 * 0.5, head.1 * 0.5, tall * 0.72), head], 0.0022, 0x4f743a, 5)
+            a.leaf(0.095, 0.030, (head.0 * 0.42, head.1 * 0.42, tall * 0.64), (0.42, 0.0, turn), 0x769a54, 0x3e6232, 0.0)
+            if i % 4 == 3 { continue }
+            let color = blooms[i % 3]
+            for petal in 0..7u64 {
+                a.leaf(0.036, 0.026, head, (0.42 - (petal % 2).to_f64() * 0.48, 0.0, petal.to_f64() / 7.0 * TAU), blend(color, WHITE, 0.24), color, 0.0)
+            }
+            a.ball(0.010, (head.0, head.1, head.2 + 0.004), 0xe6ac36, 1)
+        }
+    }
+}
+
+fn Carver.carve_setting(mut a: Carver, spec: TableSpec, hx: f64, hy: f64, surface_z: f64) {
+    if spec.setting == .None { return }
+    let t = a.taste
+    let pal = fabric_palette(spec.palette.to_u64())
+    let glaze = if spec.cloth == .Bare { t.glaze } else { blend(pal.primary, t.glaze, 0.35) }
+    let napkin = if spec.cloth == .Bare { t.linen } else { blend(pal.accent, pal.primary, 0.35) }
+    let blooms: [u32; 3] = [blend(pal.primary, WHITE, 0.15), pal.accent, blend(pal.ground, WHITE, 0.35)]
+    if spec.is_coffee {
+        let rx = (hx * 0.55).min(0.24)
+        let ry = (hy * 0.35).min(0.08)
+        a.box((0.28, 0.19, 0.011), (0.0, 0.0, surface_z + 0.0055), t.dark, bevel: 0.004, look: .Of(.Oak))
+        a.candle((-0.055, 0.025, surface_z + 0.011))
+        a.dish((0.068, -0.015, surface_z + 0.011), 0.058, glaze)
+        a.mug((-rx, -ry, surface_z), glaze)
+        if hx > 0.42 { a.stack_of_books((rx, ry, surface_z), 2) }
+        return
+    }
+    let px = (hx * 0.58).min(hx - 0.18).max(0.18)
+    let py = (hy * 0.54).min(hy - 0.17).max(0.16)
+    match spec.setting {
+        .Dining => {
+            a.carve_pitcher_bouquet((0.0, 0.02, surface_z), glaze, blooms)
+            if hx >= hy + 0.08 {
+                a.carve_place_setting((-px, 0.0, surface_z), -UP, glaze, napkin)
+                a.carve_place_setting((px, 0.0, surface_z), UP, glaze, napkin)
+            } else {
+                a.carve_place_setting((0.0, -py, surface_z), 0.0, glaze, napkin)
+                a.carve_place_setting((0.0, py, surface_z), PI, glaze, napkin)
+            }
+            a.candle((-0.11, 0.11, surface_z))
+        }
+        .Feast => {
+            a.carve_pitcher_bouquet((-0.07, 0.04, surface_z), glaze, blooms)
+            a.fruit((0.10, -0.04, surface_z))
+            if hx >= hy + 0.08 {
+                a.carve_place_setting((-px, 0.02, surface_z), -UP, glaze, napkin)
+                a.carve_place_setting((px, -0.02, surface_z), UP, glaze, napkin)
+            } else {
+                a.carve_place_setting((-px * 0.78, -py * 0.58, surface_z), 0.45, glaze, napkin)
+                a.carve_place_setting((px * 0.78, py * 0.58, surface_z), PI + 0.45, glaze, napkin)
+            }
+            a.candle((0.06, 0.12, surface_z))
+        }
+        .Tea => {
+            a.glazed([(0.052, 0.0), (0.078, 0.032), (0.082, 0.088), (0.056, 0.128), (0.042, 0.138), (0.046, 0.148), (0.0, 0.162)], (0.02, 0.03, surface_z), glaze)
+            a.tube(curved([(0.065, 0.03, surface_z + 0.11), (0.12, 0.03, surface_z + 0.10), (0.12, 0.03, surface_z + 0.045), (0.075, 0.03, surface_z + 0.035)], 4), 0.007, glaze, 8, look: .Gloss)
+            a.tube(curved([(-0.062, 0.03, surface_z + 0.055), (-0.11, 0.03, surface_z + 0.085), (-0.125, 0.03, surface_z + 0.125)], 4), 0.0085, glaze, 8, look: .Gloss)
+            a.saucer((-px * 0.75, -py * 0.35, surface_z), 0.078, CREAM)
+            a.mug((-px * 0.75, -py * 0.35, surface_z + 0.008), glaze)
+            a.saucer((px * 0.75, py * 0.35, surface_z), 0.078, CREAM)
+            a.mug((px * 0.75, py * 0.35, surface_z + 0.008), blend(glaze, CREAM, 0.5))
+            a.box((0.18, 0.13, 0.016), (-0.08, py * 0.55, surface_z + 0.008), t.wood, bevel: 0.004, look: .Of(.Oak))
+            a.plump((0.12, 0.08, 0.058), (-0.08, py * 0.55, surface_z + 0.042), (0.0, 0.0, 0.25), 0xc98a44, .Matte, 0.6)
+        }
+        .Cozy => {
+            a.carve_pitcher_bouquet((0.02, 0.03, surface_z), glaze, blooms)
+            a.candle((-0.14, 0.06, surface_z))
+            a.mug((-px * 0.65, -py * 0.35, surface_z), glaze)
+            a.lying((0.20, 0.14, 0.024), (px * 0.62, -py * 0.25, surface_z + 0.012), a.any(SPINES), (0.0, 0.0, 0.42))
+        }
+        .None => {}
+    }
+}
+
+pub fn Carver.carve_table(mut a: Carver, spec: TableSpec) {
+    let (hx, hy, tall) = table_dims(spec)
+    let seed = (spec.encode() % 997).to_f64() * 0.17 + a.random()
+    a.carve_tabletop(spec, hx, hy, tall)
+    a.carve_base(spec, hx, hy, tall)
+    let surface_z = match spec.cloth {
+        .Bare => tall,
+        .Full => {
+            let drop: f64 = if spec.is_coffee { 0.18 } else { 0.31 }
+            a.carve_full_cloth(spec.shape, hx, hy, tall, drop, 0.004, 0.0, spec.pattern, spec.palette, spec.edge, seed)
+            tall + 0.005
+        }
+        .Skirted => {
+            let drop: f64 = if spec.is_coffee { 0.33 } else { 0.62 }
+            a.carve_full_cloth(spec.shape, hx, hy, tall, drop, 0.004, 0.0, spec.pattern, spec.palette, spec.edge, seed)
+            tall + 0.005
+        }
+        .Double => {
+            let base_drop: f64 = if spec.is_coffee { 0.20 } else { 0.34 }
+            let base_pal: u8 = if spec.palette == 19 { 11 } else { 19 }
+            a.carve_full_cloth(spec.shape, hx, hy, tall, base_drop, 0.004, 0.0, 14, base_pal, 0, seed)
+            a.carve_double_topper(hx, hy, tall, base_drop * 0.72, spec.pattern, spec.palette, spec.edge, seed + 2.3)
+            tall + 0.012
+        }
+        .Runner => {
+            a.carve_runner(hx, hy, tall, spec.is_coffee, spec.pattern, spec.palette, spec.edge, seed)
+            tall + 0.005
+        }
+    }
+    a.carve_setting(spec, hx, hy, surface_z)
+}

@@ -1,0 +1,110 @@
+namespace carving
+
+test "table specs encode and decode losslessly across all shapes, bases, cloths, patterns, palettes, edges and settings" {
+    for sh in 0..TABLE_SHAPES {
+        for ba in 0..TABLE_BASES {
+            for cl in 0..CLOTH_KINDS {
+                let pt = ((sh * 3 + ba * 5 + cl * 7) % FABRIC_PATTERNS).to_u8()
+                let pa = ((sh * 7 + ba * 3 + cl * 11) % FABRIC_PALETTES).to_u8()
+                let ed = ((sh + ba + cl) % FABRIC_EDGES).to_u8()
+                let st = ALL_SETTINGS[(sh + ba * 2 + cl) % TABLE_SETTINGS]
+                let spec = TableSpec {
+                    shape: ALL_SHAPES[sh], base: ALL_BASES[ba], cloth: ALL_CLOTHS[cl],
+                    pattern: pt, palette: pa, edge: ed, setting: st, is_coffee: false,
+                }
+                let code = spec.encode()
+                assert code >= 1 && code <= MAX_TABLE_STYLE
+                let back = TableSpec.decode(code, false)
+                assert back == spec
+            }
+        }
+    }
+}
+
+test "fabric metadata packs losslessly for every palette and edge style without zero collision" {
+    for ed in 0..FABRIC_EDGES {
+        for pal in 0..FABRIC_PALETTES {
+            let meta = fabric_meta(pal.to_u8(), ed.to_u8())
+            assert meta >= 200 && meta <= 32767
+            let decoded = (meta.to_f64() / 200.0).round().to_i64() - 1
+            assert decoded / 24 == ed.to_i64()
+            assert decoded % 24 == pal.to_i64()
+        }
+    }
+}
+
+test "every table shape, base and cloth kind carves a sound mesh with valid fabric UVs" {
+    for sh in 0..TABLE_SHAPES {
+        for cl in 0..CLOTH_KINDS {
+            let spec = TableSpec {
+                shape: ALL_SHAPES[sh],
+                base: ALL_BASES[(sh + cl) % TABLE_BASES],
+                cloth: ALL_CLOTHS[cl],
+                pattern: ((sh * 3 + cl) % FABRIC_PATTERNS).to_u8(),
+                palette: ((sh * 4 + cl * 3) % FABRIC_PALETTES).to_u8(),
+                edge: (cl % FABRIC_EDGES).to_u8(),
+                setting: ALL_SETTINGS[(sh + cl) % TABLE_SETTINGS],
+                is_coffee: false,
+            }
+            let m = table_model(spec, COOK, 100 + sh * 13 + cl)
+            assert m.is_sound()
+            assert m.low.1 >= -0.02 && m.high.1 > 0.72
+            if spec.cloth == .Bare {
+                assert m.uv.is_empty()
+            } else {
+                assert m.uv.len() == m.position.len()
+                let fabric_verts: u64 = 0
+                let expect_code = FABRIC_BASE + spec.pattern
+                let found_pattern = false
+                for i in 0..m.position.len() / 4 {
+                    let n = i * 4
+                    let code = m.tone[n + 3]
+                    if code >= FABRIC_BASE && code <= FABRIC_END {
+                        fabric_verts += 1
+                        assert m.uv[n + 3] != 0
+                        if code == expect_code { found_pattern = true }
+                    }
+                }
+                assert fabric_verts > 200
+                assert found_pattern
+            }
+        }
+    }
+}
+
+test "coffee tables carve lower sound meshes across shapes and cloth kinds" {
+    for sh in 0..TABLE_SHAPES {
+        let spec = TableSpec {
+            shape: ALL_SHAPES[sh], base: ALL_BASES[sh], cloth: ALL_CLOTHS[sh],
+            pattern: (sh * 2).to_u8(), palette: (sh * 3).to_u8(), edge: sh.to_u8(),
+            setting: .Cozy, is_coffee: true,
+        }
+        let m = table_model(spec, HOST, 42 + sh)
+        assert m.is_sound()
+        assert m.high.1 > 0.42 && m.high.1 < 0.72
+    }
+}
+
+test "room harmony produces varied, deterministic specs for every wall and floor style" {
+    let styles: [str; 10] = [
+        "warm_plaster", "soft_cream", "terracotta", "ochre_linen", "sage_wainscot",
+        "classic_stripe", "botanical_floral", "navy_paneling", "exposed_brick", "ceramic_tile",
+    ]
+    let seen: Vec<u64> = []
+    for i in 0..styles.len() {
+        let a = TableSpec.for_room(17 + i, taste(i), styles[i], "herringbone_oak", false, false, true)
+        let b = TableSpec.for_room(17 + i, taste(i), styles[i], "herringbone_oak", false, false, true)
+        assert a == b
+        let code = a.encode()
+        if !seen.contains(code) { seen.push(code) }
+    }
+    assert seen.len() >= 8
+}
+
+test "all 16 fabric pattern names, 20 palettes and 5 edge names are non-empty and valid" {
+    for i in 0..FABRIC_PATTERNS { assert !fabric_pattern_name(i).is_empty() }
+    for i in 0..FABRIC_PALETTES { assert !fabric_palette(i).name.is_empty() }
+    for i in 0..FABRIC_EDGES { assert !fabric_edge_name(i).is_empty() }
+    assert fabrics_glsl().contains("fabricAt")
+    assert fabrics_glsl().contains("fabricRough")
+}
