@@ -20,7 +20,7 @@ const MENS_CUTS: [str; 7] = ["Crew cut", "Swept short", "Textured crop", "Afro",
 const CHILDRENS_CUTS: [str; 4] = ["Textured crop", "Brushed up", "Swept curls", "Crew cut"]
 
 /// All that makes one person look like themselves. Sliders only: how the head bends, where the eyes look, what they wear on it, the tones of the skin.
-@derive(Eq) pub struct Features { pub ways: Vec<f32>, pub gaze: (f32, f32), pub look: Vec<f32>, pub tone: Vec<f32>, pub cut: u64 = 0 }
+@derive(Eq) pub struct Features { pub ways: Vec<f32>, pub gaze: (f32, f32), pub look: Vec<f32>, pub tone: Vec<f32>, pub cut: u64 = 0, pub coiffure: u64 = 0 }
 
 /// Who a face is thought up for.
 @derive(Copy) pub struct Birth { pub seed: u64, pub is_woman: bool, pub years: u64, pub melanin: f32 }
@@ -99,7 +99,7 @@ pub fn Features.child(easel: Easel, mother: Features, father: Features, birth: B
         let place = easel.style.place(key)
         look[place] = if key == "melanin" { (mother.look[place] + father.look[place]) / 2.0 } else if dice.unit_f32() < 0.5 { mother.look[place] } else { father.look[place] }
     }
-    Features { ways, gaze: (0.0, 0.0), look, tone, cut: own.cut }
+    Features { ways, gaze: (0.0, 0.0), look, tone, cut: own.cut, coiffure: own.coiffure }
 }
 
 fn mix_of(a: f32, b: f32, share: f32) -> f32 { a + (b - a) * share }
@@ -137,18 +137,32 @@ pub fn Features.encode(face: Features) -> str {
         code.push("_")
         code.push(LETTERS[face.cut..face.cut + 1])
     }
+    if face.coiffure != 0 {
+        code.push("~")
+        code.push(LETTERS[face.coiffure..face.coiffure + 1])
+    }
     code
 }
 
 pub fn Features.decode(easel: Easel, code: str) -> Features fails { Rubbish } {
     let knobs = easel.style.knobs.len()
     let end = (WAYS + 2 + knobs + TONES) * 2
-    let cut = if code.len() == end { 0u64 } else {
-        if code.len() != end + 2 || code[end..end + 1] != "_" { fail Rubbish {} }
-        let n = LETTERS.find(code[end + 1..end + 2]) catch { _ => fail Rubbish {} }
+    let pos = end
+    let cut = 0u64
+    let coiffure = 0u64
+    if code.len() >= pos + 2 && code[pos..pos + 1] == "_" {
+        let n = LETTERS.find(code[pos + 1..pos + 2]) catch { _ => fail Rubbish {} }
         if n == 0 || n > easel.shares.cuts.len() { fail Rubbish {} }
-        n
+        cut = n
+        pos += 2
     }
+    if code.len() >= pos + 2 && code[pos..pos + 1] == "~" {
+        let n = LETTERS.find(code[pos + 1..pos + 2]) catch { _ => fail Rubbish {} }
+        if n == 0 || n > easel.coiffures.len() { fail Rubbish {} }
+        coiffure = n
+        pos += 2
+    }
+    if code.len() != pos { fail Rubbish {} }
     let bytes = std.bytes.of_str(code)
     let digits = Vec.filled<u64>(128, 0)
     for i in 0..LETTERS.len() { digits[LETTERS.byte(i)] = i + 1 }
@@ -160,6 +174,6 @@ pub fn Features.decode(easel: Easel, code: str) -> Features fails { Rubbish } {
     }
     Features {
         ways: [value * FURTHEST_WAY for value in values.slice(0, WAYS)], gaze: (values[WAYS], values[WAYS + 1]),
-        look: [value * 0.5 + 0.5 for value in values.slice(WAYS + 2, WAYS + 2 + knobs)], tone: [value * FURTHEST_WAY for value in values.slice(WAYS + 2 + knobs, values.len())], cut,
+        look: [value * 0.5 + 0.5 for value in values.slice(WAYS + 2, WAYS + 2 + knobs)], tone: [value * FURTHEST_WAY for value in values.slice(WAYS + 2 + knobs, values.len())], cut, coiffure,
     }
 }
