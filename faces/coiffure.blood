@@ -265,8 +265,8 @@ fn walk_over_head(sdf: HeadSdf, start: V3, target: V3, loft: f32, steps: u64) ->
         let u = i.to_f32() / std.num.max(steps - 1, 1).to_f32()
         let dir = slerp_dir(d0, d1, u)
         let base_r = r0 + (r1 - r0) * u
-        let loft_u = loft * smoothstep(0.0, 0.26, u) * (1.0 - 0.55 * smoothstep(0.75, 1.0, u))
-        let front_pad = smoothstep(0.25, 0.70, dir.z) * smoothstep(0.0, 0.24, u) * 0.0014
+        let loft_u = loft * smoothstep(0.05, 0.45, u) * (1.0 - 0.50 * smoothstep(0.76, 1.0, u))
+        let front_pad = smoothstep(0.25, 0.70, dir.z) * smoothstep(0.22, 0.55, u) * 0.0005
         let skull_r = if dir.y > -0.32 {
             let s = sdf.shell_at(dir)
             s.min(r0.max(r1) + 0.006) + loft_u + front_pad
@@ -301,28 +301,28 @@ fn build_free(
         let side = if rest.x >= part_x { 1.0f32 } else { -1.0f32 }
         let az_raw = rest.x.atan2(rest.z)
         let abs_az = az_raw.abs()
-        let is_tendril = rest.z > 0.044 && abs_az > 0.36 && abs_az < 0.98 && rest.y < 0.372 && (guide_id % 3 == 0)
+        let is_tendril = rest.z > 0.024 && abs_az > 0.48 && abs_az < 1.12 && rest.y < 0.378 && (guide_id % 4 == 0)
         if is_tendril {
             let tid = if side > 0.0 { 101.0 + (guide_id % 4).to_f32() } else { 111.0 + (guide_id % 4).to_f32() }
             let tf = (guide_id % 4).to_f32()
-            let t_len = 0.24 + 0.06 * tf
-            let p_mid = sdf.push_out(v3(side * (0.068 + 0.008 * tf), 0.342 - 0.010 * tf, 0.060 - 0.010 * tf), 0.005, false)
-            let scalp = walk_over_head(sdf, place, p_mid, 0.005, 7)
+            let t_len = 0.22 + 0.055 * tf
+            let p_mid = sdf.push_out(v3(side * (0.075 + 0.008 * tf), 0.340 - 0.011 * tf, 0.048 - 0.010 * tf), 0.0045, false)
+            let scalp = walk_over_head(sdf, place, p_mid, 0.0038, 7)
             let pts: Vec<V3> = []
             let rads: Vec<f32> = []
             for k in 0..6u64 {
                 pts.push(scalp[k])
-                rads.push(0.48)
+                rads.push(0.56)
             }
             let rem = KNOTS - 6
             let ph = h1(tid * 13.7) * std.f32.TAU
             for i in 0..rem {
                 let u = i.to_f32() / std.num.max(rem - 1, 1).to_f32()
-                let x = side * (0.072 + 0.007 * tf - 0.014 * smoothstep(0.30, 1.0, u)) + (u * 5.0 + ph).sin() * 0.004 * u
+                let x = side * (0.078 + 0.008 * tf - 0.008 * smoothstep(0.28, 1.0, u)) + (u * 5.0 + ph).sin() * 0.0055 * u
                 let y = p_mid.y - u * t_len
-                let z = p_mid.z + 0.018 * smoothstep(0.25, 0.9, u) + (u * 5.0 + ph + 1.2).cos() * 0.003 * u
-                pts.push(sdf.push_out(v3(x, y, z), 0.004, false))
-                rads.push(0.40 * (1.0 - 0.45 * u * u))
+                let z = p_mid.z + 0.014 * smoothstep(0.22, 0.9, u) + (u * 5.0 + ph + 1.3).cos() * 0.004 * u
+                pts.push(sdf.push_out(v3(x, y, z), 0.0042, false))
+                rads.push(0.54 * (1.0 - 0.32 * u * u))
             }
             return (pts, rads, t_len + p_mid.sub(place).len(), tid)
         }
@@ -333,35 +333,38 @@ fn build_free(
         let cid = (if side > 0.0 { 1.0 } else { 51.0 }) + col.to_f32() + tier.to_f32() * 19.0
         let col_az = (0.14 + ((col.to_f32() + 0.5) / n_ring.to_f32()) * (std.f32.PI - 0.18)) * side
         let is_front_col = col_az.abs() < 1.75
-        let gather_y = match tier { 0 => 0.342, 1 => 0.310, _ => 0.276 }
-        let gather_az = if col_az.abs() < 0.56 { side * (0.56 + (col_az.abs() - 0.14) * 0.42) } else { col_az }
+        let gather_y = match tier { 0 => if col_az.abs() < 0.56 { 0.362 } else { 0.344 }, 1 => 0.312, _ => 0.278 }
+        let gather_az = if col_az.abs() < 0.58 { side * (0.58 + (col_az.abs() - 0.14).max(0.0) * 0.40) } else { col_az }
         let g_dir = v3(gather_az.sin(), (gather_y - sdf.centre.y) / 0.105, gather_az.cos()).unit()
-        let g_loft = 0.006 + 0.005 * lift + (2 - tier).to_f32() * 0.0028 + 0.0025 * h1(cid * 5.3)
+        let g_loft = (0.0055 + 0.006 * lift + (2 - tier).to_f32() * 0.0032 + 0.0028 * h1(cid * 5.3)) * (0.55 + 0.45 * smoothstep(0.15, 0.55, abs_az))
         let gather_pt = sdf.centre.add(g_dir.mul(sdf.shell_at(g_dir) + g_loft))
         let k_scalp: u64 = 9
-        let crown_loft = 0.0040 + 0.0055 * lift * smoothstep(0.30, 0.39, rest.y) + 0.0022 * chance
+        let temple_boost = smoothstep(0.32, 0.78, abs_az) * smoothstep(1.35, 0.85, abs_az) * 0.0045
+        let crown_loft = (0.0028 + temple_boost + 0.0055 * lift * smoothstep(0.30, 0.39, rest.y) + 0.0020 * chance) * (0.50 + 0.50 * smoothstep(0.12, 0.48, abs_az))
         let scalp = walk_over_head(sdf, place, gather_pt, crown_loft, k_scalp + 1)
         let pts: Vec<V3> = []
         let rads: Vec<f32> = []
         for k in 0..k_scalp {
             let uk = k.to_f32() / k_scalp.to_f32()
             let p_s = scalp[k]
-            let wave_temple = smoothstep(0.27, 0.39, p_s.y) * smoothstep(-0.02, 0.09, p_s.z) * (uk * std.f32.PI * 1.6 + cid).sin() * 0.0038 * smoothstep(0.10, 0.45, uk)
+            let wave_temple = smoothstep(0.27, 0.39, p_s.y) * smoothstep(-0.02, 0.09, p_s.z) * (uk * std.f32.PI * 1.6 + cid).sin() * 0.0042 * smoothstep(0.10, 0.45, uk)
             let n_s = p_s.sub(sdf.centre).unit()
             pts.push(sdf.push_out(p_s.add(n_s.mul(wave_temple.max(-0.001))), 0.0024 * smoothstep(0.0, 0.35, uk), false))
             rads.push(0.86)
         }
         let rem = KNOTS - k_scalp
-        let lock_len = (length * (0.76 + 0.28 * h1(cid * 11.7)) - gather_pt.sub(place).len() * 0.35).max(0.18)
+        let back_taper = if is_front_col { 1.0 } else { 0.86 + 0.24 * h1(cid * 17.3) }
+        let lock_len = (length * back_taper * (0.72 + 0.34 * h1(cid * 11.7)) - gather_pt.sub(place).len() * 0.35).max(0.18)
         let ds_c = lock_len / std.num.max(rem - 1, 1).to_f32()
         let cur = gather_pt
+        let tier_out = (1.0 - tier.to_f32() * 0.5) * 0.011
         let target_x = if is_front_col {
-            side * (0.062 + 0.038 * ((col_az.abs() - 0.14) / 1.60).clamp(0.0, 1.0) + (h1(cid * 23.1) - 0.5) * 0.014)
+            side * (0.066 + tier_out + 0.040 * ((col_az.abs() - 0.14) / 1.60).clamp(0.0, 1.0) + (h1(cid * 23.1) - 0.5) * 0.018)
         } else {
-            side * (0.012 + 0.072 * (std.f32.PI - col_az.abs()).clamp(0.0, 1.4) / 1.4)
+            side * (0.012 + 0.076 * (std.f32.PI - col_az.abs()).clamp(0.0, 1.4) / 1.4)
         }
         let target_z = if is_front_col {
-            0.056 * ahead * smoothstep(1.75, 0.42, col_az.abs()) - 0.012 + (h1(cid * 31.7) - 0.5) * 0.020
+            0.056 * ahead * smoothstep(1.75, 0.42, col_az.abs()) - 0.010 - tier.to_f32() * 0.010 + (h1(cid * 31.7) - 0.5) * 0.024
         } else {
             -0.088 - 0.018 * h1(cid * 37.3)
         }
@@ -551,7 +554,7 @@ fn build_bun(
     let strand = (guide_id % 3).to_f32()
     for i in 0..rem {
         let u = i.to_f32() / std.num.max(rem - 1, 1).to_f32()
-        let entry = smoothstep(0.0, 0.16, u)
+        let entry = smoothstep(0.0, if kind == .Roll { 0.28 } else { 0.16 }, u)
         let p = anchor
         let rs: f32 = 1.15
         match kind {
@@ -560,12 +563,12 @@ fn build_bun(
                 let out_v = v3(sgn * 0.97, 0.20, -0.14).unit()
                 let up_v = v3(-sgn * 0.20, 0.98, 0.03).unit()
                 let fwd_v = out_v.cross(up_v).unit()
-                let bun_c = anchor.add(out_v.mul(radius * 0.62)).add(up_v.mul(height * 0.04))
+                let bun_c = anchor.add(out_v.mul(radius * 0.56)).add(up_v.mul(height * 0.04))
                 let lobe = (guide_id % 2).to_f32()
                 let major_y = height * (if lobe < 0.5 { 0.56 } else { 0.50 })
                 let major_z = radius * (if lobe < 0.5 { 0.58 } else { 0.52 })
-                let r_tube = radius * (0.48 + 0.34 * shell_r.sqrt())
                 let ring_a = base_ang * 0.35 + u * std.f32.TAU * coils
+                let r_tube = radius * (0.46 + 0.34 * shell_r.sqrt()) * (0.94 + 0.10 * (ring_a * 2.0 + base_ang).sin())
                 let tube_phi = h1(guide_id.to_f32() * 67.1) * std.f32.TAU
                 let tuck_end = smoothstep(0.86, 1.0, u)
                 let cos_a = ring_a.cos()
@@ -708,11 +711,14 @@ fn build_braid(
     } else {
         8u64
     }
-    let scalp = walk_over_head(sdf, place, entry_p, 0.0035 + 0.002 * chance, k_enter + 1)
+    let braid_loft = if kind == .French { 0.0014 + 0.0010 * chance } else { 0.0032 + 0.0018 * chance }
+    let scalp = walk_over_head(sdf, place, entry_p, braid_loft, k_enter + 1)
     let pts: Vec<V3> = []
     let rads: Vec<f32> = []
     for i in 0..k_enter {
-        pts.push(scalp[i])
+        let ui = i.to_f32() / std.num.max(k_enter, 1).to_f32()
+        let sp_i = if i == 0 { scalp[i] } else { sdf.push_out(scalp[i], 0.0012 * smoothstep(0.0, 0.4, ui), false) }
+        pts.push(sp_i)
         rads.push(0.95)
     }
     let rem = KNOTS - k_enter
@@ -986,20 +992,30 @@ fn push_orn_petal(
 ) {
     let base = (pos.len() / 3).to_u32()
     let p0 = center
-    let p1 = center.add(dir.mul(len * 0.42)).add(side.mul(-width)).add(normal.mul(lift * 0.72))
-    let p2 = center.add(dir.mul(len * 0.46)).add(normal.mul(lift * 0.40))
-    let p3 = center.add(dir.mul(len * 0.42)).add(side.mul(width)).add(normal.mul(lift * 0.72))
-    let p4 = center.add(dir.mul(len)).add(normal.mul(lift * 0.95))
-    let pts = [p0, p1, p2, p3, p4]
-    let n1 = normal.mul(0.82).add(side.mul(-0.45)).add(dir.mul(-0.2)).unit()
-    let n3 = normal.mul(0.82).add(side.mul(0.45)).add(dir.mul(-0.2)).unit()
-    let nrms = [normal, n1, normal, n3, normal.add(dir.mul(0.25)).unit()]
-    for k in 0..5u64 {
+    let p1 = center.add(dir.mul(len * 0.40)).add(side.mul(-width)).add(normal.mul(lift * 0.65))
+    let p2 = center.add(dir.mul(len * 0.44)).add(normal.mul(lift * 0.28))
+    let p3 = center.add(dir.mul(len * 0.40)).add(side.mul(width)).add(normal.mul(lift * 0.65))
+    let p4 = center.add(dir.mul(len * 0.84)).add(side.mul(-width * 0.52)).add(normal.mul(lift * 0.92))
+    let p5 = center.add(dir.mul(len * 0.98)).add(normal.mul(lift * 0.82))
+    let p6 = center.add(dir.mul(len * 0.84)).add(side.mul(width * 0.52)).add(normal.mul(lift * 0.92))
+    let pts = [p0, p1, p2, p3, p4, p5, p6]
+    let n1 = normal.mul(0.78).add(side.mul(-0.48)).add(dir.mul(-0.22)).unit()
+    let n3 = normal.mul(0.78).add(side.mul(0.48)).add(dir.mul(-0.22)).unit()
+    let n4 = normal.mul(0.84).add(side.mul(-0.28)).add(dir.mul(0.28)).unit()
+    let n6 = normal.mul(0.84).add(side.mul(0.28)).add(dir.mul(0.28)).unit()
+    let nrms = [normal, n1, normal, n3, n4, normal.add(dir.mul(0.35)).unit(), n6]
+    let shades: [f32; 7] = [0.64, 0.84, 0.78, 0.84, 0.96, 1.0, 0.96]
+    for k in 0..7u64 {
         pos.append_copy([pts[k].x, pts[k].y, pts[k].z])
         norm.append_copy([nrms[k].x, nrms[k].y, nrms[k].z])
-        col.append_copy([color[0], color[1], color[2], 0.06])
+        let s = shades[k]
+        col.append_copy([color[0] * s, color[1] * s * (0.94 + 0.06 * s), color[2] * s * (0.88 + 0.12 * s), 0.05])
     }
-    idx.append_copy([base, base + 1, base + 2, base, base + 2, base + 3, base + 1, base + 4, base + 2, base + 2, base + 4, base + 3])
+    idx.append_copy([
+        base, base + 1, base + 2, base, base + 2, base + 3,
+        base + 1, base + 4, base + 2, base + 2, base + 4, base + 5,
+        base + 2, base + 5, base + 6, base + 2, base + 6, base + 3,
+    ])
 }
 
 fn push_orn_flower(
@@ -1145,7 +1161,7 @@ fn Easel.builds_coiffure(easel: Easel, cast: Cast, planting: Planting, coiffure:
                 let ap = pts[ak]
                 if ap.z > -0.01 && ap.y > 0.14 && ap.y < 0.39 && ap.x.abs() > 0.055 {
                     let an = ap.sub(sdf.centre).unit().add(v3(0.0, 0.16, 0.62)).unit()
-                    ringlet_anchors.push((ap.add(an.mul(0.015)), an))
+                    ringlet_anchors.push((ap.add(an.mul(0.004)), an))
                 }
             }
         }

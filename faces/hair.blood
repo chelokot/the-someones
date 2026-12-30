@@ -160,7 +160,7 @@ vec3 widened(vec3 p, vec3 t, float edge, float width, float alive) {
   float spread = vKind > .5 && vKind < 1.5 ? mix(.6 + .8 * vData.x, .85 + .3 * vData.x, S(.18, .04, max(beard_long, beard_lip_long))) : vKind < .5 ? rootPin : .6 + .8 * vData.x;
   float tipCurve = vKind < .5 ? pow(max(vAlong, 1e-5), 2.5) : vAlong * vAlong;
   vWide = min(width, .014) * spread * (1. - taper * tipCurve);
-  float span = max(vWide, pixel * .75);
+  float span = max(vWide, pixel * (uPass > .5 && uPass < 1.5 ? 1.15 : .88));
   vFoot = pixel * vWide / span;
   vAlive = alive * vWide / span;
   vSpot = p + vAside * edge * vWide;
@@ -216,14 +216,28 @@ void main() {
   vec3 first = first4.xyz; float curler = first.z; int secId = clamp(int(first4.w + .5), 0, 15);
   float hEdge = hairEdge(more.y, rest.w);
   float frontArc = S(1.88, 1.25, rest.w);
-  float youngRoot = S(.028, -.002, hEdge) * frontArc;
-  float isBabyHair = step(hash1(luck * 73.1), youngRoot * mix(.45, .64, uStyled) * S(.06, .42, line_soft));
-  float isBorderHair = frontArc * (1. - S(.005, .016, hEdge - .005 * (hash1(luck * 67.3) - .5)));
-  float isFlyEarly = step(.86, chance);
+  float youngRoot = S(.024, -.002, hEdge) * frontArc;
+  float isBabyHair = step(hash1(luck * 73.1), youngRoot * mix(.42, .56, uStyled) * S(.06, .42, line_soft));
+  float borderMax = uStyled > .5 && uSecCurl[secId].x > .003 ? .007 : .015;
+  float isBorderHair = frontArc * (1. - S(.001, borderMax, hEdge - borderMax * .72 * (hash1(luck * 67.3) - .5)));
+  float isFlyEarly = step(.78, chance);
   float isSoftStrand = max(max(isBabyHair, isBorderHair), isFlyEarly * S(.03, .10, first.y));
   if (uPass < .5 && isSoftStrand > .5) { gl_Position = vec4(2., 2., 2., 1.); return; }
   if (uPass > .5 && uPass < 1.5 && isSoftStrand < .5) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float reach = uStyled > .5 ? mix(1. - .12 * hash1(luck * 53.), .042 + .075 * hash1(luck * 53.), isBabyHair) : mix(1. - (uneven * .30 + layers * .12) * hash1(luck * 53.) * S(.004, .05, first.y) - .38 * hash1(luck * 61.) * S(.10, .03, first.y), .05 + .09 * hash1(luck * 53.), isBabyHair);
+  float pLine = (part_at - .5) * .11;
+  float mySide = sign(rest.x - pLine + 1e-5);
+  float hasPart = step(.35, part_strong) * step(.5, uStyled);
+  if (hasPart > .5) {
+    float aSide = sign(texelFetch(tPlace, a, 0).x - pLine + 1e-5);
+    if (mySide * aSide < 0.) {
+      float bSide = sign(texelFetch(tPlace, b, 0).x - pLine + 1e-5);
+      float cSide = sign(texelFetch(tPlace, c, 0).x - pLine + 1e-5);
+      if (mySide * bSide > 0.) { a = b; first4 = texelFetch(tExtra, ivec2(a.x * KNOTS, a.y), 0); first = first4.xyz; curler = first.z; secId = clamp(int(first4.w + .5), 0, 15); }
+      else if (mySide * cSide > 0.) { a = c; first4 = texelFetch(tExtra, ivec2(a.x * KNOTS, a.y), 0); first = first4.xyz; curler = first.z; secId = clamp(int(first4.w + .5), 0, 15); }
+    }
+  }
+  float babyReach = clamp((.009 + .018 * hash1(luck * 53.)) / max(first.y, .05), .015, .14);
+  float reach = uStyled > .5 ? mix(1. - .14 * hash1(luck * 53.), babyReach, isBabyHair) : mix(1. - (uneven * .30 + layers * .12) * hash1(luck * 53.) * S(.004, .05, first.y) - .38 * hash1(luck * 61.) * S(.10, .03, first.y), babyReach, isBabyHair);
   float at = along * reach * float(KNOTS - 1);
   int k = int(at); float f = at - float(k);
   vec4 k0 = knot(a, k - 1), k1 = knot(a, k), k2 = knot(a, k + 1), k3 = knot(a, k + 2);
@@ -231,10 +245,16 @@ void main() {
   vec4 lead = .5 * (2. * k1 + (k2 - k0) * f + (2. * k0 - 5. * k1 + 4. * k2 - k3) * f * f + (3. * k1 - k0 - 3. * k2 + k3) * f * f * f);
   vec3 way = normalize(mix(k2.xyz - k0.xyz, k3.xyz - k1.xyz, f) + vec3(0., 1e-7, 0.));
   float tall = first.y, gone = along * reach * tall, tied = uStyled > .5 ? 0. : step(2., first.x);
-  vec2 other = vec2(told(b, 0).x, told(c, 0).x);
-  float tol = uStyled > .5 ? .05 : .8;
-  float sameB = step(abs(other.x - first.x), tol) * (uStyled > .5 ? step(abs(told(b, 0).z - curler), .05) : 1.);
-  float sameC = step(abs(other.y - first.x), tol) * (uStyled > .5 ? step(abs(told(c, 0).z - curler), .05) : 1.);
+  vec4 b4 = texelFetch(tExtra, ivec2(b.x * KNOTS, b.y), 0), c4 = texelFetch(tExtra, ivec2(c.x * KNOTS, c.y), 0);
+  vec2 other = vec2(b4.x, c4.x);
+  float tol = uStyled > .5 ? .12 : .8;
+  float bSideOk = hasPart > .5 ? step(0., mySide * sign(texelFetch(tPlace, b, 0).x - pLine + 1e-5)) : 1.;
+  float cSideOk = hasPart > .5 ? step(0., mySide * sign(texelFetch(tPlace, c, 0).x - pLine + 1e-5)) : 1.;
+  float sameSecB = step(abs(b4.w - float(secId)), .05) * bSideOk;
+  float sameSecC = step(abs(c4.w - float(secId)), .05) * cSideOk;
+  float styledSplit = uStyled > .5 && uSecCurl[secId].x > .003 ? S(.030, .090, gone) : S(.075, .150, gone);
+  float sameB = uStyled > .5 ? sameSecB * mix(1., step(abs(b4.z - curler), .05), styledSplit) : step(abs(other.x - first.x), tol);
+  float sameC = uStyled > .5 ? sameSecC * mix(1., step(abs(c4.z - curler), .05), styledSplit) : step(abs(other.y - first.x), tol);
   vec2 shares = vec2(near.w * sameB, max(0., 1. - near.z - near.w) * sameC); float total = near.z + shares.x + shares.y;
   vec3 atA = texelFetch(tPlace, a, 0).xyz, mean = lead.xyz * near.z, from = atA * near.z;
   if (shares.x > 0.) { mean += shares.x * mix(knot(b, k).xyz, knot(b, k + 1).xyz, f); from += shares.x * texelFetch(tPlace, b, 0).xyz; }
@@ -249,42 +269,49 @@ void main() {
     shape = clamp(shape + combAt(rootWay, 2), 0., 1.);
     ends = clamp(ends + combAt(rootWay, 3).xy, 0., 1.);
   }
-  float isBase = 1. - step(.54, chance), isFly = step(.86, chance), isLock = (1. - isBase) * (1. - isFly);
+  float isBase = 1. - step(.50, chance), isFly = step(.78, chance), isLock = (1. - isBase) * (1. - isFly);
   float layer = isLock * .5 + isFly, bodyLen = S(.03, .11, tall);
   float secClump = uStyled > .5 ? uSecOpt[secId].y : shape.z;
   float secGirth = uStyled > .5 ? uSecOpt[secId].z * radScale : mix(.0102, .0042, shape.z);
   float secRound = uStyled > .5 ? uSecCurl[secId].w : 0.;
-  float gather = max(S(0., .9, secClump) * (uStyled > .5 ? .996 : .985) * S(.008, .036 + .040 * (1. - secClump), gone) * S(.004, .02, tall) * mix(.5, 1., S(.02, .07, tall)), tied * S(.02, .06, gone));
-  gather *= mix(1., S(.012, .052, gone), youngRoot * S(.04, .14, tall));
+  float gather = max(S(0., .9, secClump) * (uStyled > .5 ? .94 : .985) * S(uStyled > .5 ? .020 : .008, (uStyled > .5 ? .068 : .042) + .046 * (1. - secClump), gone) * S(.004, .02, tall) * mix(.5, 1., S(.02, .07, tall)), tied * S(.02, .06, gone));
+  gather *= mix(1., S(.022, .078, gone), max(youngRoot, frontArc * step(.5, uStyled)) * S(.04, .14, tall));
   float tipPull = S(.54, 1., along) * (1. - tied) * (1. - isFly);
   float ringlet = max(secClump * twist * S(.35, .80, shape.x), secRound);
-  float baseGather = mix(.48, .96, ringlet);
-  float layerGather = mix(gather * mix(mix(baseGather, .98, isLock), uStyled > .5 ? .76 : .38, isFly), max(gather, .90), tipPull * .55);
-  float girth = secGirth * mix(1., mix(.48, .22, isLock), S(.48, 1., along) * max(secClump, .45) * (1. - .55 * secRound)) * mix(1., .80, tied) * mix(mix(1.36, .96, ringlet), .84, isLock);
-  vec3 loose = mean / total + (place.xyz - from / total) * (1. - mix(uStyled > .5 ? .82 : .34, .22, youngRoot) * S(0., .10, gone));
-  float size = uStyled > .5 ? uSecCurl[secId].x * (.76 + .48 * hash1(curler * 11.17)) : mix(.0012, .0185, pow(shape.y, 1.15));
-  float period = uStyled > .5 ? max(uSecCurl[secId].y * (.82 + .36 * hash1(curler * 7.31)), .018) : mix(.0075, .086, pow(shape.y, 1.24)) * (.88 + .24 * hash1(curler));
-  float begins = uStyled > .5 ? .055 : wave_from * wave_from * .30;
+  float baseGather = mix(.48, .94, ringlet);
+  float layerGather = mix(gather * mix(mix(baseGather, .94, isLock), uStyled > .5 ? .62 : .38, isFly), max(gather, .86), tipPull * .50);
+  float girth = secGirth * mix(1., mix(.54, .26, isLock), S(.48, 1., along) * max(secClump, .45) * (1. - .55 * secRound)) * mix(1., .80, tied) * mix(mix(1.42, .96, ringlet), .86, isLock);
+  vec3 loose = mean / total + (place.xyz - from / total) * (1. - mix(uStyled > .5 ? .58 : .34, .10, max(youngRoot, frontArc * .65 * step(.5, uStyled))) * S(.012, .14, gone));
+  if (hasPart > .5 && uSecCurl[secId].x < .003) {
+    float nearPart = S(.016, .001, abs(rest.x - pLine)) * S(.33, .37, rest.y);
+    float rootZone = S(.026, .0, gone);
+    vec3 archDir = normalize(mix(n, normalize(vec3(mySide * .85, .32, -.38)), S(.0, .020, gone)));
+    way = normalize(mix(way, archDir, nearPart * rootZone * .80));
+  }
+  float lockMix = hash1(curler * 19.31);
+  float size = uStyled > .5 ? uSecCurl[secId].x * (.58 + .82 * hash1(curler * 11.17)) : mix(.0012, .0185, pow(shape.y, 1.15));
+  float period = uStyled > .5 ? max(uSecCurl[secId].y * (.72 + .62 * hash1(curler * 7.31)), .022) : mix(.0075, .086, pow(shape.y, 1.24)) * (.88 + .24 * hash1(curler));
+  float begins = uStyled > .5 ? (.075 + .045 * lockMix) : wave_from * wave_from * .30;
 #ifdef ROUGH
   period = max(period, 7. * reach * tall / uSteps);
 #else
   period = max(period, 5.2 * reach * tall / uSteps);
 #endif
-  float grows = S(begins, begins + max(1.0 * period, .02), gone) * (1. - tied * S(.02, .0, since) * mix(.35, .82, S(.55, .90, tie))) * (1. - tied * bun * .8) * (1. - tied * braid * .8);
-  float crownTame = mix(1., S(.005, .045, gone) * .65 + .35, S(.4, .9, n.y) * S(.10, .25, tall));
+  float grows = S(begins, begins + max(1.15 * period, .025), gone) * (1. - tied * S(.02, .0, since) * mix(.35, .82, S(.55, .90, tie))) * (1. - tied * bun * .8) * (1. - tied * braid * .8);
+  float crownTame = mix(1., S(.005, .055, gone) * .60 + .40, S(.35, .88, n.y) * S(.10, .25, tall));
   float own = mix(.14, .85, isFly) * ((1. - gather) * .60 + shape.w * .55);
   float subLock = floor(hash1(luck * 41.3) * 3.0) - 1.0;
-  float subSpread = uStyled > .5 && size > .003 ? S(.22, .92, along) * (1. - .35 * secRound) : 0.;
-  float sizeVar = uStyled > .5 && size > .003 ? (1. + subLock * .18 * subSpread + isFly * .22 * subSpread) : 1.;
+  float subSpread = uStyled > .5 && size > .003 ? S(.14, .86, along) * (1. - .45 * secRound) : 0.;
+  float sizeVar = uStyled > .5 && size > .003 ? (1. + subLock * .26 * subSpread + isFly * .32 * subSpread) : 1.;
   float cSign = uStyled > .5 ? (hash1(curler * 3.11) > .5 ? 1. : -1.) : 1.;
-  float phase = uStyled > .5 ? (hash1(curler * 1.73 + .19) * 6.283 + subLock * .52 * subSpread + (chance - .5) * .36 * isFly) : (hash1(curler * .731 + .13) * 6.283 * (.25 + .75 * wave_mess) + rest.w * 1.2 + (chance - .5) * own);
+  float phase = uStyled > .5 ? (hash1(curler * 1.73 + .19) * 6.283 + subLock * .68 * subSpread + (chance - .5) * .45 * isFly) : (hash1(curler * .731 + .13) * 6.283 * (.25 + .75 * wave_mess) + rest.w * 1.2 + (chance - .5) * own);
   float t = (gone / period) * 6.283 * cSign + phase;
-  float amp = (uStyled > .5 ? size * sizeVar * (1. - .20 * S(.75, 1., along)) : shape.x * size) * grows * crownTame;
-  float tw = uStyled > .5 ? uSecCurl[secId].z : twist;
+  float amp = (uStyled > .5 ? size * sizeVar * (1. - .16 * S(.75, 1., along)) : shape.x * size) * grows * crownTame;
+  float tw = uStyled > .5 ? uSecCurl[secId].z * mix(.45, 1.0, S(.18, .55, along) * (.55 + .45 * lockMix)) : twist;
   float flat_ = 1. - tw;
-  float ribbonTwist = uStyled > .5 && size > .003 ? t * .55 : 0.;
+  float ribbonTwist = uStyled > .5 && size > .003 ? t * .50 : 0.;
   vec3 er = e * cos(ribbonTwist) + n * sin(ribbonTwist), nr = n * cos(ribbonTwist) - e * sin(ribbonTwist);
-  vec2 flatScale = uStyled > .5 && size > .003 ? vec2(1.85, .58) * (1. + .35 * subSpread) : mix(mix(vec2(1.72, .46), vec2(1.0, 1.0), ringlet), mix(vec2(1.16, .44), vec2(.95, .95), ringlet), isLock);
+  vec2 flatScale = uStyled > .5 && size > .003 ? mix(vec2(1.48, .66), vec2(1.12, .92), secRound) * (1. + .28 * subSpread) : mix(mix(vec2(1.72, .46), vec2(1.0, 1.0), ringlet), mix(vec2(1.16, .44), vec2(.95, .95), ringlet), isLock);
   vec3 held = lead.xyz + (er * disc.x * flatScale.x + nr * disc.y * flatScale.y) * girth;
   vec3 p = mix(loose, held, layerGather);
   p += n * (isLock * .0014 - isBase * .0010 + isFly * .0024 * S(.020, .07, gone)) * bodyLen * (1. - .82 * tied) * (1. - .7 * secRound);
@@ -313,7 +340,7 @@ void main() {
   vData = vec4(chance, r - shell(w / r) + max(bare, young) * .03, hash1(lock_ * .377), tall);
   vMore = vec4(clamp(disc.x, -1., 1.) * layerGather, rest.y, layer, young);
   float borderSlim = mix(1., mix(.52, .92, S(0., .024, gone)), isBorderHair * (1. - isBabyHair));
-  float layerW = mix(mix(1.24, .88, isLock), .30, isFly) * (.82 + .36 * hash1(luck * 43.1)) * mix(1., .44, isBabyHair) * borderSlim;
+  float layerW = mix(mix(1.16, .84, isLock), .44, isFly) * (.82 + .36 * hash1(luck * 43.1)) * mix(1., .42, isBabyHair) * borderSlim;
   float tiedSlim = mix(1., mix(.64, 1.04, S(0., .03, since)), tied);
   float secW = uStyled > .5 ? uSecOpt[secId].x * mix(1., radScale, .35) : 1.;
   float width = (.00042 + .0031 * rb_wide) * uWider.x * mix(.42, 1., S(.008, .055, tall)) * mix(1., 1.08, S(.08, .22, tall)) * mix(1., layerW, S(.040, .12, tall)) * tiedSlim * secW;
@@ -432,11 +459,12 @@ void main() {
     if (uPass > .5 && uPass < 1.5) {
       float isBaby = step(.90, vSoft);
       float isBorder = step(.70, vSoft) * (1. - isBaby);
-      float softRoot = S(0., mix(mix(.006, .030, isBorder), .016, isBaby), gone);
-      float softTip = S(1.0, mix(mix(.35, .75, isBorder), .18, isBaby), vAlong);
-      float softEdge = pow(max(edge, 0.), mix(.72, .52, isBorder));
-      float borderTap = mix(1., .32 + .58 * S(.004, .034, gone), isBorder);
-      alpha = softEdge * softRoot * softTip * vAlive * mix(mix(.50, .80, isBorder), .38, isBaby) * borderTap;
+      float borderRootLen = uStyled > .5 && uSecCurl[secId0].x > .003 ? .005 : .012;
+      float softRoot = S(0., mix(mix(.006, borderRootLen, isBorder), .005, isBaby), gone);
+      float softTip = S(1.0, mix(mix(.32, .78, isBorder), .15, isBaby), vAlong);
+      float softEdge = pow(max(edge, 0.), mix(.90, .64, isBorder));
+      float borderTap = mix(1., .32 + .60 * S(.003, .022, gone), isBorder);
+      alpha = softEdge * softRoot * softTip * vAlive * mix(mix(.44, .78, isBorder), .30, isBaby) * borderTap;
     }
   } else {
     float split = seen * mix(.12, 1.05, beard) * S(.10, .86, vAlong);
@@ -459,9 +487,9 @@ void main() {
   int secId = clamp(int(vSec + .5), 0, 15);
   float useGloss = hair > .5 && uStyled > .5 ? uSecOpt[secId].w : gloss;
   if (hair > .5) {
-    float lockCurve = vMore.x * .44 + vAcross * .46 * (1. - .35 * shortHair);
-    float microScatter = mix(.42, .16, clamp(useGloss, 0., 1.));
-    n = normalize(n + out_ * (.85 + .65 * rb_ball) + vAside * lockCurve * (.45 + .45 * rb_round) + vAside * (coarse - .5) * .24 + vAside * (fine - .5) * microScatter * seen);
+    float lockCurve = vMore.x * .62 + vAcross * .56 * (1. - .35 * shortHair);
+    float microScatter = mix(.48, .22, clamp(useGloss, 0., 1.));
+    n = normalize(n + out_ * (.42 + .36 * rb_ball) + vAside * lockCurve * (.56 + .48 * rb_round) + vAside * (coarse - .5) * .30 + vAside * (fine - .5) * microScatter * seen);
   } else {
     n = normalize(n + out_ * 1.2 * rb_ball + vAside * vAcross * 1.2 * rb_round + vAside * (fine - .5) * 1.0 * seen);
   }
@@ -474,7 +502,7 @@ void main() {
   open = max(open, mix(.62, .76, hair) * S(.03, .10, gone));
   if (hair > .5) {
     open = mix(open, .96, vMore.w * .85);
-    open *= mix(1., mix(mix(.58, .38, shortHair), 1.16, strand), cleft) * mix(mix(.62, 1.04, step(.25, layer)), 1.12, isFly);
+    open *= mix(1., mix(mix(.54, .36, shortHair), 1.18, strand), cleft) * mix(mix(.52, 1.04, step(.25, layer)), 1.16, isFly);
   } else {
     open *= mix(1., mix(.30, 1.20, strand), cleft) * mix(1., .62 + .38 * S(0., .8, edge), cleft);
   }
@@ -504,11 +532,12 @@ void main() {
     vec3 power = i == 0 ? sunTone() : i == 1 ? sunTone() * rim : lampTone();
     if (dot(power, power) < 1e-7) continue;
     vec3 l = i == 0 ? uSun : i == 1 ? rimWay() : lampWay();
-    float lit = i == 0 ? max(shadeAt(vSpot + n * .0014, .010, 90., spin), mix(.08, .52, vMore.w)) : S(-.25, .5, dot(out_, l)), tl = dot(t, l), wrap = sqrt(max(1. - tl * tl, 0.));
+    float lit = i == 0 ? max(shadeAt(vSpot + n * .0014, .010, 90., spin), max(mix(.08, .52, vMore.w), inBlend * .34)) : S(-.25, .5, dot(out_, l)), tl = dot(t, l), wrap = sqrt(max(1. - tl * tl, 0.));
     vec3 h = normalize(l + v); float face = clamp(dot(n, l) * .7 + .4, 0., 1.);
     if (hair > .5) {
       float groove = (coarse - .5) * .060 + (fine - .5) * .040;
-      vec3 tR = normalize(t - n * (.080 - groove));
+      float rootCuticle = mix(.30, 1., S(0., .022, gone));
+      vec3 tR = normalize(t - n * ((.080 - groove) * rootCuticle));
 #ifdef ROUGH
       float first = i == 0 ? lobe(tR, h, 56. * TUNE(rb_sharp)) * face : 0.;
       float glint = 0.;
