@@ -332,13 +332,14 @@ def fit_basis_from_people(X_clean, raw_usual, spec, allowed):
     return B
 
 
-def build_from_clean64_npz(npz_path: Path, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, spec):
-    """Import a trained clean64*.npz checkpoint from train_64.py directly."""
-    d = np.load(npz_path, allow_pickle=False)
+def build_from_clean64_npz(npz_path: Path, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, default_spec):
+    """Import a trained clean64*.npz checkpoint from train_64.py / train_64_v3.py directly."""
+    d = np.load(npz_path, allow_pickle=True)
     B_ext = d["B"].astype(np.float64)        # (64, OLD_FULL + 126)
     u_ext = d["usual"].astype(np.float64)    # (OLD_FULL + 126,)
+    n_cols = B_ext.shape[0]
     raw_usual = clean_rest.copy()
-    B_clean = np.zeros((64, FULL), dtype=np.float64)
+    B_clean = np.zeros((n_cols, FULL), dtype=np.float64)
 
     for old_i, ci in old_to_clean.items():
         raw_usual[ci] = clean_rest[ci] + u_ext[old_i] * clean_reach[ci]
@@ -348,13 +349,81 @@ def build_from_clean64_npz(npz_path: Path, rows, old_to_clean, key_to_clean, cle
         raw_usual[ci] = u_ext[OLD_FULL + p]
         B_clean[:, ci] = B_ext[:, OLD_FULL + p]
 
-    # Convert slider unit from normalized to Blood's natural unit for look-anchored columns
+    # Build spec directly from checkpoint metadata (supports both v2 and v3 layouts)
+    if "anchors" in d.files and "tabs" in d.files and "titles" in d.files:
+        ckpt_anchors = [int(a) for a in d["anchors"].tolist()]
+        ckpt_tabs = [str(t) for t in d["tabs"].tolist()]
+        ckpt_titles = [str(t) for t in d["titles"].tolist()]
+        used_sources = set()
+        mapped_anchors = []
+        mapped_sources = [None] * n_cols
+        for k, a in enumerate(ckpt_anchors):
+            if a < 0:
+                mapped_anchors.append(None)
+                continue
+            if a >= OLD_FULL:
+                p = a - OLD_FULL
+                ci = WAYS_AT + 155 + p
+                src = 155 + p
+            elif a in old_to_clean:
+                ci = old_to_clean[a]
+                if WAYS_AT <= ci < WAYS_AT + WAYS:
+                    src = ci - WAYS_AT
+                elif LOOK_AT <= ci < LOOK_AT + KNOBS:
+                    src = WAYS + (ci - LOOK_AT)
+                else:
+                    src = None
+            else:
+                ci, src = None, None
+            mapped_anchors.append(ci)
+            if src is not None and src not in used_sources:
+                mapped_sources[k] = src
+                used_sources.add(src)
+        # Assign spare pull slots (0..125) to unanchored or non-way/non-look-anchored columns
+        next_pull = 0
+        for k in range(n_cols):
+            if mapped_sources[k] is None:
+                while (155 + next_pull) in used_sources:
+                    next_pull += 1
+                assert next_pull < PULLS, "Ran out of pull source slots"
+                mapped_sources[k] = 155 + next_pull
+                used_sources.add(155 + next_pull)
+        spec = [(ckpt_tabs[k], ckpt_titles[k], mapped_sources[k], mapped_anchors[k], []) for k in range(n_cols)]
+    else:
+        spec = default_spec
+
+    # Convert slider unit from normalized to Blood's natural unit for anchored look & way columns
+    B_clean[:, DRESS_AT:FULL] = 0.0
     for k, (_, _, src, anc, _) in enumerate(spec):
-        if anc is not None and src >= WAYS:
-            # Blood passes raw knob value [0..1], so scale column by 1/reach so delta=1 knob => 1 knob unit
-            B_clean[k] = B_clean[k] / max(clean_reach[anc], 1e-6)
+        if anc is not None and (src >= WAYS or src < 155):
+            # Look knobs have tiny empirical sigma (~0.12) vs full [0,1] Studio range, so floor denominator
+            # to avoid 8x amplification of secondary shader correlations (e.g. exp(z_brow_long)).
+            denom = max(clean_reach[anc], 0.35 if src >= WAYS else 0.45)
+            B_clean[k] = B_clean[k] / denom
             B_clean[k, anc] = 1.0
-    return raw_usual, B_clean
+            if src >= WAYS:
+                B_clean[k, WAYS_AT : WAYS_AT + WAYS] = np.clip(B_clean[k, WAYS_AT : WAYS_AT + WAYS], -0.8, 0.8)
+                B_clean[k, BROW_AT : BROW_AT + BROW_LEN] = np.clip(B_clean[k, BROW_AT : BROW_AT + BROW_LEN], -0.5, 0.5)
+                for j in range(LOOK_AT, LOOK_AT + KNOBS):
+                    if j != anc:
+                        B_clean[k, j] = float(np.clip(B_clean[k, j], -1.0, 1.0))
+
+    # Bound exponential shader multipliers across all columns so extreme Studio sweeps stay physical
+    for key, cap in [
+        ("z_brow_long", 0.40),
+        ("z_brow_wide", 0.40),
+        ("z_brow_mess", 0.50),
+        ("z_lash_long", 0.45),
+        ("z_lash_thick", 0.45),
+        ("z_iris_red", 0.65),
+        ("z_iris_green", 0.65),
+        ("z_iris_blue", 0.65),
+        ("z_iris_dark", 0.65),
+    ]:
+        if key in key_to_clean:
+            ci = key_to_clean[key]
+            B_clean[:, ci] = np.clip(B_clean[:, ci], -cap, cap)
+    return raw_usual, B_clean, spec
 
 
 def sanitize_usual(raw_usual, clean_rest, key_to_clean, spec):
@@ -366,10 +435,13 @@ def sanitize_usual(raw_usual, clean_rest, key_to_clean, spec):
     u[GAZE_AT : GAZE_AT + 2] = 0.0
     # Keep ALL look knobs at clean_rest on usual face so Features.usual() matches Studio defaults exactly
     u[LOOK_AT : LOOK_AT + KNOBS] = clean_rest[LOOK_AT : LOOK_AT + KNOBS]
-    # Keep ways/aside/tone calibrated near 0 on the neutral face (subtle real-human baseline)
+    # Keep ways/aside/tone and non-study hair curls/dress/dye clean on the neutral face
     u[WAYS_AT : WAYS_AT + WAYS] *= 0.25
     u[ASIDE_AT : ASIDE_AT + NAMED] = 0.0
-    u[TONE_AT : TONE_AT + TONES] *= 0.35
+    u[TONE_AT : TONE_AT + TONES] = 0.0
+    u[DRESS_AT : DRESS_AT + DRESS_LEN] = 0.0
+    u[CURLS_AT : CURLS_AT + CURLS_LEN] = 0.0
+    u[DYE_AT : DYE_AT + DYE_LEN] = 0.0
     # Sanitize fresh calibrations (keep real-photo calibration, preserve sharp real scan skin texture & natural eyes/lips)
     for k, lo, hi in [
         ("t_picture", 0.52, 0.62),
@@ -380,18 +452,35 @@ def sanitize_usual(raw_usual, clean_rest, key_to_clean, spec):
         ("t_lips", 0.48, 0.54),
         ("t_iris", 0.48, 0.58),
         ("t_white", 0.48, 0.56),
+        ("t_brow_soft", 0.45, 0.58),
         ("z_ao", -0.02, 0.10),
         ("z_gamma", -0.03, 0.03),
         ("z_rough", 0.0, 0.08),
         ("z_lid_dark", -0.05, 0.05),
+        ("z_lid_red", -0.03, 0.03),
+        ("z_lid_shade", -0.02, 0.03),
         ("z_under_dark", -0.05, 0.05),
+        ("z_under_red", -0.03, 0.03),
+        ("z_cheek_dark", -0.06, 0.06),
+        ("z_cheek_red", -0.04, 0.07),
+        ("z_ear_dark", -0.06, 0.08),
+        ("z_lip_r", -0.06, 0.06),
+        ("z_lip_g", -0.08, 0.06),
+        ("z_lip_b", -0.06, 0.06),
+        ("z_liner", -0.04, 0.02),
+        ("z_brow_wide", -0.18, 0.15),
+        ("z_lash_long", -0.08, 0.12),
+        ("z_lash_thick", -0.08, 0.12),
+        ("z_iris_edge", -0.12, 0.12),
+        ("z_iris_heart", -0.10, 0.15),
     ]:
         if k in key_to_clean:
             ci = key_to_clean[k]
             u[ci] = float(np.clip(u[ci], lo, hi))
-    # Zero camera/photo-only z_* knobs so Studio lighting stays pure
+    # Zero camera/photo-only and phantom-stubble/backwards-SSS z_* knobs so Studio lighting stays pure
     for k in ["z_low", "z_low_warm", "z_sky_side", "z_sky_front", "z_flash", "z_rim_turn", "z_lamp_warm",
               "z_dark_warm", "z_dark_green", "z_light_warm", "z_light_green", "z_vignette", "z_glint", "z_glint_x", "z_glint_y",
+              "z_stubble", "z_melt_r", "z_melt_g", "z_melt_b", "z_edge_red",
               "g_on", "g_wide", "g_high", "g_square", "g_thick", "g_up", "g_apart", "g_out", "g_drop", "g_cat", "g_bow", "g_light", "g_warm", "g_metal"]:
         if k in key_to_clean:
             u[key_to_clean[k]] = clean_rest[key_to_clean[k]]
@@ -465,7 +554,7 @@ def main():
 
     d = np.load(args.source, allow_pickle=True)
     if "B" in d.files:
-        raw_usual, B_clean = build_from_clean64_npz(args.source, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, spec)
+        raw_usual, B_clean, spec = build_from_clean64_npz(args.source, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, spec)
         mode = "trained clean64"
     else:
         X_norm = d["usual"][None, :] + d["s"] @ d["shares"]

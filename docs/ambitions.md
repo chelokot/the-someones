@@ -51,7 +51,7 @@ Any specialist looking at their piece of the city may say *"you simplified this"
 
 ## 7. People, genetics, and physical clothing
 
-Any real person can be recreated cleanly from a single photo. Bodies age continuously, gain or lose weight and muscle, scar, bruise, and grow hair and beards over time.
+Any real person can be recreated cleanly from a single photo — down to distinguishing closely related faces within the same age, gender, and ethnic group (e.g. every member of BTS identified as closest to their real counterpart by an independent face recognizer across unseen photos). Bodies age continuously, gain or lose weight and muscle, scar, bruise, and grow hair and beards over time.
 
 Clothing is real layered garments built on the procedural fabric engine — not body paint. Clothes get wet, dirty, torn, laundered, and removed piece by piece, connecting everyday life, fashion, weather, and 18+ intimacy.
 
@@ -107,7 +107,7 @@ Concrete bars where *The Someones* must beat *The Sims 4* (with all 115+ DLCs), 
 | **Households & multiplayer** | *Sims 3/4*: hard cap of 8 sims, offline solo | No artificial 8-person household cap; **dozens of players** in one deterministic real-time city |
 | **Personality & causality** | *Sims 4*: ~80 traits, 3-slot cap | Massive trait/archetype system with no 3-slot cap, plus **100% explainability** (every deed carries its causal "why" chain) |
 | **Release, performance & size** | *Sims 4*: 115+ paid DLCs, tens of GB; *inZOI*: heavy UE5 | **One single game, 0 paid DLCs**, continuous updates; native builds for **Linux, Windows, and macOS**; **120 FPS** target on discrete GPUs and **60 FPS** on weak/integrated hardware; fraction of the disk footprint via procedural generation |
-| **Photo-to-face** | No life sim nails slider-only photo likeness | Recognizable recreation of any real person from 1 photo in a few seconds locally through **pure sliders**, zero photo pixels on the model (target >0.70 likeness on unseen strangers) |
+| **Photo-to-face** | No life sim nails slider-only photo likeness | Recognizable recreation of any real person from 1 photo in a few seconds locally through **pure sliders**, zero photo pixels on the model: **7/7 (100%) Rank-1 face-recognition match** across all 7 BTS members against unseen photos (every rendered member ranked closest to their true real counterpart out of all 7 by an independent recognizer like ArcFace), plus >0.70 likeness on unseen strangers |
 | **Library & lore** | *Sims*: 2-line flavour blurbs | **Hundreds of genuinely readable books** on Aldermouth's history, geography, laws, recipes, and constructed language — plus books and newspapers born from live events |
 
 

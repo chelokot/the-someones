@@ -4,7 +4,7 @@ const CUT_NAMES: [str; 9] = ["Long curls", "Crew cut", "Textured crop", "Brushed
 const CUT_SIZE: u64 = 46 + 68 + 11 + 24 * 4 + 24 * 6
 
 /// Little-endian floats. Lock centres, usual face, count and rows of cuts, then each slider's source index and its shares in all clean rows.
-struct Shares { centres: Vec<f32> = [], usual: Vec<f32> = [], cuts: Vec<Vec<f32>> = [], columns: Vec<(u64, Vec<f32>)> = [], driven: Vec<bool> = [], source_way: Vec<bool> = [], drives_acts: bool = false }
+struct Shares { centres: Vec<f32> = [], usual: Vec<f32> = [], cuts: Vec<Vec<f32>> = [], columns: Vec<(u64, Vec<f32>)> = [], driven: Vec<bool> = [], source_way: Vec<bool> = [], source_look: Vec<bool> = [], drives_acts: bool = false }
 
 fn Shares.read(file: [u8], knobs: u64) -> Shares fails { Rubbish } {
     if file.len() % 4 != 0 || file.len() < LOCK_CENTRES * 4 { fail Rubbish {} }
@@ -24,12 +24,13 @@ fn Shares.read(file: [u8], knobs: u64) -> Shares fails { Rubbish } {
     }
     table.driven = Vec.filled<bool>(knobs, false)
     table.source_way = Vec.filled<bool>(WAYS, false)
+    table.source_look = Vec.filled<bool>(knobs, false)
     for i in 0..(data.len() - start) / (FULL + 1) {
         let at = start + i * (FULL + 1)
         let source = data[at]
         if source < 0.0 || source >= (WAYS + knobs).to_f32() || source.round() != source { fail Rubbish {} }
         let src = source.to_u64()
-        if src < WAYS { table.source_way[src] = true }
+        if src < WAYS { table.source_way[src] = true } else { table.source_look[src - WAYS] = true }
         let shares = data.slice(at + 1, at + 1 + FULL)
         for k in 0..knobs {
             if shares[LOOK_AT + k].abs() > 0.000001 { table.driven[k] = true }
@@ -114,7 +115,12 @@ pub fn Easel.sculpted(easel: Easel, face: Features, values: Vec<f32>) -> Vec<f32
 fn Easel.made(easel: Easel, values: Vec<f32>, face: Features) -> Features {
     let made = sliders_of(values)
     for i in 0..made.look.len() {
-        if !easel.drives_knob(i) { made.look[i] = face.look[i] }
+        if !easel.drives_knob(i) {
+            made.look[i] = face.look[i]
+        } else if !easel.shares.source_look[i] {
+            let extra = face.look[i] - easel.style.knobs[i].usual
+            if extra != 0.0 { made.look[i] = (made.look[i] + extra).clamp(0.0, 1.0) }
+        }
     }
     if !easel.shares.drives_acts {
         for i in NAMED + FINE..NAMED + FINE + ACTS { made.ways[i] = face.ways[i] }

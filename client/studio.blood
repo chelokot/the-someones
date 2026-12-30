@@ -2,12 +2,12 @@ namespace client
 
 const STUDIO_SHEET: f64 = 25.0
 /// From what tells most about a person to the finer things.
-const TABS: [str; 12] = ["basics", "hair", "skin", "eyes", "face", "beard", "nose", "mouth", "body", "clothes", "light", "person"]
+const TABS: [str; 12] = ["basics", "hair", "skin", "eyes", "face", "beard", "nose", "mouth", "body", "clothes", "view", "person"]
 const HAIR_TAB: u64 = 1
 const BEARD_TAB: u64 = 5
 const BODY_TAB: u64 = 8
 const CLOTHES_TAB: u64 = 9
-const LIGHT_TAB: u64 = 10
+const VIEW_TAB: u64 = 10
 /// Who somebody is, which can be chosen only for a family that is being made.
 const PERSON_TAB: u64 = 11
 const STRANGERS: u64 = 12
@@ -32,7 +32,7 @@ const BRISK: f64 = 45.0
 const MOST_STEPS: u64 = 8
 const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
 
-@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64), Stance(u64) }
+@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64), Stance(u64), Camera(u64), Muscle(u64) }
 
 /// A slider. One that dyes the hair knows the three knobs that make the colour together: how dark, how red and how grey.
 struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32, hair: Vec<u64> = [] }
@@ -80,6 +80,8 @@ struct Studio {
     /// How far the head moves up to make room for the cards below it.
     rise: f64
     reach_goal: f64
+    view_gaze: (f32, f32)
+    view_mien: faces.Mien
     painted: Painted
     painted_at: f64
     moved_at: f64
@@ -95,6 +97,36 @@ struct Studio {
     note: str
 }
 
+fn view_groups() -> Vec<Group> {
+    [
+        Group {
+            title: "Camera", is_open: true,
+            rows: [
+                Row { title: "Turn", slot: .Camera(0), low: -1.2, high: 1.2, rest: 0.35 },
+                Row { title: "Height", slot: .Camera(1), low: -0.6, high: 0.9, rest: 0.03 },
+                Row { title: "Zoom", slot: .Camera(2), low: 0.34, high: 1.9, rest: 1.0 },
+                Row { title: "Gaze side", slot: .Camera(3), low: -0.45, high: 0.45, rest: 0.0 },
+                Row { title: "Gaze up", slot: .Camera(4), low: -0.25, high: 0.25, rest: 0.0 },
+            ],
+        },
+        Group {
+            title: "Expression", is_open: true,
+            rows: [
+                Row { title: "Smile", slot: .Muscle(8), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Frown", slot: .Muscle(9), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Jaw open", slot: .Muscle(10), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Brow raise", slot: .Muscle(3), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Brow furrow", slot: .Muscle(5), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Eyes wide", slot: .Muscle(1), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Squint", slot: .Muscle(2), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Blink", slot: .Muscle(0), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Pucker", slot: .Muscle(11), low: 0.0, high: 1.0, rest: 0.0 },
+                Row { title: "Sneer", slot: .Muscle(7), low: 0.0, high: 1.0, rest: 0.0 },
+            ],
+        },
+    ]
+}
+
 fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
     let easel: view faces.Easel = room.easel
     let nobody = Someone { face: faces.Features.usual(easel), shape: bodies.Shape.usual(), wear: bodies.NAKED }
@@ -102,10 +134,14 @@ fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
     let groups = [groups_of(rows, tab) for tab in TABS]
     groups[CLOTHES_TAB] = clothes_groups()
     groups[PERSON_TAB] = person_groups()
+    let view = view_groups()
+    let rest = groups_of(rows, "view")
+    view.append_move(move rest)
+    groups[VIEW_TAB] = move view
     groups.push(nameless_groups())
     Studio {
         who: town.EVERYONE, family: .None, years: 30, is_womanly: false, before: nobody.clone(), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: easel.models(nobody.face, room.on_screen), model: easel.models(nobody.face, room.on_cards), someone: nobody, dyes: [], whole: [Folk { bodies: [], rows: [] }, Folk { bodies: [], rows: [] }], spare: [], stood: [],
-        groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, painted: .Stale, painted_at: 0.0, moved_at: 0.0,
+        groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, view_gaze: (0.0, 0.0), view_mien: faces.Mien {}, painted: .Stale, painted_at: 0.0, moved_at: 0.0,
         study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, comparison: .None, album: .None, note: INVITES,
     }
 }
@@ -145,6 +181,8 @@ fn Studio.seats(mut studio: Studio, mut easel: faces.Easel, someone: Someone, ye
     studio.reach = 1.15
     studio.reach_goal = 1.0
     studio.high = 0.03
+    studio.view_gaze = (0.0, 0.0)
+    studio.view_mien = faces.Mien {}
     studio.comparison = .None
     studio.note = INVITES
     studio.before = someone.clone()
@@ -164,6 +202,8 @@ fn Studio.value(studio: Studio, slot: Slot) -> f32 {
         .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32(),
         .Own(i) => if studio.family is .Some(house) { house.drafts[house.at].own(i).to_f32() } else { 0.0 },
         .Stance(i) => if studio.comparison is .Some(comparison) && comparison.stance is .Some(stance) { stance_of(stance, i) } else { 0.0 },
+        .Camera(i) => match i { 0 => studio.turn_goal.to_f32(), 1 => studio.high.to_f32(), 2 => studio.reach_goal.to_f32(), 3 => studio.view_gaze.0, _ => studio.view_gaze.1 },
+        .Muscle(i) => studio.view_mien.left[i],
     }
 }
 
@@ -207,6 +247,23 @@ fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f3
             }
             return
         }
+        .Camera(i) => {
+            match i {
+                0 => { studio.turn_goal = value.to_f64() }
+                1 => { studio.high = held(value.to_f64(), -0.6, 0.9) }
+                2 => { studio.reach_goal = held(value.to_f64(), 0.34, 1.9) }
+                3 => { studio.view_gaze = (value, studio.view_gaze.1) }
+                _ => { studio.view_gaze = (studio.view_gaze.0, value) }
+            }
+            studio.painted = .Stale
+            return
+        }
+        .Muscle(i) => {
+            studio.view_mien.left[i] = value
+            studio.view_mien.right[i] = value
+            studio.painted = .Stale
+            return
+        }
     }
     if slot is .Knob(_) && !easel.has_shares() { studio.sitter.look = studio.aged(easel, studio.someone.face).look } else { studio.puts_on(mut easel, studio.someone.face.clone()) }
     studio.painted = .Stale
@@ -219,7 +276,7 @@ fn Studio.shows(mut studio: Studio, mut easel: faces.Easel, face: faces.Features
 }
 
 fn Studio.card_count(studio: Studio, easel: faces.Easel) -> u64 {
-    match studio.tab { HAIR_TAB => easel.style.haircuts.len(), BEARD_TAB => easel.style.beards.len(), BODY_TAB | CLOTHES_TAB | LIGHT_TAB | PERSON_TAB => 0, _ => STRANGERS }
+    match studio.tab { HAIR_TAB => easel.style.haircuts.len(), BEARD_TAB => easel.style.beards.len(), BODY_TAB | CLOTHES_TAB | VIEW_TAB | PERSON_TAB => 0, _ => STRANGERS }
 }
 
 fn Studio.lays_cards(mut studio: Studio, easel: faces.Easel) { studio.waiting = [i for i in 0..studio.card_count(easel)] }
@@ -302,8 +359,17 @@ fn Studio.turns(mut studio: Studio, dt: f64, now: f64) {
 
 /// The eyes follow whoever looks, as far as eyes comfortably turn, and stray from them now and then.
 fn Studio.mien(studio: Studio) -> faces.Mien {
-    let mien = mien_of(studio.actor, studio.alive)
-    faces.Mien { aside: held(studio.turn + mien.aside.to_f64() * GLANCES, -0.45, 0.45).to_f32(), up: held(studio.high + mien.up.to_f64() * GLANCES, -0.25, 0.25).to_f32(), ..mien }
+    let base = mien_of(studio.actor, studio.alive)
+    let left = [(base.left[i] + studio.view_mien.left[i]).clamp(0.0, 1.0) for i in 0..20]
+    let right = [(base.right[i] + studio.view_mien.right[i]).clamp(0.0, 1.0) for i in 0..20]
+    let aside = held(studio.turn + studio.view_gaze.0.to_f64() + base.aside.to_f64() * GLANCES, -0.45, 0.45).to_f32()
+    let up = held(studio.high + studio.view_gaze.1.to_f64() + base.up.to_f64() * GLANCES, -0.25, 0.25).to_f32()
+    let out = faces.Mien { aside, up }
+    for i in 0..20 {
+        out.left[i] = left[i]
+        out.right[i] = right[i]
+    }
+    out
 }
 
 /// Paints the head on the whole screen: quickly while something moves, with all the care there is while it holds the face of a photo, and again and again while it lives.

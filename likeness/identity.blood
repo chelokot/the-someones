@@ -1,0 +1,100 @@
+namespace likeness
+
+const ID_DIM: u64 = 512
+const ID_SIDE: u64 = 112
+const ID_WEIGHT: f32 = 1.8
+const ID_PER_STEP: u64 = 4
+const ARC_DST: [(f32, f32); 5] = [(38.2946, 51.6963), (73.5318, 51.5014), (56.0252, 71.7366), (41.5493, 92.3655), (70.7299, 92.2041)]
+
+fn in_sheet(frame: Frame, px: f32, py: f32) -> (f32, f32) {
+    let s = MATCH.to_f32()
+    (((px - frame.x) / frame.half * 0.5 + 0.5) * s, ((py - frame.y) / frame.half * 0.5 + 0.5) * s)
+}
+
+/// Similarity warp `[a, b, tx, ty]` mapping ArcFace 112x112 `(dx, dy)` to `match_.frame` sheet coords `(sx, sy)`.
+fn arc_warp(mould: faces.Mould, photo: Photo, frame: Frame) -> [f32; 4] {
+    let (lx, ly, ln): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (rx, ry, rn): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (nose_z, nx, ny): (f32, f32, f32) = (-1.0, frame.x, frame.y)
+    let (ml_x, ml_px, ml_py): (f32, f32, f32) = (1.0, frame.x, frame.y)
+    let (mr_x, mr_px, mr_py): (f32, f32, f32) = (-1.0, frame.x, frame.y)
+    for i in 0..mould.marks.len() {
+        let v = mould.marks[i].to_u64()
+        let (x, y, z) = (mould.rest[v * 3], mould.rest[v * 3 + 1], mould.rest[v * 3 + 2])
+        let (px, py) = (photo.marks[i * 2], photo.marks[i * 2 + 1])
+        if is_in(mould, v, faces.RIGHT_EYE) {
+            lx += px
+            ly += py
+            ln += 1.0
+        } else if is_in(mould, v, faces.LEFT_EYE) {
+            rx += px
+            ry += py
+            rn += 1.0
+        }
+        if x.abs() < 0.008 && y > 0.24 && y < 0.29 && z > nose_z {
+            nose_z = z
+            nx = px
+            ny = py
+        }
+        if y > 0.220 && y < 0.248 && z > 0.08 {
+            if x < ml_x {
+                ml_x = x
+                ml_px = px
+                ml_py = py
+            }
+            if x > mr_x {
+                mr_x = x
+                mr_px = px
+                mr_py = py
+            }
+        }
+    }
+    if ln < 1.0 || rn < 1.0 { return [1.0, 0.0, 0.0, 0.0] }
+    let src = [
+        in_sheet(frame, lx / ln, ly / ln),
+        in_sheet(frame, rx / rn, ry / rn),
+        in_sheet(frame, nx, ny),
+        in_sheet(frame, ml_px, ml_py),
+        in_sheet(frame, mr_px, mr_py),
+    ]
+    let (mx, my, ux, uy): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    for i in 0..5 {
+        mx += ARC_DST[i].0 * 0.2
+        my += ARC_DST[i].1 * 0.2
+        ux += src[i].0 * 0.2
+        uy += src[i].1 * 0.2
+    }
+    let (den, ca, cb): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..5 {
+        let (dx, dy, sx, sy) = (ARC_DST[i].0 - mx, ARC_DST[i].1 - my, src[i].0 - ux, src[i].1 - uy)
+        den += dx * dx + dy * dy
+        ca += dx * sx + dy * sy
+        cb += dx * sy - dy * sx
+    }
+    if den < 1.0 { return [1.0, 0.0, 0.0, 0.0] }
+    let (a, b) = (ca / den, cb / den)
+    [a, b, ux - (a * mx - b * my), uy - (b * mx + a * my)]
+}
+
+fn embed_sheet(net: seeing.Net, sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
+    let chw = Vec.filled<f32>(3 * ID_SIDE * ID_SIDE, 0.0)
+    let (a, b, tx, ty) = (warp[0], warp[1], warp[2], warp[3])
+    let plane = ID_SIDE * ID_SIDE
+    for dy in 0..ID_SIDE {
+        let fy = dy.to_f32()
+        for dx in 0..ID_SIDE {
+            let fx = dx.to_f32()
+            let sx = (a * fx - b * fy + tx).clamp(0.0, (sheet.wide - 1).to_f32())
+            let sy = (b * fx + a * fy + ty).clamp(0.0, (sheet.high - 1).to_f32())
+            let at = dy * ID_SIDE + dx
+            for c in 0..3u64 { chw[c * plane + at] = sheet.sampled(sx, sy, c) * 2.0 - 1.0 }
+        }
+    }
+    let run = net.starts(move chw)
+    while !run.steps(net, 100000) {}
+    let emb = run.found("516") catch { _ => return Vec.filled<f32>(ID_DIM, 0.0) }
+    let sum = 0.0f32
+    for v in emb { sum += v * v }
+    let inv = 1.0 / sum.max(0.000001).sqrt()
+    [v * inv for v in emb]
+}
