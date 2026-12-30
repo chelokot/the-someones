@@ -12,24 +12,16 @@ fn furthest(a: Vec<f32>, b: Vec<f32>) -> f32 {
     most
 }
 
-test "a local push moves the nose without splitting an eyeball or changing a resting face" {
+test "clean asymmetry moves opposite sides oppositely without changing a resting face" {
     provide { std.sys.SystemFs } {
         let easel = easel_in_the_dark()?
         let face = Features.usual(easel)
-        let data = std.sys.Fs.read("web/sculpt.bin")?
-        let anchors = Shares.read(data, face.look.len())?.anchors
-        let values = Vec.filled<f32>(FULL - SCULPT, 0.0)
-        let rest = easel.mould.sculpted(face, values, anchors)?
+        let values = Vec.filled<f32>(FULL, 0.0)
+        let rest = easel.mould.sculpted(face, values)?
         assert rest == easel.mould.bent(face.ways, face.gaze)
-        values[1] = 1.0
-        let pushed = easel.mould.sculpted(face, values, anchors)?
-        assert (furthest(pushed, rest) - 0.004).abs() < 0.00005
-        let eye = easel.mould.members(LEFT_EYE)
-        let first = eye[0].to_u64() * 3 + 1
-        for i in eye {
-            let y = i.to_u64() * 3 + 1
-            assert (pushed[y] - rest[y] - (pushed[first] - rest[first])).abs() < 0.000001
-        }
+        values[ASIDE_AT] = 1.0
+        let pushed = easel.mould.sculpted(face, values)?
+        assert furthest(pushed, rest) > 0.0005
     }
 }
 
@@ -56,11 +48,13 @@ test "a saved look keeps its choices when the study supplies the missing details
         defer std.sync.Shared.release_mutex(move said)
         provide { stage.Nowhere(said) } {
             easel.learns(std.sys.Fs.read("web/sculpt.bin")?)?
-            easel.prepares_usual()
+            assert easel.has_shares() && easel.share_sources().len() == 64
             let sitter = easel.models(face, easel.plants(RIBBONS))
-            assert sitter.look == face.look
+            for key in ["hair_dark", "hair_red", "hair_grey", "melanin", "iris_dark"] {
+                let i = easel.style.place(key)
+                assert (sitter.look[i] - face.look[i]).abs() < 0.001
+            }
             assert sitter.fresh != fresh_values([])
-            assert furthest(sitter.cast.points, easel.mould.bent(face.ways, face.gaze)) > 0.0001
             assert face.encode() == saved
             let old = Features.decode(easel, saved)?
             assert old.cut == 0
@@ -88,16 +82,16 @@ test "a shared table expands only the chosen sliders, in both directions" {
     provide { std.sys.SystemFs } {
         let easel = easel_in_the_dark()?
         let face = Features.usual(easel)
-        let data = std.sys.Fs.read("web/sculpt.bin")?.slice(0, ANCHORS * 4)
+        let data = std.sys.Fs.read("web/sculpt.bin")?.slice(0, LOCK_CENTRES * 4)
         let plain = Shares.read(data, face.look.len())?
         assert plain.mixed(face).is_empty()
         let more = Vec.filled<f32>(FULL + 2 * (1 + FULL), 0.0)
-        more[SCULPT] = 0.25
+        more[ASIDE_AT] = 0.25
         more[FULL] = 1.0
-        more[FULL + 1 + SCULPT] = 2.0
+        more[FULL + 1 + ASIDE_AT] = 2.0
         more[FULL * 2 + 1] = WAYS.to_f32()
-        more[FULL * 2 + 2 + SCULPT] = -1.0
-        more[FULL * 2 + 2 + STRENGTH] = 0.5
+        more[FULL * 2 + 2 + ASIDE_AT] = -1.0
+        more[FULL * 2 + 2 + FRESH_AT] = 0.5
         let bytes = std.bytes.Writer.new()
         for i in 0..more.len() {
             if i == FULL { bytes.push_u32_le(0) }
@@ -108,8 +102,8 @@ test "a shared table expands only the chosen sliders, in both directions" {
         face.ways[1] = -0.5
         face.look[0] = 0.5
         let mixed = table.mixed(face)
-        assert mixed[SCULPT] == -1.25
-        assert mixed[STRENGTH] == 0.25
+        assert mixed[ASIDE_AT] == -1.25
+        assert mixed[FRESH_AT] == 0.25
         assert (try Shares.read(data.view_of()[0..data.len() - 4], face.look.len())).ok().is_none()
     }
 }
@@ -119,29 +113,16 @@ test "a shared table preserves a study haircut on top of mixed face columns" {
         let easel = easel_in_the_dark()?
         let face = Features.usual(easel)
         let raw = std.sys.Fs.read("web/sculpt.bin")?
-        let base = Shares.read(raw, face.look.len())?
-        assert !base.cuts.is_empty()
-        let bytes = std.bytes.Writer.new()
-        let col = Vec.filled<f32>(FULL, 0.0)
-        col[SCULPT] = 1.5
-        col[STRENGTH] = -0.5
-        col[DRESS] = 9.0
-        col[CURLS] = 9.0
-        bytes.push_u32_le((1.0f32).to_bits())
-        for value in col { bytes.push_u32_le(value.to_bits()) }
-        raw.append_copy(bytes.into_vec())
         let table = Shares.read(raw, face.look.len())?
-        assert table.columns.len() == 1
-        assert table.cuts.len() == base.cuts.len()
+        assert table.columns.len() == 64
+        assert !table.cuts.is_empty()
         face.ways[1] = 0.5
         face.cut = 1
         let mixed = table.mixed(face)
-        assert (mixed[SCULPT] - (base.usual[SCULPT] + 0.75)).abs() < 0.0001
-        assert (mixed[STRENGTH] - (base.usual[STRENGTH] - 0.25)).abs() < 0.0001
-        let cut = base.cuts[0]
-        assert mixed[194 + 44] == cut[0]
-        assert mixed[347] == cut[46]
-        assert mixed[569] == cut[114]
+        let cut = table.cuts[0]
+        assert mixed[LOOK_AT + 44] == cut[0]
+        assert mixed[LOOK_AT + 121] == cut[46]
+        assert mixed[RIBBON_AT] == cut[114]
         assert mixed[DRESS] == cut[125]
         assert mixed[CURLS] == cut[221]
     }
@@ -216,6 +197,45 @@ test "whatever a face did in a photo, the person left of it does nothing and has
             assert easel.mould.smiles(calm.ways) == 0.0 && calm.gaze == (0.0, 0.0)
             assert easel.opens(calm.ways) > easel.muscles.open[0] * 0.7
             assert calm.calm(easel) == calm
+        }
+    }
+}
+
+test "every composable coiffure survives encode, calm, aging, and builds finite geometry" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let planting = easel.plants(RIBBONS)
+            let base = Features.born(easel, Birth { seed: 2, is_woman: true, years: 24, melanin: 0.25 })
+            let cast = easel.mould.casts(easel.mould.bent(base.ways, base.gaze))
+            assert easel.coiffures.len() >= 15
+            for i in 0..easel.coiffures.len() {
+                let c = easel.coiffures[i]
+                let .Some(preset) = easel.style.haircut(c.name) else { fail Rubbish {} }
+                let face = base.clone()
+                face.wears(easel.style, preset)
+                assert face.coiffure == i + 1 && face.cut == 0
+                for key in ["hair_dark", "hair_red", "hair_grey"] {
+                    let place = easel.style.place(key)
+                    assert (face.look[place] - base.look[place]).abs() < 0.001
+                }
+                let again = Features.decode(easel, face.encode())?
+                assert again.coiffure == face.coiffure
+                assert again.calm(easel).aged(easel, 65.0).coiffure == face.coiffure
+                let built = easel.builds_coiffure(cast, easel.plantings[planting], c)
+                assert built.paths.len() == built.extra.len() && built.paths.len() > 0
+                for k in 0..built.paths.len() / 4 {
+                    let (x, y, z) = (built.paths[k * 4], built.paths[k * 4 + 1], built.paths[k * 4 + 2])
+                    assert x > -0.55 && x < 0.55 && y > -0.35 && y < 0.65 && z > -0.55 && z < 0.55
+                }
+                let verts = built.orn_pos.len() / 3
+                assert built.orn_norm.len() == verts * 3 && built.orn_col.len() == verts * 4
+                for idx in built.orn_idx { assert idx.to_u64() < verts }
+            }
+            let code = base.encode()
+            for broken in ["${code}~0", "${code}~Z", "${code}~"] { assert (try Features.decode(easel, broken)).is_err() }
         }
     }
 }

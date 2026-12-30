@@ -147,6 +147,15 @@ const page = {
     gl.bindVertexArray(null)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, corners, times)
   },
+  page_strips_over(corners, times) {
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    gl.depthMask(false)
+    gl.bindVertexArray(null)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, corners, times)
+    gl.depthMask(true)
+    gl.disable(gl.BLEND)
+  },
   page_picture(width, height, layers, at, count) {
     const made = gl.createTexture()
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, made)

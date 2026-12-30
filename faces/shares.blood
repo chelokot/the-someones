@@ -3,39 +3,41 @@ namespace faces
 const CUT_NAMES: [str; 9] = ["Long curls", "Crew cut", "Textured crop", "Brushed up", "Swept curls", "Swept short", "Afro", "Shaved", "Short coils"]
 const CUT_SIZE: u64 = 46 + 68 + 11 + 24 * 4 + 24 * 6
 
-/// Little-endian floats. Anchors, usual face, count and rows of cuts, then each main slider's index and its shares in all rows.
-struct Shares { anchors: Vec<f32> = [], usual: Vec<f32> = [], cuts: Vec<Vec<f32>> = [], columns: Vec<(u64, Vec<f32>)> = [], driven: Vec<bool> = [], drives_acts: bool = false }
+/// Little-endian floats. Lock centres, usual face, count and rows of cuts, then each slider's source index and its shares in all clean rows.
+struct Shares { centres: Vec<f32> = [], usual: Vec<f32> = [], cuts: Vec<Vec<f32>> = [], columns: Vec<(u64, Vec<f32>)> = [], driven: Vec<bool> = [], source_way: Vec<bool> = [], drives_acts: bool = false }
 
 fn Shares.read(file: [u8], knobs: u64) -> Shares fails { Rubbish } {
-    if file.len() % 4 != 0 || file.len() < ANCHORS * 4 { fail Rubbish {} }
+    if file.len() % 4 != 0 || file.len() < LOCK_CENTRES * 4 { fail Rubbish {} }
     let data = [std.f32.from_bits(std.bytes.load_u32_le(file, i * 4)) for i in 0..file.len() / 4]
     if !data.all({ v => v.to_f64().is_finite() }) { fail Rubbish {} }
-    let table = Shares { anchors: data.slice(0, ANCHORS) }
-    if data.len() == ANCHORS { return table }
-    let end = ANCHORS + FULL
+    let table = Shares { centres: data.slice(0, LOCK_CENTRES) }
+    if data.len() == LOCK_CENTRES { return table }
+    let end = LOCK_CENTRES + FULL
     if data.len() <= end || data[end] < 0.0 || data[end] > CUT_NAMES.len().to_f32() || data[end].round() != data[end] { fail Rubbish {} }
     let count = data[end].to_u64()
     let start = end + 1 + count * CUT_SIZE
     if data.len() < start || (data.len() - start) % (FULL + 1) != 0 { fail Rubbish {} }
-    table.usual = data.slice(ANCHORS, end)
+    table.usual = data.slice(LOCK_CENTRES, end)
     for i in 0..count {
         let at = end + 1 + i * CUT_SIZE
         table.cuts.push(data.slice(at, at + CUT_SIZE))
     }
     table.driven = Vec.filled<bool>(knobs, false)
+    table.source_way = Vec.filled<bool>(WAYS, false)
     for i in 0..(data.len() - start) / (FULL + 1) {
         let at = start + i * (FULL + 1)
         let source = data[at]
         if source < 0.0 || source >= (WAYS + knobs).to_f32() || source.round() != source { fail Rubbish {} }
+        let src = source.to_u64()
+        if src < WAYS { table.source_way[src] = true }
         let shares = data.slice(at + 1, at + 1 + FULL)
         for k in 0..knobs {
-            let row = if k < 121 { 194 + k } else { 347 + k - 121 }
-            if shares[row].abs() > 0.000001 { table.driven[k] = true }
+            if shares[LOOK_AT + k].abs() > 0.000001 { table.driven[k] = true }
         }
         for k in NAMED + FINE..NAMED + FINE + ACTS {
-            if shares[k].abs() > 0.000001 { table.drives_acts = true }
+            if shares[WAYS_AT + k].abs() > 0.000001 { table.drives_acts = true }
         }
-        table.columns.push((source.to_u64(), move shares))
+        table.columns.push((src, move shares))
     }
     table
 }
@@ -48,11 +50,14 @@ fn Shares.mixed(table: Shares, face: Features) -> Vec<f32> {
         if by == 0.0 { continue }
         for i in 0..FULL { values[i] += by * column.1[i] }
     }
+    for w in 0..WAYS {
+        if !table.source_way[w] && face.ways[w] != 0.0 { values[WAYS_AT + w] += face.ways[w] }
+    }
     if face.cut != 0 && face.cut <= table.cuts.len() {
         let cut = table.cuts[face.cut - 1]
-        for i in 0..46u64 { values[194 + 44 + i] = cut[i] }
-        for i in 0..68u64 { values[347 + i] = cut[46 + i] }
-        for i in 0..11u64 { values[569 + i] = cut[114 + i] }
+        for i in 0..46u64 { values[LOOK_AT + 44 + i] = cut[i] }
+        for i in 0..68u64 { values[LOOK_AT + 121 + i] = cut[46 + i] }
+        for i in 0..11u64 { values[RIBBON_AT + i] = cut[114 + i] }
         for i in 0..96u64 { values[DRESS + i] = cut[125 + i] }
         for i in 0..144u64 { values[CURLS + i] = cut[221 + i] }
     }
@@ -71,19 +76,16 @@ pub fn Easel.learns(mut easel: Easel, file: [u8], study: bool = false) needs { s
         }
     }
     if study || !easel.shares.usual.is_empty() {
-        easel.prepares_skin(easel.shares.anchors.clone())
-        easel.prepares_locks(easel.shares.anchors.clone())
-        if !study && easel.skins.is_empty() { easel.prepares_usual() }
+        easel.prepares_locks(easel.shares.centres.clone())
+        if !study { easel.prepares_usual() }
     }
 }
 
-fn Easel.prepares_usual(mut easel: Easel) needs { stage.Stage } {
-    if easel.shares.usual.is_empty() || easel.has_shares() { return }
-    let points = easel.mould.pushed(Features.usual(easel), easel.shares.usual, easel.shares.anchors)
-    easel.usual_skin = stage.Stage.album(SKIN_SIZE / 2, 2, .Pages)
-    easel.usual_fresh = fresh_values(easel.shares.usual)
-    easel.paints_skin(easel.mould.casts(points.clone()), easel.shares.usual, SKIN_SIZE / 2, easel.usual_skin)
-    easel.usual_points = move points
+fn Easel.prepares_usual(mut easel: Easel) {
+    if easel.shares.usual.is_empty() { return }
+    let base = if easel.has_shares() { easel.shares.mixed(Features.usual(easel)) } else { easel.shares.usual.clone() }
+    easel.usual_fresh = fresh_values(base)
+    easel.usual_points = if easel.has_shares() { [] } else { easel.mould.pushed(Features.usual(easel), base) }
 }
 
 pub fn Easel.rest(easel: Easel) -> [f32] from { easel } {
@@ -106,7 +108,7 @@ pub fn Easel.drives_knob(easel: Easel, knob: u64) -> bool { knob < easel.shares.
 pub fn Easel.mixed(easel: Easel, face: Features) -> Vec<f32> { easel.shares.mixed(face) }
 
 pub fn Easel.sculpted(easel: Easel, face: Features, values: Vec<f32>) -> Vec<f32> fails { Rubbish } {
-    easel.mould.sculpted(face, values, easel.shares.anchors)?
+    easel.mould.sculpted(face, values)?
 }
 
 fn Easel.made(easel: Easel, values: Vec<f32>, face: Features) -> Features {
@@ -119,22 +121,28 @@ fn Easel.made(easel: Easel, values: Vec<f32>, face: Features) -> Features {
         made.gaze = face.gaze
     }
     made.cut = face.cut
+    made.coiffure = face.coiffure
     made
 }
 
 pub fn Easel.points(easel: Easel, face: Features) -> Vec<f32> {
     let values = easel.mixed(face)
     if values.is_empty() { return easel.bent(face.ways, face.gaze) }
-    easel.mould.pushed(easel.made(values, face), values, easel.shares.anchors)
+    easel.mould.pushed(easel.made(values, face), values)
+}
+
+pub fn Easel.details(easel: Easel, mut sitter: Sitter, values: Vec<f32>, _study: bool = false) {
+    sitter.fresh = fresh_values(values)
+    sitter.combs(values)
 }
 
 pub fn Easel.wears_cut(easel: Easel, mut sitter: Sitter, cut: u64) {
     if easel.shares.usual.is_empty() { return }
     sitter.cut = cut
-    let values = easel.shares.usual.clone()
+    let values = if easel.has_shares() { easel.shares.mixed(Features.usual(easel)) } else { easel.shares.usual.clone() }
     if cut != 0 && cut <= easel.shares.cuts.len() {
         let row = easel.shares.cuts[cut - 1]
-        for i in 0..11u64 { values[569 + i] = row[114 + i] }
+        for i in 0..11u64 { values[RIBBON_AT + i] = row[114 + i] }
         for i in 0..96u64 { values[DRESS + i] = row[125 + i] }
         for i in 0..144u64 { values[CURLS + i] = row[221 + i] }
     }
@@ -144,8 +152,8 @@ pub fn Easel.wears_cut(easel: Easel, mut sitter: Sitter, cut: u64) {
 
 pub fn Easel.dresses(easel: Easel, mut sitter: Sitter, face: Features) {
     sitter.look = face.look.clone()
-    if easel.usual_skin == 0 || sitter.surface == easel.usual_skin && sitter.cut == face.cut { return }
-    sitter.surface = easel.usual_skin
+    sitter.coiffure = face.coiffure
+    if easel.shares.usual.is_empty() || sitter.cut == face.cut && !sitter.dress.is_empty() { return }
     easel.wears_cut(mut sitter, face.cut)
 }
 
@@ -157,8 +165,9 @@ pub fn Easel.models(easel: Easel, face: Features, planting: u64) -> Sitter needs
         return sitter
     }
     let made = easel.made(values, face)
-    let sitter = easel.sits(easel.mould.casts(easel.mould.pushed(made, values, easel.shares.anchors)), made.look, made.tone, planting)
+    let sitter = easel.sits(easel.mould.casts(easel.mould.pushed(made, values)), made.look, made.tone, planting)
     sitter.cut = face.cut
+    sitter.coiffure = face.coiffure
     easel.details(mut sitter, values)
     sitter
 }
@@ -172,9 +181,10 @@ pub fn Easel.changes(easel: Easel, mut sitter: Sitter, face: Features, tint: boo
         return
     }
     let made = easel.made(values, face)
-    easel.reshapes(mut sitter, easel.mould.casts(easel.mould.pushed(made, values, easel.shares.anchors)))
+    easel.reshapes(mut sitter, easel.mould.casts(easel.mould.pushed(made, values)))
     sitter.look = move made.look
     sitter.cut = face.cut
+    sitter.coiffure = face.coiffure
     easel.tints(sitter, made.tone)
     easel.details(mut sitter, values)
 }
