@@ -6,7 +6,7 @@ const HELD: f32 = 0.00002
 const LOOSE: f32 = 0.0004
 const STIR: f32 = 0.15
 const NUDGE: f32 = 0.05
-const COL_NUDGE: f32 = 0.15
+const COL_NUDGE: f32 = 0.25
 const FINE_BAND: (f32, f32, f32) = (0.7, 1.7, 0.8)
 const WIDE_BAND: (f32, f32, f32) = (0.8, 2.0, 1.2)
 const LEVEL: f32 = 1.43
@@ -51,6 +51,12 @@ struct Match {
     leash: Vec<f32>
     seen: Sheet
     miss: Vec<f32>
+    id_warp: [f32; 4]
+    id_goal: Vec<f32>
+    id_seen: Vec<f32>
+    id_miss: Vec<f32>
+    id_rows: Vec<f32> = []
+    id_done: u64 = 0
     cost: f32
     before_cost: f32
     tight: f32
@@ -76,7 +82,7 @@ struct Match {
 }
 
 /// A step is made in parts, each about as long as a frame.
-@derive(Copy, Eq) enum Phase { Looks, Paints, Follows, Compares, Weighs, Leaps, LeapsFurther }
+@derive(Copy, Eq) enum Phase { Looks, Paints, Embeds, Follows, Compares, Weighs, Leaps, LeapsFurther }
 
 fn even_up(field: Sheet) -> Sheet { field.shrunk(2) }
 
@@ -110,7 +116,7 @@ fn laid_over(shot: Vec<u8>, real: Sheet) -> Sheet {
     made
 }
 
-fn Match.starts(easel: faces.Easel, photo: Photo, beard: Vec<Vec<u8>>, stiff: Vec<f32>, is_refine: bool = false) -> Match {
+fn Match.starts(easel: faces.Easel, photo: Photo, beard: Vec<Vec<u8>>, stiff: Vec<f32>, is_refine: bool = false, identity: Option<seeing.Net> = .None) -> Match {
     let style: view faces.Style = easel.style
     let frame = photo.frame(0.0, 0.62)
     let (real, face) = (photo.cut(frame, MATCH), photo.part(.Face, frame, MATCH))
@@ -173,7 +179,7 @@ fn Match.starts(easel: faces.Easel, photo: Photo, beard: Vec<Vec<u8>>, stiff: Ve
         for c in 0..columns.len() {
             let at = SIXTEEN + c
             units[at] = if columns[c] < faces.WAYS { 0.35 } else { 0.12 }
-            leash[at * (total + 1)] = LOOSE * 1.5
+            leash[at * (total + 1)] = LOOSE * 6.0
         }
     }
     for i in 0..free.len() {
@@ -181,11 +187,15 @@ fn Match.starts(easel: faces.Easel, photo: Photo, beard: Vec<Vec<u8>>, stiff: Ve
         units[first_look + i] = if key.starts_with("fold_") { 0.30 } else if key == "age" { 0.25 } else if SURFACE.any({ one => one == key }) { 0.20 } else { 0.12 }
         leash[(first_look + i) * (total + 1)] = LOOSE * if key == "melanin" { 150.0 } else if COLOURS.any({ one => one == key }) { 6.0 } else if LIGHTS.any({ one => one == key }) { 6.0 } else if key.starts_with("fold_") { 0.5 } else if key == "age" { 0.6 } else if key == "pores" { 0.8 } else if key == "freckles" { 1.2 } else { 1.0 }
     }
+    let (id_warp, id_goal): ([f32; 4], Vec<f32>) = if is_shared && identity is .Some(id_net) {
+        let warp = arc_warp(easel.mould, photo, frame)
+        (warp, embed_sheet(id_net, real, warp))
+    } else { ([1.0, 0.0, 0.0, 0.0], []) }
     let made = Match {
         frame, real_soft, fine: [mask.data[i] * share * FINE_BAND.2 / fine_usual[i] for i in spots], wide: [half.data[i] * share * 2.0 * WIDE_BAND.2 / wide_usual[i] for i in few],
         level: [half.data[i] * share * 2.0 * LEVEL for i in few], tint: [half.data[i] * share * 2.0 * TINT for i in few], bands: padded(spots.len() + few.len(), LANES), hues: padded(few.len() * 3, LANES),
         pixels: 2.0 / share, goal: [], is_shared, with_pulls, way_count, columns, first_hue, first_look, active, total, hues_count, dense_leash, free, units, leash,
-        seen: real.clone(), miss: [], cost: std.f32.INFINITY, before_cost: std.f32.INFINITY, tight: 0.05, steps: 0, done: false, phase: .Looks, sitter_synced: true,
+        seen: real.clone(), miss: [], id_warp, id_goal, id_seen: [], id_miss: [], cost: std.f32.INFINITY, before_cost: std.f32.INFINITY, tight: 0.05, steps: 0, done: false, phase: .Looks, sitter_synced: true,
         inside: [i.to_u32() for i in 0..mask.data.len() if mask.data[i] > 0.02], real, mask, spots, few,
     }
     made.goal = made.told(light, tint_real)
@@ -209,10 +219,11 @@ fn Match.told(match_: Match, light: Sheet, tint: Sheet) -> Vec<f32> {
     told
 }
 
-fn Match.costs(match_: Match, miss: Vec<f32>, drift: Vec<f32>) -> f32 {
+fn Match.costs(match_: Match, miss: Vec<f32>, id_miss: Vec<f32>, drift: Vec<f32>) -> f32 {
     let (sum, scale): (f32, f32) = (0.0, match_.pixels / ROBUST)
     for gap in miss { sum += std.f32.log1p(gap * scale * gap * scale) }
-    sum / (scale * scale) + dot(match_.leashed(drift), drift)
+    let id_cost = if id_miss.is_empty() { 0.0 } else { dot(id_miss, id_miss) }
+    sum / (scale * scale) + id_cost + dot(match_.leashed(drift), drift)
 }
 
 /// How hard the leash pulls back everything that has drifted.
@@ -233,15 +244,20 @@ struct Guess { face: faces.Features, pose: Pose, drift: Vec<f32> }
 fn Guess.same(guess: Guess) -> Guess { Guess { face: guess.face.clone(), pose: guess.pose, drift: guess.drift.clone() } }
 
 /// Paints a guess and tells how far its picture is from the photo.
-fn Match.judges(match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo) -> (Sheet, Vec<f32>, f32) needs { stage.Stage } {
+fn Match.judges(match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo) -> (Sheet, Vec<f32>, Vec<f32>, Vec<f32>, f32) needs { stage.Stage } {
     easel.changes(mut workshop.bare.sitter, guess.face, true)
     let shots = workshop.bare.shots(mut easel, [workshop.bare.sitter.look.clone()], [], photo.view(guess.pose, workshop.middle, match_.frame, MATCH), MATCH.to_u32())
     let seen = laid_over(shots[0], match_.real)
     let (light, tint) = split(seen)
     let told = match_.told(light, tint)
     let miss = [told[i] - match_.goal[i] for i in 0..told.len()]
-    let cost = match_.costs(miss, guess.drift)
-    (move seen, move miss, cost)
+    let (id_seen, id_miss): (Vec<f32>, Vec<f32>) = if !match_.id_goal.is_empty() && workshop.nets.identity is .Some(id_net) {
+        let emb = embed_sheet(id_net, seen, match_.id_warp)
+        let gap = [ID_WEIGHT * (emb[i] - match_.id_goal[i]) for i in 0..ID_DIM]
+        (move emb, move gap)
+    } else { ([], []) }
+    let cost = match_.costs(miss, id_miss, guess.drift)
+    (move seen, move miss, move id_seen, move id_miss, cost)
 }
 
 fn Match.moves(match_: Match, guess: Guess, change: Vec<f32>) -> Guess {
@@ -268,9 +284,11 @@ fn Match.moves(match_: Match, guess: Guess, change: Vec<f32>) -> Guess {
 fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, mut guess: Guess, photo: Photo) -> bool needs { stage.Stage } {
     match match_.phase {
         .Looks => {
-            let (seen, miss, cost) = match_.judges(mut easel, mut workshop, guess, photo)
+            let (seen, miss, id_seen, id_miss, cost) = match_.judges(mut easel, mut workshop, guess, photo)
             match_.seen = move seen
             match_.miss = move miss
+            match_.id_seen = move id_seen
+            match_.id_miss = move id_miss
             match_.cost = cost
             match_.sitter_synced = true
             match_.varies(easel.style, guess, workshop.bare.sitter.look)
@@ -284,7 +302,7 @@ fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop
                 if until == match_.faces_nudged.len() {
                     easel.changes(mut workshop.bare.sitter, guess.face, true)
                     match_.sitter_synced = true
-                    if match_.looks.is_empty() { match_.phase = .Follows }
+                    if match_.looks.is_empty() { match_.phase = if !match_.id_goal.is_empty() { .Embeds } else { .Follows } }
                 }
                 return false
             }
@@ -295,7 +313,22 @@ fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop
             let from = match_.shots.len()
             let until = std.num.min(from + MOST_SHOTS, match_.looks.len())
             for shot in workshop.bare.shots(mut easel, match_.looks.slice(from, until), match_.stirs.slice(from, until), view, MATCH.to_u32()) { match_.shots.push(shot.clone()) }
-            if until == match_.looks.len() { match_.phase = .Follows }
+            if until == match_.looks.len() { match_.phase = if !match_.id_goal.is_empty() { .Embeds } else { .Follows } }
+        }
+        .Embeds => {
+            if workshop.nets.identity is .Some(id_net) && match_.id_done < match_.col_shots.len() {
+                if match_.id_done == 0 { match_.id_rows = Vec.filled<f32>(match_.columns.len() * ID_DIM, 0.0) }
+                let until = std.num.min(match_.id_done + ID_PER_STEP, match_.col_shots.len())
+                for c in match_.id_done..until {
+                    let emb = embed_sheet(id_net, laid_over(match_.col_shots[c], match_.real), match_.id_warp)
+                    let scale = ID_WEIGHT * match_.units[SIXTEEN + c] / match_.col_deltas[c]
+                    for j in 0..ID_DIM { match_.id_rows[c * ID_DIM + j] = (emb[j] - match_.id_seen[j]) * scale }
+                }
+                match_.id_done = until
+                if match_.id_done == match_.col_shots.len() { match_.phase = .Follows }
+            } else {
+                match_.phase = .Follows
+            }
         }
         .Follows => {
             match_.follows(easel, workshop, guess, photo)
@@ -381,6 +414,7 @@ fn Match.varies(mut match_: Match, style: faces.Style, guess: Guess, base_look: 
     }
     match_.shots.clear()
     match_.col_shots.clear()
+    match_.id_done = 0
     match_.phase = .Paints
 }
 
@@ -399,6 +433,20 @@ fn Match.weighs(mut match_: Match, guess: Guess) {
         pull[i] = -pull[i] - dot(match_.rows.view_of()[i * match_.bands..(i + 1) * match_.bands], wanted.view_of()[0..match_.bands])
         if i >= match_.first_hue { pull[i] -= dot(match_.hue_rows.view_of()[(i - match_.first_hue) * match_.hues..(i - match_.first_hue + 1) * match_.hues], wanted.view_of()[match_.bands..wanted.len()]) }
     }
+    if !match_.id_miss.is_empty() {
+        for c in 0..match_.columns.len() {
+            let row_c = match_.id_rows.view_of()[c * ID_DIM..(c + 1) * ID_DIM]
+            let ic = SIXTEEN + c
+            pull[ic] -= dot(row_c, match_.id_miss.view_of())
+            for d in 0..c + 1 {
+                let row_d = match_.id_rows.view_of()[d * ID_DIM..(d + 1) * ID_DIM]
+                let id_ = SIXTEEN + d
+                let s = dot(row_c, row_d)
+                match_.sums[ic * match_.total + id_] += s
+                if c != d { match_.sums[id_ * match_.total + ic] += s }
+            }
+        }
+    }
     match_.pull = move pull
 }
 
@@ -410,13 +458,15 @@ fn Match.leaps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop
     for i in 0..match_.active { change[i] = change[i].clamp(-1.5, 1.5) }
     for i in match_.active..match_.total { change[i] = 0.0 }
     let other = match_.moves(guess, change)
-    let (seen, miss, cost) = match_.judges(mut easel, mut workshop, other, photo)
+    let (seen, miss, id_seen, id_miss, cost) = match_.judges(mut easel, mut workshop, other, photo)
     if cost >= match_.cost {
         match_.sitter_synced = false
         return
     }
     match_.seen = move seen
     match_.miss = move miss
+    match_.id_seen = move id_seen
+    match_.id_miss = move id_miss
     match_.cost = cost
     match_.sitter_synced = true
     match_.best = [(move other, tighter.clamp(0.002, 5.0))]

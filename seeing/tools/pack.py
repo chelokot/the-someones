@@ -232,6 +232,21 @@ class Reader:
         kind, first, second = node.op_type, node.input[0], node.input[1] if len(node.input) > 1 else None
         if kind in CURVE_OF:
             return self.bend(first, CURVE_OF[kind])
+        if kind == "BatchNormalization":
+            value = self.value(first)
+            eps = facts.get("epsilon", 1e-5)
+            gain = (self.consts[node.input[1]] / np.sqrt(self.consts[node.input[4]] + eps)).astype(np.float32)
+            shift = (self.consts[node.input[2]] - self.consts[node.input[3]] * gain).astype(np.float32)
+            bcast = (1, -1, *([1] * (len(shape) - 2)))
+            return self.stretch(value, self.settle(value, gain.reshape(bcast))[0, 0], self.settle(value, shift.reshape(bcast))[0, 0])
+        if kind == "PRelu":
+            value = self.value(first)
+            slope = self.settle(value, self.consts[second].astype(np.float32))[0, 0]
+            pos = self.add("curve", [View(value.grid)], value.grid.shape, curve="relu")
+            neg_in = self.add("scale", [View(value.grid)], value.grid.shape, gain=-np.ones_like(slope), shift=np.zeros_like(slope))
+            neg_relu = self.add("curve", [View(neg_in)], value.grid.shape, curve="relu")
+            neg = self.add("scale", [View(neg_relu)], value.grid.shape, gain=-slope, shift=np.zeros_like(slope))
+            return Value(self.add("join", [View(pos), View(neg)], value.grid.shape, adds=True), value.places)
         if kind in RENAMES:
             return Value(self.value(first).grid, self.value(first).places.reshape(shape))
         if kind == "Transpose":
@@ -290,10 +305,16 @@ class Reader:
         taps = weights.transpose(2, 3, 1, 0).reshape(-1, deep)
         if groups == 1:
             return Value.picture(self.add("conv", [view], layout, weights=taps[None], bias=bias[None], kernel=kernel, stride=stride, pads=pads, up=1, relu=False))
-        assert groups == deep and weights.shape[1] == 1
-        if kernel == stride == (1, 1):
-            return Value.picture(self.add("scale", [view], layout, gain=taps[0], shift=bias))
-        return Value.picture(self.add("depthwise", [view], layout, taps=taps, bias=bias, kernel=kernel, stride=stride, pads=pads, up=1, relu=False))
+        if groups == deep and weights.shape[1] == 1:
+            if kernel == stride == (1, 1):
+                return Value.picture(self.add("scale", [view], layout, gain=taps[0], shift=bias))
+            return Value.picture(self.add("depthwise", [view], layout, taps=taps, bias=bias, kernel=kernel, stride=stride, pads=pads, up=1, relu=False))
+        in_per_g, out_per_g = weights.shape[1], deep // groups
+        dense_w = np.zeros((deep, groups * in_per_g, *kernel), dtype=weights.dtype)
+        for g in range(groups):
+            dense_w[g * out_per_g : (g + 1) * out_per_g, g * in_per_g : (g + 1) * in_per_g] = weights[g * out_per_g : (g + 1) * out_per_g]
+        taps = dense_w.transpose(2, 3, 1, 0).reshape(-1, deep)
+        return Value.picture(self.add("conv", [view], layout, weights=taps[None], bias=bias[None], kernel=kernel, stride=stride, pads=pads, up=1, relu=False))
 
 
 def boxed(shape):
@@ -303,6 +324,10 @@ def boxed(shape):
 
 def settled(model):
     """The model with everything that does not depend on its inputs already worked out."""
+    for inp in model.graph.input:
+        for d in inp.type.tensor_type.shape.dim:
+            if d.dim_value == 0:
+                d.dim_value = 1
     graph, consts = model.graph, {i.name: numpy_helper.to_array(i) for i in model.graph.initializer}
     for node in list(graph.node):
         if all(name in consts for name in node.input):
