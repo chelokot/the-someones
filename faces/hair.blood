@@ -37,6 +37,7 @@ vec3 combed(vec3 p, vec3 m, float parts) {
   float back_ = sides_back * 1.5 + tuck * 5. * S(-.024, .004, p.z) * S(.235, .255, p.y) * S(.05, .3, abs(m.x));
   vec3 down = vec3(side * .1 + parts * 1.1 * part_strong * S(.25, .8, m.z), -1., -.12 - back_ * S(-.45, .1, m.y));
   down.z += (ahead * 1.9 - .35) * S(-.18, -.58, m.y) * S(.025, .06, abs(p.x)) * S(-.085, -.025, p.z);
+  down.z += max(ahead - .40, 0.) * 1.8 * S(-.38, -.75, m.y) * S(.035, .075, abs(p.x)) * S(-.12, -.03, p.z) * S(.035, -.01, p.z);
   vec3 mine = combAt(m, 0).xyz;
   return mix(down, over, top) + mine * 3.;
 }
@@ -50,7 +51,7 @@ Bend path(ivec2 root, int k) {
     tied = tiedAt(at.xyz, edge, at.w, hash1(more.w * 57.)); s = mix(s, max(s, long_back), tied);
     vec2 own = combAt(normalize(p - centre), 1).xy; s = clamp(s + own.x * .25, .02, 1.);
     float wisp = tie * (1. - tied) * S(1.4, 1.2, at.w); s = mix(s, min(s, .74 + .12 * chance), wisp);
-    tall = metre(s) * (1. - layers * .55 * chance * (1. - tied * .6));
+    tall = metre(s) * (1. - layers * .55 * chance * (1. - tied * .6)) * (1. + .20 * wave * twist * S(.10, .35, metre(s)));
     float baby = S(.000, .009, edge), softEdge = S(.0, .4, line_soft) * S(1.5, 1.2, at.w) * (1. - tied * .7);
     tall = mix(tall, min(tall, .014 + .014 * chance) * (1. - baby) + tall * baby, softEdge);
     tall = mix(tall, min(tall, .010 + .010 * chance), S(.1, .55, tuck) * S(-.022, -.008, at.z) * S(.296, .284, at.y));
@@ -63,8 +64,9 @@ Bend path(ivec2 root, int k) {
     archRoot = (.12 * top * edgeIn + .22 * partLift) * bodyLen * (1. - tied);
     d = normalize(flow * (1.05 - rises) + n * (.08 + rises + .24 * archRoot) + loose * (.012 + .14 * rises * wave + .045 * layers) * edgeIn * (1. - tied));
     bend = mix(.020, .9, stiff * stiff); drape = 1.;
+    float fullTie = S(.55, .90, tie) * tied;
     float crownFull = (.0036 + .0072 * thick + .016 * raised + .0045 * wave) * mix(.45, 1., bodyLen);
-    room = (.0014 + .0022 * bodyLen * (1. - .72 * tied) + .0024 * partLift) + chance * crownFull * (1. - .58 * tied);
+    room = (.0014 + .0022 * bodyLen * (1. - .72 * fullTie) + .0024 * partLift) + chance * crownFull * (1. - .58 * fullTie);
   } else if (kind < 1.5) {
     float lip = zones.x / (zones.x + zones.y + zones.z + zones.w + more.x + 1e-4), aside = clamp(zones.z + zones.w + more.x * .6, 0., 1.) * (1. - zones.y);
     float bLen = mix(beard_long * mix(1., beard_side, aside), beard_lip_long, lip), stub = S(.18, .04, bLen);
@@ -152,10 +154,11 @@ out vec2 vDye;
 vec3 widened(vec3 p, vec3 t, float edge, float width, float alive) {
   vec3 sight = uFlat > .5 ? normalize(uEye) : normalize(uEye - p); float pixel = uPixel * (uFlat > .5 ? 1. : distance(uEye, p));
   vAside = normalize(cross(t, sight));
-  float taper = vKind < .5 ? .50 : vKind < 1.5 ? .45 : .75;
+  float taper = vKind < .5 ? .82 : vKind < 1.5 ? .45 : .75;
   float rootPin = vKind < .5 ? mix(mix(.82, .62, vMore.w), 1., S(0., mix(.006, .016, vMore.w), vAlong * vData.w)) : 1.;
   float spread = vKind > .5 && vKind < 1.5 ? mix(.6 + .8 * vData.x, .85 + .3 * vData.x, S(.18, .04, max(beard_long, beard_lip_long))) : vKind < .5 ? rootPin : .6 + .8 * vData.x;
-  vWide = min(width, .014) * spread * (1. - taper * vAlong * vAlong);
+  float tipCurve = vKind < .5 ? pow(max(vAlong, 1e-5), 2.5) : vAlong * vAlong;
+  vWide = min(width, .014) * spread * (1. - taper * tipCurve);
   float span = max(vWide, pixel * .75);
   vFoot = pixel * vWide / span;
   vAlive = alive * vWide / span;
@@ -233,46 +236,52 @@ void main() {
   float isBase = 1. - step(.56, chance), isFly = step(.92, chance), isLock = (1. - isBase) * (1. - isFly);
   float layer = isLock * .5 + isFly, bodyLen = S(.03, .11, tall);
   float gather = max(S(0., .9, shape.z) * .985 * S(.014, .052 + .055 * (1. - shape.z), gone) * S(.004, .02, tall) * mix(.5, 1., S(.02, .07, tall)), tied * S(.02, .06, gone));
-  float softLow = mix(1., .68, S(.42, 1., along) * (1. - twist) * (1. - tied));
-  float layerGather = gather * mix(mix(.44 * softLow, .92, isLock), .38, isFly);
-  float girth = mix(.0102, .0042, shape.z) * mix(1., mix(.86, .34, isLock), S(.48, 1., along) * shape.z) * mix(1., .80, tied) * mix(1.38, .86, isLock);
-  vec3 loose = mean / total + (place.xyz - from / total) * (1. - .26 * S(0., .12, gone));
-  vec2 flatScale = mix(vec2(1.70, .48), vec2(1.15, .48), isLock);
+  float tipPull = S(.62, 1., along) * (1. - tied) * (1. - isFly);
+  float ringlet = shape.z * twist * S(.35, .80, shape.x);
+  float baseGather = mix(.48, .88, ringlet);
+  float layerGather = mix(gather * mix(mix(baseGather, .94, isLock), .40, isFly), max(gather, .80), tipPull * .45);
+  float girth = mix(.0102, .0042, shape.z) * mix(1., mix(.52, .22, isLock), S(.52, 1., along) * max(shape.z, .45)) * mix(1., .80, tied) * mix(mix(1.36, .92, ringlet), .84, isLock);
+  vec3 loose = mean / total + (place.xyz - from / total) * (1. - .34 * S(0., .16, gone));
+  vec2 flatScale = mix(mix(vec2(1.72, .46), vec2(1.05, .85), ringlet), mix(vec2(1.16, .44), vec2(.95, .85), ringlet), isLock);
   vec3 held = lead.xyz + (e * disc.x * flatScale.x + n * disc.y * flatScale.y) * girth;
   vec3 p = mix(loose, held, layerGather);
-  p += n * (isLock * .0014 - isBase * .0010 + isFly * .0022 * S(.025, .08, gone)) * bodyLen * (1. - .82 * tied);
+  p += n * (isLock * .0014 - isBase * .0010 + isFly * .0018 * S(.025, .08, gone)) * bodyLen * (1. - .82 * tied);
   float size = mix(.0012, .0185, pow(shape.y, 1.15)), period = mix(.0075, .086, pow(shape.y, 1.24)) * (.88 + .24 * hash1(curler)), begins = wave_from * wave_from * .30;
 #ifdef ROUGH
   period = max(period, 7. * reach * tall / uSteps);
 #else
   period = max(period, 5.8 * reach * tall / uSteps);
 #endif
-  float grows = S(begins, begins + max(1.2 * period, .02), gone) * (1. - tied * S(.02, .0, since) * .8) * (1. - tied * bun * .8) * (1. - tied * braid * .8);
+  float grows = S(begins, begins + max(1.2 * period, .02), gone) * (1. - tied * S(.02, .0, since) * mix(.35, .82, S(.55, .90, tie))) * (1. - tied * bun * .8) * (1. - tied * braid * .8);
+  float crownTame = mix(1., S(.005, .045, gone) * .65 + .35, S(.4, .9, n.y) * S(.10, .25, tall));
   float own = mix(.14, .85, isFly) * ((1. - gather) * .60 + shape.w * .55);
-  float phase = hash1(curler * .731 + .13) * 6.283 * (.25 + .75 * wave_mess) + rest.w * 1.2 + (chance - .5) * own, t = gone / period * 6.283 + phase, amp = shape.x * size * grows;
+  float phase = hash1(curler * .731 + .13) * 6.283 * (.25 + .75 * wave_mess) + rest.w * 1.2 + (chance - .5) * own, t = gone / period * 6.283 + phase, amp = shape.x * size * grows * crownTame;
   float flat_ = 1. - twist;
   p += (sin(t) * e + cos(t) * n * twist + sin(t * .5 + 1.7) * n * flat_ * .35) * amp;
   way = normalize(way + (cos(t) * e - sin(t) * n * twist + cos(t * .5 + 1.7) * n * flat_ * .175) * amp * 6.283 / period);
 #ifndef DRAFT
-  float strayAmt = mix(.12, 1., ends.x);
-  float apart = max(S(.95 - ends.x * .42, 1.06 - ends.x * .42, hash1(luck * 29.1)), isFly * .45 * strayAmt) * S(.012, .06, gone), seed = luck * 40.;
-  vec3 drift = vec3(vnoise(vec3(gone * 20., seed, 1.)), vnoise(vec3(gone * 20., seed, 9.)), vnoise(vec3(gone * 20., seed, 17.))) - .5;
-  vec3 fuzz = vec3(vnoise(vec3(gone * 240., seed, 3.)), vnoise(vec3(gone * 240., seed, 13.)), vnoise(vec3(gone * 240., seed, 23.))) - .5;
+  float strayAmt = mix(.10, 1., ends.x);
+  float apart = max(S(.96 - ends.x * .38, 1.06 - ends.x * .38, hash1(luck * 29.1)), isFly * .38 * strayAmt) * S(.012, .06, gone);
+  float lockSeed = hash1(lock_ * .377) * 40., ownSeed = luck * 40.;
+  vec3 lockDrift = vec3(vnoise(vec3(gone * 18., lockSeed, 1.)), vnoise(vec3(gone * 18., lockSeed, 9.)), vnoise(vec3(gone * 18., lockSeed, 17.))) - .5;
+  vec3 ownDrift = vec3(vnoise(vec3(gone * 20., ownSeed, 1.)), vnoise(vec3(gone * 20., ownSeed, 9.)), vnoise(vec3(gone * 20., ownSeed, 17.))) - .5;
+  vec3 drift = mix(lockDrift, ownDrift, max(isFly, apart * .75) * .80 + .20);
+  vec3 fuzz = vec3(vnoise(vec3(gone * 240., ownSeed, 3.)), vnoise(vec3(gone * 240., ownSeed, 13.)), vnoise(vec3(gone * 240., ownSeed, 23.))) - .5;
   float short_ = S(.01, .06, tall);
 #ifdef ROUGH
   short_ *= 1. - .68 * S(.006, .018, tall / uSteps);
 #endif
-  p += (drift * (.0028 + .013 * apart * S(0., .16, gone) + .005 * shape.w) + n * apart * .0032 * S(0., .06, gone)) * S(.0, .06, gone) * short_ + fuzz * .0024 * shape.w * mix(.45, 1.15, isFly) * S(.0, .03, gone);
+  p += (drift * (.0024 + .0095 * apart * S(0., .16, gone) + .0045 * shape.w) + n * apart * .0024 * S(0., .06, gone)) * S(.0, .06, gone) * short_ + fuzz * .0022 * shape.w * mix(.45, 1.10, isFly) * S(.0, .03, gone);
 #endif
-  vec3 w = p - centre; float r = length(w), low = shell(w / r) + .0007;
-  if (r < low) p = centre + w / r * mix(r, low, S(.008, .025, gone) * S(.030, .010, low - r) * S(-.80, -.45, w.y / r));
+  vec3 w = p - centre; float r = length(w), low = shell(w / r) + mix(.0010, .0030, S(.010, .035, gone));
+  if (r < low) p = centre + w / r * mix(r, low, S(.008, .025, gone) * S(.065, .015, low - r) * S(-.92, -.68, w.y / r));
   if (uHat[1].x > 0. && p.y > uHat[0].w + uHat[1].w * (p.z - .025)) p = uHat[0].xyz + (p - uHat[0].xyz) / max(1., length((p - uHat[0].xyz) / uHat[1].xyz));
   float young = S(.018, .001, hairEdge(more.y, rest.w)) * S(1.80, 1.35, rest.w);
   vWay = way; vAlong = along; vAcross = edge; vKind = 0.;
   float bare = S(.35, .65, w.z / r) * S(.352, .335, p.y);
   vData = vec4(chance, r - shell(w / r) + max(bare, young) * .03, hash1(lock_ * .377), tall);
   vMore = vec4(clamp(disc.x, -1., 1.) * layerGather, rest.y, layer, young);
-  float layerW = mix(mix(1.20, .88, isLock), .40, isFly) * (.82 + .36 * hash1(luck * 43.1));
+  float layerW = mix(mix(1.24, .88, isLock), .26, isFly) * (.82 + .36 * hash1(luck * 43.1));
   float tiedSlim = mix(1., mix(.64, 1.04, S(0., .03, since)), tied);
   float width = (.00042 + .0031 * rb_wide) * uWider.x * mix(.42, 1., S(.008, .055, tall)) * mix(1., 1.08, S(.08, .22, tall)) * mix(1., layerW, S(.040, .12, tall)) * tiedSlim;
 #ifdef ROUGH
@@ -366,14 +375,15 @@ void main() {
   float fineStrand = S(.15, .85, fine), gone = vAlong * vData.w;
   float alpha = 1.;
   if (hair > .5) {
-    float tipSoft = mix(max(rb_tip, .42), min(rb_tip, .40), S(.06, .20, vData.w));
-    float lowerAir = S(.30, .88, vAlong) * (1. - shortHair);
-    float grooveCut = mix(.36, .66, layer) * mix(.32, 1.05, max(S(.14, .82, vAlong), lowerAir)) * mix(1., 1.30, shortHair);
-    float body = edge * mix(1.52, 1.26, layer) - (1. - strand) * grooveCut - (1. - edge) * (1. - fineStrand) * .34;
-    float tip = S(1.02, mix(.92, .44, max(tipSoft, shortHair * .55)), vAlong + (1. - fibres) * mix(.12, .42, max(tipSoft, shortHair * .55)));
+    float tipSoft = mix(max(rb_tip, .46), max(rb_tip, .54), S(.06, .20, vData.w));
+    float endZone = S(.55, .98, vAlong) * (1. - shortHair);
+    float grooveCut = mix(.34, .64, layer) * mix(.30, 1.18, max(S(.14, .82, vAlong), endZone)) * mix(1., 1.30, shortHair);
+    float body = edge * mix(1.56, 1.24, layer) - (1. - strand) * grooveCut - (1. - edge) * (1. - fineStrand) * (.32 + .38 * endZone);
+    float vTip = abs(vAcross) * mix(.08, .26, 1. - shortHair) * S(.45, .92, vAlong);
+    float tip = S(1.01, mix(.88, .44, max(tipSoft, shortHair * .55)), vAlong + vTip + (1. - fibres) * mix(.14, .44, max(tipSoft, shortHair * .55)));
     float rootFade = S(0., mix(.002, .009, vMore.w * mix(.45, 1., line_soft)), gone + .001);
-    float dense = mix(mix(SOLID == 1. ? .92 : .84, .90, step(.25, layer)), .72, isFly);
-    alpha = S(.02, .40, body) * S(0., mix(.14, .28, isFly), edge) * tip * rootFade * vAlive * mix(dense, 1., rb_solid * .24 * (1. - isFly));
+    float dense = mix(mix(SOLID == 1. ? .92 : .84, .90, step(.25, layer)), .68, isFly);
+    alpha = S(.02, .40, body) * S(0., mix(.14, .30, max(isFly, endZone * .7)), edge) * tip * rootFade * vAlive * mix(dense, 1., rb_solid * .24 * (1. - isFly));
   } else {
     float split = seen * mix(.12, 1.05, beard) * S(.10, .86, vAlong);
     float ragged = mix(.45, 1.45, rb_ragged);
@@ -385,7 +395,7 @@ void main() {
     alpha = mix(alpha, S(0., .68, edge) * vAlive * (1. - .75 * vAlong), vKind > 1.5 ? .5 : .22 * S(.16, .38, beard_long));
 #endif
   }
-  float sample_ = fract((SOLID < 1. ? grain() : 0.) + seed);
+  float sample_ = fract(grain() + seed);
   if (SOLID < 1. && alpha < sample_) discard;
   alpha += (sample_ - .5) * min(.9, 3. * min(alpha, 1. - alpha));
   vec3 v = normalize(uEye - vSpot), t = normalize(vWay + vAside * (coarse - .5) * mix(.28, .10, hair) * rb_fray), n = normalize(cross(vAside, t)); n = dot(n, v) < 0. ? -n : n;
@@ -398,10 +408,10 @@ void main() {
     n = normalize(n + out_ * 1.2 * rb_ball + vAside * vAcross * 1.2 * rb_round + vAside * (fine - .5) * 1.0 * seen);
   }
   float chance = clamp(strand * 1.3 - .15, 0., 1.), dark = hair_dark, red = hair_red, grey = hair_grey;
-  float gleam = hair > .5 ? (.12 + 1.05 * gloss + 3.2 * pow(max(gloss - .45, 0.), 2.)) : (.35 + 1.3 * gloss + 8. * pow(max(gloss - .5, 0.), 2.));
+  float gleam = hair > .5 ? (.12 + 1.05 * gloss + 3.2 * max(gloss - .45, 0.) * max(gloss - .45, 0.)) : (.35 + 1.3 * gloss + 8. * max(gloss - .5, 0.) * max(gloss - .5, 0.));
   float deep = max(max(lift_top, lift_front), lift_sides);
   float cleft = rb_cleft * mix(1., .62, max(shortHair, beard));
-  float open = mix(mix(.70, .20, S(.002, .03, vData.w)), 1., S(.0, min(.010 + .020 * deep, vData.w * .6), vData.y));
+  float open = mix(mix(.70, hair > .5 ? .36 : .20, S(.002, .03, vData.w)), 1., S(.0, min(.010 + .020 * deep, vData.w * .6), vData.y));
   open = max(open, mix(.62, .76, hair) * S(.03, .10, gone));
   if (hair > .5) {
     open *= mix(1., mix(mix(.58, .38, shortHair), 1.16, strand), cleft) * mix(mix(.74, 1.02, step(.25, layer)), 1.10, isFly);
@@ -419,7 +429,7 @@ void main() {
   tone *= exp(vDye.x * vec3(-.8, -1., -1.1) + vDye.y * vec3(.25, -.15, -.5));
   float spin = grain();
   vec3 trtTone = pow(max(tone, vec3(1e-4)), vec3(.86)) * vec3(1.12, 1.01, .90);
-  float fres = pow(1. - abs(dot(n, v)), 3.2) * mix(.35, 1.15, layer);
+  float fres = pow(max(1. - abs(dot(n, v)), 1e-5), 3.2) * mix(.35, 1.15, layer);
   vec3 sum = (tone * open * mix(.55, .54, hair) + .010 * min(gleam, 1.) * open) * mix(open, 1., .32) * TUNE(t_hair_sky) * skyAt(normalize(n + vec3(0., .5, 0.)));
   if (hair > .5) sum += skyAt(reflect(-v, n)) * (.016 + .022 * fres) * gloss * gloss * open * TUNE(t_hair_sky);
   for (int i = 0; i < 3; i++) {
@@ -443,7 +453,8 @@ void main() {
       vec3 rTint = mix(vec3(1., .99, .97), trtTone, .20);
       vec3 specR = rTint * TUNE(t_hair_shine) * (first * .058 * (.55 + .72 * fineStrand) + glint * .046 * (.20 + 1.15 * fineStrand)) * mix(.75, 1.12, layer);
       vec3 specTRT = trtTone * .24 * TUNE(t_hair_sheen) * second * (.52 + .78 * fineStrand);
-      vec3 trans = (tone * back * .95 + trtTone * fres * (.10 + .42 * float(i == 1)) * wrap) * TUNE(t_hair_through);
+      vec3 backTint = pow(max(tone, vec3(1e-4)), vec3(.62)) * vec3(1.18, .96, .76);
+      vec3 trans = (mix(tone, backTint, .65) * back * 1.15 + mix(trtTone, backTint, float(i == 1)) * fres * (.12 + .62 * float(i == 1)) * wrap) * TUNE(t_hair_through);
       sum += (tone * wrap * mix(1., face, .58) * .31 * TUNE(t_hair_body) + gleam * (specR + specTRT) + trans) * power * pow(vec3(lit), vec3(.8, 1., 1.15)) * mix(open, 1., .22);
     } else {
 #ifdef ROUGH
