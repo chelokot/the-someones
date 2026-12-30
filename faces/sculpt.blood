@@ -1,11 +1,19 @@
 namespace faces
 
-pub const FULL: u64 = 7985
-pub const SCULPT: u64 = 596
-const LEAN: u64 = 1040
-const ANCHORS: u64 = 2940
-const SHAPES: u64 = NAMED + FINE + ACTS
-const TEETH: u64 = 526
+pub const LOCK_CENTRES: u64 = 72
+pub const WAYS_AT: u64 = 0
+pub const ASIDE_AT: u64 = WAYS_AT + WAYS
+pub const LOOK_AT: u64 = ASIDE_AT + NAMED
+pub const TONE_AT: u64 = LOOK_AT + 189
+pub const FRESH_AT: u64 = TONE_AT + TONES
+pub const TEETH_AT: u64 = FRESH_AT + 87
+pub const RIBBON_AT: u64 = FRESH_AT + 130
+pub const BROW_AT: u64 = FRESH_AT + 155
+pub const GAZE_AT: u64 = BROW_AT + 32
+pub const DRESS: u64 = GAZE_AT + 2
+pub const CURLS: u64 = DRESS + 24 * 4
+pub const DYE: u64 = CURLS + 24 * 6
+pub const FULL: u64 = DYE + 24 * 2
 
 pub fn fitted(values: Vec<f32>) -> Features fails { Rubbish } {
     if values.len() != FULL { fail Rubbish {} }
@@ -13,64 +21,32 @@ pub fn fitted(values: Vec<f32>) -> Features fails { Rubbish } {
 }
 
 fn sliders_of(values: Vec<f32>) -> Features {
-    let ways = values.slice(0, SHAPES)
-    ways.append_copy(Vec.filled<f32>(PULLS, 0.0))
-    let look = values.slice(194, 315)
-    look.append_copy(values.slice(347, 415))
-    Features { ways, look, tone: values.slice(415, 471), gaze: (values[594], values[595]) }
+    Features {
+        ways: values.slice(WAYS_AT, WAYS_AT + WAYS),
+        look: values.slice(LOOK_AT, LOOK_AT + 189),
+        tone: values.slice(TONE_AT, TONE_AT + TONES),
+        gaze: (values[GAZE_AT], values[GAZE_AT + 1]),
+    }
 }
 
-pub fn Mould.sculpted(mould: Mould, face: Features, values: Vec<f32>, anchors: Vec<f32>) -> Vec<f32> fails { Rubbish } {
-    if anchors.len() != ANCHORS || values.len() != FULL && values.len() != FULL - SCULPT { fail Rubbish {} }
-    mould.pushed(face, values, anchors)
+pub fn Mould.sculpted(mould: Mould, face: Features, values: Vec<f32>) -> Vec<f32> fails { Rubbish } {
+    if values.len() != FULL { fail Rubbish {} }
+    mould.pushed(face, values)
 }
 
-fn Mould.pushed(mould: Mould, face: Features, values: Vec<f32>, anchors: Vec<f32>) -> Vec<f32> {
+fn Mould.pushed(mould: Mould, face: Features, values: Vec<f32>) -> Vec<f32> {
     let points = mould.rest.clone()
-    let offset = FULL - values.len()
-    if offset == 0 {
-        mould.bites(values.view_of()[TEETH..TEETH + 6], mut points)
+    mould.bites(values.view_of()[TEETH_AT..TEETH_AT + 6], mut points)
+    let has_aside = values.view_of()[ASIDE_AT..ASIDE_AT + NAMED].any({ v => v != 0.0 })
+    if has_aside {
         let aside = Vec.filled<f32>(points.len(), 0.0)
-        for i in 0..NAMED { mould.bends(i, values[SHAPES + i], mut aside) }
+        for i in 0..NAMED {
+            let v = values[ASIDE_AT + i]
+            if v != 0.0 { mould.bends(i, v, mut aside) }
+        }
         for i in 0..mould.count {
             let weight = (mould.rest[3 * i] / 0.012).tanh()
             for k in 3 * i..3 * i + 3 { points[k] += aside[k] * weight }
-        }
-    }
-    let rest = mould.rest.clone()
-    for group in [LEFT_EYE, RIGHT_EYE] {
-        let eye = mould.members(group)
-        let (x, y, z) = middle_of(rest, eye)
-        for index in eye {
-            let i = index.to_u64() * 3
-            rest[i] = x
-            rest[i + 1] = y
-            rest[i + 2] = z
-        }
-    }
-    for i in 0..148u64 {
-        let (radius, reach) = if i < 14 { (0.020f32, 0.004f32) } else if i < 58 { (0.010f32, 0.0025f32) } else { (0.0052f32, 0.0012f32) }
-        let (x, y, z) = spot(anchors, i * 2)
-        let (nx, ny, nz) = spot(anchors, i * 2 + 1)
-        let fall = -0.5 / (radius * radius)
-        let scale = 1.0 / (1.0 + (4.0 * x * x * fall).exp())
-        let (forward, up, across) = spot(values.view_of()[SCULPT - offset..], i)
-        let (out, rise, side) = if i >= 14 && i < 58 { spot(values.view_of()[LEAN - offset..], i - 14) } else { (0.0f32, 0.0f32, 0.0f32) }
-        for sign in [1.0f32, -1.0] {
-            let depth = forward * scale + sign * out
-            let dx = (nx * depth + across * scale + sign * side) * sign
-            let dy = ny * depth + up * scale + sign * rise
-            let dz = nz * depth
-            if dx == 0.0 && dy == 0.0 && dz == 0.0 { continue }
-            for j in 0..mould.count {
-                let (a, b, c) = minus(spot(rest, j), (x * sign, y, z))
-                let power = (a * a + b * b + c * c) * fall
-                if power < -18.0 { continue }
-                let by = reach * power.exp()
-                points[j * 3] += by * dx
-                points[j * 3 + 1] += by * dy
-                points[j * 3 + 2] += by * dz
-            }
         }
     }
     mould.bent_from(move points, face.ways, face.gaze)
@@ -140,6 +116,7 @@ fn Mould.enamel(mould: Mould) -> Vec<f32> {
 }
 
 fn Mould.bites(mould: Mould, values: [f32], mut points: [f32]) {
+    if values.all({ v => v == 0.0 }) { return }
     for tooth in mould.teeth() {
         let (x, y, z) = middle_of(mould.rest, tooth)
         let (root, tip, level) = mould.ends(tooth, y)
