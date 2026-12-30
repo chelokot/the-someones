@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""Build and export the clean 64-slider anatomical face model (zero strokes/pokes/paint/scans/motifs)
-into Blood's compact `web/sculpt.bin` format (`FULL = 1042`, `LOCK_CENTRES = 72`).
-
-Supports two inputs:
-  1. A trained `clean64*.npz` checkpoint from `train_64.py` (when available).
-  2. A 328-person fitted dataset (`face96e.npz` + `crowd.json`), constructing the exact 64-slider
-     7-tab anatomical linear basis via per-tab anchored ridge regression + orthogonal residual SVD.
+"""Export a trained clean 64-slider face checkpoint (`clean64*.npz`) into Blood's compact
+`web/sculpt.bin` format (`FULL = 1042`, `LOCK_CENTRES = 72`, zero strokes/pokes/paint/scans/motifs).
 """
 
 import argparse
@@ -15,8 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-# Legacy layout (only needed to read crowd.json / face96e.npz / old web/sculpt.bin cuts)
-OLD_ANCHORS = 2940
+# Training checkpoint index span (matches crowd.json row indices used by train_64_v4.py)
 OLD_FULL = 7985
 
 # Clean unified layout (matches faces/sculpt.blood & faces/shares.blood)
@@ -52,30 +46,23 @@ CUT_SIZE = 46 + 68 + 11 + DRESS_LEN + CURLS_LEN  # 365
 MAX_CUTS = 9
 
 
-def read_legacy_base(path: Path):
-    """Extract the 24 lock centres (72 floats) and 9 study cuts (9 x 365 floats) from an existing sculpt.bin."""
+def read_base(path: Path):
+    """Extract the 24 lock centres (72 floats) and 9 study cuts (9 x 365 floats) from clean `web/sculpt.bin`."""
     data = np.frombuffer(path.read_bytes(), dtype="<f4")
     if not np.isfinite(data).all():
         raise ValueError(f"{path}: non-finite values")
-    # Check clean format first (exact modular match)
-    if len(data) > LOCK_CENTRES + FULL:
-        c_end = LOCK_CENTRES + FULL
-        cf = float(data[c_end])
-        if 0.0 <= cf <= MAX_CUTS and round(cf) == cf:
-            c_start = c_end + 1 + int(round(cf)) * CUT_SIZE
-            if len(data) >= c_start and (len(data) - c_start) % (FULL + 1) == 0:
-                centres = data[:LOCK_CENTRES].copy()
-                cuts = data[c_end + 1 : c_start].reshape(int(round(cf)), CUT_SIZE).copy()
-                return centres, cuts
-    # Legacy format (2940 anchors, 7985 full)
-    end = OLD_ANCHORS + OLD_FULL
-    if len(data) <= end:
-        raise ValueError(f"{path}: unrecognized sculpt.bin layout (len={len(data)})")
-    count = int(round(float(data[end])))
-    if count < 0 or count > MAX_CUTS:
-        raise ValueError(f"{path}: invalid cut count {count}")
-    centres = data[OLD_ANCHORS - LOCK_CENTRES : OLD_ANCHORS].copy()
-    cuts = data[end + 1 : end + 1 + count * CUT_SIZE].reshape(count, CUT_SIZE).copy()
+    c_end = LOCK_CENTRES + FULL
+    if len(data) <= c_end:
+        raise ValueError(f"{path}: truncated sculpt.bin (len={len(data)})")
+    cf = float(data[c_end])
+    if not (0.0 <= cf <= MAX_CUTS and round(cf) == cf):
+        raise ValueError(f"{path}: invalid cut count {cf}")
+    count = int(round(cf))
+    c_start = c_end + 1 + count * CUT_SIZE
+    if len(data) < c_start or (len(data) - c_start) % (FULL + 1) != 0:
+        raise ValueError(f"{path}: unrecognized clean sculpt.bin layout (len={len(data)})")
+    centres = data[:LOCK_CENTRES].copy()
+    cuts = data[c_end + 1 : c_start].reshape(count, CUT_SIZE).copy()
     return centres, cuts
 
 
@@ -258,78 +245,6 @@ def build_64_spec(key_to_clean):
             allowed[:, anc] = 0.0
             allowed[k, anc] = 1.0
     return spec, allowed
-
-
-def fit_basis_from_people(X_clean, raw_usual, spec, allowed):
-    """Build clean 64 x FULL basis from 328 fitted people using anchored ridge regression + orthogonal residual SVD."""
-    N = X_clean.shape[0]
-    Xc = X_clean - X_clean.mean(0, keepdims=True)
-    B = np.zeros((64, FULL), dtype=np.float64)
-
-    # 1) Anchored sliders: col[anc] = 1.0, plus gentle ridge-regularized anatomical correlations inside allowed[k]
-    tab_anchors = {}
-    for k, (tab, title, src, anc, _) in enumerate(spec):
-        if anc is not None:
-            B[k, anc] = 1.0
-            tab_anchors.setdefault(tab, []).append((k, anc))
-
-    for tab, items in tab_anchors.items():
-        anc_cols = [anc for _, anc in items]
-        A = Xc[:, anc_cols]  # (N, M)
-        # Mild ridge regularization so tiny-variance knobs don't explode correlations
-        var = (A ** 2).mean(0)
-        ridge = np.diag(np.maximum(var * 0.35, 0.02)) * N
-        # Solve for each allowed target column owned by this tab
-        tab_ks = [k for k, _ in items]
-        union_mask = allowed[tab_ks].sum(0) > 0
-        for j in np.nonzero(union_mask)[0]:
-            if j in anc_cols:
-                continue
-            owners = [idx_in_tab for idx_in_tab, (k, _) in enumerate(items) if allowed[k, j] > 0.5]
-            if not owners:
-                continue
-            Ao = A[:, owners]
-            ro = ridge[np.ix_(owners, owners)]
-            w = np.linalg.solve(Ao.T @ Ao + ro, Ao.T @ Xc[:, j])
-            # Clamp secondary correlation gain so moving any 1 slider stays physically natural
-            w = np.clip(w, -0.85, 0.85)
-            for idx_in_tab, val in zip(owners, w):
-                k = items[idx_in_tab][0]
-                if abs(val) > 0.015:
-                    B[k, j] = val
-
-    # 2) Unanchored sliders: orthogonal SVD of residual variance inside their allowed block
-    groups = {}
-    for k, (tab, title, src, anc, _) in enumerate(spec):
-        if anc is None:
-            mask_key = tuple(np.nonzero(allowed[k] > 0.5)[0].tolist())
-            groups.setdefault(mask_key, []).append(k)
-
-    # Subtract anchored predictions before taking SVD so unanchored sliders are purely complementary
-    X_res = Xc.copy()
-    for k, (_, _, _, anc, _) in enumerate(spec):
-        if anc is not None:
-            X_res -= Xc[:, anc : anc + 1] * B[k : k + 1, :]
-
-    for col_tuple, ks in groups.items():
-        cols = np.array(col_tuple, dtype=int)
-        sub = X_res[:, cols]
-        # Scale by per-column std floor so SVD finds balanced anatomical modes
-        _, S, Vh = np.linalg.svd(sub, full_matrices=False)
-        for j, k in enumerate(ks):
-            if j < len(S) and S[j] > 1e-4:
-                vec = Vh[j] * (S[j] / np.sqrt(N))
-                norm = np.linalg.norm(vec)
-                if norm > 2.2:
-                    vec = vec * (2.2 / norm)
-                B[k, cols] = vec
-
-    # Re-enforce exact allowed mask and unit anchors
-    B *= allowed
-    for k, (_, _, _, anc, _) in enumerate(spec):
-        if anc is not None:
-            B[k, anc] = 1.0
-    return B
 
 
 def build_from_clean64_npz(npz_path: Path, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, default_spec):
@@ -539,38 +454,25 @@ def verify_blob(blob: bytes, raw_usual: np.ndarray, clean_rest: np.ndarray, expe
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--source", type=Path, default=Path(os.path.expanduser("~/.cache/gan/run/face96e.npz")),
-                    help="Path to clean64*.npz (from train_64.py) OR fitted crowd npz (face96e.npz)")
+    ap.add_argument("--source", type=Path, required=True, help="Path to trained clean64*.npz checkpoint from train_64_v4.py")
     ap.add_argument("--crowd", type=Path, default=Path(os.path.expanduser("~/.cache/gan/run/crowd.json")))
     ap.add_argument("--base", type=Path, default=Path("web/sculpt.bin"))
     ap.add_argument("-o", "--out", type=Path, default=Path("web/sculpt.bin"))
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    centres, cuts = read_legacy_base(args.base)
+    centres, cuts = read_base(args.base)
     rows = json.loads(args.crowd.read_text())["rows"]
     old_to_clean, key_to_clean, clean_rest, clean_reach = map_old_to_clean_indices(rows)
-    spec, allowed = build_64_spec(key_to_clean)
+    spec, _ = build_64_spec(key_to_clean)
 
-    d = np.load(args.source, allow_pickle=True)
-    if "B" in d.files:
-        raw_usual, B_clean, spec = build_from_clean64_npz(args.source, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, spec)
-        mode = "trained clean64"
-    else:
-        X_norm = d["usual"][None, :] + d["s"] @ d["shares"]
-        X_clean = np.tile(clean_rest[None, :], (X_norm.shape[0], 1))
-        for old_i, ci in old_to_clean.items():
-            X_clean[:, ci] = clean_rest[ci] + X_norm[:, old_i] * clean_reach[ci]
-        raw_usual = X_clean.mean(0)
-        B_clean = fit_basis_from_people(X_clean, raw_usual, spec, allowed)
-        mode = f"328-person SVD ({X_clean.shape[0]} faces)"
-
+    raw_usual, B_clean, spec = build_from_clean64_npz(args.source, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, spec)
     raw_usual = sanitize_usual(raw_usual, clean_rest, key_to_clean, spec)
     blob, _ = pack_sculpt(centres, raw_usual, cuts, spec, B_clean, clean_rest)
     ncols, err = verify_blob(blob, raw_usual, clean_rest, len(cuts))
 
     nnz = np.count_nonzero(np.abs(B_clean) > 1e-4) / 64.0
-    print(f"Built clean 64-slider sculpt.bin ({mode}): {len(blob):,} bytes ({len(blob)//4:,} floats), cuts={len(cuts)}, cols={ncols}, avg_nnz={nnz:.1f}, roundtrip_err={err:.2e}")
+    print(f"Built clean 64-slider sculpt.bin: {len(blob):,} bytes ({len(blob)//4:,} floats), cuts={len(cuts)}, cols={ncols}, avg_nnz={nnz:.1f}, roundtrip_err={err:.2e}")
     by_tab = {}
     for k, (tab, title, src, anc, _) in enumerate(spec):
         by_tab[tab] = by_tab.get(tab, 0) + 1

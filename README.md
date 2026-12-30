@@ -20,7 +20,7 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 - **People:** click anybody to see what they do, what they need and who matters to them: whom they owe, who knows their secret, whom they love. The first order you give makes their family yours, the others live their own lives.
 - **Order:** click a place or a neighbour to see what your person can do there. The right button walks there at once. With Shift the order waits its turn.
 - **Be someone:** `step in` puts you behind somebody's eyes. Mouse, WASD to run, a click on a person or a place, and Q to step out.
-- **Looks:** `looks` opens the table where a person is made: more than 300 sliders for the face, hair, beard, body and clothes, with haircuts, beards and strangers to start from. Give it a photo and the sliders move until the face matches. The photo stays on your computer and no pixel of it ends up on the face.
+- **Looks:** `looks` opens the table where a person is made: 64 learned anatomical face sliders plus hair, beard, body, clothes, and a **View** tab (camera, gaze, preview expression, lighting and background without changing saved appearance), with haircuts, beards and strangers to start from. Give it a photo and the sliders move until the face matches. The photo stays on your computer and no pixel of it ends up on the face.
 - **News:** click a line to see why it happened.
 - **Time** is one for everybody.
 
@@ -41,7 +41,7 @@ The server listens on your own computer only. To invite friends, put a tunnel or
 - `city` is the plan of [Aldermouth](city/README.md), the city around the yard: 9 thousand houses, streets, trams, a river and a port, planned by rules of real cities and read from one file.
 - `carving`, `houses` and `nature` are the looks of the world: furniture, houses, streets, plants and sky.
 - `people` is how somebody walks, sits, talks and rests. `bodies` is the body that moves and what it wears, `faces` is the head: its sliders, skin, hair and beard.
-- `seeing` runs small neural networks on the processor, `likeness` turns a photo into sliders with them: it finds the face, then bends, colours and combs the head until its picture matches.
+- `seeing` runs small neural networks on the processor (`parts.net`, `landmarks.net`, `beard.net`, `identity.net`), `likeness` turns a photo into sliders with them: it finds the face, then bends, colours and combs the head while matching facial identity embeddings until its picture matches.
 - `office/*` is what came from [T3 Office](https://github.com/Chipi-Chapa-Corp/t3-office), rewritten in Blood: models, layouts and first interactions. The game does not use them yet. They wait to be tied to the twenty words with care.
 - `client` draws the yard and runs the interface. It knows nothing about browsers or windows: `stage` lists what it needs from a machine, and `letters` turns a font into shapes it can draw.
 - `web`, `desk` and `eye` are the machines: a browser page, a window, and a painter of single pictures for tests and for agents. The last two share `glass`, which speaks OpenGL ES.

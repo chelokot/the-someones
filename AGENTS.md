@@ -1,6 +1,6 @@
 # Working on The Someones
 
-A Sims-like multiplayer game written in Blood. Read [README.md](README.md) for the map of the packages, [docs/keywords.md](docs/keywords.md) for the twenty words before you change how anybody behaves, [docs/principles.md](docs/principles.md) for what makes a new part of the world make sense, and [docs/ambitions.md](docs/ambitions.md) for our long-term targets.
+A Sims-like multiplayer game written in Blood. Read [README.md](README.md) for the map of the packages, [docs/keywords.md](docs/keywords.md) for the twenty words before you change how anybody behaves, [docs/principles.md](docs/principles.md) for what makes a new part of the world make sense, [docs/ambitions.md](docs/ambitions.md) for our long-term targets, [docs/face_pipeline.md](docs/face_pipeline.md) for the 64-slider face & identity pipeline, and [docs/face_benchmark_roster.md](docs/face_benchmark_roster.md) for the 348-entry identity & ±5-year age release bar.
 
 ## The world
 - Behaviour grows out of the twenty words. A new part of the world uses the words that exist; it never talks to another part, and never gets a rule for one special case.
