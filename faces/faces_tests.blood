@@ -75,20 +75,20 @@ test "a shared table expands only the chosen sliders, in both directions" {
         let bytes = std.bytes.Writer.new()
         for value in more { bytes.push_u32_le(value.to_bits()) }
         let data = bytes.into_vec()
-        let table = Shares.read(data, face.look.len())?
+        let table = Shares.read(data)?
         face.ways[1] = -0.5
         face.look[0] = 0.5
         let mixed = table.mixed(face)
         assert mixed[ASIDE_AT] == -1.25
         assert mixed[FRESH_AT] == 0.25
-        assert (try Shares.read(data.view_of()[0..data.len() - 4], face.look.len())).ok().is_none()
+        assert (try Shares.read(data.view_of()[0..data.len() - 4])).ok().is_none()
     }
 }
 
 test "explicit beard and skin preset knobs survive shared table expansion" {
     provide { std.sys.SystemFs } {
         let easel = easel_in_the_dark()?
-        easel.shares = Shares.read(std.sys.Fs.read("web/sculpt.bin")?, easel.style.knobs.len())?
+        easel.shares = Shares.read(std.sys.Fs.read("web/sculpt.bin")?)?
         let face = Features.usual(easel)
         easel.style.wears(easel.style.beards[1], mut face.look)
         face.look[easel.style.place("rugged")] = 0.8
@@ -196,6 +196,33 @@ test "every haircut grows whole locks that stay out of the head and come out the
                 assert sunk * 100 < grown.locks * SPINE
                 if preset.name == "Two braids" { assert easel.tressed(cast, easel.style.cut(worn.look), field, easel.scalp, RIBBONS.hairs).texels == grown.texels }
             }
+        }
+    }
+}
+
+test "a face saved before there were new sliders still opens" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let face = Features.born(easel, Birth { seed: 7, is_woman: true, years: 31, melanin: 0.4 })
+        let code = face.encode()
+        let (first, last) = ((SAVED_WAYS + 2 + LEARNED) * 2, (SAVED_WAYS + 2 + easel.style.knobs.len()) * 2)
+        let old = Features.decode(easel, "${code[0..first]}${code[last..code.len()]}")?
+        let new = Features.decode(easel, code)?
+        assert old.ways == new.ways && old.tone == new.tone
+        for i in 0..easel.style.knobs.len() { assert old.look[i] == if i < LEARNED { new.look[i] } else { easel.style.knobs[i].usual } }
+    }
+}
+
+test "hair grows whole with every slider at either end" {
+    provide { std.sys.SystemFs } {
+        let easel = easel_in_the_dark()?
+        let face = Features.born(easel, Birth { seed: 2, is_woman: true, years: 24, melanin: 0.25 })
+        let cast = easel.mould.casts(easel.mould.bent(face.ways, face.gaze))
+        let field = Field.around(cast, easel.mould.rest)
+        for turn in 0..60u64 {
+            let look = face.look.clone()
+            for i in 0..look.len() { if HAIRY.contains(easel.style.knobs[i].part) { look[i] = if luck_of(turn, i) < 0.5 { 0.0 } else { 1.0 } } }
+            assert easel.tressed(cast, easel.style.cut(look), field, easel.scalp, 1800).texels.all({ v => v.to_f64().is_finite() })
         }
     }
 }

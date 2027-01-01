@@ -15,9 +15,21 @@ const EYES_BARE: f32 = 4.5
 const EYES_HIGH: f32 = 0.4
 const FAINT: f32 = 0.3
 const TURNED: f32 = 0.5
+/// How many patches across a photo tell apart where the hair is smooth and where it is curly.
+const PATCHES: u64 = 5
 const WOVEN: f32 = 1.0
+/// Few people tie their hair, and a photo cut off at the edge must not hide a tail: how much tied hair costs, and how much hair beside or above the photo counts.
+const TIED_COSTS: f32 = 0.02
+const UNSEEN: f32 = 0.5
 const SIZED: [(str, f32); 7] = [("long_front", 0.6), ("long_top", 0.6), ("long_sides", 0.6), ("long_back", 0.6), ("lift_front", 0.3), ("lift_top", 1.6), ("lift_sides", 0.4)]
+const SHAPED: [(str, f32); 19] = [("full_temples", 0.3), ("full_ears", 0.3), ("full_low", 0.15), ("full_behind", 0.5), ("hair_side", 0.15), ("gather", 0.15), ("slant", 0.3), ("fringe_wide", 0.3), ("fringe_sweep", 0.3), ("tie_high", 0.1), ("tie_side", 0.2), ("tie_front", 0.2), ("tie_loose", 0.3), ("tail_full", 0.2), ("tail_out", 0.3), ("bun_size", 0.1), ("bun_tall", 0.2), ("bubbles", 0.4), ("wisps", 0.3)]
 const COMBED: [(str, f32); 11] = [("fringe", 0.5), ("long_nape", 0.6), ("part_at", 0.5), ("part_strong", 0.3), ("comb", 0.3), ("sweep", 0.3), ("sides_back", 0.3), ("ahead", 0.4), ("wave", 0.6), ("curl", 0.6), ("flip", 0.3)]
+/// Tied hair can sit anywhere and loose hair can be of any length, so ready haircuts are also tried with these moved by chance, so many times each.
+const MOVED_TIED: [str; 10] = ["tie_high", "tie_side", "tie_front", "bun_size", "bun_tall", "tail_full", "tail_out", "tie_loose", "wave", "thick"]
+const MOVED_LOOSE: [str; 9] = ["long_top", "long_sides", "long_back", "lift_top", "lift_sides", "full_ears", "full_low", "wave", "curl"]
+const TRIES_TIED: u64 = 5
+const TRIES_LOOSE: u64 = 2
+const MOVED_BY: f32 = 0.35
 const FLAT: [(str, f32); 6] = [("clump", 0.40), ("lock_size", 0.30), ("layers", 0.02), ("uneven", 0.05), ("strays", 0.04), ("frizz", 0.0)]
 
 /// The hair of the photo, cell by cell: how much of each is hair, which way it goes there and how sure that is.
@@ -62,16 +74,17 @@ fn Strands.aims(photo: Photo, eyes: Frame) -> Strands {
     }
     let (woven, around) = (even.times(sure).softened(1.5), sure.softened(1.5))
     let within = photo.within(frame, GRID)
+    let beside = [if within.data[i] < 0.5 && frame.at(0.5, (i / GRID).to_f32() + 0.5, GRID).1 < photo.high { UNSEEN } else { 0.0f32 } for i in 0..GRID * GRID]
     let clothes = cloth.shrunk(AIMED / GRID)
     Strands {
-        frame, open: [(1.0 - 0.6 * clothes.data[i]).sqrt() * within.data[i] for i in 0..GRID * GRID], bare: [bare.data[i] * within.data[i] for i in 0..GRID * GRID], scale: 1.0 / (full.sum() + 1.0).sqrt(),
+        frame, open: [(1.0 - 0.6 * clothes.data[i]).sqrt() * within.data[i] + beside[i] for i in 0..GRID * GRID], bare: [bare.data[i] * within.data[i] for i in 0..GRID * GRID], scale: 1.0 / (full.sum() + 1.0).sqrt(),
         full: full.data.clone(), sure: sure.data.clone(), ways, calm: [through([0.2, 0.45, 0.6, 0.8], [0.40, 0.68, 0.85, 0.95], woven.data[i] / (around.data[i] + 0.001)) for i in 0..COARSE * COARSE], firm: [(v * TURNED * 4.0).sqrt() for v in even.data],
     }
 }
 
 /// How far a sketch of a haircut is from the hair of the photo.
 fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
-    let gap = Vec.with_capacity<f32>(2 * GRID * GRID + 2 * COARSE * COARSE + 1 + GRID / TUFT * (GRID / TUFT))
+    let gap = Vec.with_capacity<f32>(2 * GRID * GRID + 2 * COARSE * COARSE + PATCHES * PATCHES + GRID / TUFT * (GRID / TUFT))
     let (wide, broad) = (GRID / TUFT, Vec.filled<f32>(GRID / TUFT * (GRID / TUFT), 0.0))
     for i in 0..GRID * GRID {
         let off = (sketch[i * 4] - strands.full[i]) * strands.open[i] * strands.scale
@@ -79,18 +92,18 @@ fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
         gap.push(off * EXACT)
     }
     for i in 0..GRID * GRID { gap.push(((sketch[i * 4] + THREAD).sqrt() - THREAD.sqrt()) * strands.bare[i] * strands.scale) }
-    let (woven, all, whole): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (woven, all) = (Vec.filled<f32>(PATCHES * PATCHES, 0.0), Vec.filled<f32>(PATCHES * PATCHES, 0.0))
     for i in 0..COARSE * COARSE {
         let at = (i / COARSE * GRID + i % COARSE) * 8
         let (there, x, y) = ((sketch[at] + sketch[at + 4] + sketch[at + GRID * 4] + sketch[at + GRID * 4 + 4]) / 4.0, (sketch[at + 1] + sketch[at + 5] + sketch[at + GRID * 4 + 1] + sketch[at + GRID * 4 + 5]) / 4.0, (sketch[at + 2] + sketch[at + 6] + sketch[at + GRID * 4 + 2] + sketch[at + GRID * 4 + 6]) / 4.0)
         let (size, sure) = (x.hypot(y), there.min(strands.sure[i]))
         let share = sure.sqrt() * strands.firm[i] * strands.scale
         gap.append_copy([(x / (size + 0.01) - strands.ways[i * 2]) * share, (y / (size + 0.01) - strands.ways[i * 2 + 1]) * share])
-        woven += (2.0 * size / (there + 0.01) - strands.calm[i]) * sure
-        all += sure
-        whole += strands.sure[i]
+        let patch = i / COARSE * PATCHES / COARSE * PATCHES + i % COARSE * PATCHES / COARSE
+        woven[patch] += (2.0 * size / (there + 0.01) - strands.calm[i]) * sure
+        all[patch] += sure
     }
-    gap.push(woven / (all + 1.0) * (whole * WOVEN * 4.0).sqrt() * strands.scale)
+    for i in 0..woven.len() { gap.push(woven[i] / (all[i] + 0.3) * (all[i] * WOVEN * 4.0).sqrt() * strands.scale) }
     gap.append_copy(broad)
     gap
 }
@@ -111,16 +124,27 @@ fn cuts_of(style: faces.Style, look: Vec<f32>, line: Vec<(str, f32)>) -> Vec<Vec
             all.push(move worn)
         }
     }
+    let tie = style.place("tie")
+    for i in 0..all.len() {
+        let (moved, tries): (Vec<u64>, u64) = if all[i][tie] > 0.05 { ([style.place(key) for key in MOVED_TIED], TRIES_TIED) } else { ([style.place(key) for key in MOVED_LOOSE], TRIES_LOOSE) }
+        for turn in 1..tries + 1 {
+            let worn = all[i].clone()
+            for k in 0..moved.len() {
+                let chance = (i * 7 + turn).to_f32() * 0.618034 + (turn * (k + 1)).to_f32() * 0.7548777 + k.to_f32() * 0.5698403
+                worn[moved[k]] = (worn[moved[k]] + (chance - chance.floor() - 0.5) * 2.0 * MOVED_BY).clamp(0.0, 1.0)
+            }
+            all.push(move worn)
+        }
+    }
     all
 }
 
-fn hair_rules(style: faces.Style, has_combs: bool) -> Rules {
+fn hair_rules(style: faces.Style) -> Rules {
     let sliders: Vec<(str, f32)> = []
     for one in SIZED { sliders.push(one.clone()) }
-    if has_combs {
-        for one in COMBED { sliders.push(one.clone()) }
-    }
-    Rules.of(style, sliders, 0.5, 0.1, 0.3)
+    for one in COMBED { sliders.push(one.clone()) }
+    for one in SHAPED { sliders.push(one.clone()) }
+    Rules { is_lazy: true, ..Rules.of(style, sliders, 0.5, 0.1, 0.3) }
 }
 
 /// How evenly the hair is combed, from 0 to 1.

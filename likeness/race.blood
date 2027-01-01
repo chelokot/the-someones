@@ -1,15 +1,15 @@
 namespace likeness
 
-/// One look among several that try to become like the photo.
-struct Rival { home: Vec<f32>, look: Vec<f32>, gap: Vec<f32>, cost: f32, tight: f32 }
+/// One look among several that try to become like the photo. Its handicap is what it costs merely to be unusual.
+struct Rival { handicap: f32, home: Vec<f32>, look: Vec<f32>, gap: Vec<f32>, cost: f32, tight: f32, slope: Vec<f32> = [] }
 
-/// How a race goes: the sliders that may move, how hard each is held at home, how far it is nudged, how far it may leap at once and how far it may ever get.
-struct Rules { free: Vec<u64>, firm: Vec<f32>, nudge: f32, reach: f32, tights: Vec<f32>, stiff: f32, lows: Vec<f32>, highs: Vec<f32> }
+/// How a race goes: whether what the sliders do is asked anew only before every other leap, the sliders that may move, how hard each is held at home, how far it is nudged, how far it may leap at once and how far it may ever get.
+struct Rules { is_lazy: bool = false, free: Vec<u64>, firm: Vec<f32>, nudge: f32, reach: f32, tights: Vec<f32>, stiff: f32, lows: Vec<f32>, highs: Vec<f32> }
 
 @derive(Copy, Eq) enum Turn { Ranks, Nudges, Leaps }
 
 /// Looks race towards the photo. The race asks for pictures of looks, hears how far each of them is from the photo, and moves on.
-struct Race { rivals: Vec<Rival>, rules: Rules, steps: u64, turn: Turn, tight: f32, waiting: Vec<Vec<f32>>, heard: Vec<Vec<f32>> }
+struct Race { rivals: Vec<Rival>, rules: Rules, steps: u64, turn: Turn, tight: f32, waiting: Vec<Vec<f32>>, heard: Vec<Vec<f32>>, is_stale: bool = false }
 
 fn squared(values: [f32]) -> f32 { dot(values, values) }
 
@@ -30,7 +30,7 @@ fn Rules.within(mut rules: Rules, slider: u64, low: f32, high: f32) {
 }
 
 fn Rules.holds(rules: Rules, rival: Rival, look: Vec<f32>) -> f32 {
-    let sum: f32 = 0.0
+    let sum = rival.handicap
     for i in 0..rules.free.len() {
         let away = look[rules.free[i]] - rival.home[rules.free[i]]
         sum += rules.firm[i] * away * away
@@ -40,8 +40,13 @@ fn Rules.holds(rules: Rules, rival: Rival, look: Vec<f32>) -> f32 {
 
 /// All looks start from where they are. They only get ranked if there are no steps to make.
 fn Race.starts(looks: Vec<Vec<f32>>, move rules: Rules, steps: u64, tight: f32) -> Race {
-    let rivals = [Rival { home: looks[i].clone(), look: looks[i].clone(), gap: [], cost: std.f32.INFINITY, tight } for i in 0..looks.len()]
+    let rivals = [Rival { handicap: 0.0, home: looks[i].clone(), look: looks[i].clone(), gap: [], cost: std.f32.INFINITY, tight } for i in 0..looks.len()]
     Race { rivals, rules, steps, turn: .Ranks, tight, waiting: looks.clone(), heard: [] }
+}
+
+/// Makes looks that wear something unusual start behind the others.
+fn Race.hinders(mut race: Race, slider: u64, handicap: f32) {
+    for i in 0..race.rivals.len() { if race.rivals[i].look[slider] > 0.05 { race.rivals[i].handicap = handicap } }
 }
 
 fn Race.is_over(race: Race) -> bool { race.waiting.is_empty() }
@@ -66,17 +71,24 @@ fn Race.hears(mut race: Race, move gaps: Vec<Vec<f32>>) {
             }
             race.nudges()
         }
-        .Nudges => race.leaps(heard)
+        .Nudges => {
+            race.learns(heard)
+            race.leaps()
+        }
         .Leaps => {
             race.lands(asked, heard)
             race.steps -= 1
-            race.nudges()
+            if race.rules.is_lazy && !race.is_stale && race.steps > 0 {
+                race.is_stale = true
+                race.leaps()
+            } else { race.nudges() }
         }
     }
 }
 
 fn Race.nudges(mut race: Race) {
     race.turn = .Nudges
+    race.is_stale = false
     race.rivals.sort_by({ a, b => a.cost.cmp(b.cost) })
     if race.steps == 0 { return }
     for rival in race.rivals {
@@ -88,24 +100,34 @@ fn Race.nudges(mut race: Race) {
     }
 }
 
-fn Race.leaps(mut race: Race, heard: Vec<Vec<f32>>) {
+/// Takes in what every slider does to the gap of every rival.
+fn Race.learns(mut race: Race, heard: Vec<Vec<f32>>) {
+    let count = race.rules.free.len()
+    for i in 0..race.rivals.len() {
+        let long = race.rivals[i].gap.len()
+        let rows = padded(long, LANES)
+        let slope = Vec.filled<f32>(padded(count, 4) * rows, 0.0)
+        for k in 0..count {
+            let nudge = if race.rivals[i].look[race.rules.free[k]] < 0.5 { race.rules.nudge } else { -race.rules.nudge }
+            for j in 0..long { slope[k * rows + j] = (heard[i * count + k][j] - race.rivals[i].gap[j]) / nudge }
+        }
+        race.rivals[i].slope = move slope
+    }
+}
+
+fn Race.leaps(mut race: Race) {
     race.turn = .Leaps
     let count = race.rules.free.len()
     for i in 0..race.rivals.len() {
         let (long, wide) = (race.rivals[i].gap.len(), padded(count, 4))
         let rows = padded(long, LANES)
-        let slope = Vec.filled<f32>(wide * rows, 0.0)
-        for k in 0..count {
-            let nudge = if race.rivals[i].look[race.rules.free[k]] < 0.5 { race.rules.nudge } else { -race.rules.nudge }
-            for j in 0..long { slope[k * rows + j] = (heard[i * count + k][j] - race.rivals[i].gap[j]) / nudge }
-        }
         let squares = Vec.filled<f32>(wide * wide, 0.0)
-        adds_squares(slope, rows, mut squares, wide)
+        adds_squares(race.rivals[i].slope, rows, mut squares, wide)
         let pull: Vec<f32> = []
         for k in 0..count {
             let slider = race.rules.free[k]
             squares[k * (wide + 1)] += race.rules.firm[k]
-            pull.push(-dot(slope.view_of()[k * rows..k * rows + long], race.rivals[i].gap) - race.rules.firm[k] * (race.rivals[i].look[slider] - race.rivals[i].home[slider]))
+            pull.push(-dot(race.rivals[i].slope.view_of()[k * rows..k * rows + long], race.rivals[i].gap) - race.rules.firm[k] * (race.rivals[i].look[slider] - race.rivals[i].home[slider]))
         }
         for tighter in race.rules.tights {
             let (left, change, look) = (squares.clone(), pull.clone(), race.rivals[i].look.clone())
@@ -121,6 +143,7 @@ fn Race.lands(mut race: Race, asked: Vec<Vec<f32>>, heard: Vec<Vec<f32>>) {
     let tries = race.rules.tights.len()
     for i in 0..race.rivals.len() {
         let (before, is_better) = (race.rivals[i].tight, false)
+        let (look, gap) = (race.rivals[i].look.clone(), race.rivals[i].gap.clone())
         for k in 0..tries {
             let at = i * tries + k
             let cost = squared(heard[at]) + race.rules.holds(race.rivals[i], asked[at])
@@ -132,8 +155,17 @@ fn Race.lands(mut race: Race, asked: Vec<Vec<f32>>, heard: Vec<Vec<f32>>) {
                 is_better = true
             }
         }
-        if !is_better { race.rivals[i].tight = before * race.rules.stiff }
+        if !is_better { race.rivals[i].tight = before * race.rules.stiff } else if race.rules.is_lazy { race.rivals[i].corrects(race.rules, look, gap) }
     }
+}
+
+/// What a leap has really done corrects what the sliders are thought to do.
+fn Rival.corrects(mut rival: Rival, rules: Rules, look: Vec<f32>, gap: Vec<f32>) {
+    let step = [rival.look[slider] - look[slider] for slider in rules.free]
+    let (whole, rows) = (squared(step) + 1e-6, padded(gap.len(), LANES))
+    let off = [rival.gap[j] - gap[j] for j in 0..gap.len()]
+    for k in 0..step.len() { for j in 0..off.len() { off[j] -= rival.slope[k * rows + j] * step[k] } }
+    for k in 0..step.len() { for j in 0..off.len() { rival.slope[k * rows + j] += off[j] * step[k] / whole } }
 }
 
 /// The best few go on.
