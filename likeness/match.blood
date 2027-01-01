@@ -16,6 +16,9 @@ const SLIDER_LEASH: f32 = 0.006
 const FAITHFUL: f32 = 2.0
 /// How much more of that is for how bright, how red and how blue the skin is at large than for its lines.
 const COLOURFUL: f32 = 6.0
+/// How far make-up goes, counted like the other sliders, and how much less it changes whom a face is taken for.
+const MAKE_UP_REACH: f32 = 3.0
+const MAKE_UP_TELLS: f32 = 0.3
 /// How dark a skin is can hardly be told from how dark a photo is, so the light has to explain it first.
 const SKIN_SLIDER: str = "Skin: light to dark"
 const SKIN_HELD: f32 = 12.0
@@ -41,7 +44,9 @@ struct Match {
     hues: u64
     pixels: f32
     goal: Vec<f32>
+    /// The sliders of the face come first, then those of make-up.
     columns: u64
+    make_up: Vec<u64>
     active: u64
     total: u64
     units: Vec<f32>
@@ -136,7 +141,8 @@ fn Match.starts(easel: faces.Easel, photo: Photo, beard: Vec<Vec<u8>>, stiff: Ve
     let real_soft = light.softened(0.5)
     let share = FAITHFUL / mask.sum().sqrt()
     let (fine_usual, wide_usual) = (usual_of(band(light, FINE_BAND), mask, USUAL_SPREAD), usual_of(band(even_up(light), WIDE_BAND), half, USUAL_SPREAD / 2.0))
-    let columns = easel.sliders.all.len()
+    let make_up = easel.style.make_up()
+    let columns = easel.sliders.all.len() + make_up.len()
     let active = SIXTEEN + columns
     let total = padded(active, SIXTEEN)
     let (units, leash) = (Vec.filled<f32>(total, SLIDE), Vec.filled<f32>(total * total, 0.0))
@@ -145,19 +151,23 @@ fn Match.starts(easel: faces.Easel, photo: Photo, beard: Vec<Vec<u8>>, stiff: Ve
         for j in 0..i + 1 { leash[i * total + j] = stiff[(faces.WAYS + i) * ROOM + (faces.WAYS + j)] * HELD * units[i] * units[j] }
     }
     for i in SWINGS..total { leash[i * (total + 1)] = SLIDER_LEASH }
-    for c in 0..columns { if easel.sliders.all[c].title == SKIN_SLIDER { leash[(SIXTEEN + c) * (total + 1)] *= SKIN_HELD } }
+    for c in 0..easel.sliders.all.len() { if easel.sliders.all[c].title == SKIN_SLIDER { leash[(SIXTEEN + c) * (total + 1)] *= SKIN_HELD } }
     let id_warp = arc_warp(easel.mould, photo, frame)
     let goal: Option<Known> = if identity is .Some(net) { (try Known.looks(net, id_warp, real)).ok() } else { .None }
     let id_goal = if goal is .Some(known) { known.told.clone() } else { [] }
     let made = Match {
         frame, real_soft, fine: [mask.data[i] * share * FINE_BAND.2 / fine_usual[i] for i in spots], wide: [half.data[i] * share * 2.0 * WIDE_BAND.2 / wide_usual[i] for i in few],
         level: [half.data[i] * share * 2.0 * LEVEL * COLOURFUL for i in few], tint: [half.data[i] * share * 2.0 * TINT * COLOURFUL for i in few], bands: padded(spots.len() + few.len(), LANES), hues: padded(few.len() * 3, LANES),
-        pixels: 2.0 / share, goal: [], columns, active, total, units, leash,
+        pixels: 2.0 / share, goal: [], columns, make_up, active, total, units, leash,
         seen: real.clone(), miss: [], id_warp, id_goal, known: .None, id_miss: [], cost: std.f32.INFINITY, before_cost: std.f32.INFINITY, tight: 0.05, steps: 0, done: false, phase: .Looks,
         inside: [i.to_u32() for i in 0..mask.data.len() if mask.data[i] > 0.02], real, spots, few,
     }
     made.goal = made.told(light, tint_real)
-    made.id_pairs = [pair * ID_WEIGHT * ID_WEIGHT * SLIDE * SLIDE for pair in easel.sliders.pairs]
+    let (known, usual, weight) = (easel.sliders.all.len(), 0.0f32, ID_WEIGHT * ID_WEIGHT * SLIDE * SLIDE)
+    for n in 0..known { usual += easel.sliders.pairs[n * (known + 1)] * MAKE_UP_TELLS / known.to_f32() }
+    made.id_pairs = Vec.filled<f32>(columns * columns, 0.0)
+    for c in 0..known { for d in 0..known { made.id_pairs[c * columns + d] = easel.sliders.pairs[c * known + d] * weight } }
+    for c in known..columns { made.id_pairs[c * (columns + 1)] = usual * weight }
     made
 }
 
@@ -257,14 +267,27 @@ fn Match.diag(match_: Match, drift: Vec<f32>) -> str {
     "step=${match_.steps} done=${match_.done} tight=${match_.tight} tot=${match_.cost} pix=$pix id=$id_c(cos=$id_cos) lmk=$lmk_c leash=$leash_c"
 }
 
+/// The face with its sliders and its make-up where they stand.
+fn Match.made(match_: Match, sliders: faces.Sliders, face: faces.Features, at: Vec<f32>) -> faces.Features {
+    let (made, first) = (sliders.makes(face, at).face.clone(), sliders.all.len())
+    for i in 0..match_.make_up.len() { made.look[match_.make_up[i]] = 0.5 + at[first + i] / MAKE_UP_REACH / 2.0 }
+    made
+}
+
+/// How far a slider goes to both sides.
+fn ends_of(sliders: faces.Sliders, n: u64) -> (f32, f32) { if n < sliders.all.len() { (sliders.all[n].low, sliders.all[n].high) } else { (-MAKE_UP_REACH, MAKE_UP_REACH) } }
+
 /// Turns the head and moves the sliders, each no further than it goes in the editor.
 fn Match.moves(match_: Match, sliders: faces.Sliders, guess: Guess, change: Vec<f32>) -> Guess {
     let other = guess.same()
     for i in 0..match_.active { other.drift[i] += change[i] }
     let by = [change[i] * match_.units[i] for i in 0..match_.active]
     other.pose = guess.pose.swung([by[0], by[1], by[2]], [by[3], by[4], by[5]])
-    for n in 0..guess.at.len() { other.at[n] = (guess.at[n] + by[SIXTEEN + n]).clamp(sliders.all[n].low, sliders.all[n].high) }
-    other.face = sliders.makes(guess.face, other.at).face
+    for n in 0..guess.at.len() {
+        let (low, high) = ends_of(sliders, n)
+        other.at[n] = (guess.at[n] + by[SIXTEEN + n]).clamp(low, high)
+    }
+    other.face = match_.made(sliders, guess.face, other.at)
     other
 }
 
@@ -352,9 +375,9 @@ fn Match.varies(mut match_: Match, easel: faces.Easel, guess: Guess) {
     match_.col_deltas.clear()
     for n in 0..match_.columns {
         let at = guess.at.clone()
-        at[n] += if at[n] + SLIDE < easel.sliders.all[n].high { SLIDE } else { -SLIDE }
+        at[n] += if at[n] + SLIDE < ends_of(easel.sliders, n).1 { SLIDE } else { -SLIDE }
         match_.col_deltas.push(at[n] - guess.at[n])
-        match_.faces_nudged.push(easel.sliders.makes(guess.face, at).face.clone())
+        match_.faces_nudged.push(match_.made(easel.sliders, guess.face, at))
     }
     match_.col_shots.clear()
     match_.stale = 0

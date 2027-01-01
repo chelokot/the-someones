@@ -2,8 +2,8 @@ namespace faces
 
 const HAIRY: str = "Hairline|Hair length|Hair direction|Hair volume|Locks|Waves|Tied hair"
 
-/// Places in a saved look that no slider uses yet.
-const SPARE: u64 = 67
+/// How the keys of make-up begin. Its sliders rest in the middle and go both ways.
+pub const MAKE_UP: str = "mk_"
 
 /// What a slider of a look is about.
 pub struct Knob { pub part: str, pub title: str, pub key: str, pub usual: f32 }
@@ -37,12 +37,14 @@ pub fn Style.new() -> Style {
         knobs.push(Knob { part: words[0].clone(), title: words[1].clone(), key: words[2].clone(), usual: number(words[3]) })
     }
     let named = knobs.len()
-    for i in 0..SPARE { knobs.push(Knob { part: "Spare", title: "$i", key: "spare_$i", usual: 0.5 }) }
     let places = Map.new<str, u64>()
     for i in 0..knobs.len() { places.insert(knobs[i].key.clone(), i) }
     let haircuts = presets(places, HAIRCUTS)
     Style { knobs, haircuts, beards: presets(places, BEARDS), places, named }
 }
+
+/// The sliders of make-up.
+pub fn Style.make_up(style: Style) -> Vec<u64> { [i for i in 0..style.knobs.len() if style.knobs[i].key.starts_with(MAKE_UP)] }
 
 /// The place of a slider among the values of a look, by its key.
 pub fn Style.place(style: Style, key: str) -> u64 { style.places.lookup(key) ?? 0 }
@@ -74,8 +76,11 @@ pub fn Features.wears(mut face: Features, style: Style, preset: Preset) {
 
 fn Style.header(style: Style) -> str {
     let rows: Vec<str> = ["#version 300 es", "precision highp float;", "precision highp int;", "precision highp sampler2D;", "uniform vec4 look[${(style.named + 3) / 4}];"]
-    for i in 0..style.named { rows.push("#define ${style.knobs[i].key} look[${i / 4}].${["x", "y", "z", "w"][i % 4]}") }
+    for i in 0..style.named {
+        let (key, place) = (style.knobs[i].key.clone(), "look[${i / 4}].${["x", "y", "z", "w"][i % 4]}")
+        rows.push("#define $key ${if key.starts_with(MAKE_UP) { "(($place - .5) * 2.)" } else { place }}")
+    }
     for size in [("ROW", ROW), ("TURNS", TURNS), ("RISES", RISES), ("SPOTS_WIDE", SPOTS_WIDE)] { rows.push("#define ${size.0} ${size.1}") }
-    rows.push("#define TONES_WIDE $TONES_WIDE.\n#define TONES_TALL $TONES_TALL.\n${fresh_words()}\n")
+    rows.push("#define TONES_WIDE $TONES_WIDE.\n#define TONES_TALL $TONES_TALL.\n${style.fresh_words()}\n")
     std.text.join(rows, "\n")
 }
