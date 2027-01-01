@@ -5,7 +5,7 @@ How *The Someones* turns a single photo into a pure-slider 3D character (**zero 
 ## Runtime Assets
 
 - **`web/faces.bin`** — The head mould (`39` named + `56` fine ways, `60` acts of the face, `126` pulls at single spots), the detail of the skin, `520` modes of its colours, and the sliders of the editor.
-- **`web/sculpt.bin`** (`284,608` bytes, `FULL = 1042`, `LOCK_CENTRES = 72`) — Clean 64-slider anatomical basis with 9 study haircuts and **zero** strokes, pokes, paint, scans, or motifs. Read by `faces/shares.blood` and exported by `faces/tools/export_clean64.py`.
+- **`web/sculpt.bin`** (`271,176` bytes, `FULL = 1042`) — Clean 64-slider anatomical basis with **zero** strokes, pokes, paint, scans, or motifs. Read by `faces/shares.blood` and exported by `faces/tools/export_clean64.py`.
 - **`web/parts.net`**, **`web/landmarks.net`**, **`web/beard.net`** — Segmentation, 2D facial landmarks, and beard detection networks packed for Blood's CPU runtime (`seeing`).
 - **`web/identity.net`** (`3.7 MB`, 8-bit quantized MobileFaceNet `w600k_mbf`) — Packed via `seeing/tools/pack.py --bytes`. Used inside `likeness/identity.blood` and `likeness/match.blood` on the face laid straight into a square of 112×112. Swapping to any commercially licensed 112×112 ONNX embedder (e.g. AuraFace) requires only repacking `web/identity.net`.
 
@@ -20,6 +20,18 @@ A face is kept as 995 numbers, but nobody turns those. The editor has 82 sliders
 - To learn how the sliders change whom a face is taken for, the net is not asked once for every slider. It looks once, `seeing/back.blood` follows the answer back to the pixels, and the pixels tell of all 82 sliders. How the sliders go together in this is known beforehand as an average over people (`slider pairs`) and gets corrected by every step that is made.
 
 `faces/tools/sliders.py` puts a trained table into `web/faces.bin`.
+
+## The Hair
+
+A haircut is about fifty sliders and nothing else: there are no drawn haircuts in the game, so everything between two ready ones can be made too.
+
+- From 110 to 420 locks start evenly over the scalp, just within the hairline (`faces/tress.blood`). Each one grows step by step: the comb turns it, its stiffness holds it, its weight pulls it down, the head and the shoulders are in the way (`faces/field.blood`).
+- Grown locks get their waves, which fit those of their neighbours, and then push each other apart, so that they lie over and not through one another.
+- A tied lock runs over the head to the knot and goes on inside a tail, a braid or a bun, one or two of them. `Fringe` leaves the front out of all this and combs it over the forehead.
+- 48,000 hairs share the locks out among themselves and are drawn by the card (`faces/locks.blood`). Short hairs hardly gather, so a crew cut is a brush and not a row of scales.
+- Hair grows again with every move of a slider. The same sliders always give the same hair.
+
+Ready haircuts are rows of slider values (`HAIRCUTS` in `faces/looks.blood`).
 
 ## The Tabs
 

@@ -3,19 +3,18 @@ namespace faces
 const ROW: u64 = 128
 const KNOTS: u64 = 32
 const KINDS: u64 = 5
-const FEW_GUIDES: u64 = 800
-const ALL_GUIDES: u64 = 2400
+const GUIDES: u64 = 2400
 const LASHES: u64 = 3
 
 /// Where every hair of the head, the beard, the brows and the lashes grows.
 struct Roots { corners: Vec<u32>, shares: Vec<f32>, fixed: Vec<f32>, chance: Vec<f32> }
 
-struct Hairs { led: Roots, kinds: Vec<u8>, spans: Vec<u32>, crowd: Roots, near: Vec<Vec<u32>>, near_shares: Vec<Vec<f32>> }
+struct Hairs { led: Roots, kinds: Vec<u8>, spans: Vec<u32>, crowd: Roots }
 
-/// How many hairs of each kind a head gets. Guides lead the hair of the head: 800 or 2400 of them.
-@derive(Copy) pub struct Thickness { pub has_many_guides: bool, pub hairs: u64, pub beard: u64, pub brows: u64, pub steps: u64 }
+/// How many hairs of each kind a head gets, and of how many pieces a hair of the head is made.
+@derive(Copy) pub struct Thickness { pub hairs: u64, pub beard: u64, pub brows: u64, pub steps: u64 }
 
-pub const RIBBONS: Thickness = Thickness { has_many_guides: true, hairs: 48000, beard: 15000, brows: 6500, steps: 46 }
+pub const RIBBONS: Thickness = Thickness { hairs: 48000, beard: 15000, brows: 6500, steps: 64 }
 const BASE_HAIRS: f32 = 8000.0
 const BASE_BEARD: f32 = 9000.0
 
@@ -28,7 +27,6 @@ fn Roots.read(mut chest: Chest, name: str) -> Roots fails { Rubbish } {
 fn Hairs.read(mut chest: Chest) -> Hairs fails { Rubbish } {
     Hairs {
         led: Roots.read(mut chest, "led")?, kinds: chest.takes("kinds")?, spans: chest.counts("spans")?, crowd: Roots.read(mut chest, "crowd")?,
-        near: [chest.words("near $FEW_GUIDES")?, chest.words("near $ALL_GUIDES")?], near_shares: [chest.shares("near shares $FEW_GUIDES")?, chest.shares("near shares $ALL_GUIDES")?],
     }
 }
 
@@ -51,11 +49,10 @@ fn wider(whole: f32, count: f32) -> f32 {
 }
 
 fn Hairs.plants(hairs: Hairs, thickness: Thickness) -> Planting needs { stage.Stage } {
-    let guides = if thickness.has_many_guides { ALL_GUIDES } else { FEW_GUIDES }
     let chosen: Vec<u32> = []
     let spans: Vec<(u64, u64)> = []
     for kind in 0..KINDS {
-        let count = match kind { 0 => guides, 1 => thickness.beard, 2 => thickness.brows, _ => hairs.spans[kind * 2 + 1].to_u64() }
+        let count = match kind { 0 => 0, 1 => thickness.beard, 2 => thickness.brows, _ => hairs.spans[kind * 2 + 1].to_u64() }
         spans.push((chosen.len(), count))
         for i in 0..count { chosen.push(hairs.spans[kind * 2] + i.to_u32()) }
         while chosen.len() % ROW != 0 { chosen.push(hairs.spans[kind * 2]) }
@@ -65,17 +62,15 @@ fn Hairs.plants(hairs: Hairs, thickness: Thickness) -> Planting needs { stage.St
         for sheet in 0..3 {
             for k in 0..4 {
                 let value = hairs.led.fixed[i.to_u64() * 12 + sheet * 4 + k]
-                led[sheet].push(if sheet == 1 && k == 2 && hairs.kinds[i] == 1 { value - ALL_GUIDES.to_f32() + spans[1].0.to_f32() } else { value })
+                led[sheet].push(if sheet == 1 && k == 2 && hairs.kinds[i] == 1 { value - GUIDES.to_f32() + spans[1].0.to_f32() } else { value })
             }
         }
     }
-    let which: u64 = if thickness.has_many_guides { 1 } else { 0 }
-    let crowd: Vec<Vec<f32>> = [[], [], [], []]
+    let crowd: Vec<Vec<f32>> = [[], [], []]
     for i in 0..thickness.hairs {
         for sheet in 0..3 {
-            for k in 0..4 { crowd[sheet].push(if sheet == 1 && k == 3 { hairs.near[which][i * 3].to_f32() } else { hairs.crowd.fixed[i * 12 + sheet * 4 + k] }) }
+            for k in 0..4 { crowd[sheet].push(hairs.crowd.fixed[i * 12 + sheet * 4 + k]) }
         }
-        crowd[3].append_copy([hairs.near[which][i * 3 + 1].to_f32(), hairs.near[which][i * 3 + 2].to_f32(), hairs.near_shares[which][i * 2], hairs.near_shares[which][i * 2 + 1]])
     }
     let held: Vec<f32> = []
     for i in chosen { for value in hairs.led.held(i.to_u64()) { held.push(value) } }

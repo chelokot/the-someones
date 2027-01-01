@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Export a trained clean 64-slider face checkpoint (`clean64*.npz`) into Blood's compact
-`web/sculpt.bin` format (`FULL = 1042`, `LOCK_CENTRES = 72`, zero strokes/pokes/paint/scans/motifs).
+`web/sculpt.bin` format (`FULL = 1042`, zero strokes/pokes/paint/scans/motifs).
 """
 
 import argparse
@@ -29,7 +29,6 @@ DRESS_LEN = 96
 CURLS_LEN = 144
 DYE_LEN = 48
 
-LOCK_CENTRES = 72  # 24 * 3
 WAYS_AT = 0
 ASIDE_AT = WAYS_AT + WAYS          # 281
 LOOK_AT = ASIDE_AT + NAMED         # 320
@@ -41,29 +40,6 @@ DRESS_AT = GAZE_AT + 2             # 754
 CURLS_AT = DRESS_AT + DRESS_LEN    # 850
 DYE_AT = CURLS_AT + CURLS_LEN      # 994
 FULL = DYE_AT + DYE_LEN            # 1042
-
-CUT_SIZE = 46 + 68 + 11 + DRESS_LEN + CURLS_LEN  # 365
-MAX_CUTS = 9
-
-
-def read_base(path: Path):
-    """Extract the 24 lock centres (72 floats) and 9 study cuts (9 x 365 floats) from clean `web/sculpt.bin`."""
-    data = np.frombuffer(path.read_bytes(), dtype="<f4")
-    if not np.isfinite(data).all():
-        raise ValueError(f"{path}: non-finite values")
-    c_end = LOCK_CENTRES + FULL
-    if len(data) <= c_end:
-        raise ValueError(f"{path}: truncated sculpt.bin (len={len(data)})")
-    cf = float(data[c_end])
-    if not (0.0 <= cf <= MAX_CUTS and round(cf) == cf):
-        raise ValueError(f"{path}: invalid cut count {cf}")
-    count = int(round(cf))
-    c_start = c_end + 1 + count * CUT_SIZE
-    if len(data) < c_start or (len(data) - c_start) % (FULL + 1) != 0:
-        raise ValueError(f"{path}: unrecognized clean sculpt.bin layout (len={len(data)})")
-    centres = data[:LOCK_CENTRES].copy()
-    cuts = data[c_end + 1 : c_start].reshape(count, CUT_SIZE).copy()
-    return centres, cuts
 
 
 def map_old_to_clean_indices(rows):
@@ -402,7 +378,7 @@ def sanitize_usual(raw_usual, clean_rest, key_to_clean, spec):
     return u
 
 
-def pack_sculpt(centres, raw_usual, cuts, spec, B_clean, clean_rest):
+def pack_sculpt(raw_usual, spec, B_clean, clean_rest):
     usual_export = raw_usual.copy()
     columns = []
     for k, (tab, title, src, anc, _) in enumerate(spec):
@@ -412,13 +388,7 @@ def pack_sculpt(centres, raw_usual, cuts, spec, B_clean, clean_rest):
             usual_export -= clean_rest[knob_ci] * col
         columns.append((src, col.astype("<f4")))
 
-    parts = [
-        centres.astype("<f4"),
-        usual_export.astype("<f4"),
-        np.array([float(len(cuts))], dtype="<f4"),
-    ]
-    if len(cuts) > 0:
-        parts.append(cuts.reshape(-1).astype("<f4"))
+    parts = [usual_export.astype("<f4")]
     for src, col in columns:
         parts.append(np.array([float(src)], dtype="<f4"))
         parts.append(col)
@@ -426,21 +396,17 @@ def pack_sculpt(centres, raw_usual, cuts, spec, B_clean, clean_rest):
     return blob, usual_export
 
 
-def verify_blob(blob: bytes, raw_usual: np.ndarray, clean_rest: np.ndarray, expected_cuts: int):
+def verify_blob(blob: bytes, raw_usual: np.ndarray, clean_rest: np.ndarray):
     data = np.frombuffer(blob, dtype="<f4")
     assert np.isfinite(data).all(), "non-finite floats"
-    end = LOCK_CENTRES + FULL
-    count = int(round(float(data[end])))
-    assert count == expected_cuts, f"cuts {count} != {expected_cuts}"
-    start = end + 1 + count * CUT_SIZE
-    assert (len(data) - start) % (FULL + 1) == 0, "misaligned columns"
-    ncols = (len(data) - start) // (FULL + 1)
+    assert (len(data) - FULL) % (FULL + 1) == 0, "misaligned columns"
+    ncols = (len(data) - FULL) // (FULL + 1)
     assert ncols == 64, f"expected 64 columns, got {ncols}"
 
-    mixed = data[LOCK_CENTRES:end].copy()
+    mixed = data[:FULL].copy()
     seen = set()
     for i in range(ncols):
-        at = start + i * (FULL + 1)
+        at = FULL + i * (FULL + 1)
         src = int(round(float(data[at])))
         assert 0 <= src < WAYS + KNOBS and src not in seen
         seen.add(src)
@@ -456,23 +422,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", type=Path, required=True, help="Path to trained clean64*.npz checkpoint from train_64_v4.py")
     ap.add_argument("--crowd", type=Path, default=Path(os.path.expanduser("~/.cache/gan/run/crowd.json")))
-    ap.add_argument("--base", type=Path, default=Path("web/sculpt.bin"))
     ap.add_argument("-o", "--out", type=Path, default=Path("web/sculpt.bin"))
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    centres, cuts = read_base(args.base)
     rows = json.loads(args.crowd.read_text())["rows"]
     old_to_clean, key_to_clean, clean_rest, clean_reach = map_old_to_clean_indices(rows)
     spec, _ = build_64_spec(key_to_clean)
 
     raw_usual, B_clean, spec = build_from_clean64_npz(args.source, rows, old_to_clean, key_to_clean, clean_rest, clean_reach, spec)
     raw_usual = sanitize_usual(raw_usual, clean_rest, key_to_clean, spec)
-    blob, _ = pack_sculpt(centres, raw_usual, cuts, spec, B_clean, clean_rest)
-    ncols, err = verify_blob(blob, raw_usual, clean_rest, len(cuts))
+    blob, _ = pack_sculpt(raw_usual, spec, B_clean, clean_rest)
+    ncols, err = verify_blob(blob, raw_usual, clean_rest)
 
     nnz = np.count_nonzero(np.abs(B_clean) > 1e-4) / 64.0
-    print(f"Built clean 64-slider sculpt.bin: {len(blob):,} bytes ({len(blob)//4:,} floats), cuts={len(cuts)}, cols={ncols}, avg_nnz={nnz:.1f}, roundtrip_err={err:.2e}")
+    print(f"Built clean 64-slider sculpt.bin: {len(blob):,} bytes ({len(blob)//4:,} floats), cols={ncols}, avg_nnz={nnz:.1f}, roundtrip_err={err:.2e}")
     by_tab = {}
     for k, (tab, title, src, anc, _) in enumerate(spec):
         by_tab[tab] = by_tab.get(tab, 0) + 1

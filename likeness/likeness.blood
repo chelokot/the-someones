@@ -7,8 +7,8 @@ const WORST_MISS: f32 = 0.02
 const MATCHES: u64 = 9
 /// How many steps the sliders of the editor make at last, when nothing else may move any more.
 const SLIDES: u64 = 12
-/// How the race of the haircuts goes on: how many are kept, how many steps they make, and whether their combing and every place of the head may change.
-const ROUNDS: [(u64, u64, bool, bool); 4] = [(10, 1, false, false), (4, 2, true, false), (2, 1, true, false), (1, 2, true, true)]
+/// How the race of the haircuts goes on: how many are kept, how many steps they make, and whether their combing may change.
+const ROUNDS: [(u64, u64, bool); 3] = [(8, 1, false), (3, 2, true), (1, 3, true)]
 /// How many times the task changes on the way to a likeness with a beard.
 const TASKS: f64 = 24.0
 const LEAST_GAP: f32 = 0.0025
@@ -122,7 +122,7 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
             likeness.turns(.Matches, "The face")
         }
         .Matches | .Slides => {
-            let guess = Guess { face: faces.Features { ways: likeness.face.ways.clone(), gaze: likeness.face.gaze, look: likeness.look.clone(), tone: likeness.face.tone.clone(), cut: likeness.face.cut, coiffure: likeness.face.coiffure, is_direct: true }, pose: likeness.shape.pose, drift: likeness.drift.clone(), at: likeness.at.clone() }
+            let guess = Guess { face: faces.Features { ways: likeness.face.ways.clone(), gaze: likeness.face.gaze, look: likeness.look.clone(), tone: likeness.face.tone.clone(), is_direct: true }, pose: likeness.shape.pose, drift: likeness.drift.clone(), at: likeness.at.clone() }
             if !likeness.matches[0].steps(mut easel, mut workshop, mut guess, likeness.photo) { return .Busy }
             likeness.shape.pose = guess.pose
             likeness.drift = guess.drift.clone()
@@ -145,8 +145,8 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
             likeness.settles(easel, mut workshop.heads[HAIRY])
             let line = likeness.photo.hairline(easel.mould, workshop.drafts.sitter.cast, likeness.shape.pose, middle)
             likeness.strands.push(Strands.aims(likeness.photo, likeness.photo.eye_frame(easel.mould)))
-            let (looks, cuts, coiffures) = cuts_of(easel.style, likeness.look, line)
-            likeness.races.push(Race.starts(looks, hair_rules(easel.style, false, false), 0, 0.1, cuts, coiffures))
+            let looks = cuts_of(easel.style, likeness.look, line)
+            likeness.races.push(Race.starts(looks, hair_rules(easel.style, false), 0, 0.1))
             likeness.turns(.Combs, "The hair")
         }
         .Combs => likeness.combs(mut easel, mut workshop)
@@ -262,8 +262,6 @@ fn Likeness.shows(mut likeness: Likeness, style: faces.Style) {
     likeness.face.look = likeness.look.clone()
     if likeness.rounds == 0 {
         style.wears(faces.Preset { name: "", values: [] }, mut likeness.face.look)
-        likeness.face.cut = 0
-        likeness.face.coiffure = 0
     }
 }
 
@@ -295,23 +293,17 @@ fn Likeness.compares(mut likeness: Likeness, mut easel: faces.Easel, mut worksho
 /// Sketches the next haircuts of the race. After every round the best of them goes on the head.
 fn Likeness.combs(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) needs { stage.Stage } {
     let view = likeness.photo.view(likeness.shape.pose, workshop.middle, likeness.strands[0].frame, SKETCH)
-    let sketches = workshop.drafts.sketches(mut easel, likeness.races[0].asks(SKETCHES), view, SKETCH.to_u32(), likeness.races[0].asks_cuts(SKETCHES), likeness.races[0].asks_coiffures(SKETCHES))
+    let sketches = workshop.drafts.sketches(mut easel, likeness.races[0].asks(SKETCHES), view, SKETCH.to_u32())
     likeness.races[0].hears([likeness.strands[0].gap(sketch) for sketch in sketches])
     if !likeness.races[0].is_over() { return }
     likeness.look = likeness.races[0].rivals[0].look.clone()
-    likeness.face.cut = likeness.races[0].rivals[0].cut
-    likeness.face.coiffure = likeness.races[0].rivals[0].coiffure
     if likeness.rounds == ROUNDS.len() {
         flattens(easel.style, mut likeness.look, likeness.photo.evenness())
-        easel.wears_cut(mut workshop.heads[HAIRY].sitter, likeness.face.cut)
-        easel.wears_cut(mut workshop.heads[BARE].sitter, likeness.face.cut)
-        workshop.heads[HAIRY].sitter.coiffure = likeness.face.coiffure
-        workshop.heads[BARE].sitter.coiffure = likeness.face.coiffure
         likeness.turns(.Around, "The clothes")
         return
     }
-    let (kept, steps, has_combs, has_places) = ROUNDS[likeness.rounds]
-    likeness.races[0].rules = hair_rules(easel.style, has_combs, has_places)
+    let (kept, steps, has_combs) = ROUNDS[likeness.rounds]
+    likeness.races[0].rules = hair_rules(easel.style, has_combs)
     likeness.races[0].goes_on(kept, steps)
     likeness.rounds += 1
 }

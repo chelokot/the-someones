@@ -56,24 +56,7 @@ test "a saved look keeps its choices when the study supplies the missing details
             }
             assert sitter.fresh != fresh_values([])
             assert face.encode() == saved
-            let old = Features.decode(easel, saved)?
-            assert old.cut == 0
-            for name in CUT_NAMES {
-                let .Some(preset) = easel.style.haircut(name) else { fail Rubbish {} }
-                face.wears(easel.style, preset)
-                assert face.cut != 0
-                for key in ["hair_dark", "hair_red", "hair_grey", "beard_lip", "iris_dark"] {
-                    let i = easel.style.place(key)
-                    assert (face.look[i] - old.look[i]).abs() < 0.001
-                }
-                let again = Features.decode(easel, face.encode())?
-                assert again.calm(easel).aged(easel, 65.0).cut == face.cut
-                let curls = sitter.curls.clone()
-                easel.dresses(mut sitter, again)
-                assert sitter.curls != curls
-            }
-            easel.dresses(mut sitter, old)
-            assert sitter.curls.all({ value => value == 0.0 })
+            assert Features.decode(easel, saved)?.encode() == saved
         }
     }
 }
@@ -82,9 +65,6 @@ test "a shared table expands only the chosen sliders, in both directions" {
     provide { std.sys.SystemFs } {
         let easel = easel_in_the_dark()?
         let face = Features.usual(easel)
-        let data = std.sys.Fs.read("web/sculpt.bin")?.slice(0, LOCK_CENTRES * 4)
-        let plain = Shares.read(data, face.look.len())?
-        assert plain.mixed(face).is_empty()
         let more = Vec.filled<f32>(FULL + 2 * (1 + FULL), 0.0)
         more[ASIDE_AT] = 0.25
         more[FULL] = 1.0
@@ -93,11 +73,8 @@ test "a shared table expands only the chosen sliders, in both directions" {
         more[FULL * 2 + 2 + ASIDE_AT] = -1.0
         more[FULL * 2 + 2 + FRESH_AT] = 0.5
         let bytes = std.bytes.Writer.new()
-        for i in 0..more.len() {
-            if i == FULL { bytes.push_u32_le(0) }
-            bytes.push_u32_le(more[i].to_bits())
-        }
-        data.append_copy(bytes.into_vec())
+        for value in more { bytes.push_u32_le(value.to_bits()) }
+        let data = bytes.into_vec()
         let table = Shares.read(data, face.look.len())?
         face.ways[1] = -0.5
         face.look[0] = 0.5
@@ -105,26 +82,6 @@ test "a shared table expands only the chosen sliders, in both directions" {
         assert mixed[ASIDE_AT] == -1.25
         assert mixed[FRESH_AT] == 0.25
         assert (try Shares.read(data.view_of()[0..data.len() - 4], face.look.len())).ok().is_none()
-    }
-}
-
-test "a shared table preserves a study haircut on top of mixed face columns" {
-    provide { std.sys.SystemFs } {
-        let easel = easel_in_the_dark()?
-        let face = Features.usual(easel)
-        let raw = std.sys.Fs.read("web/sculpt.bin")?
-        let table = Shares.read(raw, face.look.len())?
-        assert table.columns.len() == 64
-        assert !table.cuts.is_empty()
-        face.ways[1] = 0.5
-        face.cut = 1
-        let mixed = table.mixed(face)
-        let cut = table.cuts[0]
-        assert mixed[LOOK_AT + 44] == cut[0]
-        assert mixed[LOOK_AT + 121] == cut[46]
-        assert mixed[RIBBON_AT] == cut[114]
-        assert mixed[DRESS] == cut[125]
-        assert mixed[CURLS] == cut[221]
     }
 }
 
@@ -215,41 +172,30 @@ test "whatever a face did in a photo, the person left of it does nothing and has
     }
 }
 
-test "every composable coiffure survives encode, calm, aging, and builds finite geometry" {
+test "every haircut grows whole locks that stay out of the head and come out the same twice" {
     provide { std.sys.SystemFs } {
         let easel = easel_in_the_dark()?
         let said = std.sync.Shared.new_mutex<Vec<str>>([])
         defer std.sync.Shared.release_mutex(move said)
         provide { stage.Nowhere(said) } {
-            let planting = easel.plants(RIBBONS)
-            let base = Features.born(easel, Birth { seed: 2, is_woman: true, years: 24, melanin: 0.25 })
-            let cast = easel.mould.casts(easel.mould.bent(base.ways, base.gaze))
-            assert easel.coiffures.len() >= 15
-            for i in 0..easel.coiffures.len() {
-                let c = easel.coiffures[i]
-                let .Some(preset) = easel.style.haircut(c.name) else { fail Rubbish {} }
-                let face = base.clone()
-                face.wears(easel.style, preset)
-                assert face.coiffure == i + 1 && face.cut == 0
-                for key in ["hair_dark", "hair_red", "hair_grey"] {
-                    let place = easel.style.place(key)
-                    assert (face.look[place] - base.look[place]).abs() < 0.001
+            let face = Features.born(easel, Birth { seed: 2, is_woman: true, years: 24, melanin: 0.25 })
+            let cast = easel.mould.casts(easel.mould.bent(face.ways, face.gaze))
+            let field = Field.around(cast)
+            for preset in easel.style.haircuts {
+                let worn = face.clone()
+                worn.wears(easel.style, preset)
+                let grown = easel.tressed(cast, easel.style.cut(worn.look), field, easel.scalp, RIBBONS.hairs)
+                assert grown.texels.len() == grown.locks * SPINE * TEXELS * 4
+                assert grown.texels.all({ v => v.to_f64().is_finite() })
+                let sunk = 0u64
+                for knot in 0..grown.locks * SPINE {
+                    let at = spot_at(grown.texels[knot * TEXELS * 4], grown.texels[knot * TEXELS * 4 + 1], grown.texels[knot * TEXELS * 4 + 2])
+                    assert at.size() < 1.2
+                    if field.at(at).0 < -0.004 { sunk += 1 }
                 }
-                let again = Features.decode(easel, face.encode())?
-                assert again.coiffure == face.coiffure
-                assert again.calm(easel).aged(easel, 65.0).coiffure == face.coiffure
-                let built = easel.builds_coiffure(cast, easel.plantings[planting], c)
-                assert built.paths.len() == built.extra.len() && built.paths.len() > 0
-                for k in 0..built.paths.len() / 4 {
-                    let (x, y, z) = (built.paths[k * 4], built.paths[k * 4 + 1], built.paths[k * 4 + 2])
-                    assert x > -0.55 && x < 0.55 && y > -0.35 && y < 0.65 && z > -0.55 && z < 0.55
-                }
-                let verts = built.orn_pos.len() / 3
-                assert built.orn_norm.len() == verts * 3 && built.orn_col.len() == verts * 4
-                for idx in built.orn_idx { assert idx.to_u64() < verts }
+                assert sunk * 100 < grown.locks * SPINE
+                if preset.name == "Two braids" { assert easel.tressed(cast, easel.style.cut(worn.look), field, easel.scalp, RIBBONS.hairs).texels == grown.texels }
             }
-            let code = base.encode()
-            for broken in ["${code}~0", "${code}~Z", "${code}~"] { assert (try Features.decode(easel, broken)).is_err() }
         }
     }
 }
