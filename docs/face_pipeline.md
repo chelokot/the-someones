@@ -16,7 +16,7 @@ A face is kept as 995 numbers, but nobody turns those. The editor has 82 sliders
 - The first nine describe the whole face (skin, masculine, older, fuller, long, East Asian, stern, baby face, gaunt). Each is what stays of a word when all the others are held still, learned on 519 people.
 - All others have one place. Whatever they would do to the colour of the rest of the face is taken out of them, so the size of the ears changes the ears.
 - `Sliders.reads` tells where the sliders stand for any face, `Sliders.makes` builds a face of nothing but sliders, `Sliders.strays` thinks up people whose features go together as on real ones.
-- After a photo the last steps (`.Slides` in `likeness/likeness.blood`) move only these sliders, so what comes out is a face that can be made by hand.
+- A photo only ever sets these sliders. The marks of the photo put them roughly in place, and `likeness/match.blood` then moves all of them at once: towards the picture, mostly its colours at large, and towards whom a net takes the photo for. There is no finer hidden face on the way, so nothing can be lost at the end.
 - To learn how the sliders change whom a face is taken for, the net is not asked once for every slider. It looks once, `seeing/back.blood` follows the answer back to the pixels, and the pixels tell of all 82 sliders. How the sliders go together in this is known beforehand as an average over people (`slider pairs`) and gets corrected by every step that is made.
 
 `faces/tools/sliders.py` puts a trained table into `web/faces.bin`.

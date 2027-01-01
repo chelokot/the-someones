@@ -4,19 +4,18 @@ const NET_MILLIONS: u64 = 400
 const MARKS_SIDE: u64 = 448
 const FEWEST_PIXELS: u64 = 24
 const WORST_MISS: f32 = 0.02
-const MATCHES: u64 = 9
-/// How many steps the sliders of the editor make at last, when nothing else may move any more.
+/// How many steps the sliders of the editor make at last, all of them at once.
 const SLIDES: u64 = 12
 /// How the race of the haircuts goes on: how many are kept, how many steps they make, and whether their combing may change.
 const ROUNDS: [(u64, u64, bool); 3] = [(8, 1, false), (3, 2, true), (1, 3, true)]
 /// How many times the task changes on the way to a likeness with a beard.
-const TASKS: f64 = 24.0
+const TASKS: f64 = 23.0
 const LEAST_GAP: f32 = 0.0025
 const LONGER: f32 = 0.12
 
 @derive(Copy, Eq, Show) pub enum State { Busy, Done, Faceless }
 
-@derive(Copy, Eq) enum Task { Finds, Looks, LooksCloser, Fits, Parts, Lifts, Tones, Guesses, Blushes, Furs, Matches, Aims, Combs, Around, Dyes, Beard, Beards, Mouth, Shine, Irises, Brows, Arches, BrowDyes, Slides, Ends }
+@derive(Copy, Eq) enum Task { Finds, Looks, LooksCloser, Fits, Parts, Lifts, Tones, Guesses, Blushes, Furs, Aims, Combs, Around, Dyes, Beard, Beards, Mouth, Shine, Irises, Brows, Arches, BrowDyes, Slides, Ends }
 
 /// Somebody's face taking the shape of a photo, a little with every step. Only sliders come out of it, never a pixel of the photo.
 pub struct Likeness {
@@ -119,9 +118,11 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
         }
         .Furs => {
             likeness.furs(mut easel, mut workshop)
-            likeness.turns(.Matches, "The face")
+            likeness.holds_to_sliders(easel)
+            likeness.face.gaze = likeness.photo.gaze(easel, likeness.face, likeness.shape.pose, middle)
+            likeness.turns(.Aims, "The hair")
         }
-        .Matches | .Slides => {
+        .Slides => {
             let guess = Guess { face: faces.Features { ways: likeness.face.ways.clone(), gaze: likeness.face.gaze, look: likeness.look.clone(), tone: likeness.face.tone.clone(), is_direct: true }, pose: likeness.shape.pose, drift: likeness.drift.clone(), at: likeness.at.clone() }
             if !likeness.matches[0].steps(mut easel, mut workshop, mut guess, likeness.photo) { return .Busy }
             likeness.shape.pose = guess.pose
@@ -129,15 +130,9 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
             likeness.look = guess.face.look.clone()
             likeness.face = guess.face.clone()
             likeness.at = guess.at.clone()
-            if !likeness.matches[0].done && likeness.matches[0].steps < if likeness.task == .Matches { MATCHES } else { SLIDES } { return .Busy }
-            if likeness.task == .Slides {
-                wears(easel.style, mut likeness.look, likeness.photo.wall(easel.style, likeness.look))
-                likeness.turns(.Ends, "Done")
-                return .Busy
-            }
-            likeness.face.ways = reopened(easel, likeness.face.ways, likeness.shape.ways)
-            likeness.face.gaze = likeness.photo.gaze(easel, likeness.face, likeness.shape.pose, middle)
-            likeness.turns(.Aims, "The hair")
+            if !likeness.matches[0].done && likeness.matches[0].steps < SLIDES { return .Busy }
+            wears(easel.style, mut likeness.look, likeness.photo.wall(easel.style, likeness.look))
+            likeness.turns(.Ends, "Done")
         }
         .Aims => {
             likeness.settles(easel, mut workshop.heads[BARE])
@@ -228,14 +223,18 @@ pub fn Likeness.steps(mut likeness: Likeness, mut easel: faces.Easel, mut worksh
 }
 
 /// Gives the face over to the sliders of the editor.
-fn Likeness.makes_sliders(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) needs { stage.Stage } {
+fn Likeness.holds_to_sliders(mut likeness: Likeness, easel: faces.Easel) {
     likeness.face.look = likeness.look.clone()
     let setting = easel.sliders.reads(likeness.face)
     likeness.face = easel.sliders.makes(likeness.face, setting.at).face
     likeness.look = likeness.face.look.clone()
     likeness.at = move setting.at
-    likeness.compares(mut easel, mut workshop, true)
-    likeness.turns(.Slides, "The sliders")
+}
+
+fn Likeness.makes_sliders(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) needs { stage.Stage } {
+    likeness.holds_to_sliders(easel)
+    likeness.compares(mut easel, mut workshop)
+    likeness.turns(.Slides, "All sliders at once")
 }
 
 pub fn Likeness.match_diag(likeness: Likeness) -> str {
@@ -277,16 +276,15 @@ fn Likeness.furs(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: W
             if beard.name == "Short beard" { easel.style.wears(beard, mut likeness.look) }
         }
     }
-    likeness.compares(mut easel, mut workshop)
 }
 
 /// Makes everything ready to bend the head until its picture is like the photo. What a beard covers counts less.
-fn Likeness.compares(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop, is_sliding: bool = false) needs { stage.Stage } {
+fn Likeness.compares(mut likeness: Likeness, mut easel: faces.Easel, mut workshop: Workshop) needs { stage.Stage } {
     let shots: Vec<Vec<u8>> = []
     if !likeness.beard.is_empty() { shots = likeness.glances(mut easel, mut workshop.heads[BARE], workshop.middle, [[]], likeness.photo.frame(0.0, 0.62), MATCH, .Beard) }
-    let matched = Match.starts(easel, likeness.photo, shots, likeness.shape.stiff, workshop.nets.identity, is_sliding)
+    let matched = Match.starts(easel, likeness.photo, shots, likeness.shape.stiff, workshop.nets.identity)
     likeness.drift = Vec.filled<f32>(matched.total, 0.0)
-    for c in 0..matched.columns.len() { likeness.drift[SIXTEEN + c] = likeness.at[c] / SLIDE }
+    for c in 0..matched.columns { likeness.drift[SIXTEEN + c] = likeness.at[c] / SLIDE }
     likeness.matches = [move matched]
 }
 

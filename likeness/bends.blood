@@ -1,15 +1,13 @@
 namespace likeness
 
 const LANES: u64 = 8
-const BLOCKS: u64 = (FIRST_PULL + LANES - 1) / LANES
-const SHAPES: u64 = BLOCKS * LANES
 const SOCKETS: u32 = 128
 const HIDDEN: u32 = 4294967295
 const CLOSER: f32 = 0.0012
 const LONGEST_SHARE: f32 = 1.5
 
-/// Every way of the head at the points the camera can see, eight ways side by side.
-struct Bends { near: Vec<u32>, where: Vec<u32>, faces: Vec<u32>, steps: Vec<i16>, scales: Vec<f32>, block_faces: Vec<Vec<u32>>, block_live: Vec<Vec<bool>> }
+/// The points of the head the camera can see.
+struct Bends { near: Vec<u32>, where: Vec<u32> }
 
 fn Bends.gathers(mould: faces.Mould) -> Bends {
     let near: Vec<u32> = []
@@ -21,136 +19,15 @@ fn Bends.gathers(mould: faces.Mould) -> Bends {
             near.push(i.to_u32())
         }
     }
-    let around: Vec<u32> = []
-    for face in 0..mould.coats[0].corners.to_u64() / 3 {
-        let three: Vec<u32> = [places[mould.corners[face * 3]], places[mould.corners[face * 3 + 1]], places[mould.corners[face * 3 + 2]]]
-        if three[0] != HIDDEN && three[1] != HIDDEN && three[2] != HIDDEN { around.append_copy(three) }
-    }
-    let long = near.len() * 3
-    let steps = Vec.filled<i16>(BLOCKS * long * LANES, 0)
-    for way in 0..FIRST_PULL {
-        let (field, from) = (mould.field(way), way / LANES * long * LANES + way % LANES)
-        for i in 0..near.len() {
-            for k in 0..3 { steps[from + (i * 3 + k) * LANES] = field[near[i].to_u64() * 3 + k] }
-        }
-    }
-    let scales = Vec.filled<f32>(SHAPES, 0.0)
-    for way in 0..FIRST_PULL { scales[way] = mould.scales[way] }
-    let (block_faces, block_live): (Vec<Vec<u32>>, Vec<Vec<bool>>) = ([], [])
-    for block in 0..BLOCKS {
-        let base = block * long * LANES
-        let active = Vec.filled<bool>(near.len(), false)
-        for i in 0..near.len() {
-            let mut_any = false
-            for k in 0..3 * LANES {
-                if steps[base + i * 3 * LANES + k] != 0 {
-                    mut_any = true
-                    break
-                }
-            }
-            active[i] = mut_any
-        }
-        let (tris, touched): (Vec<u32>, Vec<bool>) = ([], active.clone())
-        for face in 0..around.len() / 3 {
-            let (a, b, c) = (around[face * 3], around[face * 3 + 1], around[face * 3 + 2])
-            if active[a] || active[b] || active[c] {
-                tris.append_copy([a, b, c])
-                touched[a] = true
-                touched[b] = true
-                touched[c] = true
-            }
-        }
-        block_faces.push(move tris)
-        block_live.push(move touched)
-    }
-    Bends { near, where: places, faces: around, steps, scales, block_faces, block_live }
+    Bends { near, where: places }
 }
 
-/// How the brightness of one pixel follows the places and the slopes of the three corners it lies between.
-@derive(Copy) struct Follow { corners: [u32; 3], moves: [f32; 9], leans: [f32; 9] }
+/// How the brightness of one pixel follows the places of the three corners it lies between.
+@derive(Copy) struct Follow { corners: [u32; 3], moves: [f32; 9] }
 
-struct Slope { total: Vec<f32>, size: Vec<f32> }
-
-/// The slope at every near point, not yet cut to the length of one, and how long it is.
-fn Bends.slopes(bends: Bends, points: [f32]) -> Slope {
-    let total = normals_sum(picked(points, bends.near), bends.faces)
-    let size = [(total[i * 3] * total[i * 3] + total[i * 3 + 1] * total[i * 3 + 1] + total[i * 3 + 2] * total[i * 3 + 2]).sqrt() + 0.000000000001 for i in 0..bends.near.len()]
-    Slope { total: [total[i] / size[i / 3] for i in 0..total.len()], size }
-}
-
-fn normals_sum(spots: Vec<f32>, corners: Vec<u32>) -> Vec<f32> {
-    let sum = Vec.filled<f32>(spots.len(), 0.0)
-    for face in 0..corners.len() / 3 {
-        let (a, b, c) = (corners[face * 3].to_u64() * 3, corners[face * 3 + 1].to_u64() * 3, corners[face * 3 + 2].to_u64() * 3)
-        let (ux, uy, uz, vx, vy, vz) = (spots[b] - spots[a], spots[b + 1] - spots[a + 1], spots[b + 2] - spots[a + 2], spots[c] - spots[a], spots[c + 1] - spots[a + 1], spots[c + 2] - spots[a + 2])
-        for at in [a, b, c] {
-            sum[at] += uy * vz - uz * vy
-            sum[at + 1] += uz * vx - ux * vz
-            sum[at + 2] += ux * vy - uy * vx
-        }
-    }
-    sum
-}
-
-/// Writes how every pixel follows every way of the head but the pulls and every swing of it, all the pixels of a way in one row.
+/// Writes how every pixel follows the six swings of the head, all the pixels of a swing in one row.
 @overflow(wrap)
-fn Bends.follows(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], follows: Vec<Follow>, mut to: Vec<f32>, long: u64) {
-    let (count, spots) = (bends.near.len(), picked(points, bends.near))
-    let used = Vec.filled<bool>(count, false)
-    for one in follows {
-        for corner in one.corners { used[corner] = true }
-    }
-    let (moved, leant) = (Vec.filled<f32>(count * 3 * LANES, 0.0), Vec.filled<f32>(count * 3 * LANES, 0.0))
-    for block in 0..BLOCKS {
-        let scales = std.simd.f32x8.load_slice(bends.scales, block * LANES)
-        let steps = bends.steps.view_of()[block * count * 3 * LANES..(block + 1) * count * 3 * LANES]
-        let touched: view Vec<bool> = bends.block_live[block]
-        let tris: view Vec<u32> = bends.block_faces[block]
-        for i in 0..count {
-            if !touched[i] { continue }
-            for k in 0..3 { (std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(steps, (i * 3 + k) * LANES)).to_f32() * scales).store_slice(mut moved, (i * 3 + k) * LANES) }
-        }
-        std.slice.fill(mut leant, 0.0)
-        for face in 0..tris.len() / 3 {
-            let (ia, ib, ic) = (tris[face * 3], tris[face * 3 + 1], tris[face * 3 + 2])
-            if !used[ia] && !used[ib] && !used[ic] { continue }
-            let (a, b, c) = (ia.to_u64() * 3, ib.to_u64() * 3, ic.to_u64() * 3)
-            let (ux, uy, uz) = (seeing.all(spots[b] - spots[a]), seeing.all(spots[b + 1] - spots[a + 1]), seeing.all(spots[b + 2] - spots[a + 2]))
-            let (vx, vy, vz) = (seeing.all(spots[c] - spots[a]), seeing.all(spots[c + 1] - spots[a + 1]), seeing.all(spots[c + 2] - spots[a + 2]))
-            let (px, py, pz) = (std.simd.f32x8.load_slice(moved, a * LANES), std.simd.f32x8.load_slice(moved, (a + 1) * LANES), std.simd.f32x8.load_slice(moved, (a + 2) * LANES))
-            let (sx, sy, sz) = (std.simd.f32x8.load_slice(moved, b * LANES) - px, std.simd.f32x8.load_slice(moved, (b + 1) * LANES) - py, std.simd.f32x8.load_slice(moved, (b + 2) * LANES) - pz)
-            let (tx, ty, tz) = (std.simd.f32x8.load_slice(moved, c * LANES) - px, std.simd.f32x8.load_slice(moved, (c + 1) * LANES) - py, std.simd.f32x8.load_slice(moved, (c + 2) * LANES) - pz)
-            let area = [sy * vz - sz * vy + uy * tz - uz * ty, sz * vx - sx * vz + uz * tx - ux * tz, sx * vy - sy * vx + ux * ty - uy * tx]
-            for at in [a, b, c] {
-                for k in 0..3u64 { (std.simd.f32x8.load_slice(leant, (at + k) * LANES) + area[k]).store_slice(mut leant, (at + k) * LANES) }
-            }
-        }
-        let lanes = if block == BLOCKS - 1 { FIRST_PULL - block * LANES } else { LANES }
-        for pixel in 0..follows.len() {
-            let one = follows[pixel]
-            if !touched[one.corners[0]] && !touched[one.corners[1]] && !touched[one.corners[2]] { continue }
-            let sum = seeing.all(0.0)
-            for corner in 0..3u64 {
-                let at = one.corners[corner].to_u64() * 3
-                for k in 0..3u64 {
-                    sum = seeing.blend(std.simd.f32x8.load_slice(moved, (at + k) * LANES), seeing.all(one.moves[corner * 3 + k]), sum)
-                    sum = seeing.blend(std.simd.f32x8.load_slice(leant, (at + k) * LANES), seeing.all(one.leans[corner * 3 + k]), sum)
-                }
-            }
-            let eight = sum.to_array()
-            for lane in 0..lanes { to[(block * LANES + lane) * long + pixel] = eight[lane] }
-        }
-        for i in 0..count {
-            if !touched[i] { continue }
-            for k in 0..3 * LANES { moved[i * 3 * LANES + k] = 0.0 }
-        }
-    }
-    bends.swings_at(points, pose, middle, follows, mut to, long, FIRST_PULL)
-}
-
-/// Writes only how every pixel follows the six pose swings of the head, into rows `offset..offset + SWINGS`.
-@overflow(wrap)
-fn Bends.swings_at(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], follows: Vec<Follow>, mut to: Vec<f32>, long: u64, offset: u64) {
+fn Bends.swings_at(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], follows: Vec<Follow>, mut to: Vec<f32>, long: u64) {
     let (count, spots) = (bends.near.len(), picked(points, bends.near))
     let moved = Vec.filled<f32>(count * 3 * LANES, 0.0)
     for i in 0..count {
@@ -169,6 +46,6 @@ fn Bends.swings_at(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], fo
             for k in 0..3u64 { sum = seeing.blend(std.simd.f32x8.load_slice(moved, (at + k) * LANES), seeing.all(one.moves[corner * 3 + k]), sum) }
         }
         let eight = sum.to_array()
-        for swing in 0..SWINGS { to[(offset + swing) * long + pixel] = eight[swing] }
+        for swing in 0..SWINGS { to[swing * long + pixel] = eight[swing] }
     }
 }
