@@ -4,6 +4,12 @@ const SKETCH: u64 = 160
 const GRID: u64 = 40
 const COARSE: u64 = 20
 const AIMED: u64 = 320
+/// Hair a little beside its place is nearly right, so it is compared in large patches too: how wide they are and how much they count next to single cells.
+const TUFT: u64 = 4
+const BROAD: f32 = 1.5
+const EXACT: f32 = 0.5
+/// A single thread across a bare face is nearly as bad as a whole lock.
+const THREAD: f32 = 0.01
 const BARE_WEIGHT: f32 = 4.0
 const EYES_BARE: f32 = 4.5
 const EYES_HIGH: f32 = 0.4
@@ -66,9 +72,14 @@ fn Strands.aims(photo: Photo, eyes: Frame) -> Strands {
 
 /// How far a sketch of a haircut is from the hair of the photo.
 fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
-    let gap = Vec.with_capacity<f32>(2 * GRID * GRID + 2 * COARSE * COARSE + 1)
-    for i in 0..GRID * GRID { gap.push((sketch[i * 4] - strands.full[i]) * strands.open[i] * strands.scale) }
-    for i in 0..GRID * GRID { gap.push(sketch[i * 4] * strands.bare[i] * strands.scale) }
+    let gap = Vec.with_capacity<f32>(2 * GRID * GRID + 2 * COARSE * COARSE + 1 + GRID / TUFT * (GRID / TUFT))
+    let (wide, broad) = (GRID / TUFT, Vec.filled<f32>(GRID / TUFT * (GRID / TUFT), 0.0))
+    for i in 0..GRID * GRID {
+        let off = (sketch[i * 4] - strands.full[i]) * strands.open[i] * strands.scale
+        broad[i / GRID / TUFT * wide + i % GRID / TUFT] += off * BROAD / TUFT.to_f32()
+        gap.push(off * EXACT)
+    }
+    for i in 0..GRID * GRID { gap.push(((sketch[i * 4] + THREAD).sqrt() - THREAD.sqrt()) * strands.bare[i] * strands.scale) }
     let (woven, all, whole): (f32, f32, f32) = (0.0, 0.0, 0.0)
     for i in 0..COARSE * COARSE {
         let at = (i / COARSE * GRID + i % COARSE) * 8
@@ -81,6 +92,7 @@ fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
         whole += strands.sure[i]
     }
     gap.push(woven / (all + 1.0) * (whole * WOVEN * 4.0).sqrt() * strands.scale)
+    gap.append_copy(broad)
     gap
 }
 

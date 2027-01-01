@@ -9,16 +9,16 @@ import numpy as np
 SHELVES = {
     "Character": "skin, light to dark=Skin: light to dark;masculine=Masculine;age=Older;fullness=Fuller;long face=Long face;east asian=East Asian;stern=Stern;baby face=Baby face;gaunt=Gaunt",
     "Eyes": "Eyes: Apart=Apart;Eyes: Open=Open;Eyes: Deep set=Deep set;Eyes: Width=Width;Eyes: Tilt=Tilt;Eyes: Bags=Bags;Eyelids: Hooded=Open upper lid;Eyes: Outer corners=Outer corners up;Eyelids: Fold height=Eyelid fold up;Dark circles=Dark circles;Eyes: Darkness=Light to dark eyes;Eyes: Blue to amber=Blue to amber",
-    "Nose": "Nose: Width=Width;Nose: Length=Length;Nose: Bridge width=Bridge width;Nose: Bridge height=Bridge height;Nose: Reach=Reaches out;Nose: Tip up=Tip up;Nostrils: Width=Nostrils wide;Nose: Root width=Wide between the eyes;Nose tip: Hangs=Lifted under the tip",
+    "Nose": "Nose: Width=Width;Nose: Length=Length;Nose: Bridge width=Bridge width;Nose: Bridge height=Bridge height;Nose: Reach=Reaches out;Nose: Tip up=Tip up;Nostrils: Width=Nostrils wide;Nose: Root width=Wide at the eyes;Nose tip: Hangs=Under the tip up",
     "Mouth": "Mouth: Lower=Lower;Lips: Cupid's bow=Cupid's bow;Mouth: Width=Width;Mouth: Upper lip=Upper lip;Mouth: Corners up=Corners up;Mouth: Lower lip=Lower lip;Mouth: Forward=Forward;Lips: Darker=Dark lips",
-    "Jaw and chin": "Jaw: Chin long=Short chin;Jaw: Width=Jaw width;Chin: Short below=Chin lifted;Jaw: Angle low=Low jaw angle;Jaw: Chin forward=Chin forward;Jaw: Chin wide=Chin width;Neck: Double chin=Tight under the chin",
+    "Jaw and chin": "Jaw: Chin long=Short chin;Jaw: Width=Jaw width;Chin: Short below=Chin lifted;Jaw: Angle low=Low jaw angle;Jaw: Chin forward=Chin forward;Jaw: Chin wide=Chin width;Neck: Double chin=Tight neck",
     "Forehead and head": "Forehead: Temples=Temples;Forehead: Width=Forehead width;Head: Width=Head width;Forehead: Height=Forehead height;Head: Depth=Head depth;Head: Height=Head height;Forehead: Slope=Forehead slope;Forehead: Sides=Forehead sides",
-    "Cheeks": "Cheeks: Full=Full cheeks;Cheeks: Bones wide=Wide cheekbones;Cheeks: Bones high=High cheekbones;Cheeks: Bones forward=Cheekbones forward;Rosy cheeks=Rosy cheeks",
+    "Cheeks": "Cheeks: Full=Full cheeks;Cheeks: Bones wide=Wide cheekbones;Cheeks: Bones high=High cheekbones;Cheeks: Bones forward=Cheekbones out;Rosy cheeks=Rosy cheeks",
     "Eyebrows": "Brows: Ridge=Brow ridge;Eyebrows: Arch=Arch;Eyebrows: Slant=Slant;Brow bone: Inner=Inner brow bone;Eyebrows: Redder=Ginger;Eyebrows: Darker=Darker;Eyebrows: Thick=Thick",
-    "Skin": "Skin: Redness=Redness;Skin: Warmth=Warmth;Smile lines=Shadow round the mouth;Lines: Cheek hollows=Cheek lines;Lines: Frown=Frown lines;Lines: Forehead=Forehead lines;Lines: Beside eyes=Lines beside the eyes;Skin: Freckles=Freckles",
+    "Skin": "Skin: Redness=Redness;Skin: Warmth=Warmth;Smile lines=Mouth shadow;Lines: Cheek hollows=Cheek lines;Lines: Frown=Frown lines;Lines: Forehead=Forehead lines;Lines: Beside eyes=Eye lines;Skin: Freckles=Freckles",
     "Ears": "Ears: Stick out=Stick out;Ears: Size=Size",
     "Beard": "Beard=Beard;Shaved shadow=Shaved shadow",
-    "Make-up": "Made up=Made up;Lipstick=Lipstick;Eye shadow=Eye shadow;Red under the eyes=Red under the eyes;Eyes: Lashes=Lashes",
+    "Make-up": "Made up=Made up;Lipstick=Lipstick;Eye shadow=Eye shadow;Red under the eyes=Red under eyes;Eyes: Lashes=Lashes",
 }
 
 
@@ -42,6 +42,7 @@ def main(path, source):
         "slider ways": made["ways"][at].astype("<f4").tobytes(),
         "slider sights": made["sights"][at].astype("<f4").tobytes(),
         "slider ends": np.stack([made["low"][at], made["high"][at]], 1).astype("<f4").tobytes(),
+        "slider pairs": made["pairs"][np.ix_(at, at)].astype("<f4").tobytes(),
         "slider kin": kin.astype("<f4").tobytes(),
         "slider spread": np.linalg.cholesky(rest + 1e-4 * np.eye(len(at))).astype("<f4").tobytes(),
     }

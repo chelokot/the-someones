@@ -1,0 +1,182 @@
+namespace seeing
+
+/// A look at one picture that remembers which way every bend went, so that it can be followed back.
+pub struct Trace { run: Run, signs: Vec<Vec<f32>> }
+
+/// The weights of a net turned around, to lead from what it tells back to what it was shown.
+pub struct Back { pub sheets: Vec<Weights> }
+
+fn Weights.turned(w: Weights) -> Weights {
+    let (blocks, table) = (blocks_of(w.long), Vec.filled<f32>(w.long * w.outs, 0.0))
+    for k in 0..w.long {
+        for j in 0..w.outs {
+            let place = (j / PANEL * blocks + k / BLOCK) * WEIGHT_BLOCK + k % 8 * 64 + j % PANEL / 8 * 32 + (j % 8 * 2 + k % BLOCK / 8) * 2
+            table[k * w.outs + j] = std.bytes.load_i16_le(w.codes, place).to_f32() * w.grain[j]
+        }
+    }
+    let other = Weights.new(w.outs, w.long, [])
+    other.weave(table, 0, 1, w.outs)
+    other
+}
+
+fn Op.is_bent(op: Op) -> bool { match op.kind { .Conv { frame, .. } | .Depthwise { frame, .. } => frame.bends, .Bend { curve } => curve is .Relu, _ => false } }
+
+/// Makes a net of straight layers ready to be followed back.
+pub fn Net.backs(net: Net) -> Back { Back { sheets: [if op.kind is .Conv { weights, .. } { weights[0].turned() } else { Weights.new(0, 0, []) } for op in net.ops] } }
+
+/// Shows the net a picture and keeps the trace.
+pub fn Net.traces(net: Net, move input: Vec<f32>) -> Trace {
+    let trace = Trace { run: net.starts(move input), signs: [Vec.filled<f32>(if op.is_bent() { op.out.high * op.out.row() } else { 0 }, 0.0) for op in net.ops] }
+    for turn in net.turns {
+        let op: view Op = net.ops.get_view(turn.op) ?? continue
+        for _ in 0..turn.rows {
+            let y = trace.run.done[turn.op]
+            trace.run.makes(net, op, y)
+            trace.run.done[turn.op] += 1
+            if !op.is_bent() { continue }
+            let (row, at) = (op.out.row(), op.out.at(y))
+            let told = trace.run.slots[op.out.slot].view_of()[at..at + row]
+            signs_of(told, mut trace.signs[turn.op][y * row..(y + 1) * row])
+        }
+    }
+    trace
+}
+
+pub fn Trace.found(trace: Trace, name: str) -> Vec<f32> fails { NotFound } { trace.run.found(name)? }
+
+/// How what the net was shown would have to change for `name` to go the way of `pull`: the slope of their product at every number of the picture.
+pub fn Back.follows(back: Back, net: Net, trace: Trace, name: str, pull: Vec<f32>) -> Vec<f32> fails { NotFound } {
+    let (last, inputs) = (net.names.get(name)?, net.slots.len())
+    let writer = Vec.filled<u64>(inputs, 0)
+    let sources: Vec<(u64, u64)> = []
+    for i in 0..net.ops.len() {
+        let op: view Op = net.ops.get_view(i) ?? continue
+        sources.push((if op.a.slot < inputs { writer[op.a.slot] } else { 0 }, if op.b.slot < inputs { writer[op.b.slot] } else { 0 }))
+        writer[op.out.slot] = i + 1
+    }
+    let pulls = [Vec.filled<f32>(0, 0.0) for _ in 0..net.ops.len() + 1]
+    pulls[writer[last.slot]] = pull.clone()
+    let tray = Tray.new(longest_of(back.sheets))
+    for back_at in 0..net.ops.len() {
+        let i = net.ops.len() - 1 - back_at
+        let own = std.mem.take(mut pulls[i + 1])
+        if own.is_empty() { continue }
+        let op: view Op = net.ops.get_view(i) ?? continue
+        if op.is_bent() { gates(trace.signs[i], mut own) }
+        let (from, other) = sources[i]
+        let into = std.mem.take(mut pulls[from])
+        if into.is_empty() { into = Vec.filled<f32>(op.a.high * op.a.row(), 0.0) }
+        match op.kind {
+            .Conv { frame, .. } => conv_back(mut tray, frame, back.sheets.view_of()[i..i + 1], op, own, mut into),
+            .Depthwise { frame, taps } => depthwise_back(frame, taps, op, own, mut into),
+            .Scale { gain, .. } => { scales(own, gain, mut into) }
+            .Permute { walk } => permute_back(walk, own, mut into),
+            _ => adds(own, mut into)
+        }
+        pulls[from] = move into
+        if op.kind is .Join { .. } {
+            let second = std.mem.take(mut pulls[other])
+            if second.is_empty() { second = Vec.filled<f32>(op.b.high * op.b.row(), 0.0) }
+            adds(own, mut second)
+            pulls[other] = move second
+        }
+    }
+    std.mem.take(mut pulls[0])
+}
+
+fn longest_of(sheets: Vec<Weights>) -> u64 { [std.num.max(sheet.long, sheet.outs) for sheet in sheets].fold(1u64, { most, long => std.num.max(most, long) }) }
+
+fn conv_back(mut tray: Tray, frame: Frame, sheet: [Weights], op: Op, pull: [f32], mut into: [f32]) {
+    let (long, outs, deep) = (sheet[0].outs, sheet[0].long, op.a.deep)
+    let patches = Vec.filled<f32>(BATCH * long, 0.0)
+    for y in 0..op.out.high {
+        let (top, bottom) = inside(y * frame.down, frame.high, frame.top, op.a.high)
+        let first: u64 = 0
+        while first < op.out.wide {
+            let rows = std.num.min(BATCH, op.out.wide - first)
+            for r in 0..rows {
+                let at = (y * op.out.wide + first + r) * outs
+                tray.takes(r, pull[at..at + outs])
+            }
+            tray.meets(sheet[0], all(std.f32.NEG_INFINITY), mut patches[0..rows * long])
+            for r in 0..rows {
+                let x = first + r
+                let (left, right) = inside(x * frame.right, frame.wide, frame.left, op.a.wide)
+                for v in top..bottom {
+                    let to = ((y * frame.down + v - frame.top) * op.a.wide + x * frame.right + left - frame.left) * deep
+                    let (at, count) = (r * long + (v * frame.wide + left) * deep, (right - left) * deep)
+                    adds(patches.view_of()[at..at + count], mut into[to..to + count])
+                }
+            }
+            first += BATCH
+        }
+    }
+}
+
+fn signs_of(told: [f32], mut to: [f32]) {
+    let k: u64 = 0
+    while k < told.len() {
+        save(std.simd.f32x8.select(load(told, k) > all(0.0), all(1.0), all(0.0)), mut to, k)
+        k += 8
+    }
+}
+
+fn gates(signs: [f32], mut pull: [f32]) {
+    let k: u64 = 0
+    while k < signs.len() {
+        save(load(pull, k) * load(signs, k), mut pull, k)
+        k += 8
+    }
+}
+
+fn scales(pull: [f32], gain: [f32], mut to: [f32]) {
+    for x in 0..pull.len() / gain.len() {
+        let (own, into, k) = (pull[x * gain.len()..(x + 1) * gain.len()], x * gain.len(), 0u64)
+        while k < gain.len() {
+            save(blend(load(own, k), load(gain, k), load(to[into..into + gain.len()], k)), mut to[into..into + gain.len()], k)
+            k += 8
+        }
+    }
+}
+
+fn adds(from: [f32], mut to: [f32]) {
+    let k: u64 = 0
+    while k < from.len() {
+        save(load(to, k) + load(from, k), mut to, k)
+        k += 8
+    }
+}
+
+fn depthwise_back(frame: Frame, taps: [f32], op: Op, pull: [f32], mut into: [f32]) {
+    let (deep, block) = (op.a.deep, (frame.high * frame.wide + 1) * 8)
+    for y in 0..op.out.high {
+        let (top, bottom) = inside(y * frame.down, frame.high, frame.top, op.a.high)
+        for x in 0..op.out.wide {
+            let (left, right) = inside(x * frame.right, frame.wide, frame.left, op.a.wide)
+            let from = (y * op.out.wide + x) * deep
+            let own = pull[from..from + deep]
+            for v in top..bottom {
+                for h in left..right {
+                    let (at, tap) = (((y * frame.down + v - frame.top) * op.a.wide + x * frame.right + h - frame.left) * deep, (v * frame.wide + h + 1) * 8)
+                    let c: u64 = 0
+                    while c < deep {
+                        save(blend(load(own, c), load(taps, c / 8 * block + tap), load(into[at..at + deep], c)), mut into[at..at + deep], c)
+                        c += 8
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn permute_back(walk: Vec<Loop>, pull: [f32], mut into: [f32]) {
+    for at in 0..pull.len() {
+        let (rest, place) = (at, 0u64)
+        for i in 0..walk.len() {
+            let turn = walk[walk.len() - 1 - i]
+            place += rest % turn.times * turn.step
+            rest /= turn.times
+        }
+        into[place] += pull[at]
+    }
+}

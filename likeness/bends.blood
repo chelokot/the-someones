@@ -1,7 +1,7 @@
 namespace likeness
 
 const LANES: u64 = 8
-const BLOCKS: u64 = 36
+const BLOCKS: u64 = (FIRST_PULL + LANES - 1) / LANES
 const SHAPES: u64 = BLOCKS * LANES
 const SOCKETS: u32 = 128
 const HIDDEN: u32 = 4294967295
@@ -28,21 +28,16 @@ fn Bends.gathers(mould: faces.Mould) -> Bends {
     }
     let long = near.len() * 3
     let steps = Vec.filled<i16>(BLOCKS * long * LANES, 0)
-    for way in 0..faces.WAYS {
+    for way in 0..FIRST_PULL {
         let (field, from) = (mould.field(way), way / LANES * long * LANES + way % LANES)
         for i in 0..near.len() {
             for k in 0..3 { steps[from + (i * 3 + k) * LANES] = field[near[i].to_u64() * 3 + k] }
         }
     }
     let scales = Vec.filled<f32>(SHAPES, 0.0)
-    for way in 0..faces.WAYS { scales[way] = mould.scales[way] }
+    for way in 0..FIRST_PULL { scales[way] = mould.scales[way] }
     let (block_faces, block_live): (Vec<Vec<u32>>, Vec<Vec<bool>>) = ([], [])
     for block in 0..BLOCKS {
-        if block == BLOCKS - 1 {
-            block_faces.push(around.clone())
-            block_live.push(Vec.filled<bool>(near.len(), true))
-            continue
-        }
         let base = block * long * LANES
         let active = Vec.filled<bool>(near.len(), false)
         for i in 0..near.len() {
@@ -97,17 +92,16 @@ fn normals_sum(spots: Vec<f32>, corners: Vec<u32>) -> Vec<f32> {
     sum
 }
 
-/// Writes how every pixel follows every way of the head and every swing of it, all the pixels of a way in one row.
+/// Writes how every pixel follows every way of the head but the pulls and every swing of it, all the pixels of a way in one row.
 @overflow(wrap)
-fn Bends.follows(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], follows: Vec<Follow>, mut to: Vec<f32>, long: u64, with_pulls: bool = true) {
+fn Bends.follows(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], follows: Vec<Follow>, mut to: Vec<f32>, long: u64) {
     let (count, spots) = (bends.near.len(), picked(points, bends.near))
     let used = Vec.filled<bool>(count, false)
     for one in follows {
         for corner in one.corners { used[corner] = true }
     }
     let (moved, leant) = (Vec.filled<f32>(count * 3 * LANES, 0.0), Vec.filled<f32>(count * 3 * LANES, 0.0))
-    let limit = if with_pulls { BLOCKS } else { (FIRST_PULL + LANES - 1) / LANES }
-    for block in 0..limit {
+    for block in 0..BLOCKS {
         let scales = std.simd.f32x8.load_slice(bends.scales, block * LANES)
         let steps = bends.steps.view_of()[block * count * 3 * LANES..(block + 1) * count * 3 * LANES]
         let touched: view Vec<bool> = bends.block_live[block]
@@ -131,8 +125,7 @@ fn Bends.follows(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], foll
                 for k in 0..3u64 { (std.simd.f32x8.load_slice(leant, (at + k) * LANES) + area[k]).store_slice(mut leant, (at + k) * LANES) }
             }
         }
-        if with_pulls && block == BLOCKS - 1 { swings_of(spots, pose, middle, mut moved, mut leant) }
-        let lanes = if !with_pulls && block == limit - 1 { FIRST_PULL - block * LANES } else { LANES }
+        let lanes = if block == BLOCKS - 1 { FIRST_PULL - block * LANES } else { LANES }
         for pixel in 0..follows.len() {
             let one = follows[pixel]
             if !touched[one.corners[0]] && !touched[one.corners[1]] && !touched[one.corners[2]] { continue }
@@ -152,23 +145,7 @@ fn Bends.follows(bends: Bends, points: [f32], pose: Pose, middle: [f32; 3], foll
             for k in 0..3 * LANES { moved[i * 3 * LANES + k] = 0.0 }
         }
     }
-    if !with_pulls { bends.swings_at(points, pose, middle, follows, mut to, long, FIRST_PULL) }
-}
-
-/// The last ways of all: the head as a whole swings around the three axes of the camera and moves along them.
-fn swings_of(spots: Vec<f32>, pose: Pose, middle: [f32; 3], mut moved: Vec<f32>, mut leant: Vec<f32>) {
-    let first = faces.WAYS % LANES
-    for i in 0..spots.len() / 3 {
-        let arm = pose.turned([spots[i * 3] - middle[0], spots[i * 3 + 1] - middle[1], spots[i * 3 + 2] - middle[2]])
-        let swings = [[0.0f32, -arm[2], arm[1]], [arm[2], 0.0, -arm[0]], [-arm[1], arm[0], 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        for swing in 0..SWINGS {
-            let way = pose.turned_back(swings[swing])
-            for k in 0..3 {
-                moved[(i * 3 + k) * LANES + first + swing] = way[k]
-                leant[(i * 3 + k) * LANES + first + swing] = 0.0
-            }
-        }
-    }
+    bends.swings_at(points, pose, middle, follows, mut to, long, FIRST_PULL)
 }
 
 /// Writes only how every pixel follows the six pose swings of the head, into rows `offset..offset + SWINGS`.

@@ -7,7 +7,7 @@ How *The Someones* turns a single photo into a pure-slider 3D character (**zero 
 - **`web/faces.bin`** — The head mould (`39` named + `56` fine ways, `60` acts of the face, `126` pulls at single spots), the detail of the skin, `520` modes of its colours, and the sliders of the editor.
 - **`web/sculpt.bin`** (`284,608` bytes, `FULL = 1042`, `LOCK_CENTRES = 72`) — Clean 64-slider anatomical basis with 9 study haircuts and **zero** strokes, pokes, paint, scans, or motifs. Read by `faces/shares.blood` and exported by `faces/tools/export_clean64.py`.
 - **`web/parts.net`**, **`web/landmarks.net`**, **`web/beard.net`** — Segmentation, 2D facial landmarks, and beard detection networks packed for Blood's CPU runtime (`seeing`).
-- **`web/identity.net`** (`3.7 MB`, 8-bit quantized MobileFaceNet `w600k_mbf`) — Packed via `seeing/tools/pack.py --bytes`. Used inside `likeness/identity.blood` and `likeness/match.blood` via 5-point Umeyama alignment to 112×112 ArcFace coordinates, contributing a 64×512 identity Jacobian into Gauss-Newton photo fitting (`ID_WEIGHT = 1.8`, `COL_NUDGE = 0.25`, `leash = 6 * LOOSE`). Swapping to any commercially licensed 112×112 ONNX embedder (e.g. AuraFace) requires only repacking `web/identity.net`.
+- **`web/identity.net`** (`3.7 MB`, 8-bit quantized MobileFaceNet `w600k_mbf`) — Packed via `seeing/tools/pack.py --bytes`. Used inside `likeness/identity.blood` and `likeness/match.blood` on the face laid straight into a square of 112×112. Swapping to any commercially licensed 112×112 ONNX embedder (e.g. AuraFace) requires only repacking `web/identity.net`.
 
 ## The Sliders
 
@@ -17,6 +17,7 @@ A face is kept as 995 numbers, but nobody turns those. The editor has 82 sliders
 - All others have one place. Whatever they would do to the colour of the rest of the face is taken out of them, so the size of the ears changes the ears.
 - `Sliders.reads` tells where the sliders stand for any face, `Sliders.makes` builds a face of nothing but sliders, `Sliders.strays` thinks up people whose features go together as on real ones.
 - After a photo the last steps (`.Slides` in `likeness/likeness.blood`) move only these sliders, so what comes out is a face that can be made by hand.
+- To learn how the sliders change whom a face is taken for, the net is not asked once for every slider. It looks once, `seeing/back.blood` follows the answer back to the pixels, and the pixels tell of all 82 sliders. How the sliders go together in this is known beforehand as an average over people (`slider pairs`) and gets corrected by every step that is made.
 
 `faces/tools/sliders.py` puts a trained table into `web/faces.bin`.
 

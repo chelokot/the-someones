@@ -1,13 +1,10 @@
 namespace likeness
 
 const ID_DIM: u64 = 512
+/// What the net calls the numbers that tell one person from another.
+const TELLS: str = "516"
 const ID_SIDE: u64 = 112
 const ID_WEIGHT: f32 = 2.4
-const ID_PER_STEP: u64 = 4
-const AGE_DIM: u64 = 2
-const AGE_WEIGHT: f32 = 4.0
-const GEN_WEIGHT: f32 = 2.2
-const AGE_PER_STEP: u64 = 8
 const NOSE: u32 = 8192
 const ARC_DST: [(f32, f32); 5] = [(38.2946, 51.6963), (73.5318, 51.5014), (56.0252, 71.7366), (41.5493, 92.3655), (70.7299, 92.2041)]
 
@@ -81,42 +78,40 @@ fn arc_warp(mould: faces.Mould, photo: Photo, frame: Frame) -> [f32; 4] {
     [a, b, ux - (a * mx - b * my), uy - (b * mx + a * my)]
 }
 
-fn warp_arc(sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
-    let chw = Vec.filled<f32>(3 * ID_SIDE * ID_SIDE, 0.0)
-    let (a, b, tx, ty) = (warp[0], warp[1], warp[2], warp[3])
-    let plane = ID_SIDE * ID_SIDE
-    for dy in 0..ID_SIDE {
-        let fy = dy.to_f32()
-        for dx in 0..ID_SIDE {
-            let fx = dx.to_f32()
-            let sx = (a * fx - b * fy + tx).clamp(0.0, (sheet.wide - 1).to_f32())
-            let sy = (b * fx + a * fy + ty).clamp(0.0, (sheet.high - 1).to_f32())
-            let at = dy * ID_SIDE + dx
-            for c in 0..3u64 { chw[c * plane + at] = sheet.sampled(sx, sy, c) * 2.0 - 1.0 }
+/// Where a number of the square that the net sees lies on the sheet.
+fn lies(warp: [f32; 4], at: u64, sheet: Sheet) -> (f32, f32) {
+    let (x, y) = ((at % ID_SIDE).to_f32(), (at / ID_SIDE).to_f32())
+    ((warp[0] * x - warp[1] * y + warp[2]).clamp(0.0, (sheet.wide - 1).to_f32()), (warp[1] * x + warp[0] * y + warp[3]).clamp(0.0, (sheet.high - 1).to_f32()))
+}
+
+/// For whom a picture is taken, and the trace of the look at it.
+struct Known { told: Vec<f32>, long: f32, trace: seeing.Trace }
+
+fn Known.looks(net: seeing.Net, warp: [f32; 4], sheet: Sheet) -> Known fails { std.NotFound } {
+    let (seen, plane) = (Vec.filled<f32>(3 * ID_SIDE * ID_SIDE, 0.0), ID_SIDE * ID_SIDE)
+    for at in 0..plane {
+        let (x, y) = lies(warp, at, sheet)
+        for c in 0..3u64 { seen[c * plane + at] = sheet.sampled(x, y, c) * 2.0 - 1.0 }
+    }
+    let trace = net.traces(move seen)
+    let told = trace.found(TELLS)?
+    let long = dot(told, told).sqrt()
+    Known { told: [value / long for value in told], long, trace }
+}
+
+/// How every number of the sheet pulls at whom it is taken for, when that is off by `miss`.
+fn Known.follows(known: Known, net: seeing.Net, back: seeing.Back, warp: [f32; 4], sheet: Sheet, miss: Vec<f32>) -> Vec<f32> fails { std.NotFound } {
+    let (along, plane) = (dot(known.told, miss), ID_SIDE * ID_SIDE)
+    let pull = back.follows(net, known.trace, TELLS, [(miss[j] - known.told[j] * along) / known.long for j in 0..ID_DIM])?
+    let into = Vec.filled<f32>(sheet.data.len(), 0.0)
+    for at in 0..plane {
+        let (x, y) = lies(warp, at, sheet)
+        let (left, top) = (x.to_u64(), y.to_u64())
+        let (u, v) = (x - left.to_f32(), y - top.to_f32())
+        for (column, row, share) in [(left, top, (1.0 - u) * (1.0 - v)), (left + 1, top, u * (1.0 - v)), (left, top + 1, (1.0 - u) * v), (left + 1, top + 1, u * v)] {
+            let to = (std.num.min(row, sheet.high - 1) * sheet.wide + std.num.min(column, sheet.wide - 1)) * sheet.deep
+            for c in 0..3u64 { into[to + c] += pull[c * plane + at] * share * 2.0 }
         }
     }
-    chw
-}
-
-fn embed_chw(net: seeing.Net, move chw: Vec<f32>) -> Vec<f32> {
-    let run = net.starts(move chw)
-    while !run.steps(net, 100000) {}
-    let emb = run.found("516") catch { _ => return Vec.filled<f32>(ID_DIM, 0.0) }
-    let sum = 0.0f32
-    for v in emb { sum += v * v }
-    let inv = 1.0 / sum.max(0.000001).sqrt()
-    [v * inv for v in emb]
-}
-
-fn age_chw(net: seeing.Net, move chw: Vec<f32>) -> Vec<f32> {
-    let run = net.starts(move chw)
-    while !run.steps(net, 100000) {}
-    let out = run.found("output") catch { _ => return [0.3, 0.5] }
-    if out.len() < 2 { return [0.3, 0.5] }
-    let male = 1.0 / (1.0 + (-out[1]).exp())
-    [out[0].clamp(0.01, 1.0), male]
-}
-
-fn embed_sheet(net: seeing.Net, sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
-    embed_chw(net, warp_arc(sheet, warp))
+    into
 }

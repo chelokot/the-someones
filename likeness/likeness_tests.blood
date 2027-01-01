@@ -46,17 +46,13 @@ test "a pixel follows a way as far as the skin under it goes" {
         let bends = Bends.gathers(mould)
         let points = mould.rest.clone()
         let follow = Follow { corners: [40, 900, 5000], moves: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, -1.0], leans: [0.0; 9] }
-        let rows = Vec.filled<f32>(SHAPES, 0.0)
+        let rows = Vec.filled<f32>(FIRST_PULL + SWINGS, 0.0)
         bends.follows(points, Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }, middle, [follow], mut rows, 1)
-        for way in [0u64, 20, 70, 130, 280] {
+        for way in [0u64, 20, 70, 130] {
             let moved = mould.moves(way, [bends.near[40], bends.near[900], bends.near[5000]])
             assert (rows[way] - (moved[0] + 2.0 * moved[4] - moved[8])).abs() < 0.00001
         }
-        assert (rows[faces.WAYS + 3] - 1.0).abs() < 0.00001
-        let compact = Vec.filled<f32>(FIRST_PULL + SWINGS + 8, 0.0)
-        bends.follows(points, Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }, middle, [follow], mut compact, 1, false)
-        for way in [0u64, 20, 70, 130] { assert (compact[way] - rows[way]).abs() < 0.00001 }
-        assert (compact[FIRST_PULL + 3] - 1.0).abs() < 0.00001
+        assert (rows[FIRST_PULL + 3] - 1.0).abs() < 0.00001
     }
 }
 
@@ -133,49 +129,25 @@ test "arc_warp aligns true lip corners and project_ways zeroes all foreign ways"
     }
 }
 
-test "active parameter sizing trims trailing blocks and optimizes learned columns directly" {
+test "a likeness is matched first by the head and then by the sliders of the editor" {
     provide { std.sys.SystemFs } {
         let easel = easel_in_the_dark()?
         let photo = dark_photo()
         for i in 0..easel.mould.marks.len() { photo.marks.append_copy([240.0 + (i % 10).to_f32() * 16.0, 140.0 + (i / 10).to_f32() * 16.0]) }
         for i in 0..PARTS_SIDE * PARTS_SIDE { photo.parts.data[i * PARTS + 3] = 1.0 }
         let stiff = Vec.filled<f32>(ROOM * ROOM, 0.0)
-        let first = Match.starts(easel, photo, [], stiff, false)
-        assert !first.is_shared && !first.with_pulls
-        assert first.total == padded(first.active, SIXTEEN)
-        assert first.total < 512
-        assert first.free.any({ k => easel.style.knobs[k].key == "age" })
-        assert first.free.any({ k => easel.style.knobs[k].key == "pores" })
-        assert first.free.any({ k => easel.style.knobs[k].key == "rugged" })
-        assert first.free.any({ k => easel.style.knobs[k].key == "freckles" })
-        let refine = Match.starts(easel, photo, [], stiff, true, .None, .None, false)
-        assert refine.with_pulls && refine.total == padded(refine.active, SIXTEEN)
-        let refine_named = Match.starts(easel, photo, [], stiff, true)
-        assert refine_named.is_shared && refine_named.columns.len() == faces.NAMED && refine_named.total == padded(refine_named.active, SIXTEEN)
-        let raw = std.sys.Fs.read("web/sculpt.bin")?
-        let said = std.sync.Shared.new_mutex<Vec<str>>([])
-        defer std.sync.Shared.release_mutex(move said)
-        provide { stage.Nowhere(said) } { easel.learns(raw)? }
-        assert easel.has_shares()
-        let shared = Match.starts(easel, photo, [], stiff, false)
-        assert shared.is_shared && shared.columns.len() == 61
-        let with_beard = Match.starts(easel, photo, [Vec.filled<u8>(MATCH * MATCH * 4, 0u8)], stiff, false)
-        assert with_beard.is_shared && with_beard.columns.len() == 64
-        assert shared.total == padded(shared.active, SIXTEEN)
-        assert shared.total <= 128
-        let guess = Guess { face: faces.Features.usual(easel), pose: Pose { turn: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], place: [0.0, 0.0, -1.0] }, drift: Vec.filled<f32>(shared.total, 0.0) }
-        let step = Vec.filled<f32>(shared.total, 0.0)
-        step[SIXTEEN + 1] = 1.0
-        let moved = shared.moves(guess, step)
-        assert moved.face.ways[1] > 0.3
-        let id_net = seeing.Net.read(std.sys.Fs.read("web/identity.net")?)?
-        let with_id = Match.starts(easel, photo, [], stiff, false, .Some(id_net))
-        assert with_id.id_goal.len() == ID_DIM
-        let norm = 0.0f32
-        for v in with_id.id_goal { norm += v * v }
-        assert (norm.sqrt() - 1.0).abs() < 0.01
+        let identity = Option.Some(seeing.Net.read(std.sys.Fs.read("web/identity.net")?)?)
+        let first = Match.starts(easel, photo, [], stiff, identity, false)
+        assert first.columns.is_empty() && first.id_goal.is_empty()
+        for key in ["age", "pores", "rugged", "freckles", "melanin"] { assert first.free.any({ knob => easel.style.knobs[knob].key == key }) }
+        let last = Match.starts(easel, photo, [], stiff, identity, true)
+        assert last.columns.len() == easel.sliders.all.len()
+        assert last.free.all({ knob => knob_lights(easel.style.knobs[knob].key) })
+        assert (dot(last.id_goal, last.id_goal) - 1.0).abs() < 0.01
     }
 }
+
+fn knob_lights(key: str) -> bool { key == "sun_bright" || LIGHTS.any({ light => light == key }) }
 
 test "a race ends at the look that is like the photo" {
     let style = faces.Style.new()
