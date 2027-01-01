@@ -2,8 +2,13 @@ namespace likeness
 
 const ID_DIM: u64 = 512
 const ID_SIDE: u64 = 112
-const ID_WEIGHT: f32 = 1.8
+const ID_WEIGHT: f32 = 2.4
 const ID_PER_STEP: u64 = 4
+const AGE_DIM: u64 = 2
+const AGE_WEIGHT: f32 = 4.0
+const GEN_WEIGHT: f32 = 2.2
+const AGE_PER_STEP: u64 = 8
+const NOSE: u32 = 8192
 const ARC_DST: [(f32, f32); 5] = [(38.2946, 51.6963), (73.5318, 51.5014), (56.0252, 71.7366), (41.5493, 92.3655), (70.7299, 92.2041)]
 
 fn in_sheet(frame: Frame, px: f32, py: f32) -> (f32, f32) {
@@ -31,12 +36,12 @@ fn arc_warp(mould: faces.Mould, photo: Photo, frame: Frame) -> [f32; 4] {
             ry += py
             rn += 1.0
         }
-        if x.abs() < 0.008 && y > 0.24 && y < 0.29 && z > nose_z {
+        if is_in(mould, v, NOSE) && is_in(mould, v, SKIN) && x.abs() < 0.008 && z > nose_z {
             nose_z = z
             nx = px
             ny = py
         }
-        if y > 0.220 && y < 0.248 && z > 0.08 {
+        if is_in(mould, v, LIPS) && is_in(mould, v, SKIN) {
             if x < ml_x {
                 ml_x = x
                 ml_px = px
@@ -76,7 +81,7 @@ fn arc_warp(mould: faces.Mould, photo: Photo, frame: Frame) -> [f32; 4] {
     [a, b, ux - (a * mx - b * my), uy - (b * mx + a * my)]
 }
 
-fn embed_sheet(net: seeing.Net, sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
+fn warp_arc(sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
     let chw = Vec.filled<f32>(3 * ID_SIDE * ID_SIDE, 0.0)
     let (a, b, tx, ty) = (warp[0], warp[1], warp[2], warp[3])
     let plane = ID_SIDE * ID_SIDE
@@ -90,6 +95,10 @@ fn embed_sheet(net: seeing.Net, sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
             for c in 0..3u64 { chw[c * plane + at] = sheet.sampled(sx, sy, c) * 2.0 - 1.0 }
         }
     }
+    chw
+}
+
+fn embed_chw(net: seeing.Net, move chw: Vec<f32>) -> Vec<f32> {
     let run = net.starts(move chw)
     while !run.steps(net, 100000) {}
     let emb = run.found("516") catch { _ => return Vec.filled<f32>(ID_DIM, 0.0) }
@@ -97,4 +106,17 @@ fn embed_sheet(net: seeing.Net, sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
     for v in emb { sum += v * v }
     let inv = 1.0 / sum.max(0.000001).sqrt()
     [v * inv for v in emb]
+}
+
+fn age_chw(net: seeing.Net, move chw: Vec<f32>) -> Vec<f32> {
+    let run = net.starts(move chw)
+    while !run.steps(net, 100000) {}
+    let out = run.found("output") catch { _ => return [0.3, 0.5] }
+    if out.len() < 2 { return [0.3, 0.5] }
+    let male = 1.0 / (1.0 + (-out[1]).exp())
+    [out[0].clamp(0.01, 1.0), male]
+}
+
+fn embed_sheet(net: seeing.Net, sheet: Sheet, warp: [f32; 4]) -> Vec<f32> {
+    embed_chw(net, warp_arc(sheet, warp))
 }

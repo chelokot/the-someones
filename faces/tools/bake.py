@@ -98,6 +98,15 @@ def main(nets, out):
     chest.puts("mirror", where[head.model["mirror_indices"][kept]], "<i4")
 
     fields = np.concatenate([np.einsum("sk,kvc->svc", basis, head.traits) for basis in (head.sliders, head.fine)] + [strongest(), points.fields, muscles.fields()])[:, kept]
+    kept_rest = rest[kept]
+    height = kept_rest[:, 1] + 0.65 * np.clip(kept_rest[:, 2] - 0.045, 0.0, 0.065)
+    t = np.clip((height - 0.175) / 0.048, 0.0, 1.0)
+    blend = t * t * (3.0 - 2.0 * t)
+    id_end = len(head.sliders) + len(head.fine)
+    pulls_start = id_end + ACTS
+    pulls_end = pulls_start + len(points.fields)
+    fields[:id_end] *= blend[None, :, None]
+    fields[pulls_start:pulls_end] *= blend[None, :, None]
     scales = np.abs(fields).max((1, 2))
     steps = np.stack([sunk(field, scale) for field, scale in zip(fields, scales)])
     left = steps - np.where(parent[:, None] >= 0, steps[:, np.maximum(parent, 0)], 0)

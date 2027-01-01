@@ -92,25 +92,48 @@ fn face_of_studio(game: Client) -> str { if game.studio is .Some(studio) { studi
 
 fn track_of_studio(game: Client, n: u64) -> Track { if game.studio is .Some(studio) { studio.tracks[n] } else { Track { place: (0, 0, 0), x: 0.0, y: 0.0, half: 0.0, high: 0.0 } } }
 
-test "every slider lies in one place, and the most important ones once more in front" {
+test "every slider lies in one place, and the face has 75 of its own" {
     provide { std.sys.SystemFs } {
         let said = std.sync.Shared.new_mutex<Vec<str>>([])
         defer std.sync.Shared.release_mutex(move said)
         provide { stage.Nowhere(said) } {
             let guest = comes()?
             let .Some(room) = guest.game.room.take() else { return }
-            let rows = all_rows(room.easel)
-            let (all, placed, first): (Vec<Slot>, Vec<Slot>, Vec<Slot>) = ([], [], [])
-            for i in 0..faces.NAMED { all.push(.Way(i)) }
-            for i in faces.WAYS - faces.PULLS..faces.WAYS { all.push(.Way(i)) }
-            for i in 0..room.easel.style.knobs.len() { all.push(.Knob(i)) }
-            for i in 1..bodies.SLIDERS.len() { all.push(.Frame(i)) }
-            for tab in 0..TABS.len() {
-                for group in groups_of(rows, TABS[tab]) { for row in group.rows { if tab == 0 { first.push(row.slot) } else { placed.push(row.slot) } } }
+            let studio = Studio.new(mut room)
+            let counts = [[group.rows.len() for group in groups].fold(0u64, { sum, n => sum + n }) for groups in studio.groups]
+            assert counts[0] == 75
+            let placed: Vec<Slot> = []
+            for groups in studio.groups { for group in groups { for row in group.rows { placed.push(row.slot) } } }
+            for slot in placed { assert placed.count({ one => one == slot }) == 1 }
+            for i in 0..room.easel.sliders.all.len() { assert placed.contains(.Slider(i)) }
+            for i in 1..bodies.SLIDERS.len() { assert placed.contains(.Frame(i)) }
+        }
+    }
+}
+
+test "a slider stays where it is put, the others stay where they were, and the way back leads to the same face" {
+    provide { std.sys.SystemFs } {
+        let said = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move said)
+        provide { stage.Nowhere(said) } {
+            let guest = comes()?
+            let .Some(room) = guest.game.room.take() else { return }
+            let sliders: view faces.Sliders = room.easel.sliders
+            let setting = sliders.reads(faces.Features.born(room.easel, faces.Birth { seed: 7, is_woman: true, years: 30, melanin: 0.3 }))
+            for n in 0..sliders.all.len() {
+                let (at, face) = (setting.at.clone(), setting.face.clone())
+                let ends: Vec<faces.Features> = []
+                for end in [sliders.all[n].low, sliders.all[n].high] {
+                    sliders.moves(mut setting, n, end)
+                    ends.push(setting.face.clone())
+                    for i in 0..at.len() { assert setting.at[i] == if i == n { end } else { at[i] } }
+                }
+                assert ends[0] != ends[1]
+                sliders.moves(mut setting, n, at[n])
+                for pair in [(setting.face.ways.clone(), face.ways.clone()), (setting.face.look.clone(), face.look.clone()), (setting.face.tone.clone(), face.tone.clone())] {
+                    for i in 0..pair.0.len() { assert (pair.0[i] - pair.1[i]).abs() < 0.0001 }
+                }
             }
-            assert placed.len() == all.len()
-            for slot in all { assert placed.contains(slot) }
-            assert first.len() == [shelf.split(";").len() for shelf in SHELVES.split("\n") if shelf.starts_with("${TABS[0]}|")].fold(0u64, { sum, n => sum + n })
         }
     }
 }

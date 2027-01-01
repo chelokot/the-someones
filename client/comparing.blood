@@ -3,22 +3,18 @@ namespace client
 /// The sheet on which all sliders lie at once.
 const EVERY_SHEET: f64 = 50.0
 const EVERY_COLUMNS: u64 = 4
-/// How far apart the rows of the sliders without names are.
-const CELL: f64 = 0.95
-const NAMELESS: u64 = 12
 const SPOTS: str = ", spot by spot"
 const PHOTO_SIZE: u32 = 1024
 /// How many times higher than wide the photo and the head are at most.
 const TALLEST: f64 = 1.5
-/// What the head does in a photo stays within this.
-const ACT_REACH: f32 = 1.5
 /// How quickly the shown face follows the one that is found, and how long it does so after the last find.
 const CATCHES_UP: f64 = 6.0
 const COMES_TO_REST: f64 = 1300.0
 /// While the photo is worked on, the head is painted anew after so many milliseconds.
 const REPAINTS_EVERY: f64 = 45.0
 const STANCES: [(str, f32); 6] = [("Turned", 1.2), ("Nodding", 0.9), ("Leaning", 0.9), ("Aside", 1.0), ("Up", 1.0), ("Away", 6.0)]
-const WITHOUT_NAMES: [str; 4] = ["Camera", "Expression", "Fine shape", "Spot by spot"]
+/// Groups that only turn what stands on the table, which a photo does for itself.
+const OF_THE_TABLE: [str; 2] = ["Camera", "Expression"]
 
 /// A photo and the head that is made after it, side by side, seen the same way.
 struct Comparison {
@@ -38,15 +34,8 @@ struct Comparison {
     stepped_at: f64
 }
 
-/// The sliders nobody has given a name: how the photo looks at the head, what the face does, and the finest bends of its shape.
-fn nameless_groups() -> Vec<Group> {
-    let first = faces.NAMED + faces.FINE
-    [
-        Group { title: WITHOUT_NAMES[0].clone(), is_open: true, rows: [Row { title: STANCES[i].0.clone(), slot: .Stance(i), low: -STANCES[i].1, high: STANCES[i].1, rest: 0.0 } for i in 0..STANCES.len()] },
-        Group { title: WITHOUT_NAMES[1].clone(), is_open: true, rows: [Row { title: "Expression ${i + 1}", slot: .Way(first + i), low: -ACT_REACH, high: ACT_REACH, rest: 0.0 } for i in 0..faces.ACTS] },
-        Group { title: WITHOUT_NAMES[2].clone(), is_open: true, rows: [Row { title: "Fine shape ${i + 1}", slot: .Way(faces.NAMED + i), low: -WAY_REACH, high: WAY_REACH, rest: 0.0 } for i in 0..faces.FINE] },
-    ]
-}
+/// How the photo looks at the head.
+fn camera_group() -> Group { Group { title: "Photo", is_open: true, rows: [Row { title: STANCES[i].0.clone(), slot: .Stance(i), low: -STANCES[i].1, high: STANCES[i].1, rest: 0.0 } for i in 0..STANCES.len()] } }
 
 fn stance_of(stance: likeness.Stance, i: u64) -> f32 { match i { 0 => stance.turn[1], 1 => stance.turn[0], 2 => stance.turn[2], 3 => stance.place[0], 4 => stance.place[1], _ => stance.place[2] + STANCES[5].1 / 2.0 } }
 
@@ -226,78 +215,39 @@ fn Studio.draws_comparison(mut studio: Studio, mut paper: Paper) {
     studio.draws_every_slider(mut paper)
 }
 
-/// All sliders of the head at once: those with a name in columns, the many small ones below, close together.
+/// All sliders of the head at once, in columns.
 fn Studio.draws_every_slider(mut studio: Studio, mut paper: Paper) {
     let rem = paper.rem
     let (wide, left) = (EVERY_SHEET * rem, paper.width - EVERY_SHEET * rem)
     paper.cuts(Shape { x: left + wide / 2.0 + rem, y: paper.height / 2.0, half_x: wide / 2.0 + rem * 0.8, half_y: paper.height / 2.0 + rem, round: rem * 0.4, color: WHITE, seed: 31.0 })
-    let (named, small, spots): (Vec<(u64, u64)>, Vec<Vec<(u64, u64, u64)>>, Vec<(u64, u64, u64)>) = ([], [], [])
-    for tab in 1..studio.groups.len() {
+    let shown: Vec<(u64, u64)> = []
+    for tab in 0..studio.groups.len() {
         if tab == BODY_TAB || tab == CLOTHES_TAB || tab == PERSON_TAB { continue }
-        for g in 0..studio.groups[tab].len() {
-            let cells = [(tab, g, r) for r in 0..studio.groups[tab][g].rows.len()]
-            if tab == NAMELESS && g > 0 { small.push(move cells) } else if studio.groups[tab][g].title.contains(SPOTS) { spots.append_copy(cells) } else { named.push((tab, g)) }
-        }
+        for g in 0..studio.groups[tab].len() { if !studio.groups[tab][g].title.contains(SPOTS) && !(tab == VIEW_TAB && OF_THE_TABLE.any({ title => title == studio.groups[tab][g].title })) { shown.push((tab, g)) } }
     }
-    small.push(move spots)
-    let (inner, from) = (wide - rem * 1.8, left + rem)
-    let across = (inner / (CELL * 1.7 * rem)).to_u64()
-    let cell = inner / across.to_f64()
-    let deep = [(cells.len() + across - 1) / across for cells in small].fold(0u64, { sum, n => sum + n })
-    let (top, bottom) = (rem * 1.6, paper.height - rem * (deep.to_f64() * CELL + small.len().to_f64() * 1.5 + 0.4))
-    let lines = [studio.groups[place.0][place.1].rows.len() for place in named].fold(0u64, { sum, n => sum + n }).to_f64() + named.len().to_f64() * 1.45
+    let (top, bottom) = (rem * 1.6, paper.height - rem)
+    let lines = [studio.groups[place.0][place.1].rows.len() for place in shown].fold(0u64, { sum, n => sum + n }).to_f64() + shown.len().to_f64() * 1.45
     let step = ((bottom - top) / (lines / EVERY_COLUMNS.to_f64() + 1.5)).min(rem * 1.4)
     let (column, y) = (0u64, top)
-    let column_wide = inner / EVERY_COLUMNS.to_f64()
+    let column_wide = (wide - rem * 1.8) / EVERY_COLUMNS.to_f64()
     let size = step / 1.2
-    for (tab, g) in named {
+    for (tab, g) in shown {
         if y + step * 2.5 > bottom && column + 1 < EVERY_COLUMNS {
             column += 1
             y = top
         }
-        paper.inks(studio.groups[tab][g].title, from + column.to_f64() * column_wide, y, size * 1.1, CORAL, 0.05)
+        paper.inks(studio.groups[tab][g].title, left + rem + column.to_f64() * column_wide, y, size * 1.1, CORAL, 0.05)
         y += step
         for r in 0..studio.groups[tab][g].rows.len() {
             if y > bottom && column + 1 < EVERY_COLUMNS {
                 column += 1
                 y = top
             }
-            studio.draws_slider(mut paper, (tab, g, r), from + column.to_f64() * column_wide, y, column_wide - rem * 0.7, size)
+            studio.draws_slider(mut paper, (tab, g, r), left + rem + column.to_f64() * column_wide, y, column_wide - rem * 0.7, size)
             y += step
         }
         y += step * 0.45
     }
-    y = bottom + rem * 0.9
-    let told: Option<(str, f64, f64)> = .None
-    for i in 0..small.len() {
-        paper.inks(WITHOUT_NAMES[i + 1], from, y, rem * 0.95, CORAL, 0.05)
-        y += rem * 0.95
-        for n in 0..small[i].len() {
-            let place = small[i][n]
-            let (x, at) = (from + ((n % across).to_f64() + 0.5) * cell, y + (n / across).to_f64() * CELL * rem)
-            if studio.draws_cell(mut paper, place, x, at, cell * 0.4) {
-                let group: view Group = studio.groups[place.0][place.1]
-                told = .Some((if place.0 == NAMELESS { group.rows[place.2].title.clone() } else { "${group.title.replace(SPOTS, "")}: ${group.rows[place.2].title.lower()}" }, x, at))
-            }
-        }
-        y += rem * (((small[i].len() + across - 1) / across).to_f64() * CELL + 0.55)
-    }
-    if told is .Some((title, x, at)) { paper.notes(title, held(x, left + paper.note_width(title) / 2.0, paper.width - paper.note_width(title) / 2.0), at - rem * 1.5, MARIGOLD) }
-}
-
-/// A slider without room for its name. Says whether the mouse is over it.
-fn Studio.draws_cell(mut studio: Studio, mut paper: Paper, place: (u64, u64, u64), x: f64, y: f64, half: f64) -> bool {
-    let rem = paper.rem
-    let (share, rest) = {
-        let row = studio.groups[place.0][place.1].rows[place.2]
-        (row.place(studio.value(row.slot)), row.place(row.rest))
-    }
-    let is_over = studio.held is .Some(track) && track.place == place || studio.held.is_none() && paper.is_over(x, y, half + rem * 0.15, rem * CELL * 0.5)
-    paper.puts(Shape { x, y, half_x: half, half_y: rem * 0.09, round: rem * 0.09, color: 0xe2d6c4 })
-    paper.puts(Shape { x: x + (share + rest) / 2.0 * half, y, half_x: (share - rest).abs() / 2.0 * half + rem * 0.05, half_y: rem * 0.09, round: rem * 0.09, color: LAGOON })
-    paper.puts(Shape { x: x + share * half, y, half_x: rem * 0.24, half_y: rem * 0.24, round: rem * 0.24, color: if is_over { CORAL } else { MARIGOLD } })
-    studio.tracks.push(Track { place, x, y, half, high: rem * CELL * 0.5 })
-    is_over
 }
 
 /// Prints a square of the photo as it is.

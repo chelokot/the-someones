@@ -148,6 +148,43 @@ fn bites(bite: f32) -> Vec<Vec<(str, f32)>> {
 
 fn bitten(shot: [u8]) -> Sheet { sheet_of(shot, EYED, [i.to_f32() / 255.0 for i in 0..256]).softened(0.95).turned({ v => (v + 0.05).ln() }) }
 
+/// Tests 4 mouth-closure fractions along the analytical lip-gap gradient of expression acts and picks the closest match to the photo mouth.
+fn Photo.closes_mouth(photo: Photo, mut easel: faces.Easel, mut bench: faces.Bench, face: faces.Features, pose: Pose, middle: [f32; 3], gap: f32) -> Vec<f32> needs { stage.Stage } {
+    if gap <= LEAST_GAP { return face.ways.clone() }
+    let g = easel.mould.gap_acts()
+    let g2 = dot(g, g)
+    if g2 < 0.00000001 { return face.ways.clone() }
+    let fracs: [f32; 4] = [0.0, 0.35, 0.70, 1.0]
+    let cands: Vec<faces.Features> = []
+    for f in fracs {
+        let cand = face.clone()
+        let scale = f * gap / g2
+        for a in 0..faces.ACTS { cand.ways[FIRST_ACT + a] = (cand.ways[FIRST_ACT + a] - scale * g[a]).clamp(-3.0, 3.0) }
+        cands.push(move cand)
+    }
+    let frame = photo.mouth_frame(easel.mould)
+    let shots = bench.shot_faces(mut easel, cands.clone(), photo.view(pose, middle, frame, EYED), EYED.to_u32())
+    let (pics, goal) = ([bitten(shot) for shot in shots], bitten(photo.shot(frame, EYED)))
+    let zone = over(changed(pics[0], pics[3]), 0.04).spread(3)
+    let inside = [i for i in 0..EYED * EYED if zone.data[i] > 0.5]
+    if inside.is_empty() { return face.ways.clone() }
+    let (best, least) = (0u64, std.f32.INFINITY)
+    for k in 0..4u64 {
+        let sum: f32 = 0.0
+        for at in inside {
+            for c in 0..3 {
+                let d = pics[k].data[at * 3 + c] - goal.data[at * 3 + c]
+                sum += d * d
+            }
+        }
+        if sum < least {
+            least = sum
+            best = k
+        }
+    }
+    cands[best].ways.clone()
+}
+
 fn Photo.teeth(photo: Photo, frame: Frame, bite: f32, shots: Vec<Vec<u8>>) -> Vec<(str, f32)> {
     let (pictures, goal) = ([bitten(shot) for shot in shots], bitten(photo.shot(frame, EYED)))
     let mouth = over(changed(pictures[0], pictures[2]), 0.06).spread(2)

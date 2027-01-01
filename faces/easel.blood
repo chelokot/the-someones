@@ -1,13 +1,15 @@
 namespace faces
 
 const SPOTS_WIDE: u64 = 1024
-const TONES_WIDE: u64 = 80
+const TONES_WIDE: u64 = 160
 const TONES_TALL: u64 = 256
-const TONES: u64 = 56
+pub const TONES: u64 = 520
 const SKINS: u64 = 18
 const SKIN_SIZE: u32 = 1024
 const MOST_PIXELS: u64 = 16777216
 const WHOLE: u32 = 8
+/// How many small changes of a head follow each other before it is made anew, lest their errors add up.
+const MOST_PATCHES: u64 = 40
 const SUN_REACH: f32 = 0.31
 const HEAD_MIDDLE: Spot = Spot { x: 0.0, y: 0.22, z: 0.0 }
 const SHADED_SHARE: f64 = 0.85
@@ -25,12 +27,27 @@ const LASHES_FALL: f32 = 1.0
 
 struct Brushes { body: u32, cloth: u32, ornament: u32, strand: u32, lock: u32, grow: u32, body_shade: u32, cloth_shade: u32, ornament_shade: u32, strand_shade: u32, lock_shade: u32 }
 
-struct Tones { usual: Vec<f32>, scales: Vec<f32>, ways: Vec<i8> }
+@derive(Copy) struct ToneZone { x0: u64, y0: u64, w: u64, h: u64, modes: u64, way_at: u64, data_at: u64 }
+
+struct Tones { usual: Vec<f32>, scales: Vec<f32>, ways: Vec<i8>, zones: Vec<ToneZone> }
+
+fn read_zones(raw: Vec<u32>) -> Vec<ToneZone> {
+    let zones: Vec<ToneZone> = []
+    let (way_at, data_at) = (0u64, 0u64)
+    for i in 0..raw.len() / 5 {
+        let (x0, y0, w, h, modes) = (raw[i * 5].to_u64(), raw[i * 5 + 1].to_u64(), raw[i * 5 + 2].to_u64(), raw[i * 5 + 3].to_u64(), raw[i * 5 + 4].to_u64())
+        zones.push(ToneZone { x0, y0, w, h, modes, way_at, data_at })
+        way_at += modes
+        data_at += modes * w * h * 3
+    }
+    zones
+}
 
 /// All that paints heads: the mould, the hairs, the shaders and the skins.
 pub struct Easel {
     pub mould: Mould
     pub style: Style
+    pub sliders: Sliders
     hairs: Hairs
     tones: Tones
     muscles: Muscles
@@ -89,6 +106,12 @@ pub struct Sitter {
     curls: Vec<f32> = []
     tips: Vec<f32> = []
     brow: Vec<f32> = []
+    /// The bends and the tones it was made with, so that the next face changes only what differs.
+    bent: Vec<f32> = []
+    gazed: Option<(f32, f32)> = .None
+    toned: Vec<f32> = []
+    tones: Vec<f32> = []
+    patches: u64 = 0
 }
 
 pub fn Easel.read(file: [u8], outside: str) -> Easel needs { stage.Stage } fails { Rubbish } {
@@ -99,7 +122,7 @@ pub fn Easel.read(file: [u8], outside: str) -> Easel needs { stage.Stage } fails
     let muscles = Muscles.read(mut chest, mould, style)?
     let film = "#version 300 es\nprecision highp float;\n${fresh_words()}\n$FILMED"
     Easel {
-        head, hairs: Hairs.read(mut chest)?, tones: Tones { usual: chest.floats("tone usual")?, scales: chest.floats("tone scales")?, ways: chest.signs("tone ways")? },
+        head, sliders: Sliders.read(mut chest, style.knobs.len())?, hairs: Hairs.read(mut chest)?, tones: Tones { usual: chest.floats("tone usual")?, scales: chest.floats("tone scales")?, ways: chest.signs("tone ways")?, zones: read_zones(chest.words("tone zones")?) },
         skins: [chest.takes("skin ${if i < 10 { "0" } else { "" }}$i")? for i in 0..SKINS], album: stage.Stage.album(SKIN_SIZE, SKINS.to_u32(), .Pages), plantings: [], brushes: [],
         back: stage.Stage.program(SQUARE, "${style.header()}$COMMON$BACK"), film: stage.Stage.program(SQUARE, "$film$FILM"),
         contact: stage.Stage.program(SQUARE, "$film$CONTACT"), pooled: stage.Stage.program(SQUARE, POOLED.replace("POOL", "$POOL")), pulling: mould.lands_muscles(muscles), puller: stage.Stage.program(SQUARE, "${style.header()}$PULLED"), muscles, mould, style, outside: outside.clone(), coiffures: coiffures(),
@@ -208,7 +231,7 @@ pub fn Easel.sits(easel: Easel, move cast: Cast, look: Vec<f32>, tone: [f32], pl
     stage.Stage.floats(sitter.collar, 2, easel.mould.collar.rings, 1)
     stage.Stage.corners(sitter.collar, easel.mould.collar.faces)
     easel.shapes(mut sitter)
-    easel.tints(sitter, tone)
+    easel.tints(mut sitter, tone)
     sitter
 }
 
@@ -240,22 +263,61 @@ fn Easel.shapes(easel: Easel, mut sitter: Sitter) needs { stage.Stage } {
 }
 
 pub fn Easel.reshapes(easel: Easel, mut sitter: Sitter, move cast: Cast) needs { stage.Stage } {
+    sitter.gazed = .None
     sitter.cast = move cast
     easel.shapes(mut sitter)
 }
 
-/// The colours of the skin, spot by spot: the usual ones and how much of each way they stray.
-pub fn Easel.tints(easel: Easel, sitter: Sitter, tone: [f32]) needs { stage.Stage } {
-    let sum = easel.tones.usual.clone()
-    let long = sum.len()
-    for way in 0..TONES {
-        if tone[way] == 0.0 { continue }
-        let (scale, from) = (tone[way] * easel.tones.scales[way] / 127.0, way * long)
-        for i in 0..long { sum[i] += scale * easel.tones.ways[from + i].to_f32() }
+/// Bends the head of a sitter like a face, from where it is when little differs.
+fn Easel.rebends(easel: Easel, mut sitter: Sitter, face: Features) needs { stage.Stage } {
+    let was_same = sitter.gazed is .Some(gaze) && gaze == face.gaze
+    let apart: Vec<u64> = if was_same { [i for i in 0..WAYS if sitter.bent[i] != face.ways[i]] } else { [] }
+    let is_near = was_same && sitter.patches < MOST_PATCHES && apart.len() < WAYS / 4 && !apart.any({ way => way >= NAMED + FINE && way < NAMED + FINE + ACTS })
+    let points = if is_near { sitter.cast.points.clone() } else { easel.bent(face.ways, face.gaze) }
+    if is_near {
+        for way in apart { easel.mould.bends(way, face.ways[way] - sitter.bent[way], mut points) }
+        sitter.patches += 1
+    } else { sitter.patches = 0 }
+    easel.reshapes(mut sitter, easel.mould.casts(move points))
+    sitter.bent = face.ways.clone()
+    sitter.gazed = .Some(face.gaze)
+}
+
+/// The colours of the skin, spot by spot: the usual ones and how much of each local zonal mode they stray.
+pub fn Easel.tints(easel: Easel, mut sitter: Sitter, tone: [f32]) needs { stage.Stage } {
+    let is_near = sitter.toned.len() == tone.len() && sitter.patches > 0
+    let sum = if is_near { sitter.tones.clone() } else { easel.tones.usual.clone() }
+    for z in easel.tones.zones {
+        let stride = z.w * z.h * 3
+        for m in 0..z.modes {
+            let idx = z.way_at + m
+            if idx >= tone.len() { continue }
+            let by = if is_near { tone[idx] - sitter.toned[idx] } else { tone[idx] }
+            if by == 0.0 { continue }
+            let scale = by * easel.tones.scales[idx] / 127.0
+            let base = z.data_at + m * stride
+            for dy in 0..z.h {
+                let dst = ((z.y0 + dy) * TONES_WIDE + z.x0) * 3
+                let src = base + dy * z.w * 3
+                let (way, times, k) = (easel.tones.ways.view_of()[src..src + z.w * 3], std.simd.f32x8.splat(scale), 0u64)
+                while k + 8 <= way.len() {
+                    (std.simd.f32x8.load_slice(sum, dst + k) + std.simd.i32x8.from_array([way[k].to_i32(), way[k + 1].to_i32(), way[k + 2].to_i32(), way[k + 3].to_i32(), way[k + 4].to_i32(), way[k + 5].to_i32(), way[k + 6].to_i32(), way[k + 7].to_i32()]).to_f32() * times).store_slice(mut sum, dst + k)
+                    k += 8
+                }
+                for rest in k..way.len() { sum[dst + rest] += scale * way[rest].to_f32() }
+            }
+        }
     }
-    let texels: Vec<f32> = []
-    for i in 0..long / 3 { texels.append_copy([sum[i * 3], sum[i * 3 + 1], sum[i * 3 + 2], 0.0]) }
+    let texels = Vec.with_capacity<f32>(TONES_WIDE * TONES_TALL * 4)
+    for i in 0..TONES_WIDE * TONES_TALL { texels.append_copy([sum[i * 3], sum[i * 3 + 1], sum[i * 3 + 2], 0.0]) }
     stage.Stage.table_rows(sitter.tone, TONES_WIDE.to_u32(), texels)
+    sitter.toned = tone.to_vec()
+    sitter.tones = move sum
+}
+
+pub fn Easel.flat_tint(easel: Easel, mut sitter: Sitter) needs { stage.Stage } {
+    sitter.toned.clear()
+    stage.Stage.table_rows(sitter.tone, TONES_WIDE.to_u32(), Vec.filled<f32>(TONES_WIDE * TONES_TALL * 4, 0.0))
 }
 
 fn numbers(name: str, values: Vec<f32>, size: u32) needs { stage.Stage } { stage.Stage.numbers(name, values, size) }
@@ -438,13 +500,14 @@ fn Easel.draws_hairs(easel: Easel, sitter: Sitter, scene: Scene, lock: u32, stra
     numbers("uStyled", [0.0], 1)
     numbers("uPass", [2.0], 1)
     if sitter.cut != 0 { numbers("uFresh", easel.usual_fresh, 4) }
-    numbers("uShut", [scene.mien.left[0] * LASHES_FALL, scene.mien.right[0] * LASHES_FALL], 2)
+    let lids = easel.muscles.fitted(sitter.cast, scene.mien)
+    numbers("uShut", [lids.left[0] * LASHES_FALL, lids.right[0] * LASHES_FALL], 2)
     sees([("tPlace", sitter.place), ("tNormal", sitter.normal), ("tZones", planting.led[0]), ("tMore", planting.led[1]), ("tRest", planting.led[2]), ("tPaths", sitter.loom + 1), ("tShade", sitter.shade), ("tHeld", planting.held), ("tPulled", sitter.pulled + 1)])
     let beard_long = sitter.look[easel.style.place("beard_long")].max(sitter.look[easel.style.place("beard_lip_long")])
     let is_out = scene.yard.is_some()
     let beard_steps: u32 = if beard_long < 0.14 { 2 } else if beard_long < 0.34 || is_out || scene.is_flat { 4 } else { 5 }
     let beard_part: f64 = if !planting.thickness.has_many_guides { 1.0 } else if beard_long < 0.14 { 1.0 } else if beard_long < 0.34 { 0.68 } else { 0.60 }
-    let beard_share = beard_part * if is_out || scene.is_flat { scene.share } else { 1.0 }
+    let beard_share = if two_pass { 1.0 } else { beard_part * scene.share }
     let brow_share = if is_out { scene.share.sqrt() } else { 1.0 }
     numbers("uWider", planting.thickness.widths(scene.share.to_f32(), beard_share.to_f32()), 3)
     let pieces: [u32; 5] = if is_out { [0, beard_steps, 2, 2, 2] } else { [0, beard_steps, 5, 5, 4] }
@@ -454,7 +517,14 @@ fn Easel.draws_hairs(easel: Easel, sitter: Sitter, scene: Scene, lock: u32, stra
         numbers("uFirst", [first.to_f32()], 1)
         numbers("uSteps", [pieces[kind].to_f32()], 1)
         let drawn = count.to_f64() * if kind == 1 { beard_share } else if kind == 2 { brow_share } else { 1.0 }
-        stage.Stage.strips((pieces[kind] + 1) * 2, drawn.to_u32())
+        let corners = (pieces[kind] + 1) * 2
+        if two_pass && kind <= 2 {
+            numbers("uPass", [1.0], 1)
+            stage.Stage.coverage(false)
+            stage.Stage.strips_over(corners, drawn.to_u32())
+            stage.Stage.coverage(true)
+            numbers("uPass", [2.0], 1)
+        } else { stage.Stage.strips(corners, drawn.to_u32()) }
     }
 }
 

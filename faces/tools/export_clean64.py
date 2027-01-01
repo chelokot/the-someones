@@ -227,7 +227,7 @@ def build_64_spec(key_to_clean):
         ("beard", "Beard stubble & fullness", src_look("beard_jaw"), key_to_clean["beard_jaw"], beard_all),
         ("beard", "Beard length", src_look("beard_long"), key_to_clean["beard_long"], beard_all),
         ("beard", "Moustache & shape", src_look("beard_lip"), key_to_clean["beard_lip"], beard_all),
-        ("beard", "Beard colour", src_look("beard_dark"), key_to_clean["beard_dark"], beard_all),
+        ("beard", "Beard colour", src_look("beard_dark"), key_to_clean["beard_dark"], ks(["beard_dark", "beard_red", "z_beard_dark"])),
     ]
     assert len(spec) == 64, f"Expected 64 sliders, got {len(spec)}"
     sources = [s[2] for s in spec]

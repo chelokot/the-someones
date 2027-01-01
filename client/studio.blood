@@ -2,14 +2,14 @@ namespace client
 
 const STUDIO_SHEET: f64 = 25.0
 /// From what tells most about a person to the finer things.
-const TABS: [str; 12] = ["basics", "hair", "skin", "eyes", "face", "beard", "nose", "mouth", "body", "clothes", "view", "person"]
-const HAIR_TAB: u64 = 1
-const BEARD_TAB: u64 = 5
-const BODY_TAB: u64 = 8
-const CLOTHES_TAB: u64 = 9
-const VIEW_TAB: u64 = 10
+const TABS: [str; 8] = ["face", "make-up", "hair", "beard", "body", "clothes", "view", "person"]
+const HAIR_TAB: u64 = 2
+const BEARD_TAB: u64 = 3
+const BODY_TAB: u64 = 4
+const CLOTHES_TAB: u64 = 5
+const VIEW_TAB: u64 = 6
 /// Who somebody is, which can be chosen only for a family that is being made.
-const PERSON_TAB: u64 = 11
+const PERSON_TAB: u64 = 7
 const STRANGERS: u64 = 12
 const CARD: u32 = 144
 const CARDS_ACROSS: u64 = 8
@@ -32,7 +32,7 @@ const BRISK: f64 = 45.0
 const MOST_STEPS: u64 = 8
 const HEAD_AT: faces.Spot = faces.Spot { x: 0.0, y: 0.262, z: 0.01 }
 
-@derive(Copy, Eq) enum Slot { Way(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64), Stance(u64), Camera(u64), Muscle(u64) }
+@derive(Copy, Eq) enum Slot { Slider(u64), Knob(u64), Frame(u64), Dye(u64), Own(u64), Stance(u64), Camera(u64), Muscle(u64) }
 
 /// A slider. One that dyes the hair knows the three knobs that make the colour together: how dark, how red and how grey.
 struct Row { title: str, slot: Slot, low: f32, high: f32, rest: f32, hair: Vec<u64> = [] }
@@ -55,6 +55,8 @@ struct Studio {
     is_womanly: bool
     someone: Someone
     before: Someone
+    /// Where the sliders stand for the face on the table.
+    setting: faces.Setting
     /// The colours of all clothes as their sliders stand.
     dyes: Vec<f64>
     /// The whole person on the podium, then the whole family, and bodies nobody has any more.
@@ -131,16 +133,21 @@ fn Studio.new(mut room: Workroom) -> Studio needs { stage.Stage } {
     let easel: view faces.Easel = room.easel
     let nobody = Someone { face: faces.Features.usual(easel), shape: bodies.Shape.usual(), wear: bodies.NAKED }
     let rows = all_rows(easel)
-    let groups = [groups_of(rows, tab) for tab in TABS]
+    let groups: Vec<Vec<Group>> = []
+    for tab in TABS {
+        let own = face_groups(easel, tab)
+        own.append_move(groups_of(rows, tab))
+        groups.push(move own)
+    }
     groups[CLOTHES_TAB] = clothes_groups()
     groups[PERSON_TAB] = person_groups()
     let view = view_groups()
     let rest = groups_of(rows, "view")
     view.append_move(move rest)
     groups[VIEW_TAB] = move view
-    groups.push(nameless_groups())
+    groups.push([camera_group()])
     Studio {
-        who: town.EVERYONE, family: .None, years: 30, is_womanly: false, before: nobody.clone(), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: easel.models(nobody.face, room.on_screen), model: easel.models(nobody.face, room.on_cards), someone: nobody, dyes: [], whole: [Folk { bodies: [], rows: [] }, Folk { bodies: [], rows: [] }], spare: [], stood: [],
+        who: town.EVERYONE, family: .None, years: 30, is_womanly: false, before: nobody.clone(), setting: easel.sliders.reads(nobody.face), posed: .None, actor: people.Person.new("", people.Look.of(""), GROWN_UP), alive: 0.0, sitter: easel.models(nobody.face, room.on_screen), model: easel.models(nobody.face, room.on_cards), someone: nobody, dyes: [], whole: [Folk { bodies: [], rows: [] }, Folk { bodies: [], rows: [] }], spare: [], stood: [],
         groups, tab: 0, scroll: 0.0, tracks: [], held: .None, turn: 0.35, turn_goal: 0.35, high: 0.03, rise: 0.0, reach: 1.15, reach_goal: 1.0, view_gaze: (0.0, 0.0), view_mien: faces.Mien {}, painted: .Stale, painted_at: 0.0, moved_at: 0.0,
         study: .None, rough: .None, small: stage.Stage.study(CARD, CARD, 4), cards: stage.Stage.sheet(CARD * CARDS_ACROSS.to_u32(), CARD * CARDS_DOWN.to_u32()), waiting: [], strangers: 0, comparison: .None, album: .None, note: INVITES,
     }
@@ -199,7 +206,7 @@ fn Studio.becomes(mut studio: Studio, mut easel: faces.Easel, someone: Someone) 
 
 fn Studio.value(studio: Studio, slot: Slot) -> f32 {
     match slot {
-        .Way(i) => studio.someone.face.ways[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32(),
+        .Slider(i) => studio.setting.at[i], .Knob(i) => studio.someone.face.look[i], .Frame(i) => studio.someone.shape.at[i].to_f32(), .Dye(i) => studio.dyes[i].to_f32(),
         .Own(i) => if studio.family is .Some(house) { house.drafts[house.at].own(i).to_f32() } else { 0.0 },
         .Stance(i) => if studio.comparison is .Some(comparison) && comparison.stance is .Some(stance) { stance_of(stance, i) } else { 0.0 },
         .Camera(i) => match i { 0 => studio.turn_goal.to_f32(), 1 => studio.high.to_f32(), 2 => studio.reach_goal.to_f32(), 3 => studio.view_gaze.0, _ => studio.view_gaze.1 },
@@ -219,8 +226,14 @@ fn Studio.puts_on(mut studio: Studio, mut easel: faces.Easel, face: faces.Featur
 
 fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f32) needs { stage.Stage } {
     match slot {
-        .Way(i) => { studio.someone.face.ways[i] = value }
-        .Knob(i) => { studio.someone.face.look[i] = value }
+        .Slider(i) => {
+            easel.sliders.moves(mut studio.setting, i, value)
+            studio.someone.face = studio.setting.face.clone()
+        }
+        .Knob(i) => {
+            easel.sliders.takes(mut studio.setting, faces.SAVED_WAYS + i, value)
+            studio.someone.face = studio.setting.face.clone()
+        }
         .Frame(i) => {
             studio.someone.shape.at[i] = value.to_f64()
             return
@@ -272,7 +285,7 @@ fn Studio.sets(mut studio: Studio, mut easel: faces.Easel, slot: Slot, value: f3
 fn Studio.shows(mut studio: Studio, mut easel: faces.Easel, face: faces.Features) needs { stage.Stage } {
     studio.someone.face = face.clone()
     studio.puts_on(mut easel, face)
-    if !easel.has_shares() { easel.tints(studio.sitter, face.tone) }
+    if !easel.has_shares() { easel.tints(mut studio.sitter, face.tone) }
 }
 
 fn Studio.card_count(studio: Studio, easel: faces.Easel) -> u64 {
@@ -331,6 +344,11 @@ fn study_of(known: Option<(u32, u32, u32)>, wide: u32, tall: u32) -> (u32, u32, 
         stage.Stage.burns(old.0)
     }
     (stage.Stage.study(wide, tall, 4), wide, tall)
+}
+
+/// Lets the sliders stand where the face on the table has them, whoever put it there.
+fn Studio.reads_face(mut studio: Studio, easel: faces.Easel) {
+    if studio.setting.face != studio.someone.face { studio.setting = easel.sliders.reads(studio.someone.face) }
 }
 
 /// Lets the face from the photo go slack: first it stays as it was there, then only the person is left.

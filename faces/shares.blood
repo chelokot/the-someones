@@ -104,9 +104,25 @@ pub fn Easel.has_shares(easel: Easel) -> bool { !easel.shares.columns.is_empty()
 
 pub fn Easel.share_sources(easel: Easel) -> Vec<u64> { [column.0 for column in easel.shares.columns] }
 
+pub fn Easel.is_beard_share(easel: Easel, source: u64) -> bool {
+    for column in easel.shares.columns {
+        if column.0 != source { continue }
+        let has_beard = false
+        for k in 0..easel.style.knobs.len() {
+            if column.1[LOOK_AT + k].abs() <= 0.0001 { continue }
+            if easel.style.knobs[k].part == "Beard" { has_beard = true } else { return false }
+        }
+        return has_beard
+    }
+    false
+}
+
 pub fn Easel.drives_knob(easel: Easel, knob: u64) -> bool { knob < easel.shares.driven.len() && easel.shares.driven[knob] }
 
-pub fn Easel.mixed(easel: Easel, face: Features) -> Vec<f32> { easel.shares.mixed(face) }
+pub fn Easel.mixed(easel: Easel, face: Features) -> Vec<f32> {
+    if face.is_direct { return [] }
+    easel.shares.mixed(face)
+}
 
 pub fn Easel.sculpted(easel: Easel, face: Features, values: Vec<f32>) -> Vec<f32> fails { Rubbish } {
     easel.mould.sculpted(face, values)?
@@ -126,6 +142,7 @@ fn Easel.made(easel: Easel, values: Vec<f32>, face: Features) -> Features {
         for i in NAMED + FINE..NAMED + FINE + ACTS { made.ways[i] = face.ways[i] }
         made.gaze = face.gaze
     }
+    made.tone = face.tone.clone()
     made.cut = face.cut
     made.coiffure = face.coiffure
     made
@@ -135,6 +152,87 @@ pub fn Easel.points(easel: Easel, face: Features) -> Vec<f32> {
     let values = easel.mixed(face)
     if values.is_empty() { return easel.bent(face.ways, face.gaze) }
     easel.mould.pushed(easel.made(values, face), values)
+}
+
+/// Projects raw mould `ways` cleanly onto the learned way-source columns at landmark vertices, keeping `acts` and zeroing all foreign ways.
+pub fn Easel.project_ways(easel: Easel, raw_ways: [f32]) -> Vec<f32> {
+    if !easel.has_shares() { return raw_ways.to_vec() }
+    let marks = easel.mould.marks.view_of()
+    let m_len = marks.len()
+    let calm = raw_ways.to_vec()
+    for w in NAMED + FINE..NAMED + FINE + ACTS { calm[w] = 0.0 }
+    let target_all = easel.mould.bent_from(easel.mould.rest.clone(), calm, (0.0, 0.0))
+    let usual_face = Features.usual(easel)
+    let base_all = easel.points(usual_face)
+    let b = Vec.with_capacity<f32>(m_len * 3)
+    for i in 0..m_len {
+        let p = marks[i].to_u64() * 3
+        for k in 0..3 { b.push(target_all[p + k] - base_all[p + k]) }
+    }
+    let sources: Vec<u64> = []
+    let cols: Vec<Vec<f32>> = []
+    for col in easel.shares.columns {
+        if col.0 >= WAYS { continue }
+        let probe = Features.usual(easel)
+        probe.ways[col.0] = 1.0
+        let pts = easel.points(probe)
+        let disp = Vec.with_capacity<f32>(m_len * 3)
+        let norm2 = 0.0f32
+        for i in 0..m_len {
+            let p = marks[i].to_u64() * 3
+            for k in 0..3 {
+                let d = pts[p + k] - base_all[p + k]
+                disp.push(d)
+                norm2 += d * d
+            }
+        }
+        if norm2 > 0.00000001 {
+            sources.push(col.0)
+            cols.push(move disp)
+        }
+    }
+    let n = sources.len()
+    let out = Vec.filled<f32>(WAYS, 0.0)
+    for w in NAMED + FINE..NAMED + FINE + ACTS { out[w] = raw_ways[w] }
+    if n == 0 { return out }
+    let ata = Vec.filled<f32>(n * n, 0.0)
+    let atb = Vec.filled<f32>(n, 0.0)
+    let ridge = 0.00025f32
+    for i in 0..n {
+        for j in 0..i + 1 {
+            let s = 0.0f32
+            for k in 0..m_len * 3 { s += cols[i][k] * cols[j][k] }
+            ata[i * n + j] = s
+            ata[j * n + i] = s
+        }
+        ata[i * n + i] += ridge
+        let sb = 0.0f32
+        for k in 0..m_len * 3 { sb += cols[i][k] * b[k] }
+        atb[i] = sb
+    }
+    let low = Vec.filled<f32>(n * n, 0.0)
+    for i in 0..n {
+        for j in 0..i + 1 {
+            let s = ata[i * n + j]
+            for k in 0..j { s -= low[i * n + k] * low[j * n + k] }
+            low[i * n + j] = if i == j { s.max(0.000000001).sqrt() } else { s / low[j * n + j] }
+        }
+    }
+    let y = Vec.filled<f32>(n, 0.0)
+    for i in 0..n {
+        let s = atb[i]
+        for k in 0..i { s -= low[i * n + k] * y[k] }
+        y[i] = s / low[i * n + i]
+    }
+    let x = Vec.filled<f32>(n, 0.0)
+    for back in 0..n {
+        let i = n - 1 - back
+        let s = y[i]
+        for k in i + 1..n { s -= low[k * n + i] * x[k] }
+        x[i] = s / low[i * n + i]
+    }
+    for i in 0..n { out[sources[i]] = x[i].clamp(-2.2, 2.2) }
+    out
 }
 
 pub fn Easel.details(easel: Easel, mut sitter: Sitter, values: Vec<f32>, _study: bool = false) {
@@ -181,9 +279,9 @@ pub fn Easel.models(easel: Easel, face: Features, planting: u64) -> Sitter needs
 pub fn Easel.changes(easel: Easel, mut sitter: Sitter, face: Features, tint: bool) needs { stage.Stage } {
     let values = easel.mixed(face)
     if values.is_empty() {
-        easel.reshapes(mut sitter, easel.base(face))
+        easel.rebends(mut sitter, face)
         easel.dresses(mut sitter, face)
-        if tint { easel.tints(sitter, face.tone) }
+        if tint { easel.tints(mut sitter, face.tone) }
         return
     }
     let made = easel.made(values, face)
@@ -191,6 +289,6 @@ pub fn Easel.changes(easel: Easel, mut sitter: Sitter, face: Features, tint: boo
     sitter.look = move made.look
     sitter.cut = face.cut
     sitter.coiffure = face.coiffure
-    easel.tints(sitter, made.tone)
+    if tint { easel.tints(mut sitter, made.tone) }
     easel.details(mut sitter, values)
 }

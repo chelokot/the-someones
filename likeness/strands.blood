@@ -5,7 +5,7 @@ const GRID: u64 = 40
 const COARSE: u64 = 20
 const AIMED: u64 = 320
 const BARE_WEIGHT: f32 = 4.0
-const EYES_BARE: f32 = 2.0
+const EYES_BARE: f32 = 4.5
 const EYES_HIGH: f32 = 0.4
 const FAINT: f32 = 0.3
 const TURNED: f32 = 0.5
@@ -35,10 +35,15 @@ fn dimmed(colour: Sheet, width: f32) -> Sheet { light_of(colour).turned({ v => (
 
 fn Strands.aims(photo: Photo, eyes: Frame) -> Strands {
     let frame = photo.closely()
-    let bare = photo.part(.Face, frame, AIMED).shrunk(AIMED / GRID).turned({ v => if v > 0.95 { (BARE_WEIGHT / FAINT).sqrt() } else { 0.0 } })
+    let bare = photo.part(.Face, frame, AIMED).shrunk(AIMED / GRID).turned({ v => if v > 0.65 { BARE_WEIGHT.sqrt() } else { 0.0 } })
     for i in 0..GRID * GRID {
         let (x, y) = frame.at((i % GRID).to_f32() + 0.5, (i / GRID).to_f32() + 0.5, GRID)
-        if (x - eyes.x).abs() < eyes.half && (y - eyes.y).abs() < eyes.half * EYES_HIGH { bare.data[i] *= EYES_BARE }
+        if (x - eyes.x).abs() < eyes.half && (y - eyes.y).abs() < eyes.half * EYES_HIGH {
+            bare.data[i] *= EYES_BARE
+            if (x - eyes.x).abs() < eyes.half * 0.85 && (y - eyes.y).abs() < eyes.half * 0.30 && photo.shows(.Hair, x, y) < 0.7 {
+                bare.data[i] = bare.data[i].max(BARE_WEIGHT.sqrt() * 2.5)
+            }
+        }
     }
     let (hair, cloth) = (photo.part(.Hair, frame, AIMED), photo.part(.Clothes, frame, AIMED))
     let inside = hair.turned({ v => if v > 0.8 { 1.0 } else { 0.0 } }).spread(1, false)
@@ -51,8 +56,10 @@ fn Strands.aims(photo: Photo, eyes: Frame) -> Strands {
         ways.append_copy([x / (even.data[i] + 0.001), y / (even.data[i] + 0.001)])
     }
     let (woven, around) = (even.times(sure).softened(1.5), sure.softened(1.5))
+    let within = photo.within(frame, GRID)
+    let clothes = cloth.shrunk(AIMED / GRID)
     Strands {
-        frame, open: [(1.0 - 0.6 * v).sqrt() for v in cloth.shrunk(AIMED / GRID).data], bare: bare.data.clone(), scale: 1.0 / (full.sum() + 1.0).sqrt(),
+        frame, open: [(1.0 - 0.6 * clothes.data[i]).sqrt() * within.data[i] for i in 0..GRID * GRID], bare: [bare.data[i] * within.data[i] for i in 0..GRID * GRID], scale: 1.0 / (full.sum() + 1.0).sqrt(),
         full: full.data.clone(), sure: sure.data.clone(), ways, calm: [through([0.2, 0.45, 0.6, 0.8], [0.40, 0.68, 0.85, 0.95], woven.data[i] / (around.data[i] + 0.001)) for i in 0..COARSE * COARSE], firm: [(v * TURNED * 4.0).sqrt() for v in even.data],
     }
 }
@@ -61,7 +68,7 @@ fn Strands.aims(photo: Photo, eyes: Frame) -> Strands {
 fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
     let gap = Vec.with_capacity<f32>(2 * GRID * GRID + 2 * COARSE * COARSE + 1)
     for i in 0..GRID * GRID { gap.push((sketch[i * 4] - strands.full[i]) * strands.open[i] * strands.scale) }
-    for i in 0..GRID * GRID { gap.push(sketch[i * 4].min(FAINT) * strands.bare[i] * strands.scale) }
+    for i in 0..GRID * GRID { gap.push(sketch[i * 4] * strands.bare[i] * strands.scale) }
     let (woven, all, whole): (f32, f32, f32) = (0.0, 0.0, 0.0)
     for i in 0..COARSE * COARSE {
         let at = (i / COARSE * GRID + i % COARSE) * 8
@@ -78,25 +85,28 @@ fn Strands.gap(strands: Strands, sketch: Vec<f32>) -> Vec<f32> {
 }
 
 /// Every ready haircut with the hairline of the photo, those that lean to one side also mirrored.
-fn cuts_of(style: faces.Style, look: Vec<f32>, line: Vec<(str, f32)>) -> (Vec<Vec<f32>>, Vec<u64>) {
-    let (all, cuts, bare): (Vec<Vec<f32>>, Vec<u64>, [u64; 3]) = ([], [], [style.place("dense_top"), style.place("dense_front"), style.place("dense_sides")])
+fn cuts_of(style: faces.Style, look: Vec<f32>, line: Vec<(str, f32)>) -> (Vec<Vec<f32>>, Vec<u64>, Vec<u64>) {
+    let (all, cuts, coiffures, bare): (Vec<Vec<f32>>, Vec<u64>, Vec<u64>, [u64; 3]) = ([], [], [], [style.place("dense_top"), style.place("dense_front"), style.place("dense_sides")])
     let (part, sweep) = (style.place("part_at"), style.place("sweep"))
     for cut in style.haircuts {
-        if cut.cut == 0 && (cut.name == "Shaved" || cut.values.any({ value => bare.any({ slider => slider == value.0 }) && value.1 < 0.25 })) { continue }
+        if cut.is_costume { continue }
+        if cut.cut == 0 && cut.coiffure == 0 && (cut.name == "Shaved" || cut.values.any({ value => bare.any({ slider => slider == value.0 }) && value.1 < 0.25 })) { continue }
         let worn = look.clone()
         style.wears(cut, mut worn)
         wears(style, mut worn, [("gloss", 0.45), ("streaks", 0.2), ("hair_depth", 0.6)])
-        wears(style, mut worn, line)
+        if cut.coiffure == 0 { wears(style, mut worn, line) }
         all.push(worn.clone())
         cuts.push(cut.cut)
-        if worn[style.place("part_strong")] > 0.2 || worn[sweep] != 0.5 {
+        coiffures.push(cut.coiffure)
+        if cut.coiffure == 0 && (worn[style.place("part_strong")] > 0.2 || worn[sweep] != 0.5) {
             worn[part] = 1.0 - worn[part]
             worn[sweep] = 1.0 - worn[sweep]
             all.push(move worn)
             cuts.push(0)
+            coiffures.push(0)
         }
     }
-    (move all, move cuts)
+    (move all, move cuts, move coiffures)
 }
 
 fn hair_rules(style: faces.Style, has_combs: bool, has_places: bool) -> Rules {
@@ -121,10 +131,14 @@ fn Photo.evenness(photo: Photo) -> f32 {
     through([0.55, 0.70], [0.0, 1.0], level(aligned, 0.5))
 }
 
-/// Calms the locks of evenly combed hair.
+/// Calms the locks of evenly combed hair and keeps stray wire-like hairs out of the face.
 fn flattens(style: faces.Style, mut look: Vec<f32>, share: f32) {
     for one in FLAT {
         let slider = style.place(one.0)
         look[slider] += (one.1 - look[slider]) * share
     }
+    let strays = style.place("strays")
+    let frizz = style.place("frizz")
+    look[strays] = look[strays].min(0.08)
+    look[frizz] = look[frizz].min(0.04)
 }

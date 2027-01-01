@@ -31,7 +31,7 @@ fn wakes_the_card() -> bool needs { Egl } {
     Egl.makes_current(display, 0, 0, context) != 0
 }
 
-struct Wish { seed: u64 = 5, clock: u64 = 60000, width: u32 = 1600, height: u32 = 900, frame: f64 = 50.0, laps: u64 = 24, share: f64 = 1.0, out: str = "look.png", letters: str = "web/letters.ttf", local: str = "", face: str = "", photo: str = "", stance: str = "", turn: f64 = 0.35, wears: Vec<str> = [], gaze: Vec<f64> = [], miens: Vec<str> = [], tries: Vec<str> = [], is_calm: bool = false, looks: str = "", roles: Vec<Role> = [], seat: Seat = Seat {}, frames: u64 = 0, every: f64 = 200.0, events: Vec<str> = [] }
+struct Wish { seed: u64 = 5, clock: u64 = 60000, width: u32 = 1600, height: u32 = 900, frame: f64 = 50.0, laps: u64 = 24, share: f64 = 1.0, out: str = "look.png", uv_out: str = "", letters: str = "web/letters.ttf", local: str = "", face: str = "", photo: str = "", stance: str = "", turn: f64 = 0.35, wears: Vec<str> = [], gaze: Vec<f64> = [], miens: Vec<str> = [], tries: Vec<str> = [], is_calm: bool = false, looks: str = "", crowd: str = "", roles: Vec<Role> = [], seat: Seat = Seat {}, frames: u64 = 0, every: f64 = 200.0, events: Vec<str> = [] }
 
 fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
     let w = Wish {}
@@ -47,6 +47,7 @@ fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
             "share" => w.share = std.num.parse_f64(parts[1])?,
             "laps" => w.laps = std.num.parse_u64(parts[1])?,
             "out" => w.out = parts[1].clone(),
+            "uv_out" => w.uv_out = parts[1].clone(),
             "face" => w.face = parts[1].clone(),
             "local" => w.local = parts[1].clone(),
             "photo" => w.photo = parts[1].clone(),
@@ -55,6 +56,7 @@ fn wish(args: Vec<str>) -> Wish fails { std.Malformed, std.Overflow } {
             "turn" => w.turn = std.num.parse_f64(parts[1])?,
             "play" => w.roles = [role_of(words)? for words in parts[1].split(",")],
             "looks" => w.looks = parts[1].clone(),
+            "crowd" => w.crowd = parts[1].clone(),
             "seat" => w.seat = seat_of(parts[1])?,
             "frames" => w.frames = std.num.parse_u64(parts[1])?,
             "every" => w.every = std.num.parse_f64(parts[1])?,
@@ -77,6 +79,8 @@ fn mien_of(words: str) -> faces.Mien fails { std.Malformed } {
         let parts = word.split(":")
         if parts.len() != 2 { fail std.Malformed { at: 0 } }
         let (names, pull) = (parts[0].split("-"), std.num.parse_f64(parts[1])?.to_f32())
+        if names[0] == "yaw" { mien.aside = pull }
+        if names[0] == "pitch" { mien.up = pull }
         for i in 0..faces.MUSCLES.len() {
             if faces.MUSCLES[i] != names[0] { continue }
             if names.len() == 1 || names[1] == "left" { mien.left[i] = pull }
@@ -104,17 +108,32 @@ fn event_of(words: str) -> stage.Event needs { std.sys.Fs } fails { std.Malforme
 
 /// Somebody's face made after a photo. Tells how long every part of the work took and saves the face next to the picture.
 fn resembles(w: Wish, mut easel: faces.Easel) -> (faces.Features, Option<likeness.Stance>) needs { stage.Stage, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, image.Error, seeing.Rubbish } {
-    let nets = likeness.Nets { parts: seeing.Net.read(std.sys.Fs.read("web/parts.net")?)?, marks: seeing.Net.read(std.sys.Fs.read("web/landmarks.net")?)?, beard: seeing.Net.read(std.sys.Fs.read("web/beard.net")?)?, identity: (try seeing.Net.read(std.sys.Fs.read("web/identity.net")?)).ok() }
+    let nets = likeness.Nets { parts: seeing.Net.read(std.sys.Fs.read("web/parts.net")?)?, marks: seeing.Net.read(std.sys.Fs.read("web/landmarks.net")?)?, beard: seeing.Net.read(std.sys.Fs.read("web/beard.net")?)?, identity: (try seeing.Net.read(std.sys.Fs.read("web/identity.net")?)).ok(), age: (try seeing.Net.read(std.sys.Fs.read("web/age.net")?)).ok() }
     let opened = std.sys.Clock.now()
     let workshop = likeness.Workshop.opens(mut easel, move nets)
     std.sys.Stdio.eprintln("${(std.sys.Clock.now() - opened) / 1000000} ms: the workshop opens")
     let made = likeness.Likeness.starts(easel, image.decode(std.sys.Fs.read(w.photo)?, image.Caps { max_pixels: MOST_PIXELS })?)
     let (started, turned) = (std.sys.Clock.now(), std.sys.Clock.now())
     let (busy, slowest) = (made.busy.clone(), 0u64)
+    let last_diag = ""
     while made.state == .Busy {
         let before = std.sys.Clock.now()
         let _ = made.steps(mut easel, mut workshop)
+        if !w.uv_out.is_empty() {
+            let dump = made.skin_dump()
+            if !dump.is_empty() {
+                let bytes = std.bytes.Bytes.new()
+                for v in dump { bytes.push_u32_le(v.to_bits()) }
+                std.sys.Fs.write(w.uv_out, bytes.into_vec())?
+                return (made.face.clone(), .None)
+            }
+        }
         let now = std.sys.Clock.now()
+        let diag = made.match_diag()
+        if !diag.is_empty() && diag != last_diag {
+            std.sys.Stdio.eprintln("  [${made.busy}] $diag")
+            last_diag = move diag
+        }
         slowest = std.num.max(slowest, now - before)
         if made.busy != busy || made.state != .Busy {
             std.sys.Stdio.eprintln("${(now - turned) / 1000000} ms, slowest step ${slowest / 1000000} ms: $busy")
@@ -126,13 +145,14 @@ fn resembles(w: Wish, mut easel: faces.Easel) -> (faces.Features, Option<likenes
     std.sys.Stdio.eprintln("${(std.sys.Clock.now() - started) / 1000000} ms in all, ${made.state}")
     let stance = made.stance()
     if stance is .Some(own) {
-        std.sys.Stdio.eprintln("turned ${own.turn[0]} ${own.turn[1]} ${own.turn[2]} square ${own.square[0]} ${own.square[1]} ${own.square[2]}")
+        std.sys.Stdio.eprintln("turned ${own.turn[0]} ${own.turn[1]} ${own.turn[2]} square ${own.square[0]} ${own.square[1]} ${own.square[2]} focal ${own.focal}")
         let numbers = std.bytes.Bytes.new()
         for part in [own.turn, own.place, own.square, own.middle] { for value in part { numbers.push_u32_le(value.to_bits()) } }
+        numbers.push_u32_le(own.focal.to_bits())
         std.sys.Fs.write("${w.out}.stance", numbers.into_vec())?
     }
     let bytes = std.bytes.Bytes.new()
-    for part in [made.face.ways.clone(), made.face.look.clone(), made.face.tone.clone(), [made.face.gaze.0, made.face.gaze.1]] {
+    for part in [made.face.ways.slice(0, faces.SAVED_WAYS), made.face.look.clone(), made.face.tone.clone(), [made.face.gaze.0, made.face.gaze.1, made.face.cut.to_f32(), made.face.coiffure.to_f32(), if made.face.is_direct { 1.0f32 } else { 0.0f32 }]] {
         for value in part { bytes.push_u32_le(value.to_bits()) }
     }
     std.sys.Fs.write("${w.out}.face", bytes.into_vec())?
@@ -160,18 +180,31 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
     }
     if local.len() == faces.FULL { face = faces.fitted(local)? } else if !w.photo.is_empty() {
         let (made, own) = resembles(w, mut easel)?
+        if !w.uv_out.is_empty() { return }
         face = move made
         stance = own
     } else if easel.style.haircut(w.face) is .Some(cut) { face.wears(easel.style, cut) } else if (try std.num.parse_u64(w.face)).ok() is .Some(seed) {
         face = faces.Features.born(easel, faces.Birth { seed: seed / 1000, is_woman: seed % 2 == 0, years: seed % 100, melanin: 0.25 }).aged(easel, (seed % 100).to_f32())
     } else if !w.face.is_empty() {
         let all = floats_of(std.sys.Fs.read(w.face)?)
-        let tones = faces.WAYS + face.look.len()
-        face = faces.Features { ways: all.slice(0, faces.WAYS), look: all.slice(faces.WAYS, tones), tone: all.slice(tones, all.len() - 2), gaze: (all[all.len() - 2], all[all.len() - 1]) }
+        let saved_w = faces.SAVED_WAYS
+        let tones = saved_w + face.look.len()
+        let has_direct = all.len() == tones + faces.TONES + 5
+        let has_style = has_direct || all.len() == tones + faces.TONES + 4
+        let tone_end = if has_style { tones + faces.TONES } else { all.len() - 2 }
+        let ways = all.slice(0, saved_w)
+        ways.append_copy(Vec.filled<f32>(faces.PULLS, 0.0))
+        face = faces.Features {
+            ways, look: all.slice(saved_w, tones), tone: all.slice(tones, tone_end),
+            gaze: (all[tone_end], all[tone_end + 1]),
+            cut: if has_style { all[tone_end + 2].round().to_u64() } else { 0 },
+            coiffure: if has_style { all[tone_end + 3].round().to_u64() } else { 0 },
+            is_direct: has_direct && all[tone_end + 4] > 0.5,
+        }
     }
     if !w.stance.is_empty() {
         let all = floats_of(std.sys.Fs.read(w.stance)?)
-        stance = .Some(likeness.Stance { turn: [all[0], all[1], all[2]], place: [all[3], all[4], all[5]], square: [all[6], all[7], all[8]], middle: [all[9], all[10], all[11]] })
+        stance = .Some(likeness.Stance { turn: [all[0], all[1], all[2]], place: [all[3], all[4], all[5]], square: [all[6], all[7], all[8]], middle: [all[9], all[10], all[11]], focal: if all.len() >= 13 { all[12] } else { 2.6 } })
     }
     for word in w.wears {
         if easel.style.haircut(word) is .Some(cut) { face.wears(easel.style, cut) }
@@ -190,6 +223,30 @@ fn paints_face(w: Wish) needs { stage.Stage, glass.Gl, std.sys.Fs, std.sys.Clock
     let at = faces.spot_at(0.0, 0.285, 0.02)
     let eye = faces.spot_at(at.x + turn.sin() * high.cos() * far, at.y + high.sin() * far, at.z + turn.cos() * high.cos() * far)
     let view = if stance is .Some(own) { own.view(w.width, w.height) } else { faces.View { eye, place: faces.looking(eye, at), lens: faces.lens(tall * w.width.to_f32() / w.height.to_f32(), tall, (0.0, 0.0)), pixel: 2.0 * tall / w.height.to_f32() } }
+    if !w.crowd.is_empty() {
+        let all = floats_of(std.sys.Fs.read(w.crowd)?)
+        let (looks, long) = (easel.style.knobs.len() + faces.WAYS, easel.style.knobs.len() + faces.WAYS + faces.TONES + 5)
+        let shown: Vec<u8> = []
+        for i in 0..all.len() / long {
+            let own = all.slice(i * long, (i + 1) * long)
+            let one = faces.Features {
+                ways: own.slice(0, faces.WAYS), look: own.slice(faces.WAYS, looks), tone: own.slice(looks, looks + faces.TONES), gaze: (own[looks + faces.TONES], own[looks + faces.TONES + 1]),
+                cut: own[looks + faces.TONES + 2].round().to_u64(), coiffure: own[looks + faces.TONES + 3].round().to_u64(), is_direct: own[looks + faces.TONES + 4] > 0.5,
+            }
+            for word in w.wears {
+                let slider = word.split(":")
+                one.look[easel.style.place(slider[0])] = std.num.parse_f64(slider[1])?.to_f32()
+            }
+            easel.changes(mut sitter, one, true)
+            easel.paints(mut sitter, study, view, faces.Mien {}, .Fine, 1024, 1.0)
+            stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
+            easel.prints(study, sitter)
+            shown.append_copy(glass.photographs(w.width, w.height))
+        }
+        std.sys.Fs.write(w.out, shown)?
+        std.sys.Stdio.eprintln("painted ${(std.sys.Clock.now() - started) / 1000000}")
+        return
+    }
     for i in 0..std.num.max(w.miens.len(), 1) {
         easel.paints(mut sitter, study, view, if w.miens.is_empty() { faces.Mien {} } else { mien_of(w.miens[i])? }, .Fine, 1024, 1.0)
         stage.Stage.opens(stage.SCREEN, 0.0, 0.0, 0.0)
@@ -233,7 +290,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, image.
         let settled = started
         let post = glass.letterbox()
         defer std.sync.Shared.release_mutex(move post)
-        if !w.face.is_empty() || !w.photo.is_empty() || !w.local.is_empty() {
+        if !w.crowd.is_empty() || !w.face.is_empty() || !w.photo.is_empty() || !w.local.is_empty() {
             provide { glass.Letterbox(post), glass.Glass(shelves) } { paints_face(w)? }
             return 0
         }
