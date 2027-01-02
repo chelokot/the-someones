@@ -149,7 +149,7 @@ const page = {
   },
   page_strips_over(corners, times) {
     gl.enable(gl.BLEND)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.depthMask(false)
     gl.bindVertexArray(null)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, corners, times)

@@ -22,6 +22,26 @@ SHELVES = {
 }
 
 
+def puts(path, parts):
+    """Puts parts into a chest, in place of those of the same names."""
+    chest = path.read_bytes()
+    count, start = struct.unpack_from("<I", chest, 4)[0], 8
+    kept = []
+    for _ in range(count):
+        long = struct.unpack_from("<H", chest, start)[0]
+        name = chest[start + 2:start + 2 + long].decode()
+        packed = struct.unpack_from("<I", chest, start + 6 + long)[0]
+        end = start + 10 + long + packed
+        if name not in parts:
+            kept.append(chest[start:end])
+        start = end
+    for name, data in parts.items():
+        packed = zlib.compress(data, 9)
+        kept.append(struct.pack("<H", len(name)) + name.encode() + struct.pack("<II", len(data), len(packed)) + packed)
+    path.write_bytes(chest[:4] + struct.pack("<I", len(kept)) + b"".join(kept))
+    return sum(map(len, kept))
+
+
 def main(path, source):
     made = np.load(source)
     names = [str(name) for name in made["names"]]
@@ -46,22 +66,7 @@ def main(path, source):
         "slider kin": kin.astype("<f4").tobytes(),
         "slider spread": np.linalg.cholesky(rest + 1e-4 * np.eye(len(at))).astype("<f4").tobytes(),
     }
-    chest = Path(path).read_bytes()
-    count, start = struct.unpack_from("<I", chest, 4)[0], 8
-    kept = []
-    for _ in range(count):
-        long = struct.unpack_from("<H", chest, start)[0]
-        name = chest[start + 2:start + 2 + long].decode()
-        packed = struct.unpack_from("<I", chest, start + 6 + long)[0]
-        end = start + 10 + long + packed
-        if name not in parts:
-            kept.append(chest[start:end])
-        start = end
-    for name, data in parts.items():
-        packed = zlib.compress(data, 9)
-        kept.append(struct.pack("<H", len(name)) + name.encode() + struct.pack("<II", len(data), len(packed)) + packed)
-    Path(path).write_bytes(chest[:4] + struct.pack("<I", len(kept)) + b"".join(kept))
-    print(len(shown), "sliders,", sum(map(len, kept)), "bytes")
+    print(len(shown), "sliders,", puts(Path(path), parts), "bytes")
 
 
 if __name__ == "__main__":

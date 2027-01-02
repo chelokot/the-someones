@@ -80,15 +80,38 @@ pub fn Mould.bent(mould: Mould, ways: [f32], gaze: (f32, f32)) -> Vec<f32> {
     mould.bent_from(mould.rest.clone(), ways, gaze)
 }
 
+/// Where the middle of a cheek lies, in millimetres from the middle of the face, how far it reaches, which way a smile pushes it and how far.
+const CHEEK: [f32; 3] = [40.0, -33.0, 0.0]
+const CHEEK_REACH: [f32; 3] = [19.0, 16.0, 42.0]
+const CHEEK_WAY: [f32; 3] = [0.0012, 0.0024, 0.0046]
+/// How deep the skin lies just under the pushed cheek.
+const CHEEK_CREASE: f32 = 0.0013
+
+/// A smile pushes the flesh of the cheeks up into a ball with an edge to it, as the corners of the mouth come nearer to the eyes.
+fn Mould.rounds_cheeks(mould: Mould, share: f32, mut points: [f32]) {
+    for i in 0..mould.count {
+        let (x, y, z) = (mould.rest[i * 3] * 1000.0, (mould.rest[i * 3 + 1] - 0.303) * 1000.0, (mould.rest[i * 3 + 2] - 0.112) * 1000.0)
+        let (across, down, deep) = ((x.abs() - CHEEK[0]) / CHEEK_REACH[0], (y - CHEEK[1]) / CHEEK_REACH[1], (z - CHEEK[2]) / CHEEK_REACH[2])
+        let far = across * across + down * down + deep * deep
+        if far > 6.0 { continue }
+        let (ball, under) = ((-far * far.sqrt()).exp() * share, (-(far - 1.9) * (far - 1.9) * 3.0).exp() * (-down).clamp(0.0, 1.0) * share)
+        points[i * 3] += if x < 0.0 { -CHEEK_WAY[0] } else { CHEEK_WAY[0] } * ball
+        points[i * 3 + 1] += CHEEK_WAY[1] * ball
+        points[i * 3 + 2] += CHEEK_WAY[2] * ball - CHEEK_CREASE * under
+    }
+}
+
 fn Mould.bent_from(mould: Mould, move points: Vec<f32>, ways: [f32], gaze: (f32, f32)) -> Vec<f32> {
     for way in 0..WAYS {
         if ways[way] != 0.0 && (way < NAMED + FINE || way >= NAMED + FINE + ACTS) { mould.bends(way, ways[way], mut points) }
     }
     let eyes = [mould.members(LEFT_EYE), mould.members(RIGHT_EYE)]
     let calm = [picked(points, eye) for eye in eyes]
+    let (still, moves) = (points.clone(), ways[NAMED + FINE..NAMED + FINE + ACTS].any({ share => share != 0.0 }))
     for way in NAMED + FINE..NAMED + FINE + ACTS {
         if ways[way] != 0.0 { mould.bends(way, ways[way], mut points) }
     }
+    if moves { mould.rounds_cheeks(smile_from(still, points, mould.mouth_ends()), mut points) }
     let (sin, cos) = gaze.0.sin_cos()
     let (dip, flat) = gaze.1.sin_cos()
     for side in 0..2 {

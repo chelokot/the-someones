@@ -20,7 +20,7 @@ You need Blood 0.0.23, Clang 16 or newer and `wasm-ld` from LLVM. The window of 
 - **People:** click anybody to see what they do, what they need and who matters to them: whom they owe, who knows their secret, whom they love. The first order you give makes their family yours, the others live their own lives.
 - **Order:** click a place or a neighbour to see what your person can do there. The right button walks there at once. With Shift the order waits its turn.
 - **Be someone:** `step in` puts you behind somebody's eyes. Mouse, WASD to run, a click on a person or a place, and Q to step out.
-- **Looks:** `looks` opens the table where a person is made: 75 sliders for the face, sorted by how much they tell about a person, plus make-up, hair, beard, body, clothes, and a **View** tab (camera, gaze, preview expression, lighting and background without changing saved appearance), with haircuts, beards and strangers to start from. Give it a photo and the sliders move until the face matches. The photo stays on your computer and no pixel of it ends up on the face.
+- **Looks:** `looks` opens the table where a person is made: 75 sliders for the face, sorted by how much they tell about a person, 75 for the shape of the head and 30 for light and shade on it, plus make-up, hair, beard, body, clothes, and a **View** tab (camera, gaze, preview expression, lighting and background without changing saved appearance), with haircuts, beards and strangers to start from. Give it a photo and the sliders move until the face matches. The photo stays on your computer and no pixel of it ends up on the face.
 - **News:** click a line to see why it happened.
 - **Time** is one for everybody.
 

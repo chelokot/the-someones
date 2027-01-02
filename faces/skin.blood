@@ -1,5 +1,19 @@
 namespace faces
 
+/// How the body of a portrait sits under its head: `held` is how much of a spot belongs to the body. Outside the body of the person takes over.
+const TRUNK: str = "#ifdef STANDS
+vec3 trunkWay(vec3 p, float held) { return p; }
+vec3 trunk(vec3 p, float held) { return p; }
+#else
+vec2 swung(vec2 p, float a) { return vec2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a)); }
+vec3 trunkWay(vec3 p, float held) { p.yz = swung(p.yz, (body_lean - .5) * 1.4 * held); p.xy = swung(p.xy, (body_tilt - .5) * 1.4 * held); p.zx = swung(p.zx, (body_turn - .5) * 3. * held); return p; }
+vec3 trunk(vec3 p, float held) {
+  vec3 foot = vec3(0., .165, -.012); p -= foot; p.x += sign(p.x) * max(abs(p.x) - .060, 0.) * (body_wide - .5) * 1.1 * held;
+  p.y -= (neck_long - .5) * .09 * held; return trunkWay(p, held) + foot;
+}
+#endif
+"
+
 const BODY: str = "#define S(a, b, x) smoothstep(a, b, x)
 #define aRest aHome.xyz
 layout(location = 0) in vec4 aHome; layout(location = 1) in vec4 aKind; layout(location = 2) in vec4 aScalp; layout(location = 3) in vec3 aScalpMore;
@@ -20,6 +34,7 @@ void main() {
   float girth = 1. + (uNeck.x - 1.) * S(.200, .155, vSpot.y) * S(.085, .066, vSpot.z); vSpot.xz = vec2(vSpot.x, vSpot.z + .012) * girth - vec2(0., .012);
   vSpot = mix(vec3(dot(uNeckMoves[0], vec4(vSpot, 1.)), dot(uNeckMoves[1], vec4(vSpot, 1.)), dot(uNeckMoves[2], vec4(vSpot, 1.))), vSpot, aHome.w);
   vNormal = mix(vec3(dot(uNeckMoves[0].xyz, vNormal), dot(uNeckMoves[1].xyz, vNormal), dot(uNeckMoves[2].xyz, vNormal)), vNormal, aHome.w);
+  vSpot = trunk(vSpot, 1. - aHome.w); vNormal = trunkWay(vNormal, 1. - aHome.w);
   vRest = aRest; vScalp = aScalp; vScalpMore = aScalpMore; vBeard = aBeard; vBeardMore = aBeardMore;
   vTooth = aTooth;
   vec4 seen = uView * vec4(vSpot, 1.); gl_Position = uProject * seen;
@@ -64,6 +79,7 @@ vec3 skinned(vec2 at, float soft) {
   return seen * seen * 2.;
 #endif
 }
+float touch(vec2 p, float x, float y, float long_, float wide_, float c, float s) { vec2 d = vec2(p.x - x, p.y - y), m = vec2(-p.x - x, p.y - y); vec2 a = vec2(d.x * c + d.y * s, d.y * c - d.x * s) / vec2(long_, wide_), b = vec2(m.x * c + m.y * s, m.y * c - m.x * s) / vec2(long_, wide_); return exp(-.5 * dot(a, a)) + exp(-.5 * dot(b, b)); }
 vec3 toneAt(vec2 at) {
   at = at * vec2(TONES_WIDE, TONES_TALL) - .5; ivec2 low = ivec2(floor(at)), end = ivec2(vec2(TONES_WIDE, TONES_TALL)) - 1; vec2 f = at - vec2(low);
   ivec2 a = clamp(low, ivec2(0), end), b = clamp(low + 1, ivec2(0), end);
@@ -113,10 +129,11 @@ vec2 wrinkles(vec3 q, float ax) {
   vec2 lid_c = creased(q.y - lid_y, .85, .58) + vec2(.65 * bell(q.y - lid_y - 2.6, 2.2), 0.);
   sum += (fold_lid + .06) * lid_mask * lid_c;
   float ny = q.y + 33.0;
-  float fold_x = 17.5 - ny * .46 - .0035 * ny * ny + 1.0 * n1;
-  float fd = ax - fold_x;
-  float f_reach = S(-28., -38., q.y) * S(-80., -58., q.y);
-  vec2 naso = creased(fd, 1.5, .85) + vec2(2.2 * bell(fd - 7.5, 6.2) - .45 * bell(fd + 4.5, 4.2), .10 * bell(fd - 1.0, 4.5));
+  float fold_x = 18.2 - ny * .42 + .5 * n1;
+  float fd = (ax - fold_x) * .92, wide = mix(1., 1.25, old) * mix(.7, 1., S(-36., -56., q.y));
+  float f_reach = S(-34., -46., q.y) * S(-77., -64., q.y);
+  float dip = fd < 0. ? bell(fd, 1.9 * wide) : exp(-pow(fd / (4.6 * wide), 1.35));
+  vec2 naso = vec2(-.6 * dip + 1.2 * S(-3., 10., fd) * S(26., 10., fd), 1.75 * dip * mix(.45, 1.15, S(-40., -62., q.y)));
   sum += (fold_smile + old * .75) * f_reach * naso;
   float lined = S(.25, 1., fold_cheek) * 1.3 + old * .35;
   float ch1 = ax - fold_x - 9.5 + 1.6 * n2, ch2 = ax - fold_x - 17. + 2.2 * n1;
@@ -134,7 +151,7 @@ vec2 wrinkles(vec3 q, float ax) {
   return sum;
 }
 void main() {
-  if (vRest.y < .1665 - .0165 * pow(max(cos(atan(vRest.x, vRest.z + .012)) + .25, 0.) / 1.25, 1.5) + uNeck.y) discard;
+  if (vRest.y < .1665 - .0165 * pow(max(cos(atan(vRest.x, vRest.z + .012)) + .25, 0.) / 1.25, 1.5) + uNeck.y - .03 * step(.02, cloth_open)) discard;
   parts = vec4(0., 0., 0., 1.);
 #ifdef DRAFT
   color = vec4(0., .5, .5, 1.); parts = vec4(0.); return;
@@ -155,10 +172,11 @@ void main() {
       float grainRadius = r + .09 * (spoke - 1.) + .16 * (fibre - .75);
       float collarette = S(.72, .46, grainRadius) * S(.34, .49, grainRadius);
       iris = mix(iris, iris * mix(vec3(1.36, 1.12, .78), vec3(1.65, 1.10, .58), brown), collarette * .72);
+      iris = mix(iris, vec3(dot(iris, vec3(.3, .6, .1))) * vec3(1., 1.02, .96), clamp(dev_grey_iris, 0., 1.)) * exp(1.6 * dev_grey_iris);
       float limbal = mix(1., .32 * exp(-z_ring), S(.73, 1., grainRadius));
       float pupil = S(.355 + z_pupil, .435 + z_pupil, r);
       iris = iris * limbal * pupil * mix(.46, .74, S(.004, -.004, e.y)) + .003;
-      iris *= exp(vec3(z_iris_red - .4 * z_iris_blue - .3 * z_iris_green, z_iris_green, z_iris_blue) - z_iris_dark); iris *= TUNE(t_iris);
+      iris *= exp(vec3(z_iris_red - .4 * z_iris_blue - .3 * z_iris_green, z_iris_green, z_iris_blue) - z_iris_dark + dev_iris * vec3(-.3, .25, -.5)); iris *= TUNE(t_iris);
       iris *= pow(max(fibre, .05), z_iris_fibre) * exp(-z_iris_edge * S(.45, 1., r) + z_iris_heart * S(.62, .42, r) * vec3(.7, .3, -.1));
       float white = S(.92, 1.11, mix(r, grainRadius, .4));
       vec2 gap = lidGap(vSpot); float wide = S(.0004, .0055, gap.x + gap.y), over = S(-.0004, mix(.0030, .0052, wide), gap.x);
@@ -166,7 +184,7 @@ void main() {
       ball = mix(ball, ball * vec3(1.03, .78, .73), S(.58, .68, fbm(vRest * vec3(420., 1500., 420.))) * S(.0058, .0098, abs(e.x)) * .35);
       float lowerRim = S(.0018, .0001, gap.y);
       ball *= mix(vec3(.79, .77, .74), vec3(.58, .38, .32), lowerRim);
-      tone = mix(iris, ball * TUNE(t_white) * exp(z_white_red * vec3(.05, -.3, -.3) - .6 * z_white_dark), white);
+      tone = mix(iris, ball * TUNE(t_white) * exp(z_white_red * vec3(.05, -.3, -.3) - .6 * z_white_dark + 1.1 * dev_white), white);
       n = normalize(mix(normalize(vNormal), n, .5)); rough = .05;
       float lidCast = over * over * (3. - 2. * over);
       ao = mix(.18, 1., lidCast * .56 + over * .44) * mix(.74, 1., S(-.0002, .0016, gap.y)) * mix(.45, 1., wide);
@@ -185,14 +203,14 @@ void main() {
       float clear = S(.0001, .0017, min(gap.x, gap.y));
       sum += (sunTone() * 1.15 + vec3(1.4, 1.38, 1.32)) * spark * TUNE(t_spark) * clear * mix(.65, 1., open) + skyAt(b) * (.032 + .34 * pow(1. - max(dot(domed, v), 0.), 5.)) * ao;
       vec3 second = normalize(v + normalize(vec3(-sign(uSun.x + .001) * .35 + z_glint_x, -.22 + z_glint_y, 1.)));
-      sum += max(.16 + z_glint, 0.) * (skyAt(pane) + vec3(.35)) * S(.974, .995, dot(domed, second)) * clear;
+      sum += max(.16 + z_glint, 0.) * exp(-6. * dev_pupil) * (skyAt(pane) + vec3(.35)) * S(.974, .995, dot(domed, second)) * clear;
       float tearLine = S(.0022, .0001, gap.y) * S(.62, .90, dot(b, normalize(vec3(0., .48, 1.))));
       sum += exp(z_tear) * (sunTone() * .18 * open + skyAt(n) * .15) * tearLine;
       color = vec4(min(sum, 4.5), SOLID); return;
     }
     tone = vKind.x < 2.5 ? mix(vec3(.70, .56, .36), vec3(.92, .88, .81), teeth_white) * TUNE(t_teeth) : vKind.x > 3.5 ? vec3(.36, .235, .20) : vec3(.40, .155, .135);
     float deepness = vKind.x > 3.5 ? .35 : S(.078, .108, vRest.z) * S(.0008, .0060, uGap); ao = deepness * .92 + mix(.03, .11, S(.100, .120, vRest.z));
-    vec3 h = normalize(uSun + v); float lit = max(dot(n, uSun), 0.) * .5 + .15, wetter = 1.; ao *= exp(-z_mouth_dark * .6);
+    vec3 h = normalize(uSun + v); float lit = max(dot(n, uSun), 0.) * .5 + .15, wetter = 1.; ao *= exp(-z_mouth_dark * .6); if (vKind.x < 2.5) tone *= exp(dev_teeth * vec3(1., .9, .85) - dev_hide * 1.4 * S(.006, .019, abs(vRest.x)) * vec3(.6, 1.6, 1.5));
     if (vKind.x < 2.5) {
       vec3 told = vTooth; wetter = exp(z_tooth_wet * 1.5);
       tone *= exp(-(.25 + .8 * z_tooth_gap) * S(.55, 1.05, told.x) + z_tooth_root * S(.6, .0, told.y) * vec3(.05, -.12, -.5) - (.1 + z_tooth_tip) * S(.75, 1., told.y) * vec3(.45, .35, .25) - (.4 + z_tooth_back) * told.z + z_tooth_light * .5 + z_tooth_warm * vec3(.08, 0., -.3));
@@ -211,6 +229,7 @@ void main() {
   float spots = S(.24, .08, cells(vRest * 120. + 5.).x) * step(.90, cells(vRest * 120. + 5.).z) * age * age;
   dye += (clamp(dots, 0., 1.) * .30 + spots * .22) * (1. - lipsAt);
   vec3 tone = flesh(clamp(dye, 0., 1.4), clamp(blood_, 0., 2.));
+  vec3 plain = tone;
   vec2 chart = vec2(atan(vRest.x, vRest.z - .015) / 3.5 + .5, (vRest.y - .16) / .26);
   vec3 real = skinned(chart, 0.) / max(skinned(chart, 5.), .02); float grey = dot(real, vec3(.3, .6, .1)), ridge = grey - 1.;
   tone *= 1. + (.13 * fine * near + .07 * speckle * S(.0022, .0008, length(fwidth(vRest)))) * (.35 + .80 * pores) + .035 * mottle;
@@ -225,7 +244,14 @@ void main() {
     + blob(a, vec3(30., 4., 0.), vec3(23., 16., 45.)) * mk_socket_dark + blob(a, vec3(37., 17., 0.), vec3(15., 5., 45.)) * mk_bone_dark);
   redder += .6 * (at_outer * mk_outer_red + blob(a, vec3(62., 22., -30.), vec3(17., 26., 60.)) * mk_temple_red + blob(a, vec3(44., -66., 0.), vec3(18., 16., 60.)) * mk_jowl_red);
   tone *= exp(at_lid * mk_lid_gold * vec3(.12, .02, -.6) + lipsAt * (-.9 * mk_lip_deep * (1. + .6 * mk_lip_upper * S(-58., -52., q.y)) + mk_lip_rose * vec3(.2, -.75, -.4) + mk_lip_warm * vec3(.08, .02, -.6) - .5 * mk_lip_upper * S(-58., -52., q.y)) - .9 * mk_lip_edge * S(.03, .2, lipsAt) * S(.62, .3, lipsAt));
-  tone *= exp((1. - lipsAt) * (-darker * vec3(.8, 1., 1.1) + redder * vec3(.25, -.55, -.4)) - z_stubble * S(.02, .25, beardCover(vBeard, vBeardMore.x)) * vec3(1., .85, .65) * clamp(dot(vBeard, vec4(1.)), 0., 1.) * (1. - lipsAt) + lipsAt * vec3(z_lip_r, z_lip_g, z_lip_b));
+  tone *= exp((1. - lipsAt) * (-darker * vec3(.8, 1., 1.1) + redder * vec3(.25, -.55, -.4)) - z_stubble * S(.02, .25, beardCover(vBeard, vBeardMore.x)) * vec3(1., .85, .65) * clamp(dot(vBeard, vec4(1.)), 0., 1.) * (1. - lipsAt) + lipsAt * (vec3(z_lip_r, z_lip_g, z_lip_b) + dev_coral * vec3(.5, .1, -.35)));
+  tone = mix(tone, plain, clamp(dev_lids * 1.6 * blob(a, vec3(31., 9., 0.), vec3(27., 17., 60.)), -.6, 1.) * (1. - lipsAt));
+  float ball = dot((a - vec3(43., -41., 0.)) / vec3(23., 19., 60.), (a - vec3(43., -41., 0.)) / vec3(23., 19., 60.)), glow = exp(-ball * sqrt(ball));
+  tone *= exp((1. - lipsAt) * (dev_pink * vec3(.22, -.30, -.16) + dev_pale * .9 + dev_blush * glow * vec3(.18, -.85, -.62)));
+  tone *= exp((1. - lipsAt) * (dev_warm * vec3(.05, 0., -.55) - 1.1 * dev_under * blob(a, vec3(31., -11., 0.), vec3(17., 6.5, 60.)) - 1.4 * dev_deep * blob(a, vec3(15., 7., 15.), vec3(8., 15., 45.))) - (1. - lipSharp) * 1.4 * dev_chin * blob(a, vec3(0., -85., 5.), vec3(20., 8., 40.)));
+  float nostril = blob(vec3(ax, q.yz), vec3(6.8, -43.6, 16.), vec3(4.8, 5., 11.)); tone *= exp(-3.5 * dev_nostril * nostril);
+  vec3 burrow = vec3(ax, q.yz) - vec3(7.38, -40.96, 19.59); float cavity = S(1.22, .78, length(vec3(burrow.x * .836 + burrow.z * .548, burrow.y, burrow.z * .836 - burrow.x * .548) / vec3(3.93, 4.65, 9.85)));
+  tone *= mix(vec3(1.), vec3(.16, .085, .07), cavity); ao *= 1. - .6 * cavity;
   float lipEdge = lipSharp;
   vec3 lipWarm = mix(vec3(1.), vec3(.93, .79, .73), lipEdge * .66);
   float lipPart = bell(q.y + 54.5 - .006 * ax * ax, 2.0) * lipEdge * S(24., 10., ax);
@@ -236,6 +262,9 @@ void main() {
   float lowerCool = S(-52., -88., q.y) * (1. - lipSharp);
   tone *= mix(vec3(1.), vec3(1.03, 1.00, .94), foreheadWarm * .42) * mix(vec3(1.), vec3(.985, .985, 1.01), lowerCool * .24);
   float crease = (fbm(vec3(q.x * 2.4 + .6 * sin(q.y * .5), q.y * .28, 2.)) - .5) + .45 * (fbm(vec3(q.x * 5.2, q.y * .6, 6.1)) - .5);
+  {
+    vec2 place_ = vec2(atan(vRest.x, vRest.z - .015) / 2.1875 * TONES_WIDE, chart.y * TONES_TALL); if (abs(place_.x) < 60.) tone *= exp(1.5 * (dev_touch_under_lip * 0.5 * touch(place_, 0.0, 53.5, 8.25, 3.30, -1.000, 0.000) + dev_touch_eye_outer * 1.0 * touch(place_, 35.5, 140.5, 5.50, 5.50, -1.000, 0.000) + dev_touch_under_nose * 0.5 * touch(place_, 0.0, 100.5, 16.50, 3.30, -1.000, 0.000) + dev_touch_bridge_side * 1.0 * touch(place_, 12.5, 132.5, 8.25, 3.30, -0.259, 0.966) + dev_touch_between * 0.5 * touch(place_, 0.0, 153.5, 8.25, 3.30, -0.500, 0.866) + dev_touch_philtrum_edge * 1.0 * touch(place_, 2.5, 95.5, 6.00, 1.20, -0.707, 0.707) + dev_touch_lower_lid * 1.0 * touch(place_, 25.5, 132.5, 5.00, 2.00, 0.966, 0.259) + dev_touch_under_brow * 1.0 * touch(place_, 16.5, 158.5, 3.00, 1.20, -0.966, 0.259) + dev_touch_chin_crease * 1.0 * touch(place_, 1.5, 49.5, 10.00, 2.00, 1.000, 0.000) + dev_touch_nose_sill * 1.0 * touch(place_, 1.5, 96.5, 6.00, 1.20, -0.707, 0.707) + dev_touch_wing_edge * 1.0 * touch(place_, 6.5, 104.5, 6.00, 1.20, 0.707, 0.707) + dev_touch_wing_side * 1.0 * touch(place_, 11.5, 106.5, 5.00, 2.00, 0.966, 0.259) + dev_touch_nose_foot * 1.0 * touch(place_, 1.5, 100.5, 6.00, 1.20, -0.500, 0.866) + dev_touch_eye_hollow * 1.0 * touch(place_, 8.5, 143.5, 10.00, 2.00, -0.707, 0.707) + dev_touch_fold_side * 1.0 * touch(place_, 19.5, 101.5, 16.50, 3.30, -0.500, 0.866) + dev_touch_brow_inner * 1.0 * touch(place_, 15.5, 154.5, 3.00, 1.20, -0.966, 0.259) + dev_touch_under_brow_out * 1.0 * touch(place_, 18.5, 155.5, 5.00, 2.00, 0.966, 0.259) + dev_touch_bridge_top * 0.5 * touch(place_, 0.0, 135.5, 5.00, 2.00, 0.000, 1.000) + dev_touch_philtrum * 0.5 * touch(place_, 0.0, 90.5, 2.00, 2.00, 1.000, 0.000) + dev_touch_eye_inner * 1.0 * touch(place_, 8.5, 142.5, 2.00, 2.00, -1.000, 0.000) + dev_touch_nose_flank * 1.0 * touch(place_, 10.5, 114.5, 6.00, 1.20, -0.259, 0.966) + dev_touch_upper_lid * 1.0 * touch(place_, 13.5, 148.5, 5.00, 2.00, -0.500, 0.866) + dev_touch_brow_outer * 1.0 * touch(place_, 26.5, 161.5, 10.00, 2.00, -1.000, 0.000) + dev_touch_cheek_edge * 1.0 * touch(place_, 36.5, 108.5, 16.50, 3.30, 0.259, 0.966) + dev_touch_nose_base * 1.0 * touch(place_, 1.5, 101.5, 3.00, 1.20, -0.866, 0.500) + dev_touch_mouth_side * 1.0 * touch(place_, 18.5, 87.5, 10.00, 2.00, -0.259, 0.966) + dev_touch_lid_line * 1.0 * touch(place_, 22.5, 131.5, 3.00, 1.20, -0.866, 0.500) + dev_touch_chin_light * 0.5 * touch(place_, 0.0, 42.5, 10.00, 2.00, -1.000, 0.000) + dev_touch_forehead_low * 0.5 * touch(place_, 0.0, 172.5, 8.25, 3.30, 1.000, 0.000) + dev_touch_above_lip * 0.5 * touch(place_, 0.0, 85.5, 16.50, 3.30, -1.000, 0.000)));
+  }
   tone *= exp(toneAt(vec2(atan(vRest.x, vRest.z - .015) / 2.1875 + .5, chart.y))) * (1. + .36 * crease * lipSharp);
   float under = scalpCover(vScalp, vScalpMore.x, vScalpMore.y, vScalpMore.z, .5), fuzz = beardCover(vBeard, vBeardMore.x), arch = browCover(vBeardMore.y, vBeardMore.z);
   under *= 1. - .6 * partingAt(vRest, .0032);
@@ -255,7 +284,7 @@ void main() {
     float cover = softFuzz * mix(tuft, clamp(.80 + .24 * stubGrain, .6, 1.), beardStub);
     tone = mix(tone, tone * mix(vec3(1.), coolBed, mix(.68, .52, beardStub)), cover);
   }
-  tone = mix(tone, tone * mix(vec3(1.), sqrt(hairDye(clamp(hair_dark + (brow_dark - .5) * .8, 0., 1.), clamp(hair_red + .15 + (brow_red - .5) * .8, 0., 1.), 0., .5)) * .56 + .02, .88), clamp(arch * .55 * (1.6 - 1.2 * t_brow_tint), 0., 1.) * clamp(2. - 2. * t_brow_tint, 0., 1.) * mix(.70, 1., vnoise(vRest * vec3(2600., 900., 900.))));
+  tone = mix(tone, tone * mix(vec3(1.), sqrt(hairDye(clamp(hair_dark + (brow_dark - .5) * .8, 0., 1.), clamp(hair_red + .15 + (brow_red - .5) * .8, 0., 1.), 0., .5)) * .56 + .02, .88), clamp(arch * .55 * (1.6 - 1.2 * t_brow_tint) * exp(3. * dev_brow), 0., 1.) * clamp(2. - 2. * t_brow_tint, 0., 1.) * mix(.70, 1., vnoise(vRest * vec3(2600., 900., 900.))));
   float nose = blob(a, vec3(6., -36., 30.), vec3(18., 20., 26.)), pore = S(.45, .05, cells(vRest * 980.).x), plates = cells(vRest * 1500.).y - cells(vRest * 1500.).x;
   float relief = near * (1. - lipSharp) * (-.00010 * pore * (.20 + .80 * pores) * (.22 + 1.10 * nose + .62 * red) * S(-92., -66., q.y) + .000035 * fine * (.3 + pores) + .00003 * speckle * (.2 + pores + 2. * age) * mix(.45, 1., S(-95., -72., q.y)) + .000012 * S(0., .32, plates)) + .00016 * mottle * (.3 + age) + lipSharp * near * .00032 * crease + whiteRoll * .00024;
   vec2 line = wrinkles(q, ax) * (1. - lipSharp);
@@ -269,14 +298,16 @@ void main() {
   relief += ridge * detail * .0026 * S(50., 32., ax) * (1. - lipSharp * .85) * S(.0026, .00035, length(fwidth(vRest)));
   relief += stubGrain * clamp(fuzz, 0., 1.) * .00005; relief *= TUNE(t_relief);
   vec3 within = n; n = bumped(n, vSpot, relief); within = normalize(mix(within, n, .35));
-  float cut = clamp(line.y, 0., 1.);
-  ao *= 1. - .46 * cut; tone *= mix(vec3(1.), vec3(.84, .76, .75), cut);
+  float cut = clamp(line.y, 0., 1.7);
+  ao *= 1. - .46 * cut; tone *= mix(vec3(1.), vec3(.78, .74, .74), cut);
   float earBowl = at_ear * S(.028, .002, vRest.z) * S(.088, .076, abs(vRest.x)) * S(.312, .282, vRest.y) * S(.260, .284, vRest.y);
   ao *= 1. - .32 * earBowl;
   tone *= mix(vec3(1.), vec3(.86, .76, .72), earBowl * .55);
   tone *= mix(vec3(1.), vec3(.92, 1.03, 1.05), blob(vec3(abs(vSpot.x), vSpot.yz), vec3(abs(uBalls[0].x), uBalls[0].yz), vec3(.024, .019, .03)) * .55);
   vec2 lid = lidGap(vSpot); int own = vSpot.x < 0. ? 1 : 0; float around = distance(vSpot, uBalls[own]), close = S(.0225, .0165, around) * S(.0, .006, vSpot.z - uBalls[own].z), across = abs(vSpot.x - uBalls[own].x);
   tone *= mix(vec3(1.), vec3(.88, .80, .78), close * S(-.0065, -.0022, lid.x) * S(.0004, -.0004, lid.x) * S(.0145, .0105, across) * .32);
+  float fold_at = -(.0042 + .0030 * dev_crease_high) * S(.0235, .0075, across), platform = close * S(.0165, .0115, across) * S(.0006, -.0008, lid.x);
+  tone *= exp(platform * (1.1 * dev_platform * S(fold_at, fold_at * .55, lid.x) * vec3(1., .97, .95) - 1.5 * max(dev_crease, 0.) * bell(lid.x - fold_at, mix(.0008, .0015, S(.0, .012, (vSpot.x - uBalls[own].x) * side))) * vec3(.8, 1., 1.1)));
   float wet = S(.0152, .0136, around); tone = mix(tone, tone * vec3(.98, .88, .86), wet * .52); ao = max(ao, wet * .32);
   float waterRim = close * S(.0018, .0002, abs(lid.y + .0002)) * S(.0135, .0095, across);
   float root = S(.0011 * (1. + 1.2 * max(mk_liner, 0.)), .0002, abs(lid.x + .00025)) * S(.0135, .0105, across) * mix(.52, 1., S(-.004, .006, (vSpot.x - uBalls[own].x) * side)), under_ = S(.0009, .0002, abs(lid.y + .00035)) * S(.0125, .009, across) * .22;
@@ -293,7 +324,7 @@ void main() {
   float hairlineBand = S(-.010, .008, edgeDist) * (1. - S(.010, .026, edgeDist)) * S(1.80, 1.15, vScalpMore.z) * hairLong * hairDense;
   ao *= mix(1., .36, cover) * (1. - .22 * hairlineBand);
   tone *= mix(vec3(1.), vec3(.76, .64, .58), cover * .78) * mix(vec3(1.), vec3(.88, .79, .74), hairlineBand);
-  float jaw = mix(.219, .181, S(.0, .115, vRest.z)) - vRest.y, below = S(-.008, .016, jaw) * S(.115, .014, jaw) * S(-.055, .018, vRest.z);
+  float jaw = mix(.219, .181, S(.0, .115, vRest.z)) - vRest.y, below = S(-.008, .016, jaw) * S(.080, .014, jaw) * S(-.055, .018, vRest.z);
   ao *= 1. - .46 * below; bare *= 1. - .34 * below; ao = pow(max(ao, 0.), TUNE(t_hollow) * exp(z_ao));
   float castLit = shadeAt(vSpot + smooth_ * .0030, .0220, 0., spin);
   float lit = mix(.06, 1., castLit) * S(.02, .30, bare);
@@ -307,6 +338,7 @@ void main() {
   sum += tone * wrap * sunTone() * pow(vec3(lit), vec3(.84 - z_edge_red, .98, 1.03)) * .96;
   float termSSS = exp(-pow((raw + .05) * 2.8, 2.)) * mix(.28, 1., lit) * (1. - .62 * melanin) * (1. - .85 * under);
   sum += tone * vec3(1.22, .38, .18) * termSSS * sunTone() * .15 * TUNE(t_bleed) * (1. - .55 * lipSharp);
+  sum += tone * sunTone() * dev_fill * .5 * S(.35, -.75, smooth_.y) * mix(1., totalAO, .5);
   sum += tone * max(z_flash, 0.) * 1.6 * pow(max(dot(n, v), 0.), 1.2);
   vec3 behind = rimWay();
   float thin = S(.066, .082, abs(vRest.x)) * S(.05, .02, vRest.z) * (1. - S(.05, .65, under)); sum += thin * pow(clamp(dot(-v, behind) * .5 + .5, 0., 1.), 2.) * vec3(.95, .20, .08) * sunTone() * .16 * (1. - melanin * .8);
@@ -319,10 +351,13 @@ void main() {
     vec3 l = i == 0 ? uSun : i == 1 ? behind : other, h = normalize(l + v); float nl = max(dot(n, l), 0.), nh = max(dot(n, h), 0.), nv = max(dot(n, v), .05), f = .028 + .972 * pow(1. - max(dot(v, h), 0.), 5.);
     float glint = mix(ggx(nh, rough * rough), ggx(nh, rough * rough * .44), .24) * 1.40 * TUNE(t_glint) * (1. - .45 * pore * near * pores) / (4. * mix(nl, 1., .4) * mix(nv, 1., .4)) * f * nl;
     sum += glint * power * polish * mix(1., .35, cover);
+    sum += power * vec3(.58, .48, .44) * pow(max(dot(n, normalize(l + 2. * v)), 0.), 34.) * (1. - cover) * (1. - lipSharp) * 2. * (dev_dew * clamp(glow + at_tip * .4, 0., 1.) + dev_brow_dew * at_brow);
   }
   float peach = (.048 + max(z_fuzz, 0.)) * pow(1. - max(dot(smooth_, v), 0.), 3.2) * (1. - cover) * (1. - lipSharp);
   sum += tone * vec3(1.06, .98, .92) * peach * (skyAt(smooth_) * .42 + sunTone() * lit * .28 + sunTone() * rim * .22);
   sum += skyAt(reflect(-v, n)) * TUNE(t_sky_glint) * (.018 + .16 * pow(1. - max(dot(n, v), 0.), 5.)) * totalAO * totalAO * mix(.45, 1.10, shine) * (1. - cover * .72);
+  float bright = dot(sum, vec3(.3, .6, .1)), lively = dot(tone / max(dot(tone, vec3(.3, .6, .1)), .001) * plain, vec3(.3, .6, .1)) * dot(sunTone(), vec3(.3, .6, .1));
+  sum = mix(sum, bright * vec3(1.47, .84, .60), clamp(-2. * dev_glow * S(.85, .15, bright / max(lively, .001)) * (1. - lipSharp) * (1. - nostril), -.8, 1.));
   color = vec4(max(sum, 0.), SOLID);
 }
 "

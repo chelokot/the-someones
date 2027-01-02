@@ -20,7 +20,7 @@ const COLOURFUL: f32 = 6.0
 const MAKE_UP_REACH: f32 = 3.0
 const MAKE_UP_TELLS: f32 = 0.3
 /// The make-up that a photo shows well enough to be worth its time.
-const SHOWN: [str; 4] = ["Lips", "Eye shadow", "Blush", "Contour"]
+const SHOWN: [str; 5] = ["Lips", "Eye shadow", "Blush", "Contour", "Finish"]
 /// How dark a skin is can hardly be told from how dark a photo is, so the light has to explain it first.
 const SKIN_SLIDER: str = "Skin: light to dark"
 const SKIN_HELD: f32 = 12.0
@@ -87,6 +87,8 @@ struct Match {
     sums: Vec<f32> = []
     pull: Vec<f32> = []
     best: Vec<(Guess, f32)> = []
+    /// What a shaven chin wears, whatever the sliders of the face make of it. Nothing for a beard.
+    shaven: Vec<(u64, f32)> = []
 }
 
 /// A step is made in parts, each about as long as a frame.
@@ -246,7 +248,7 @@ fn Match.takes(mut match_: Match, move verdict: Verdict) {
 }
 
 /// Paints a guess and tells how far its picture is from the photo.
-fn Match.judges(match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo) -> Verdict needs { stage.Stage } {
+fn Match.judges(match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo) -> Verdict needs { stage.Stage, std.tasks.Tasks } {
     easel.changes(mut workshop.heads[HAIRY].sitter, guess.face, true)
     let shots = workshop.heads[HAIRY].shots(mut easel, [workshop.heads[HAIRY].sitter.look.clone()], photo.view(guess.pose, workshop.middle, match_.frame, MATCH), MATCH.to_u32())
     let seen = laid_over(shots[0], match_.real)
@@ -275,6 +277,7 @@ fn Match.diag(match_: Match, drift: Vec<f32>) -> str {
 fn Match.made(match_: Match, sliders: faces.Sliders, face: faces.Features, at: Vec<f32>) -> faces.Features {
     let (made, first) = (sliders.makes(face, at).face.clone(), sliders.all.len())
     for i in 0..match_.make_up.len() { made.look[match_.make_up[i]] = 0.5 + at[first + i] / MAKE_UP_REACH / 2.0 }
+    for (knob, value) in match_.shaven { made.look[knob] = value }
     made
 }
 
@@ -296,7 +299,7 @@ fn Match.moves(match_: Match, sliders: faces.Sliders, guess: Guess, change: Vec<
 }
 
 /// Does the next part of a step closer to the photo. Says whether the step is made; the guess stays as it was if no leap makes it better.
-fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, mut guess: Guess, photo: Photo) -> bool needs { stage.Stage } {
+fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, mut guess: Guess, photo: Photo) -> bool needs { stage.Stage, std.tasks.Tasks } {
     match match_.phase {
         .Looks => {
             let verdict = match_.judges(mut easel, mut workshop, guess, photo)
@@ -329,7 +332,7 @@ fn Match.steps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop
 }
 
 /// One leap of the sliders. Painting a face is quick and asking what every slider does is not, so it leaps on as long as that helps.
-fn Match.slides_on(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, mut guess: Guess, photo: Photo) -> bool needs { stage.Stage } {
+fn Match.slides_on(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, mut guess: Guess, photo: Photo) -> bool needs { stage.Stage, std.tasks.Tasks } {
     let (before, was_stale) = (match_.cost, match_.stale > 0)
     match_.leaps(mut easel, mut workshop, guess, photo, match_.tight)
     let is_better = !match_.best.is_empty()
@@ -424,7 +427,7 @@ fn Match.weighs(mut match_: Match, guess: Guess) {
 }
 
 /// Leaps from the guess, the shorter the tighter, and keeps where it lands if that is better than all before.
-fn Match.leaps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo, tighter: f32) needs { stage.Stage } {
+fn Match.leaps(mut match_: Match, mut easel: faces.Easel, mut workshop: Workshop, guess: Guess, photo: Photo, tighter: f32) needs { stage.Stage, std.tasks.Tasks } {
     let (rows, change) = ([match_.sums[i] + match_.leash[i] for i in 0..match_.sums.len()], match_.pull.clone())
     if !match_.id_slope.is_empty() {
         let count = match_.columns

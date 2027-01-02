@@ -21,21 +21,26 @@ A face is kept as 995 numbers, but nobody turns those. The editor has 82 sliders
 
 `faces/tools/sliders.py` puts a trained table into `web/faces.bin`.
 
+## The Shape of the Head
+
+The tab `head` has 75 sliders of its own, each moving one named place of the skull, the jaw, the ears or the face wider, higher or further out, and the skin around follows as on real heads. `faces/tools/clay.py` makes them from `faces/tools/clay.txt`. 30 more paint light and shade on places of the face.
+
 ## The Hair
 
 A haircut is about fifty sliders and nothing else: there are no drawn haircuts in the game, so everything between two ready ones can be made too.
 
-- From 110 to 420 locks start evenly over the scalp, just within the hairline (`faces/tress.blood`). Each one grows step by step: the comb turns it, its stiffness holds it, its weight pulls it down, the head and the shoulders are in the way (`faces/field.blood`).
-- Grown locks get their waves, which fit those of their neighbours, and then push each other apart, so that they lie over and not through one another.
-- A tied lock runs over the head to the knot and goes on inside a tail, a braid or a bun, one or two of them. `Fringe` leaves the front out of all this and combs it over the forehead.
-- 48,000 hairs share the locks out among themselves and are drawn by the card (`faces/locks.blood`). Short hairs hardly gather, so a crew cut is a brush and not a row of scales.
+- Up to 420 leaders start evenly over the scalp, just within the hairline (`faces/tress.blood`). Each one grows step by step: the comb turns it, its stiffness holds it, its weight pulls it down, the head and the shoulders are in the way (`faces/field.blood`).
+- 48,000 hairs lie each on a way of its own between the three leaders around it. A leader that goes elsewhere or starts across the parting has no say. The card lays them all in one go (`COMB` in `faces/locks.blood`).
+- Hairs then gather into small locks, those into middling ones and those into large ones, but never with hairs that go another way. Waves and curls belong to a lock, some hairs stray from it.
+- A tied leader runs over the head to the knot and goes on inside a tail, a braid or a bun, one or two of them. `Fringe` leaves the front out of all this and combs it over the forehead.
+- Short hairs hardly gather, so a crew cut is a brush and not a row of scales.
 - Hair grows again with every move of a slider. The same sliders always give the same hair.
 
 Ready haircuts are rows of slider values (`HAIRCUTS` in `faces/looks.blood`).
 
 ## The Tabs
 
-`face`, `make-up`, `hair`, `beard`, `body` and `clothes` change the person. `view` (camera, expression, light, background) changes only how they are looked at.
+`face`, `head`, `make-up`, `hair`, `beard`, `body` and `clothes` change the person. `view` (camera, expression, light, background) changes only how they are looked at.
 
 ## Training & Exporting `web/sculpt.bin`
 

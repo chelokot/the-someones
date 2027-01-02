@@ -2,22 +2,26 @@ namespace faces
 
 const SPINE: u64 = 56
 const TEXELS: u64 = 3
-const MOST_LOCKS: u64 = 420
+/// So many hairs lead all the others, and so many of those lead the largest locks.
+const LEADERS: u64 = 420
 const FEWEST_HAIRS: u64 = 12
+const LARGE_LOCKS: u64 = 120
+/// The first so many hairs are each the middle of a small lock.
+const SMALL_LOCKS: u64 = 2600
 const TRIED_ROOTS: u64 = 12000
 const FINE_STEPS: u64 = 64
 const SKETCHED_STEPS: u64 = 40
 const TIED_FROM: f32 = 0.02
+/// How far around the line between tied and loose hair a lock is neither.
+const TIES_WITHIN: f32 = 0.02
 const FRINGED_FROM: f32 = 0.02
 /// Locks start this far within the hairline, so that each of them is full.
 const WITHIN_LINE: f32 = 0.006
 const PART_SOFT: f32 = 0.008
 const WAVE_LEVEL: f32 = 0.27
 const NET_CELLS: u64 = 16384
-/// How far apart, in widths of a lock, the knots are that push other locks.
-const LOOSE: f32 = 0.75
-/// With fewer hairs than these a head is only sketched: fewer knots push each other, fewer times.
-const SKETCHED_BELOW: u64 = 3000
+/// How near to each other the middles of small locks are looked for.
+const NET_CELL: f32 = 0.009
 const AIR_CELL: f32 = 0.012
 const AIR_WIDE: u64 = 56
 const AIR_TALL: u64 = 76
@@ -33,17 +37,17 @@ fn Cast.reach(cast: Cast, way: Spot) -> f32 {
 
 /// What the sliders of hair say, each from 0 to 1. Those of the last two rows go both ways, from -1 to 1.
 @derive(Copy, Eq) struct Cut {
-    long: [f32; 5], layers: f32, uneven: f32, part_at: f32, parted: f32, back: f32, sweep: f32, sides_back: f32, whorl: f32, ahead: f32, fringe: f32,
-    lifts: [f32; 3], stiff: f32, thick: f32, size: f32, tight: f32, flip: f32, wave: f32, period: f32, begins: f32, spiral: f32, mess: f32,
-    tie: f32, tie_high: f32, bun: f32, braid: f32, pair: f32, wisps: f32, strays: f32,
+    long: [f32; 5], part_at: f32, parted: f32, back: f32, sweep: f32, sides_back: f32, whorl: f32, ahead: f32, fringe: f32,
+    lifts: [f32; 3], stiff: f32, thick: f32, flip: f32,
+    tie: f32, tie_high: f32, bun: f32, braid: f32, pair: f32, wisps: f32,
     full_temples: f32, full_ears: f32, full_low: f32, full_behind: f32, hair_side: f32, gather: f32, slant: f32,
-    fringe_wide: f32, fringe_sweep: f32, tie_loose: f32, tail_full: f32, tie_side: f32, tie_front: f32, bun_size: f32, bun_tall: f32, tail_out: f32, bubbles: f32, ropes: f32,
+    fringe_wide: f32, fringe_sweep: f32, tie_loose: f32, tail_full: f32, tie_side: f32, tie_front: f32, bun_size: f32, bun_tall: f32, tail_out: f32, bubbles: f32,
 }
 
 /// Where locks can start: the roots of the crowd in such an order that the first few always lie evenly over the scalp.
 struct Scalp { order: Vec<u32> }
 
-/// Locks of hair: `SPINE` knots each, every one of them where it is and how wide, which way its flat side lies and how thick, and how open to the light it is.
+/// The hairs that lead all others: `SPINE` knots each, every one of them where it is and how long the hair is, which way is out of the head and where along the hair its waves are counted from, how open to the light it is and how far past its root or its tie.
 struct Tress { locks: u64, texels: Vec<f32> }
 
 fn ease(from: f32, to: f32, x: f32) -> f32 {
@@ -89,13 +93,13 @@ fn Style.cut(style: Style, look: Vec<f32>) -> Cut {
 
 fn Style.told_cut(style: Style, look: Vec<f32>) -> Cut {
     Cut {
-        long: [style.told(look, "long_front"), style.told(look, "long_top"), style.told(look, "long_sides"), style.told(look, "long_back"), style.told(look, "long_nape")], layers: style.told(look, "layers"), uneven: style.told(look, "uneven"), part_at: (style.told(look, "part_at") - 0.5) * 0.11, parted: style.told(look, "part_strong"),
+        long: [style.told(look, "long_front"), style.told(look, "long_top"), style.told(look, "long_sides"), style.told(look, "long_back"), style.told(look, "long_nape")], part_at: (style.told(look, "part_at") - 0.5) * 0.11, parted: style.told(look, "part_strong"),
         back: style.told(look, "comb") * 2.0 - 1.0, sweep: style.told(look, "sweep") * 2.0 - 1.0, sides_back: style.told(look, "sides_back"), whorl: style.told(look, "whorl"), ahead: style.told(look, "ahead"), fringe: style.told(look, "fringe"), lifts: [style.told(look, "lift_front"), style.told(look, "lift_top"), style.told(look, "lift_sides")],
-        stiff: style.told(look, "stiff"), thick: style.told(look, "thick"), size: style.told(look, "lock_size"), tight: style.told(look, "clump"), flip: style.told(look, "flip") * 2.0 - 0.9, wave: style.told(look, "wave"), period: style.told(look, "curl"), begins: style.told(look, "wave_from"), spiral: style.told(look, "twist"), mess: style.told(look, "wave_mess"),
-        tie: style.told(look, "tie"), tie_high: style.told(look, "tie_high"), bun: style.told(look, "bun"), braid: style.told(look, "braid"), pair: if style.told(look, "tie_pair") > 0.5 { 1.0 } else { 0.0 }, wisps: style.told(look, "wisps"), strays: style.told(look, "strays"),
+        stiff: style.told(look, "stiff"), thick: style.told(look, "thick"), flip: style.told(look, "flip") * 2.0 - 0.9,
+        tie: style.told(look, "tie"), tie_high: style.told(look, "tie_high"), bun: style.told(look, "bun"), braid: style.told(look, "braid"), pair: style.told(look, "tie_pair"), wisps: style.told(look, "wisps"),
         full_temples: style.leans(look, "full_temples"), full_ears: style.leans(look, "full_ears"), full_low: style.leans(look, "full_low"), full_behind: style.leans(look, "full_behind"), hair_side: style.leans(look, "hair_side"), gather: style.leans(look, "gather"), slant: style.leans(look, "slant"),
         fringe_wide: style.leans(look, "fringe_wide"), fringe_sweep: style.leans(look, "fringe_sweep"), tie_loose: style.leans(look, "tie_loose"), tail_full: style.leans(look, "tail_full"),
-        tie_side: style.leans(look, "tie_side"), tie_front: style.leans(look, "tie_front"), bun_size: style.leans(look, "bun_size"), bun_tall: style.leans(look, "bun_tall"), tail_out: style.leans(look, "tail_out"), bubbles: style.told(look, "bubbles"), ropes: style.told(look, "ropes"),
+        tie_side: style.leans(look, "tie_side"), tie_front: style.leans(look, "tie_front"), bun_size: style.leans(look, "bun_size"), bun_tall: style.leans(look, "bun_tall"), tail_out: style.leans(look, "tail_out"), bubbles: style.told(look, "bubbles"),
     }
 }
 
@@ -105,7 +109,7 @@ fn Hairs.scalp(hairs: Hairs) -> Scalp {
     let spots = [hairs.home(i) for i in 0..TRIED_ROOTS]
     let far = Vec.filled<f32>(TRIED_ROOTS, 1.0)
     let order: Vec<u32> = [0]
-    while order.len() < MOST_LOCKS {
+    while order.len() < LEADERS {
         let last = spots[order[order.len() - 1].to_u64()]
         let (best, reach) = (0u64, 0.0f32)
         for i in 0..TRIED_ROOTS {
@@ -121,26 +125,69 @@ fn Hairs.scalp(hairs: Hairs) -> Scalp {
     Scalp { order }
 }
 
-fn Cut.locks(cut: Cut, hairs: u64) -> u64 { std.num.min(blend(MOST_LOCKS.to_f32(), 110.0, cut.size.sqrt()).to_u64(), hairs / FEWEST_HAIRS) }
+/// How many hairs lead a head with so many of them.
+fn Thickness.leaders(thickness: Thickness) -> u64 { std.num.min(LEADERS, thickness.hairs / FEWEST_HAIRS) }
 
-/// To which lock every hair belongs and where in the lock it lies: the lock, the place across it, the place through it, a chance; how long it is, how wide, whether it strays, and how close to the hairline it grows.
-fn Hairs.shares(hairs: Hairs, scalp: Scalp, locks: u64, count: u64) -> Vec<f32> {
-    let firsts = [hairs.home(scalp.order[i].to_u64()) for i in 0..locks]
-    let all = Vec.with_capacity<f32>(count * 8)
-    for i in 0..count {
-        let jitter = spot_at(luck_of(i, 1) - 0.5, luck_of(i, 2) - 0.5, luck_of(i, 3) - 0.5).times(0.007)
-        let at = hairs.home(i).plus(jitter)
-        let (best, reach) = (0u64, 1.0f32)
-        for lock in 0..locks {
-            let apart = firsts[lock].minus(at)
-            let size = apart.dot(apart)
-            if size < reach {
-                best = lock
-                reach = size
+/// The `count` hairs out of `all` that are nearest to a spot, the nearest first.
+fn nearest_of(spots: [Spot], at: Spot) -> [(u64, f32); 4] {
+    let best: [(u64, f32); 4] = [(0u64, 1.0f32); 4]
+    for i in 0..spots.len() {
+        let apart = spots[i].minus(at)
+        let size = apart.dot(apart)
+        if size >= best[3].1 { continue }
+        let k = 3u64
+        while k > 0 && best[k - 1].1 > size {
+            best[k] = best[k - 1]
+            k -= 1
+        }
+        best[k] = (i, size)
+    }
+    best
+}
+
+fn net_cell(at: Spot, turn: u64) -> u64 {
+    let (x, y, z) = ((at.x / NET_CELL).floor().to_i64() + (turn % 3).to_i64() - 1, (at.y / NET_CELL).floor().to_i64() + (turn / 3 % 3).to_i64() - 1, (at.z / NET_CELL).floor().to_i64() + (turn / 9).to_i64() - 1)
+    ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)).to_u64() % NET_CELLS
+}
+
+/// Whom every hair follows: three leaders, each with its share after the point, a chance, and the middles of the small, the middling and the large lock it lies in.
+fn Hairs.follows(hairs: Hairs, scalp: Scalp, thickness: Thickness) -> Vec<f32> {
+    let leaders = [hairs.home(scalp.order[i].to_u64()) for i in 0..thickness.leaders()]
+    let large = leaders.slice(0, std.num.min(LARGE_LOCKS, leaders.len()))
+    let small = std.num.min(SMALL_LOCKS, thickness.hairs)
+    let (heads, nexts) = (Vec.filled<i32>(NET_CELLS, -1), Vec.filled<i32>(small, -1))
+    for i in 0..small {
+        let cell = net_cell(hairs.home(i), 13)
+        nexts[i] = heads[cell]
+        heads[cell] = i.to_i32()
+    }
+    let all = Vec.with_capacity<f32>(thickness.hairs * 8)
+    for i in 0..thickness.hairs {
+        let at = hairs.home(i).plus(spot_at(luck_of(i, 1) - 0.5, luck_of(i, 2) - 0.5, luck_of(i, 3) - 0.5).times(0.004))
+        let near = nearest_of(leaders, at)
+        let edge = near[3].1.sqrt() + 1e-6
+        let shares: [f32; 3] = [0.0; 3]
+        let whole = 1e-9f32
+        for k in 0..3 {
+            shares[k] = (1.0 - near[k].1.sqrt() / edge).max(0.0)
+            shares[k] *= shares[k]
+            whole += shares[k]
+        }
+        for k in 0..3 { all.push(near[k].0.to_f32() + 0.98 * shares[k] / whole) }
+        all.push(luck_of(i, 8))
+        let (middle, reach) = (i, NET_CELL * NET_CELL)
+        for turn in 0..27u64 {
+            let next = heads[net_cell(at, turn)]
+            while next >= 0 {
+                let apart = hairs.home(next.to_u64()).minus(at)
+                if apart.dot(apart) < reach {
+                    middle = next.to_u64()
+                    reach = apart.dot(apart)
+                }
+                next = nexts[next.to_u64()]
             }
         }
-        let bell = luck_of(i, 4) + luck_of(i, 5) + luck_of(i, 6) - 1.5
-        all.append_copy([best.to_f32(), bell, luck_of(i, 7) * 2.0 - 1.0, luck_of(i, 8), luck_of(i, 9), luck_of(i, 10), luck_of(i, 11), hairs.crowd.fixed[i * 12 + 5]])
+        all.append_copy([middle.to_f32(), scalp.order[near[0].0].to_f32(), scalp.order[nearest_of(large, at)[0].0].to_f32(), luck_of(i, 9)])
     }
     all
 }
@@ -152,7 +199,7 @@ fn Cut.combed(cut: Cut, at: Spot, out: Spot, side: f32, gone: f32, is_middle: f3
     let (back, parted) = if is_fringe { (-1.0f32, cut.parted * 0.8) } else { (cut.back, cut.parted) }
     let sweep = if is_fringe { cut.sweep + cut.fringe_sweep } else { cut.sweep }
     let behind = back * (0.35 + 1.5 * ease(-0.3, 0.35, m.z)) * (1.0 + 1.2 * ease(0.05, 0.0, gone) * is_middle) + cut.sides_back * 1.2 * (1.0 - top)
-    let over = spot_at(side * parted * top * (0.5 + 0.8 * front) * ease(-0.8, -0.2, m.z) + sweep * 1.6 * front * top, -(1.15 - top) * 1.1, -behind)
+    let over = spot_at(side * parted * top * (0.5 + 0.8 * front) * ease(-0.45, 0.15, m.z) + sweep * 1.6 * front * top, -(1.15 - top) * 1.1, -behind)
     let swirl = m.minus(spot_at(cut.part_at * 2.0, 0.85, -0.5).unit())
     let way = over.plus(spot_at(0.0, 0.85, -0.5).over(swirl).times(cut.whorl * 3.0 * (-swirl.dot(swirl) * 5.0).exp()))
     let flat = way.along(out)
@@ -161,7 +208,7 @@ fn Cut.combed(cut: Cut, at: Spot, out: Spot, side: f32, gone: f32, is_middle: f3
 
 const HEAD_CENTRE: Spot = Spot { x: CENTRE[0], y: CENTRE[1], z: CENTRE[2] }
 
-struct Lock { path: Vec<Spot>, long: f32, since: f32, slim: f32, is_tied: bool }
+struct Lock { path: Vec<Spot>, long: f32, since: f32, is_tied: bool }
 
 /// How much hair is added around the head at a spot, `m` being the way there from its middle.
 fn Cut.fills(cut: Cut, at: Spot, m: Spot) -> f32 {
@@ -182,7 +229,7 @@ fn Cut.fullness(cut: Cut) -> f32 { blend(0.011, 0.024, cut.thick) * blend(1.0, 0
 
 fn Cut.knot(cut: Cut, cast: Cast, field: Field, side: f32) -> Knot {
     let (high, full) = (cut.tie_high, cut.fullness())
-    let way = spot_at(if side == 0.0 { cut.tie_side * 1.2 } else { side * blend(0.9, 0.62, high) }, blend(-0.62, 0.95, high), 1.1 * cut.tie_front - blend(1.0, 0.5, high) * if side == 0.0 { 1.0 } else { 0.35 + 0.9 * ease(0.45, 0.25, high) }).unit()
+    let way = spot_at(blend(cut.tie_side * 1.2, blend(0.9, 0.62, high).copysign(side), side.abs()), blend(-0.62, 0.95, high), 1.1 * cut.tie_front - blend(1.0, 0.5, high) * blend(1.0, 0.35 + 0.9 * ease(0.45, 0.25, high), side.abs())).unit()
     let at = HEAD_CENTRE.plus(way.times(cast.reach(way) + 0.006))
     let across = way.over(if way.y.abs() > 0.9 { spot_at(0.0, 0.0, 1.0) } else { spot_at(0.0, 1.0, 0.0) }).unit()
     let over = across.over(way)
@@ -211,39 +258,60 @@ fn Cut.knot(cut: Cut, cast: Cast, field: Field, side: f32) -> Knot {
 }
 
 /// Where a lock runs inside what is tied, `gone` metres after the knot.
-fn Cut.bundled(cut: Cut, knot: Knot, lock: u64, gone: f32, share: f32) -> Spot {
+fn Cut.bundled(cut: Cut, knot: Knot, spin: f32, far: f32, gone: f32, share: f32) -> Spot {
     let at = (gone / CORD_STEP).min((CORD_STEPS - 2).to_f32())
     let k = at.to_u64()
     let (middle, aside, up) = (knot.cord[k].plus(knot.cord[k + 1].minus(knot.cord[k]).times(at - k.to_f32())), knot.asides[k], knot.ups[k])
-    let (spin, far) = (luck_of(lock, 41) * std.f32.TAU, luck_of(lock, 42).sqrt())
     let round = aside.times(spin.cos()).plus(up.times(spin.sin())).times(far)
     let full = cut.fullness() * ease(-0.012, 0.06, gone) * blend(1.0, 0.45 + 0.9 * cut.tail_full.max(0.0), share * share) * blend(1.0, 0.3 + (gone * std.f32.PI / 0.085).sin().abs().sqrt(), cut.bubbles)
-    let beat = gone * 78.0 + (luck_of(lock, 43) * 2.999).floor() * std.f32.TAU / 3.0
+    let beat = gone * 78.0 + (spin / std.f32.TAU * 2.999).floor() * std.f32.TAU / 3.0
     let woven = aside.times(beat.sin() * full * 0.95).plus(up.times((beat * 2.0).sin() * full * 0.45)).plus(round.times(full * 0.45))
     middle.plus(round.times(full)).plus(woven.minus(round.times(full)).times(ease(0.3, 0.7, cut.braid)))
 }
 
 
-/// How one lock grows from its root over the head and falls.
+/// How one lock grows from its root. Near the line up to which hair is tied a lock is on its way from falling to being tied, and so is a strand that is let out of it.
 fn Cut.grows(cut: Cut, field: Field, root: Spot, out: Spot, zones: [f32], rest: [f32], lock: u64, knots: Vec<Knot>, steps: u64) -> Lock {
+    let fringed = if cut.fringe > FRINGED_FROM { ease(0.004, -0.004, rest[1] - 0.008 - 0.05 * cut.fringe) * ease(0.07, -0.07, rest[7] - 0.9 - 0.5 * cut.fringe_wide) } else { 0.0 }
+    if fringed >= 1.0 { return cut.falls(field, root, out, zones, rest, lock, true, 0.0, steps) }
+    let other = cut.grows_back(field, root, out, zones, rest, lock, knots, steps)
+    if fringed <= if other.is_tied { 0.5 } else { 0.0 } { return other }
+    cut.falls(field, root, out, zones, rest, lock, true, 0.0, steps).mixed(other, if other.is_tied { 0.0 } else { 1.0 - fringed })
+}
+
+fn Lock.mixed(lock: Lock, other: Lock, share: f32) -> Lock {
+    let is_tied = other.is_tied && share > 0.5
+    Lock { path: [lock.path[k].plus(other.path[k].minus(lock.path[k]).times(share)) for k in 0..lock.path.len()], long: blend(lock.long, other.long, share), since: if is_tied { other.since } else { 0.0 }, is_tied }
+}
+
+/// How a lock grows that is no part of a fringe.
+fn Cut.grows_back(cut: Cut, field: Field, root: Spot, out: Spot, zones: [f32], rest: [f32], lock: u64, knots: Vec<Knot>, steps: u64) -> Lock {
+    if cut.tie <= TIED_FROM { return cut.falls(field, root, out, zones, rest, lock, false, 0.0, steps) }
     let level = root.minus(HEAD_CENTRE).unit().dot(spot_at(0.0, 0.958, 0.287))
-    let is_fringe = cut.fringe > FRINGED_FROM && rest[1] < 0.008 + 0.05 * cut.fringe && rest[7] < 0.9 + 0.5 * cut.fringe_wide
-    let is_held = !is_fringe && cut.tie > TIED_FROM && level > blend(1.08, -1.05, cut.tie)
-    let is_wisp = is_held && luck_of(lock, 26) < cut.wisps && (rest[1] < 0.011 && rest[7] > 0.3 && rest[7] < 1.35 || rest[1] < 0.012 && rest[7] > 2.0)
-    if is_held && !is_wisp { return cut.ties(field, knots[if knots.len() > 1 && root.x < 0.0 { 1u64 } else { 0u64 }], root, out, zones, rest, lock, steps) }
+    let held = ease(0.0, TIES_WITHIN, level - blend(1.08, -1.05 - TIES_WITHIN, cut.tie))
+    let wisp = held * if rest[1] < 0.011 && rest[7] > 0.3 && rest[7] < 1.35 { (1.0 - luck_of(lock, 26) / cut.wisps.max(1e-3)).clamp(0.0, 0.001) * 1000.0 } else { 0.0 }
+    let tight = held * (1.0 - wisp)
+    if tight <= 0.0 { return cut.falls(field, root, out, zones, rest, lock, false, wisp, steps) }
+    let tied = cut.ties(field, knots[if knots.len() > 1 && root.x < 0.0 { 1u64 } else { 0u64 }], root, out, zones, rest, lock, steps)
+    if tight >= 1.0 { return tied }
+    cut.falls(field, root, out, zones, rest, lock, false, wisp, steps).mixed(tied, tight)
+}
+
+/// How a lock grows over the head and falls.
+fn Cut.falls(cut: Cut, field: Field, root: Spot, out: Spot, zones: [f32], rest: [f32], lock: u64, is_fringe: bool, wisp: f32, steps: u64) -> Lock {
     let wish = if is_fringe { cut.long[0] } else { zones[0] * cut.long[0] + zones[1] * cut.long[1] + zones[2] * cut.long[2] + zones[3] * cut.long[3] + rest[0] * cut.long[4] }
-    let long = 0.0012 * 420.0f32.pow(wish.clamp(0.02, 1.05)) * (1.0 - if is_fringe { 0.0 } else { cut.layers * 0.5 * luck_of(lock, 21) }) * (1.0 - cut.uneven * 0.35 * luck_of(lock, 22))
+    let long = 0.0012 * 420.0f32.pow(wish.clamp(0.02, 1.05))
     long *= if is_fringe { 1.0 } else { 1.0 + 0.45 * cut.slant * (root.z / 0.08).clamp(-1.0, 1.0) }
     if is_fringe { long += rest[1] * 1.15 }
-    if is_wisp { long = long.min(blend(0.13, 0.22, luck_of(lock, 27))) }
+    long = blend(long, long.min(blend(0.13, 0.22, luck_of(lock, 27))), wisp)
     let raised = zones[0] * cut.lifts[0] + zones[1] * cut.lifts[1] + (zones[2] + zones[3] + rest[0]) * cut.lifts[2]
-    let (high, pile) = ((0.001 + 0.030 * raised * raised) * (0.5 + luck_of(lock, 23)), 0.02 + 0.06 * cut.thick)
+    let (high, pile) = (0.001 + 0.030 * raised * raised, 0.02 + 0.06 * cut.thick)
     let side = ((rest[4] - cut.part_at) / PART_SOFT).tanh()
     let is_middle = ease(0.045, 0.0, rest[4].abs())
     let step = long / steps.to_f32()
     let turns = blend(1.25, 0.05, cut.stiff) * (1.0 - 0.72f32.pow(step / 0.0048))
-    let ahead = (ease(0.25, 0.75, luck_of(lock, 24) * 0.5 + cut.ahead * 0.6 + 0.3 * ease(0.0, 0.08, root.z)) * 2.0 - 1.0) * 0.35 + cut.hair_side * (root.x / 0.04).clamp(-1.0, 1.0) * 0.4
-    let way = cut.combed(root, out, side, 0.0, is_middle, is_fringe).plus(out.times(0.15 + 1.1 * raised * (1.0 - 0.8 * cut.parted * is_middle))).unit()
+    let ahead = ((root.z + 0.02 * smooth_luck(root) + (cut.ahead - 0.45) * 0.22 + cut.hair_side * (root.x / 0.04).clamp(-1.0, 1.0) * 0.1) / 0.03).tanh()
+    let way = cut.combed(root, out, side, 0.0, is_middle, is_fringe).plus(out.times(0.15 + 1.1 * raised + 1.6 * cut.parted * is_middle * ease(0.05, 0.0, root.z))).unit()
     let path: Vec<Spot> = [root]
     let at = root
     for k in 1..steps + 1 {
@@ -251,32 +319,37 @@ fn Cut.grows(cut: Cut, field: Field, root: Spot, out: Spot, zones: [f32], rest: 
         let (far, from_skin) = field.at(at)
         let m = at.minus(HEAD_CENTRE).unit()
         let crown = ease(0.2, 0.95, m.y)
-        let parting = ease(0.5, 0.95, crown) * cut.parted * ease(0.05, 0.015, (at.x - cut.part_at).abs())
-        let room = high.min(blend(0.05, blend(0.006, 0.003, ease(-0.05, 0.01, at.z)), parting)) * (1.0 - (-gone / blend(0.02, 0.006, is_middle)).exp()) * blend(0.6, 1.0, crown) + (pile * gone).min(0.002 + 0.005 * cut.thick) * blend(1.0, 0.3, crown)
+        let crest = cut.parted * crown * ease(0.045, 0.01, (at.x - cut.part_at).abs()) * ease(0.05, 0.0, at.z)
+        let parting = ease(0.5, 0.95, crown) * cut.parted * ease(0.016, 0.003, (at.x - cut.part_at).abs()) * ease(-0.01, 0.04, at.z)
+        let room = high.min(blend(0.05, blend(0.006, 0.003, ease(-0.05, 0.01, at.z)), parting)) * (1.0 - (-gone / blend(0.02, 0.006, is_middle)).exp()) * blend(0.6, 1.0, crown) + (pile * gone).min(0.002 + 0.005 * cut.thick) * blend(1.0, 0.3, crown) + 0.006 * crest
         room = (room + cut.fills(at, m) * ease(0.0, 0.02, gone)).max(0.001)
         let (low, aside) = (ease(-0.05, -0.55, m.y), (at.x / 0.07).clamp(-1.0, 1.0))
-        let apart = (0.15 + 0.40 * luck_of(lock, 25) + 0.7 * cut.full_low) * aside * ease(-0.10, -0.01, at.z) * ease(0.33, 0.22, at.y)
+        let wide = 0.074 + 0.010 * smooth_luck(root) + 0.03 * cut.full_low
+        let apart = ((wide - at.x.abs()) / 0.03).clamp(-1.0, 0.8) * 0.45 * (at.x / 0.02).clamp(-1.0, 1.0) * ease(0.33, 0.22, at.y)
+        let on_shoulder = ease(0.035, 0.010, far) * ease(0.15, 0.6, from_skin.y) * ease(0.25, 0.19, at.y)
         let together = cut.gather * 0.8 * (at.x.abs() / 0.03 - 0.8).clamp(0.0, 1.0) * ease(0.0, 0.04, at.z) * ease(0.25, 0.18, at.y)
-        let fall = spot_at(apart - together.copysign(together * at.x) + cut.hair_side * 0.5 * ease(0.30, 0.18, at.y), -1.0, ahead * ease(0.25, 0.12, at.y))
+        let fall = spot_at(apart - together.copysign(together * at.x) + cut.hair_side * 0.5 * ease(0.30, 0.18, at.y), -1.0, ahead * (0.22 * ease(0.25, 0.12, at.y) + 1.6 * on_shoulder))
         let aim = cut.combed(at, from_skin, side, gone, is_middle, is_fringe).times(1.0 - low).plus(fall.times(low)).plus(from_skin.times(((room - far) / 0.02).clamp(-1.0, 1.0) * 0.9 * (1.0 - 0.6 * low)))
         let ending = ease(0.05, 0.0, long - gone) * ease(0.03, 0.12, long) * cut.flip * 0.5
         way = way.times(1.0 - turns).plus(aim.plus(from_skin.times(ending)).unit().times(turns)).unit()
-        let off_face = if is_fringe { 0.0 } else { cut.parted * ease(0.36, 0.33, at.y) * ease(0.03, 0.055, at.z) * ease(0.075, 0.055, at.x.abs()) }
-        let next = field.clears(at.plus(way.times(step)).plus(spot_at((step * 1.2 * off_face).copysign(at.x), 0.0, 0.0)), (room * 0.55).min(0.02) * ease(0.0, 0.01, gone) + (gone * 0.25).min(0.002))
+        let off_face = if is_fringe { 0.0 } else { cut.parted * ease(0.37, 0.34, at.y) * ease(0.02, 0.045, at.z) * ease(0.075, 0.055, at.x.abs()) }
+        let next = field.clears(at.plus(way.times(step)).plus(spot_at((step * 1.8 * off_face).copysign(at.x), 0.0, 0.0)), (room * 0.55).min(0.02) * ease(0.0, 0.01, gone) + (gone * 0.25).min(0.002))
         way = next.minus(at).unit()
         at = next
         path.push(at)
     }
-    Lock { path, long, since: 0.0, slim: if is_wisp { 0.4 } else { 1.0 }, is_tied: false }
+    Lock { path, long, since: 0.0, is_tied: false }
 }
 
 /// How one lock runs over the head to where it is tied, and on from there.
 fn Cut.ties(cut: Cut, field: Field, knot: Knot, root: Spot, out: Spot, zones: [f32], rest: [f32], lock: u64, steps: u64) -> Lock {
     let wish = (zones[0] * cut.long[0] + zones[1] * cut.long[1] + zones[2] * cut.long[2] + zones[3] * cut.long[3] + rest[0] * cut.long[4]).max(cut.long[3])
     let raised = zones[0] * cut.lifts[0] + zones[1] * cut.lifts[1] + (zones[2] + zones[3] + rest[0]) * cut.lifts[2]
-    let way_there = knot.at.minus(root).size() * 1.35
-    let long = way_there + 0.0012 * 420.0f32.pow(wish.clamp(0.02, 1.05)) * (1.0 - (cut.layers + cut.uneven) * 0.25 * luck_of(lock, 22))
-    let high = 0.0015 + 0.006 * luck_of(lock, 23) * cut.thick + 0.018 * raised * raised + 0.016 * cut.tie_loose.max(0.0) * (0.4 + luck_of(lock, 28))
+    let from = root.minus(knot.at)
+    let (spin, far) = ((from.dot(knot.ups[0]).atan2(from.dot(knot.asides[0])) / std.f32.TAU + 1.0) % 1.0 * std.f32.TAU, 0.35 + 0.65 * ease(0.0, 0.13, from.size()))
+    let way_there = from.size() * 1.35
+    let long = way_there + 0.0012 * 420.0f32.pow(wish.clamp(0.02, 1.05))
+    let high = 0.0015 + 0.003 * cut.thick + 0.018 * raised * raised + 0.016 * cut.tie_loose.max(0.0) * (0.9 + 0.5 * smooth_luck(root))
     let step = long / steps.to_f32()
     let (path, at, since, off): (Vec<Spot>, Spot, f32, Spot) = ([root], root, 0.0, spot_at(0.0, 0.0, 0.0))
     let way = knot.at.minus(root).along(out).plus(out.times(0.004)).unit()
@@ -284,7 +357,7 @@ fn Cut.ties(cut: Cut, field: Field, knot: Knot, root: Spot, out: Spot, zones: [f
         let gone = k.to_f32() * step
         if since > 0.0 {
             let passed = gone - since
-            at = cut.bundled(knot, lock, passed, passed / (long - since).max(0.01)).plus(off.times((-passed / 0.012).exp()))
+            at = cut.bundled(knot, spin, far, passed, passed / (long - since).max(0.01)).plus(off.times((-passed / 0.012).exp()))
             path.push(at)
             continue
         }
@@ -296,11 +369,11 @@ fn Cut.ties(cut: Cut, field: Field, knot: Knot, root: Spot, out: Spot, zones: [f
         at = field.clears(at.plus(way.times(step)), 0.002)
         if knot.at.minus(at).size() < HELD_FROM.max(step * 1.5) {
             since = gone
-            off = at.minus(cut.bundled(knot, lock, 0.0, 0.0))
+            off = at.minus(cut.bundled(knot, spin, far, 0.0, 0.0))
         }
         path.push(at)
     }
-    Lock { path, long, since: if since > 0.0 { since } else { long }, slim: 0.7, is_tied: true }
+    Lock { path, long, since: if since > 0.0 { since } else { long }, is_tied: true }
 }
 
 /// Evens the spots between two that stay, as much as it takes `times` means of neighbours, but in a single pass there and back.
@@ -315,79 +388,6 @@ fn smooths(mut spots: Vec<Spot>, from: u64, to: u64, times: u64) {
     for back in 1..to - from { spots[to - back] = spots[to - back].plus(spots[to - back + 1].times(shares[to - back - from])) }
 }
 
-fn net_cell(x: i32, y: i32, z: i32) -> u64 { ((x.to_i64() * 73856093) ^ (y.to_i64() * 19349663) ^ (z.to_i64() * 83492791)).to_u64() % NET_CELLS }
-
-fn floor_of(x: f32, near: f32) -> i32 { (x / near).floor().to_i32() }
-
-/// The picked knots paired with those of other locks that lie near them.
-fn neighbours(spots: Vec<Spot>, picked: Vec<u64>, near: f32) -> Vec<(u32, u32)> {
-    let (heads, nexts) = (Vec.filled<i32>(NET_CELLS, -1), Vec.filled<i32>(spots.len(), -1))
-    let pairs: Vec<(u32, u32)> = []
-    let most = near * near
-    for i in picked {
-        let at = spots[i]
-        let (x, y, z) = (floor_of(at.x, near), floor_of(at.y, near), floor_of(at.z, near))
-        for turn in 0..27i32 {
-            let next = heads[net_cell(x + turn % 3 - 1, y + turn / 3 % 3 - 1, z + turn / 9 - 1)]
-            while next >= 0 {
-                let other = next.to_u64()
-                next = nexts[other]
-                let apart = spots[other].minus(at)
-                if apart.dot(apart) < most && other / SPINE != i / SPINE { pairs.push((other.to_u32(), i.to_u32())) }
-            }
-        }
-        let cell = net_cell(x, y, z)
-        nexts[i] = heads[cell]
-        heads[cell] = i.to_i32()
-    }
-    pairs
-}
-
-/// How often a lock has to be smoothed to lose the bends shorter than `bend`.
-fn smoothings(step: f32, bend: f32) -> u64 { (0.5 * (bend / step) * (bend / step)).clamp(2.0, 60.0).to_u64() }
-
-/// Lays locks that run through each other one over the other, `high` apart.
-fn lays_apart(field: Field, mut spots: Vec<Spot>, outs: Vec<Spot>, holds: Vec<f32>, wide: f32, high: f32, steps: Vec<f32>, bend: f32, is_sketch: bool) {
-    let strides = [(wide * if is_sketch { 1.7f32 } else { LOOSE } / step).ceil().clamp(2.0, (SPINE / 2).to_f32()).to_u64() for step in steps]
-    let picked: Vec<u64> = []
-    for lock in 0..strides.len() {
-        for n in 0..(SPINE - 1) / strides[lock] + 1 {
-            let i = lock * SPINE + n * strides[lock]
-            if n == 0 || holds[i] > 0.0 { picked.push(i) }
-        }
-    }
-    let pairs: Vec<(u32, u32)> = []
-    for round in 0..if is_sketch { 2u64 } else { 6u64 } {
-        if round % 3 == 0 { pairs = neighbours(spots, picked, wide * 1.15) }
-        let (moves, touched) = (Vec.filled<Spot>(spots.len(), spot_at(0.0, 0.0, 0.0)), Vec.filled<f32>(spots.len(), 1.0))
-        for pair in pairs {
-            let (i, other) = (pair.0.to_u64(), pair.1.to_u64())
-            let apart = spots[other].minus(spots[i])
-            let axis = outs[i].plus(outs[other])
-            axis = axis.times(1.0 / (axis.size() + 1e-5))
-            let rise = apart.dot(axis)
-            let lacks = (high * ease(wide * 1.1, wide * 0.4, apart.minus(axis.times(rise)).size()) - rise.abs()) * 0.45
-            if lacks <= 0.0 { continue }
-            let push = axis.times(if rise >= 0.0 { lacks } else { -lacks })
-            moves[other] = moves[other].plus(push)
-            moves[i] = moves[i].minus(push.times(0.6))
-            touched[other] += 1.0
-            touched[i] += 1.0
-        }
-        for lock in 0..strides.len() {
-            let (first, stride) = (lock * SPINE, strides[lock])
-            let pushes = [moves[first + n * stride].times(holds[first + n * stride] / touched[first + n * stride].sqrt()) for n in 0..(SPINE - 1) / stride + 1]
-            smooths(mut pushes, 0, pushes.len() - 1, smoothings(steps[lock] * stride.to_f32(), bend))
-            for k in 0..SPINE {
-                let (i, from) = (first + k, pushes[k / stride])
-                let move_ = from.plus(pushes[std.num.min(k / stride + 1, pushes.len() - 1)].minus(from).times((k % stride).to_f32() / stride.to_f32()))
-                spots[i] = spots[i].plus(move_)
-                if round % 3 == 2 && holds[i] > 0.9 { spots[i] = field.clears(spots[i], 0.005) }
-            }
-        }
-    }
-}
-
 fn heading(spots: [Spot], k: u64) -> Spot {
     let way = spots[std.num.min(k + 1, spots.len() - 1)].minus(spots[if k == 0 { 0 } else { k - 1 }])
     way.times(1.0 / (way.size() + 1e-7))
@@ -399,9 +399,9 @@ fn air_cell(at: Spot) -> u64 {
 }
 
 /// How much hair lies between a knot and the open air.
-fn cover(spots: Vec<Spot>, outs: Vec<Spot>, wides: Vec<f32>) -> Vec<f32> {
+fn cover(spots: Vec<Spot>, outs: Vec<Spot>, wide: f32) -> Vec<f32> {
     let air = Vec.filled<f32>(AIR_WIDE * AIR_TALL * AIR_DEEP, 0.0)
-    for i in 0..spots.len() { air[air_cell(spots[i])] += wides[i] / 0.012 }
+    for i in 0..spots.len() { air[air_cell(spots[i])] += wide / 0.012 }
     for step in [1u64, AIR_WIDE, AIR_WIDE * AIR_TALL] {
         for back in 1..air.len() - step + 1 { air[air.len() - back] += air[air.len() - back - step] }
         for i in 0..air.len() - step { air[i] += air[i + step] }
@@ -413,87 +413,37 @@ fn cover(spots: Vec<Spot>, outs: Vec<Spot>, wides: Vec<f32>) -> Vec<f32> {
     } for i in 0..spots.len()]
 }
 
-fn Easel.tressed(easel: Easel, cast: Cast, cut: Cut, field: Field, scalp: Scalp, hairs: u64) -> Tress {
-    let (count, is_sketch) = (cut.locks(hairs), hairs < SKETCHED_BELOW)
-    let fine = if is_sketch { SKETCHED_STEPS } else { FINE_STEPS }
+/// Lets the leaders of a haircut grow.
+fn Easel.tressed(easel: Easel, cast: Cast, cut: Cut, field: Field, scalp: Scalp, thickness: Thickness) -> Tress {
+    let (count, fine) = (thickness.leaders(), if thickness.is_rough { SKETCHED_STEPS } else { FINE_STEPS })
     let crowd: view Roots = easel.hairs.crowd
-    let (spots, outs, asides, phases, alongs, holds): (Vec<Spot>, Vec<Spot>, Vec<Spot>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [], [], [])
-    let steps: Vec<f32> = []
-    let amp_most = 0.021 * cut.wave.pow(1.3)
-    let period_most = 0.014 + 0.105 * cut.period.pow(1.25)
-    let begins = 0.01 + 0.24 * cut.begins
-    let round = 0.2 + 0.8 * cut.spiral
-    let knots: Vec<Knot> = if cut.tie <= TIED_FROM { [] } else if cut.pair < 0.5 { [cut.knot(cast, field, 0.0)] } else { [cut.knot(cast, field, 1.0), cut.knot(cast, field, -1.0)] }
-    let slims: Vec<f32> = []
+    let (spots, outs, pasts, longs, falls): (Vec<Spot>, Vec<Spot>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [], [])
+    let knots: Vec<Knot> = if cut.tie <= TIED_FROM { [] } else if cut.pair == 0.0 { [cut.knot(cast, field, 0.0)] } else { [cut.knot(cast, field, cut.pair), cut.knot(cast, field, -cut.pair)] }
     for lock in 0..count {
         let i = scalp.order[lock].to_u64()
         let (root, out) = (crowd.spot(i, cast.points), crowd.spot(i, cast.normals).unit())
         let fixed = crowd.fixed.view_of()[i * 12..i * 12 + 12]
         let grown = cut.grows(field, root, out, fixed[0..4], fixed[4..12], lock, knots, fine)
         smooths(mut grown.path, 0, fine, if grown.since > 0.0 { 2 } else { 6 })
-        slims.push(grown.slim)
-        let base = [{
+        longs.push(grown.long)
+        let (level, nearest) = (grown.since, 1.0f32)
+        for k in 0..SPINE {
             let at = k.to_f32() * fine.to_f32() / (SPINE - 1).to_f32()
             let low = std.num.min(at.to_u64(), fine - 1)
-            grown.path[low].plus(grown.path[low + 1].minus(grown.path[low]).times(at - low.to_f32()))
-        } for k in 0..SPINE]
-        let step = grown.long / (SPINE - 1).to_f32()
-        steps.push(step)
-        let (level, nearest) = (0u64, 1.0f32)
-        for k in 0..SPINE { if (base[k].y - WAVE_LEVEL).abs() < nearest {
-            level = k
-            nearest = (base[k].y - WAVE_LEVEL).abs()
-        } }
-        let crossed = if root.y < WAVE_LEVEL { root.y - WAVE_LEVEL } else { level.to_f32() * step }
-        let period = period_most * if grown.is_tied { 1.0 } else { 0.75 + 0.5 * luck_of(lock, 31) }
-        let amp = amp_most.min(period * 0.30) * (0.7 + 0.6 * luck_of(lock, 32))
-        let shift = if grown.is_tied { luck_of(lock, 41) * 1.5 } else { smooth_luck(root) * 1.1 + (luck_of(lock, 33) - 0.5) * (2.0 + 4.3 * cut.mess) }
-        for k in 0..SPINE {
-            let (gone, at) = (k.to_f32() * step, base[k])
-            let way = heading(base, k)
-            let apart = at.minus(spot_at(0.0, at.y.min(0.33), -0.005))
-            let up = apart.along(way)
-            let outward = up.times(1.0 / (up.size() + 1e-5))
-            let aside = outward.over(way)
-            let phase = (gone - crossed * (1.0 - cut.mess * 0.6)) / period * std.f32.TAU + shift
-            let strong = ease(begins * 0.5, begins * 1.9, gone - grown.since) * if grown.since > 0.0 { 1.0 - cut.braid.max(cut.bun) } else { 1.0 }
-            let swing = amp * strong * (1.0 + 0.25 * k.to_f32() / (SPINE - 1).to_f32())
-            let hold = ease(0.0, 0.03, gone) * if grown.is_tied { if gone > grown.since { 0.0 } else { 0.5 } } else { 1.0 }
-            let waved = at.plus(aside.times(phase.sin() * swing)).plus(outward.times(phase.cos() * round * swing))
-            spots.push(waved.plus(field.clears(waved, 0.004).minus(waved).times(hold)))
-            outs.push(outward)
-            asides.push(aside)
-            phases.push(phase.cos() * strong)
-            alongs.push(gone)
-            holds.push(hold * ease(0.0, 3.0, k.to_f32()) * ease(0.015, 0.09, grown.long))
+            let here = grown.path[low].plus(grown.path[low + 1].minus(grown.path[low]).times(at - low.to_f32()))
+            if grown.since == 0.0 && (here.y - WAVE_LEVEL).abs() < nearest {
+                level = grown.long * k.to_f32() / (SPINE - 1).to_f32()
+                nearest = (here.y - WAVE_LEVEL).abs()
+            }
+            let up = here.minus(spot_at(0.0, here.y.min(0.33), -0.005)).along(heading(grown.path, low))
+            spots.push(if k == 0 { here } else { field.clears(here, 0.002) })
+            outs.push(up.times(1.0 / (up.size() + 1e-5)))
+            pasts.push(grown.long * k.to_f32() / (SPINE - 1).to_f32() - grown.since)
         }
+        falls.push(level)
     }
-    let wide = 0.0145 * (230.0 / count.to_f32()).sqrt()
-    let bend = blend(0.032, 0.011, ease(0.0, 0.45, cut.wave))
-    lays_apart(field, mut spots, outs, holds, wide, wide * blend(0.2, 0.7, ease(0.0, 0.45, cut.wave)), steps, bend, is_sketch)
-    for lock in 0..count {
-        smooths(mut spots, lock * SPINE + 1, (lock + 1) * SPINE - 1, smoothings(steps[lock], bend.min(0.016)) / 2 + 1)
-        for i in lock * SPINE + 2..(lock + 1) * SPINE { spots[i] = field.clears(spots[i], (alongs[i] * 0.25).min(0.002)) }
-    }
-    let turn = (0.1 + 1.0 * cut.spiral) * ease(0.0, 0.35, cut.wave)
-    let tip = blend(blend(0.75, 0.10, cut.tight), 0.8, cut.ropes)
-    let (wides, faces_): (Vec<f32>, Vec<Spot>) = ([], [])
-    for i in 0..spots.len() {
-        let (lock, k) = (i / SPINE, i % SPINE)
-        let way = heading(spots.view_of()[lock * SPINE..(lock + 1) * SPINE], k)
-        let angle = turn * phases[i]
-        let flat = asides[i].times(angle.cos()).plus(outs[i].times(angle.sin())).along(way)
-        let side = flat.times(1.0 / (flat.size() + 1e-5))
-        asides[i] = side
-        faces_.push(side.over(way))
-        let rope = blend(1.0, 0.42 + 0.22 * (alongs[i] * std.f32.TAU / 0.016).sin(), cut.ropes)
-        wides.push(rope * wide * slims[lock] * (0.75 + 0.5 * luck_of(lock, 34)) * (1.0 - (1.0 - tip) * ease(0.35, 1.0, k.to_f32() / (SPINE - 1).to_f32()).pow(1.3)) * (0.8 + 0.2 * ease(0.0, 0.05, alongs[i])))
-    }
-    let open = if is_sketch { Vec.filled<f32>(spots.len(), 1.0) } else { cover(spots, faces_, wides) }
+    let open = if thickness.is_rough { Vec.filled<f32>(spots.len(), 1.0) } else { cover(spots, outs, 0.0145 * (230.0 / count.to_f32()).sqrt()) }
     let texels = Vec.with_capacity<f32>(spots.len() * TEXELS * 4)
-    for i in 0..spots.len() {
-        let lock = i / SPINE
-        texels.append_copy([spots[i].x, spots[i].y, spots[i].z, wides[i], asides[i].x, asides[i].y, asides[i].z, wides[i] * blend(0.55, 1.0, cut.ropes), open[i], luck_of(lock, 35), alongs[(lock + 1) * SPINE - 1], 0.0])
-    }
+    for i in 0..spots.len() { texels.append_copy([spots[i].x, spots[i].y, spots[i].z, longs[i / SPINE], outs[i].x, outs[i].y, outs[i].z, falls[i / SPINE], open[i], pasts[i], 0.0, 0.0]) }
     Tress { locks: count, texels }
 }

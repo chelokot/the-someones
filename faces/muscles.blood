@@ -8,6 +8,8 @@ const FINEST_TURN: f32 = 127.0
 const LID_HEIGHTS: u64 = LID_KNOTS * 4
 const MIDDLE_KNOT: u64 = LID_KNOTS / 2
 const LEAST_PULL: f32 = 0.004
+/// The muscles that round the cheeks, and how much of a full ball each makes.
+const CHEEK_PULLS: [(str, f32); 2] = [("smile", 0.5), ("cheek", 0.45)]
 /// The lines of a face that a muscle draws while it is pulled, and how deep.
 const FOLDS: [(str, str, f32); 8] = [
     ("brow_in", "fold_brow", 0.55), ("brow_out", "fold_brow", 0.65), ("brow_down", "fold_frown", 0.95), ("squint", "fold_eyes", 0.35), ("cheek", "fold_eyes", 0.5), ("smile", "fold_smile", 0.55), ("sneer", "fold_smile", 0.5), ("pout", "fold_chin", 0.7),
@@ -18,6 +20,11 @@ const FOLDS: [(str, str, f32); 8] = [
 
 /// What every muscle does to the skin, and to the few things that are measured on it.
 struct Muscles { turns: Vec<i8>, turn_scales: Vec<f32>, lids: Vec<f32>, gaps: Vec<f32>, open: [f32; 2], folds: Vec<(u64, u64, f32)> }
+
+fn cheek_share(name: str) -> f32 {
+    for pull in CHEEK_PULLS { if pull.0 == name { return pull.1 } }
+    0.0
+}
 
 fn muscle(name: str) -> u64 {
     for i in 0..MUSCLES.len() { if MUSCLES[i] == name { return i } }
@@ -47,13 +54,17 @@ fn opening(lids: Vec<f32>) -> [f32; 2] { [lids[MIDDLE_KNOT] - lids[LID_KNOTS + M
 fn Mould.lands_muscles(mould: Mould, muscles: Muscles) -> u32 needs { stage.Stage } {
     let (table, room) = (stage.Stage.table(), mould.rows() * SPOTS_WIDE)
     let texels = Vec.with_capacity<f32>(room * MUSCLES.len() * 4)
+    let skin = mould.corners.view_of()[0..mould.coats[0].corners.to_u64()]
+    let (round, flat) = (mould.rest.clone(), normals_of(mould.rest, skin))
+    mould.rounds_cheeks(1.0, mut round)
+    let bulged = normals_of(round, skin)
     for i in 0..MUSCLES.len() {
-        let (steps, scale) = (mould.field(WAYS + i), mould.scales[WAYS + i])
+        let (steps, scale, cheek) = (mould.field(WAYS + i), mould.scales[WAYS + i], cheek_share(MUSCLES[i]))
         for n in 0..mould.count {
             let packed: f32 = 0.0
             for k in 0..3 {
-                texels.push(steps[n * 3 + k].to_f32() * scale)
-                packed = packed * 256.0 + muscles.turns[(i * mould.count + n) * 3 + k].to_f32() + 128.0
+                texels.push(steps[n * 3 + k].to_f32() * scale + (round[n * 3 + k] - mould.rest[n * 3 + k]) * cheek)
+                packed = packed * 256.0 + (muscles.turns[(i * mould.count + n) * 3 + k].to_f32() + (bulged[n * 3 + k] - flat[n * 3 + k]) * cheek * FINEST_TURN / muscles.turn_scales[i]).round().clamp(-127.0, 127.0) + 128.0
             }
             texels.push(packed)
         }

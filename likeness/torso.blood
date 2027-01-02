@@ -1,0 +1,66 @@
+namespace likeness
+
+const TORSO: u64 = 128
+const TORSO_CELL: u64 = 4
+const TORSO_CELLS: u64 = TORSO / TORSO_CELL
+/// How much it counts where the clothes end next to where the body does.
+const TORSO_DRESS: f32 = 1.2
+const TORSO_MOVES: [(str, f32); 6] = [("body_wide", 0.15), ("neck_long", 0.25), ("body_turn", 0.06), ("body_lean", 0.5), ("body_tilt", 0.3), ("cloth_open", 0.02)]
+const OPENED: [f32; 3] = [0.0, 0.3, 1.0]
+/// Clothes this nearly closed or open are so altogether.
+const ALMOST: (f32, f32) = (0.10, 0.75)
+/// How far the slider of the turn goes for each radian that the head is turned.
+const TURN_SHARE: f32 = 0.3333
+/// No skin is as green as these clothes.
+const GREEN: [(str, f32); 3] = [("cloth_hue", 0.3333), ("cloth_vivid", 1.0), ("cloth_bright", 0.75)]
+
+/// The square around the neck and the shoulders.
+fn Photo.torso_frame(photo: Photo) -> Frame { photo.frame(0.9, 1.55) }
+
+/// Turns, leans and widens the body under the head and opens its clothes until body and clothes end where they do on the photo.
+fn Close.torso(photo: Photo, style: faces.Style, look: Vec<f32>, parts: Sheet, turned: f32) -> Close {
+    let (frame, by) = (photo.torso_frame(), PARTS_SIDE / TORSO)
+    let (held, hair) = (blank(TORSO, TORSO, 2), blank(TORSO, TORSO, 1))
+    let small = parts.shrunk(by)
+    for i in 0..TORSO * TORSO {
+        held.data[i * 2] = 1.0 - small.data[i * PARTS]
+        held.data[i * 2 + 1] = small.data[i * PARTS + 4]
+        hair.data[i] = small.data[i * PARTS + 1] + small.data[i * PARTS + 5] + small.data[i * PARTS + 3]
+    }
+    let (covered, within) = (hair.spread(2).shrunk(TORSO_CELL), photo.within(frame, TORSO_CELLS))
+    let starts: Vec<Vec<f32>> = []
+    for way in [0.0f32, 0.5, 1.0, -0.5] {
+        for open in OPENED {
+            let worn = look.clone()
+            wears(style, mut worn, GREEN)
+            wears(style, mut worn, [("body_turn", (0.5 - turned * way * TURN_SHARE).clamp(0.1, 0.9)), ("cloth_open", open)])
+            starts.push(move worn)
+        }
+    }
+    let low = (photo.y + 0.55 * photo.tall - frame.y) / frame.half * 0.5 + 0.5
+    let counts = Sheet { wide: TORSO_CELLS, high: TORSO_CELLS, deep: 1, data: [(1.0 - covered.data[i]).max(0.0) * within.data[i] * if (i / TORSO_CELLS).to_f32() / TORSO_CELLS.to_f32() > low { 1.0 } else { 0.0 } for i in 0..TORSO_CELLS * TORSO_CELLS] }
+    Close { matter: .Torso, frame, size: TORSO, race: Race.starts(starts, Rules.of(style, TORSO_MOVES, 1.0, 0.06, 0.25), 0, 0.05), masks: [counts], goal: held.shrunk(TORSO_CELL).data }
+}
+
+fn Close.torso_gap(close: Close, shot: [u8]) -> Vec<f32> {
+    let held = blank(TORSO, TORSO, 2)
+    for i in 0..TORSO * TORSO {
+        let own = shot[i * 4 + 3].to_f32() / 255.0
+        held.data[i * 2] = own
+        held.data[i * 2 + 1] = if shot[i * 4 + 1].to_f32() > shot[i * 4].to_f32().max(shot[i * 4 + 2].to_f32()) * 1.15 { own } else { 0.0 }
+    }
+    let (mine, gap, whole) = (held.shrunk(TORSO_CELL), Vec.with_capacity<f32>(TORSO_CELLS * TORSO_CELLS * 2), close.masks[0].sum() + 1.0)
+    for i in 0..TORSO_CELLS * TORSO_CELLS {
+        let count = (close.masks[0].data[i] / whole).sqrt()
+        gap.push((mine.data[i * 2] - close.goal[i * 2]) * count * 2.0)
+        gap.push((mine.data[i * 2 + 1] - close.goal[i * 2 + 1]) * count * TORSO_DRESS)
+    }
+    gap
+}
+
+/// Gives the torso the colour of its clothes back, and closes or opens them altogether if they nearly are.
+fn Likeness.dresses(mut likeness: Likeness, style: faces.Style) {
+    wears(style, mut likeness.look, likeness.cloth)
+    let open = style.told(likeness.look, "cloth_open")
+    wears(style, mut likeness.look, [("cloth_open", if open < ALMOST.0 { 0.0 } else if open > ALMOST.1 { 1.0 } else { open })])
+}
